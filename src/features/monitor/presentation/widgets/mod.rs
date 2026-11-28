@@ -1,5 +1,5 @@
 //! The monitor screens' widget clusters: the host strip, the full-page states, the overflow menu,
-//! the card chrome, the overview and cpu cards, the range chips and the process line.
+//! the card chrome, the overview and cpu cards, the range chips, the process line, list and sheet.
 
 mod card;
 mod cpu_detail;
@@ -7,6 +7,8 @@ mod host_strip;
 mod menu;
 mod overview;
 mod process_row;
+mod process_sheet;
+mod processes;
 mod range_chips;
 mod states;
 
@@ -30,6 +32,15 @@ pub use overview::{
 pub use process_row::{
     CPU_HEADING, MEM_HEADING, PROCESS_HEADING, process_header, process_memory, process_row,
     process_subtitle,
+};
+pub use process_sheet::{
+    EXITED, OTHER_SIGNAL_SET, OTHER_SIGNALS, PROCESS_CHART_LABEL, PROCESS_CHART_TITLE,
+    ProcessSheet, READ_ONLY_BADGE, READ_ONLY_NOTE, SIGNAL_HINT, SIGNALS, SheetTaps, confirm_body,
+    confirm_title, parent_line, process_sheet, sent_toast, signal_label, signal_name, state_badge,
+};
+pub use processes::{
+    ASCENDING, DESCENDING, FILTER_PLACEHOLDER, NO_MATCHES, ProcessList, ProcessTaps, SORTS,
+    processes_identity, processes_view, row_label, sort_chip, sort_marker, sort_name,
 };
 pub use range_chips::{SelectableView, SelectableWidget, range_chips};
 pub use states::{

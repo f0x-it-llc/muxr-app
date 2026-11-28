@@ -12,7 +12,9 @@ use frust_charts::{
     meter_segments, meter_strip, time_series,
 };
 
-use crate::features::monitor::domain::entities::{HostInfo, ProcessSnapshot, VitalsSample};
+use crate::features::monitor::domain::entities::{
+    HostInfo, ProcessSnapshot, ProcessSort, VitalsSample,
+};
 use crate::features::monitor::presentation::controllers::{
     LiveSeries, METER_MEMORY_CACHE, METER_MEMORY_USED, METER_SWAP_USED,
 };
@@ -509,7 +511,7 @@ pub fn processes_meta(
 fn processes_card<S: 'static>(data: &Overview<'_>, kit: &Kit<'_>) -> impl View<S> + use<S> {
     let colors = kit.colors;
     let mut body = column()
-        .child(process_header(colors))
+        .child(process_header(ProcessSort::Cpu, None, colors))
         .gap(spacing::MD)
         .cross_axis(CrossAxisAlignment::Stretch);
     match data.processes {

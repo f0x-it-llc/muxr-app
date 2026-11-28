@@ -5,7 +5,7 @@ use frust::authoring::text::TextOverflow;
 use frust::{CrossAxisAlignment, MainAxisAlignment, SizedBox, View, column, row, text};
 use frust_charts::{Tone, meter};
 
-use crate::features::monitor::domain::entities::ProcessRow;
+use crate::features::monitor::domain::entities::{ProcessRow, ProcessSort};
 use crate::features::monitor::presentation::format::{self, NO_READING};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
@@ -41,14 +41,34 @@ fn right<S: 'static>(width: f64, child: impl View<S>) -> impl View<S> {
     )
 }
 
-pub fn process_header<S: 'static>(colors: &Palette) -> impl View<S> + use<S> {
+fn sorts_column(sort: ProcessSort, column: &str) -> bool {
+    match sort {
+        ProcessSort::Cpu => column == CPU_HEADING,
+        ProcessSort::Memory => column == MEM_HEADING,
+        ProcessSort::Pid | ProcessSort::Name => column == PROCESS_HEADING,
+    }
+}
+
+/// The sorted column reads in the accent, with `marker` after it when given.
+pub fn process_header<S: 'static>(
+    sort: ProcessSort,
+    marker: Option<&str>,
+    colors: &Palette,
+) -> impl View<S> + use<S> {
     let theme = active_theme();
-    let heading =
-        |label: &str, ink| text(label.to_string()).style(inked(&theme.type_scale.label_small, ink));
+    let heading = |label: &str| {
+        let (label, ink) = if sorts_column(sort, label) {
+            let shown = marker.map_or_else(|| label.to_string(), |m| format!("{label} {m}"));
+            (shown, colors.amber)
+        } else {
+            (label.to_string(), colors.fg_dim)
+        };
+        text(label).style(inked(&theme.type_scale.label_small, ink))
+    };
     row()
-        .flex(1, heading(PROCESS_HEADING, colors.fg_dim))
-        .child(right(CPU_COLUMN, heading(CPU_HEADING, colors.amber)))
-        .child(right(MEM_COLUMN, heading(MEM_HEADING, colors.fg_dim)))
+        .flex(1, heading(PROCESS_HEADING))
+        .child(right(CPU_COLUMN, heading(CPU_HEADING)))
+        .child(right(MEM_COLUMN, heading(MEM_HEADING)))
         .cross_axis(CrossAxisAlignment::Center)
 }
 
@@ -119,5 +139,14 @@ mod tests {
         process.memory_bytes = None;
         assert_eq!(process_subtitle(&process), "ed");
         assert_eq!(process_memory(&process), NO_READING);
+    }
+
+    #[test]
+    fn each_sort_accents_its_own_column() {
+        assert!(sorts_column(ProcessSort::Cpu, CPU_HEADING));
+        assert!(sorts_column(ProcessSort::Memory, MEM_HEADING));
+        assert!(sorts_column(ProcessSort::Pid, PROCESS_HEADING));
+        assert!(sorts_column(ProcessSort::Name, PROCESS_HEADING));
+        assert!(!sorts_column(ProcessSort::Name, CPU_HEADING));
     }
 }

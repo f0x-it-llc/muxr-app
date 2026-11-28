@@ -1,5 +1,6 @@
 //! The `/monitor`, `/monitor/cpu` and `/monitor/processes` screens: one scaffold per route over the
-//! shared [`MonitorController`], with the Pro guard, the host strip and the full-page states.
+//! shared [`MonitorController`], with the Pro guard, the host strip and the full-page states, and
+//! the process sheet whose confirmed signals go back through the processes controller.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -19,9 +20,11 @@ use frust::{
 use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller, host_of};
 use crate::failure::AppFailure;
-use crate::features::monitor::di::{expect_monitor_controller, monitor_env};
+use crate::features::monitor::di::{
+    expect_monitor_controller, monitor_env, new_processes_controller,
+};
 use crate::features::monitor::domain::entities::{
-    HistoryRange, ProcessQuery, ProcessSnapshot, ProcessSort,
+    HistoryRange, ProcessQuery, ProcessRow, ProcessSignal, ProcessSnapshot, ProcessSort,
 };
 use crate::features::monitor::presentation::controllers::{
     Link, MonitorController, MonitorEnv, ProcessesController, default_process_query,
@@ -33,19 +36,23 @@ use crate::features::pro::presentation::controller::ProController;
 use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
 use crate::responsive::Responsive;
 use crate::routes::{MONITOR_ROUTE, MonitorView, Nav, app_nav, monitor_location};
+use crate::ui::dialogs::confirm_dialog;
 use crate::ui::palette::{Palette, active_theme};
+use crate::ui::sheet::SheetHandle;
 use crate::ui::sheet::show_sheet;
 use crate::ui::toasts::app_toasts;
 
 use super::widgets::{
-    CpuDetail, HostStrip, OVERVIEW_ROWS, Overview, OverviewTaps, cpu_detail, cpu_identity,
-    cpu_reading, deciding_state, dimmed, disabled_state, host_strip, menu_body, offline_state,
-    overview, placeholder, unsupported_state,
+    CpuDetail, HostStrip, OVERVIEW_ROWS, Overview, OverviewTaps, ProcessList, ProcessSheet,
+    ProcessTaps, SheetTaps, confirm_body, confirm_title, cpu_detail, cpu_identity, cpu_reading,
+    deciding_state, dimmed, disabled_state, host_strip, menu_body, offline_state, overview,
+    process_sheet, processes_identity, processes_view, sent_toast, signal_label, unsupported_state,
 };
 
-pub const PROCESSES_PLACEHOLDER: &str = "process table";
-
 const CLAMP_WIDTH: f64 = 640.0;
+
+/// No local time zone reaches the app, so a process's start clock reads in UTC.
+const CLOCK_OFFSET_S: i64 = 0;
 
 /// How long the guard waits on an unresolved entitlement before it fails closed.
 pub const DECIDING_LIMIT: Duration = Duration::from_secs(5);
@@ -71,6 +78,7 @@ pub struct MonitorState {
     deciding_elapsed: RwSignal<bool>,
     nav: Nav,
     rows: Option<TopRows>,
+    processes: Option<Processes>,
 }
 
 /// The Pro guard's verdict: waits while the entitlement is unresolved, then lets in or sends away.
@@ -188,6 +196,213 @@ impl TopRows {
     }
 }
 
+/// The processes view's own controller, started once the guard lets the screen in.
+struct Processes {
+    controller: Arc<ProcessesController>,
+    started: AtomicBool,
+}
+
+impl Processes {
+    fn mount() -> Self {
+        let controller = Arc::new(new_processes_controller());
+        let held = Arc::clone(&controller);
+        on_cleanup(move || AsRef::<ControllerCore<AppFailure>>::as_ref(&*held).dispose());
+        Self {
+            controller,
+            started: AtomicBool::new(false),
+        }
+    }
+
+    fn live(&self) -> &Arc<ProcessesController> {
+        if !self.started.swap(true, Ordering::SeqCst) {
+            self.controller.start();
+        }
+        self.controller.observe();
+        &self.controller
+    }
+}
+
+fn choose_sort(controller: &Arc<ProcessesController>, sort: ProcessSort) {
+    let Some(query) = controller.query.try_get_untracked() else {
+        return;
+    };
+    if query.sort == sort {
+        controller.set_reverse(!query.reverse);
+    } else {
+        controller.set_sort(sort);
+        controller.set_reverse(false);
+    }
+}
+
+/// Opens the process sheet and carries a confirmed signal back through the captured controller.
+#[derive(Clone)]
+struct SheetOpener {
+    overlays: NavigatorController<AppState>,
+    controller: Arc<ProcessesController>,
+    connection: Arc<ConnectionController>,
+}
+
+impl SheetOpener {
+    fn open(&self, row: &ProcessRow) {
+        self.controller.select(Some((row.pid, row.start_unix_s)));
+        let (opener, opened) = (self.clone(), row.clone());
+        show_sheet(&self.overlays, move |sheet| {
+            component(ProcessSheetScreen {
+                opener: opener.clone(),
+                opened: opened.clone(),
+                sheet: sheet.clone(),
+            })
+        });
+    }
+
+    fn still_open(&self, pick: (u32, i64), epoch: u64) -> bool {
+        self.controller.selected.try_get_untracked() == Some(Some(pick))
+            && self.connection.connection_epoch.try_get_untracked() == Some(epoch)
+    }
+
+    fn confirm(&self, signal: ProcessSignal, opened: &ProcessRow, sent: Sent) {
+        if sent.busy() || self.controller.signalling.get_untracked() {
+            return;
+        }
+        let (host, version) = self
+            .connection
+            .server_info
+            .get_untracked()
+            .map(|info| (host_of(&info.endpoint).to_string(), info.server_version))
+            .unwrap_or_default();
+        let (pick, name) = ((opened.pid, opened.start_unix_s), opened.name.clone());
+        let opener = self.clone();
+        confirm_dialog(
+            &self.overlays,
+            confirm_title(signal, &name),
+            confirm_body(signal, opened.pid, &host, &version),
+            signal_label(signal),
+            move |_app: &mut AppState| opener.send(signal, pick, name.clone(), sent.clone()),
+        );
+    }
+
+    /// Only the server the sheet was opened on, and only once at a time.
+    fn send(&self, signal: ProcessSignal, pick: (u32, i64), name: String, sent: Sent) {
+        if !self.still_open(pick, sent.epoch) || sent.busy() {
+            return;
+        }
+        let _ = sent.pending.try_set(true);
+        let (controller, toasts) = (Arc::clone(&self.controller), app_toasts());
+        spawn_local(async move {
+            let result = controller.signal(pick.0, pick.1, signal).await;
+            let _ = sent.pending.try_set(false);
+            match result {
+                Ok(()) => {
+                    toasts.show(sent_toast(signal, &name));
+                    sent.sheet.close();
+                }
+                Err(failure) => toasts.raise(&failure),
+            }
+        });
+    }
+}
+
+/// The open sheet's single-flight latch and the connection it belongs to.
+#[derive(Clone)]
+struct Sent {
+    pending: RwSignal<bool>,
+    epoch: u64,
+    sheet: SheetHandle,
+}
+
+impl Sent {
+    fn busy(&self) -> bool {
+        self.pending.try_get_untracked().unwrap_or(true)
+    }
+}
+
+struct ProcessSheetScreen {
+    opener: SheetOpener,
+    opened: ProcessRow,
+    sheet: SheetHandle,
+}
+
+struct ProcessSheetState {
+    epoch: u64,
+    pending: RwSignal<bool>,
+    others: RwSignal<bool>,
+}
+
+impl ProcessSheetScreen {
+    fn pick(&self) -> (u32, i64) {
+        (self.opened.pid, self.opened.start_unix_s)
+    }
+}
+
+impl Component for ProcessSheetScreen {
+    type State = ProcessSheetState;
+
+    /// Closing releases the pin, unless another sheet has taken it since.
+    fn init(&self) -> ProcessSheetState {
+        let (controller, pick) = (Arc::clone(&self.opener.controller), self.pick());
+        on_cleanup(move || {
+            if controller.selected.try_get_untracked() == Some(Some(pick)) {
+                controller.select(None);
+            }
+        });
+        ProcessSheetState {
+            epoch: self.opener.connection.connection_epoch.get_untracked(),
+            pending: RwSignal::new(false),
+            others: RwSignal::new(false),
+        }
+    }
+
+    fn build(&self, state: &mut ProcessSheetState) -> impl View<ProcessSheetState> {
+        let colors = Palette::from_theme(&active_theme());
+        let (controller, connection) = (&self.opener.controller, &self.opener.connection);
+        let snapshot = controller.snapshot.get();
+        let pick = self.pick();
+        let current_server = controller.selected.get() == Some(pick)
+            && connection.connection_epoch.get() == state.epoch;
+        let listed = snapshot
+            .as_ref()
+            .filter(|_| current_server)
+            .and_then(|s| s.rows.iter().find(|r| (r.pid, r.start_unix_s) == pick));
+        let row = listed.unwrap_or(&self.opened);
+        let parent = row.parent_pid.and_then(|ppid| {
+            snapshot
+                .as_ref()
+                .filter(|_| current_server)?
+                .rows
+                .iter()
+                .find(|r| r.pid == ppid)
+                .map(|r| r.name.as_str())
+        });
+        let sent = Sent {
+            pending: state.pending,
+            epoch: state.epoch,
+            sheet: self.sheet.clone(),
+        };
+        let (opener, opened) = (self.opener.clone(), self.opened.clone());
+        let others = state.others;
+        process_sheet(
+            &ProcessSheet {
+                row,
+                parent,
+                exited: listed.is_none(),
+                now_ms: now_ms(),
+                utc_offset_s: CLOCK_OFFSET_S,
+                cpu: &controller.selected_cpu,
+                read_only: connection.is_read_only.get(),
+                busy: controller.signalling.get() || state.pending.get(),
+                others: state.others.get(),
+            },
+            &SheetTaps {
+                on_signal: Rc::new(move |signal| opener.confirm(signal, &opened, sent.clone())),
+                on_others: Rc::new(move || {
+                    let _ = others.try_set(true);
+                }),
+            },
+            &colors,
+        )
+    }
+}
+
 /// A press with no overview mounted is ignored.
 pub fn open_monitor_menu(_state: &mut AppState) {
     let Some(chrome) = MONITOR_CHROME.with(|cell| cell.borrow().clone()) else {
@@ -277,6 +492,7 @@ impl Component for MonitorScreen {
             deciding_elapsed: deciding_timer(),
             nav: app_nav(),
             rows,
+            processes: (self.view == MonitorView::Processes).then(Processes::mount),
         }
     }
 
@@ -419,6 +635,40 @@ impl MonitorScreen {
         )
     }
 
+    fn processes_page(
+        &self,
+        state: &MonitorState,
+        processes: &Processes,
+        colors: &Palette,
+    ) -> impl View<MonitorState> + use<> {
+        let controller = processes.live();
+        let (snapshot, query, filter) = (
+            controller.snapshot.get(),
+            controller.query.get(),
+            controller.filter.get(),
+        );
+        let (filtering, sorting) = (Arc::clone(controller), Arc::clone(controller));
+        let opener = SheetOpener {
+            overlays: self.overlays.clone(),
+            controller: Arc::clone(controller),
+            connection: Arc::clone(&state.connection),
+        };
+        processes_view(
+            &ProcessList {
+                snapshot: snapshot.as_ref(),
+                filter: &filter,
+                sort: query.sort,
+                reverse: query.reverse,
+            },
+            &ProcessTaps {
+                on_filter: Rc::new(move |typed| filtering.set_filter(typed)),
+                on_sort: Rc::new(move |sort| choose_sort(&sorting, sort)),
+                on_open: Rc::new(move |row| opener.open(row)),
+            },
+            colors,
+        )
+    }
+
     fn publish_menu(&self, controller: &Arc<MonitorController>) {
         let id = NEXT_CHROME_ID.fetch_add(1, Ordering::Relaxed);
         MONITOR_CHROME.with(|cell| {
@@ -445,14 +695,19 @@ impl MonitorScreen {
         colors: &Palette,
     ) -> AnyView<MonitorState> {
         let host = state.controller.host.get();
-        let (identity, reading) = if self.view == MonitorView::Cpu {
-            let sample = state.controller.latest.get();
-            (
-                cpu_identity(host.as_ref(), sample.as_ref()),
-                cpu_reading(sample.as_ref()),
-            )
-        } else {
-            (None, None)
+        let (identity, reading) = match (self.view, &state.processes) {
+            (MonitorView::Cpu, _) => {
+                let sample = state.controller.latest.get();
+                (
+                    cpu_identity(host.as_ref(), sample.as_ref()),
+                    cpu_reading(sample.as_ref()),
+                )
+            }
+            (MonitorView::Processes, Some(processes)) => {
+                let snapshot = processes.live().snapshot.get();
+                (processes_identity(snapshot.as_ref()), None)
+            }
+            _ => (None, None),
         };
         let strip = host_strip::<MonitorState>(
             &HostStrip {
@@ -466,12 +721,18 @@ impl MonitorScreen {
             },
             colors,
         );
-        let page: AnyView<MonitorState> = match (self.view, &state.rows) {
-            (MonitorView::Overview, Some(rows)) => any(self.overview_page(state, rows, colors)),
-            (MonitorView::Cpu, _) => any(self.cpu_page(state, colors)),
-            _ => any(placeholder(PROCESSES_PLACEHOLDER, colors)),
+        let content: AnyView<MonitorState> = match (self.view, &state.rows, &state.processes) {
+            (MonitorView::Overview, Some(rows), _) => {
+                any(safe_area(scroll_view(self.overview_page(state, rows, colors))).top(false))
+            }
+            (MonitorView::Cpu, _, _) => {
+                any(safe_area(scroll_view(self.cpu_page(state, colors))).top(false))
+            }
+            (MonitorView::Processes, _, Some(processes)) => {
+                any(safe_area(self.processes_page(state, processes, colors)).top(false))
+            }
+            _ => any(SizedBox::<MonitorState>(Some(0.0), Some(0.0))),
         };
-        let content = safe_area(scroll_view(page)).top(false);
         any(FlexView::new(
             Axis::Vertical,
             vec![
