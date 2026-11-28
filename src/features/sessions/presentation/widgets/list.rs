@@ -117,6 +117,16 @@ pub(in crate::features::sessions::presentation) fn tablet_list(
     )
 }
 
+/// The server strip with the vitals row under it when there is one; one band, so the list beside it keeps its slot.
+pub(in crate::features::sessions::presentation) fn header_band(
+    strip: impl View<SessionsState>,
+    vitals: Option<AnyView<SessionsState>>,
+) -> impl View<SessionsState> {
+    let mut rows = vec![inflexible(any(strip))];
+    rows.extend(vitals.map(inflexible));
+    FlexView::new(Axis::Vertical, rows).cross_axis(CrossAxisAlignment::Stretch)
+}
+
 pub(in crate::features::sessions::presentation) fn master_detail(
     strip: impl View<SessionsState>,
     list: impl View<SessionsState>,

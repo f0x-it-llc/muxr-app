@@ -5,7 +5,7 @@ use frust::{
     Align, Alignment, Axis, CrossAxisAlignment, EdgeInsets, FlexView, GestureDetector, Padding,
     SizedBox, Stack, View, any, icons, inflexible, text,
 };
-use frust_glyph::empty_state;
+use frust_glyph::{dots_loader, empty_state};
 
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
@@ -14,10 +14,12 @@ pub const UNSUPPORTED_TITLE: &str = "This server can't report vitals yet";
 pub const DISABLED_TITLE: &str = "Monitoring is off on this server";
 pub const DISABLED_BODY: &str = "Monitoring is off by default. Turn it on in muxrctl on the server, or in muxrd's config, to see vitals here.";
 pub const OFFLINE_TITLE: &str = "Not connected to this server";
+pub const DECIDING_TITLE: &str = "Checking Muxr Pro";
 const OFFLINE_BODY: &str = "Vitals return once the connection is back.";
 const OFFLINE_GLYPH: &str = "\u{25cb}";
 const STALE_OPACITY: f64 = 0.45;
 const PLACEHOLDER_PAD: f64 = spacing::XL;
+const DECIDING_GAP: f64 = spacing::BASE;
 
 pub fn unsupported_body(host: &str, server_version: &str) -> String {
     let runs = if server_version.is_empty() {
@@ -41,6 +43,24 @@ pub fn disabled_state<S: 'static>() -> impl View<S> + use<S> {
 
 pub fn offline_state<S: 'static>() -> impl View<S> + use<S> {
     empty_state(OFFLINE_TITLE, OFFLINE_BODY).glyph(OFFLINE_GLYPH)
+}
+
+pub fn deciding_state<S: 'static>(colors: &Palette) -> impl View<S> + use<S> {
+    let theme = active_theme();
+    Align(
+        Alignment::CENTER,
+        FlexView::new(
+            Axis::Vertical,
+            vec![
+                inflexible(dots_loader()),
+                inflexible(SizedBox::<S>(None, Some(DECIDING_GAP))),
+                inflexible(
+                    text(DECIDING_TITLE).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
+                ),
+            ],
+        )
+        .cross_axis(CrossAxisAlignment::Center),
+    )
 }
 
 /// Stays mounted so the last sample remains readable; the absorber keeps taps off it.

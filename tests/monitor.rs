@@ -16,9 +16,10 @@ use muxr::connection::{CAP_HOST_VITALS, ConnectTarget, TrustMode, expect_connect
 use muxr::features::monitor::di::expect_mock_monitor_repository;
 use muxr::features::monitor::domain::entities::{HostInfo, VitalsDetail};
 use muxr::features::monitor::presentation::controllers::INTERVALS_MS;
+use muxr::features::monitor::presentation::pages::DECIDING_LIMIT;
 use muxr::features::monitor::presentation::widgets::{
-    DISABLED_BODY, DISABLED_TITLE, OFFLINE_TITLE, PAUSE_LABEL, RESUME_LABEL, UNSUPPORTED_TITLE,
-    dimmed, unsupported_body,
+    DECIDING_TITLE, DISABLED_BODY, DISABLED_TITLE, OFFLINE_TITLE, PAUSE_LABEL, RESUME_LABEL,
+    UNSUPPORTED_TITLE, dimmed, unsupported_body,
 };
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
@@ -232,6 +233,15 @@ impl Harness {
     }
 }
 
+/// The screen's own opens; the Sessions vitals row underneath opens the summary.
+fn full_opens() -> usize {
+    expect_mock_monitor_repository()
+        .vitals_opens()
+        .iter()
+        .filter(|detail| **detail != VitalsDetail::Summary)
+        .count()
+}
+
 fn opens_at(interval_ms: u32) -> usize {
     expect_mock_monitor_repository()
         .vitals_opens()
@@ -315,7 +325,7 @@ fn a_server_without_the_capability_gets_the_too_old_state_naming_its_muxrd(layou
     );
     assert!(body.starts_with(HOST));
     assert!(!h.shows_prefix("live"), "{layout:?}");
-    assert!(expect_mock_monitor_repository().vitals_opens().is_empty());
+    assert_eq!(full_opens(), 0, "{layout:?}: the screen opened no stream");
 }
 
 both_layouts!(a_server_without_the_capability_gets_the_too_old_state_naming_its_muxrd);
@@ -588,6 +598,11 @@ fn an_unresolved_entitlement_waits_and_a_pro_answer_never_bounces(layout: Layout
 
     assert!(!h.shows(SHEET_TITLE), "{layout:?}: no bounce while unknown");
     assert!(h.shows(BACK), "{layout:?}: still on the monitor route");
+    assert!(
+        h.shows(DECIDING_TITLE),
+        "{layout:?}: the wait is a loading state, not a blank box: {:?}",
+        h.texts()
+    );
     assert!(!h.shows(LIVE_3S), "{layout:?}");
     assert!(expect_mock_monitor_repository().vitals_opens().is_empty());
 
@@ -596,10 +611,49 @@ fn an_unresolved_entitlement_waits_and_a_pro_answer_never_bounces(layout: Layout
     h.until("the live strip once Pro resolves", |h| h.shows(LIVE_3S));
 
     assert!(!h.shows(SHEET_TITLE), "{layout:?}");
+    assert!(!h.shows(DECIDING_TITLE), "{layout:?}");
     assert!(h.shows(HOST), "{layout:?}");
 }
 
 both_layouts!(an_unresolved_entitlement_waits_and_a_pro_answer_never_bounces);
+
+fn an_entitlement_still_unresolved_at_the_limit_redirects_once(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::free(layout);
+    expect_pro_controller().resolved.set(false);
+
+    let pushed = Instant::now();
+    h.push(MONITOR_ROUTE);
+    let deadline = pushed + DECIDING_LIMIT + DEADLINE;
+    while !h.shows(SHEET_TITLE) {
+        assert!(
+            Instant::now() < deadline,
+            "{layout:?}: no redirect after the limit: {:?}",
+            h.texts()
+        );
+        if pushed.elapsed() < DECIDING_LIMIT {
+            assert!(h.shows(DECIDING_TITLE), "{layout:?}: {:?}", h.texts());
+        }
+        h.pump();
+    }
+
+    assert!(
+        pushed.elapsed() >= DECIDING_LIMIT,
+        "{layout:?}: redirected after {:?}, before the limit",
+        pushed.elapsed()
+    );
+    let sheets = h.texts().iter().filter(|t| *t == SHEET_TITLE).count();
+    assert_eq!(sheets, 1, "{layout:?}: one sheet");
+    h.tap("Not now");
+
+    assert!(h.shows(BRAND), "{layout:?}: Sessions is underneath");
+    assert!(!h.shows(BACK), "{layout:?}");
+    assert!(!h.shows(SHEET_TITLE), "{layout:?}");
+    assert_eq!(full_opens(), 0, "{layout:?}");
+}
+
+both_layouts!(an_entitlement_still_unresolved_at_the_limit_redirects_once);
 
 fn a_revocation_while_mounted_redirects_to_sessions(layout: Layout) {
     let _g = serial();
@@ -625,3 +679,23 @@ fn a_revocation_while_mounted_redirects_to_sessions(layout: Layout) {
 }
 
 both_layouts!(a_revocation_while_mounted_redirects_to_sessions);
+
+fn leaving_while_deciding_never_redirects_later(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::free(layout);
+    expect_pro_controller().resolved.set(false);
+    h.push(MONITOR_ROUTE);
+    assert!(h.shows(DECIDING_TITLE), "{layout:?}: {:?}", h.texts());
+
+    h.tap(BACK);
+    let after = Instant::now() + DECIDING_LIMIT + Duration::from_millis(500);
+    while Instant::now() < after {
+        h.pump();
+    }
+
+    assert!(!h.shows(SHEET_TITLE), "{layout:?}: {:?}", h.texts());
+    assert!(h.shows(BRAND), "{layout:?}");
+}
+
+both_layouts!(leaving_while_deciding_never_redirects_later);

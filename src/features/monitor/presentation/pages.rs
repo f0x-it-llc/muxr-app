@@ -4,13 +4,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use clean_signals_frust::use_controller;
 use frust::{
     Align, Alignment, AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, FlexView,
-    Get, NavigatorController, Padding, SizedBox, View, WindowMetrics, any, component, container,
-    flexible, inflexible, on_cleanup, safe_area, scroll_view, spawn_local, use_context,
+    Get, NavigatorController, Padding, RwSignal, Set, SizedBox, View, WindowMetrics, any,
+    component, container, flexible, inflexible, on_cleanup, safe_area, scroll_view, spawn_local,
+    use_context,
 };
 
 use crate::AppState;
@@ -31,8 +33,8 @@ use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::show_sheet;
 
 use super::widgets::{
-    HostStrip, dimmed, disabled_state, host_strip, menu_body, offline_state, placeholder,
-    unsupported_state,
+    HostStrip, deciding_state, dimmed, disabled_state, host_strip, menu_body, offline_state,
+    placeholder, unsupported_state,
 };
 
 pub const OVERVIEW_PLACEHOLDER: &str = "overview cards";
@@ -40,6 +42,9 @@ pub const CPU_PLACEHOLDER: &str = "cpu detail";
 pub const PROCESSES_PLACEHOLDER: &str = "process table";
 
 const CLAMP_WIDTH: f64 = 640.0;
+
+/// How long the guard waits on an unresolved entitlement before it fails closed.
+pub const DECIDING_LIMIT: Duration = Duration::from_secs(5);
 
 pub fn monitor_page(
     view: MonitorView,
@@ -58,6 +63,7 @@ pub struct MonitorState {
     connection: Arc<ConnectionController>,
     pro: Arc<ProController>,
     guard: Guard,
+    deciding_elapsed: RwSignal<bool>,
 }
 
 /// The Pro guard's verdict: waits while the entitlement is unresolved, then lets in or sends away.
@@ -89,6 +95,21 @@ pub fn open_monitor_menu(_state: &mut AppState) {
     };
     let controller = chrome.controller;
     show_sheet(&chrome.overlays, move |sheet| menu_body(&controller, sheet));
+}
+
+/// Flips once [`DECIDING_LIMIT`] after mount; a screen torn down first is never written.
+fn deciding_timer() -> RwSignal<bool> {
+    let elapsed = RwSignal::new(false);
+    let alive = Arc::new(AtomicBool::new(true));
+    let mounted = Arc::clone(&alive);
+    on_cleanup(move || mounted.store(false, Ordering::SeqCst));
+    spawn_local(async move {
+        clean_signals::time::sleep(DECIDING_LIMIT).await;
+        if alive.load(Ordering::SeqCst) {
+            let _ = elapsed.try_set(true);
+        }
+    });
+    elapsed
 }
 
 /// Pops rather than going: a `go` would replace the retained Sessions page under the monitor.
@@ -125,6 +146,7 @@ impl Component for MonitorScreen {
             connection: expect_connection_controller(),
             pro: expect_pro_controller(),
             guard: Guard::Deciding,
+            deciding_elapsed: deciding_timer(),
         }
     }
 
@@ -132,10 +154,10 @@ impl Component for MonitorScreen {
         self.apply_guard(state);
         let responsive = Responsive::of(use_context::<WindowMetrics>());
         let colors = Palette::from_theme(&active_theme());
-        let body: AnyView<MonitorState> = if state.guard == Guard::Allowed {
-            self.body(state, &colors)
-        } else {
-            any(SizedBox::<MonitorState>(Some(0.0), Some(0.0)))
+        let body: AnyView<MonitorState> = match state.guard {
+            Guard::Allowed => self.body(state, &colors),
+            Guard::Deciding => any(deciding_state::<MonitorState>(&colors)),
+            Guard::Redirected => any(SizedBox::<MonitorState>(Some(0.0), Some(0.0))),
         };
         let page = container(body).fill(colors.base);
         if responsive.wide_clamp {
@@ -156,7 +178,8 @@ impl MonitorScreen {
             return;
         }
         let usable = state.pro.can_use(ProFeature::ServerMonitor);
-        let deciding = state.pro.is_deciding(ProFeature::ServerMonitor);
+        let elapsed = state.deciding_elapsed.get();
+        let deciding = state.pro.is_deciding(ProFeature::ServerMonitor) && !elapsed;
         if usable {
             if state.guard != Guard::Allowed {
                 state.guard = Guard::Allowed;

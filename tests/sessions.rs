@@ -15,13 +15,18 @@ use frust_text::TextContext;
 use kurbo::{Point, Size};
 
 use muxr::agents::{AgentStatus, AgentSummary};
+use muxr::connection::CAP_HOST_VITALS;
 use muxr::connection::{ConnectTarget, ServerBackend, TrustMode, expect_connection_controller};
 use muxr::failure::AppFailure;
 use muxr::features::connect::di::{expect_keyring, expect_saved_servers};
 use muxr::features::connect::domain::entities::{SavedServer, epoch_millis};
 use muxr::features::connect::domain::keyring::Keyring;
-use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
+use muxr::features::monitor::di::expect_mock_monitor_repository;
+use muxr::features::monitor::domain::entities::VitalsDetail;
+use muxr::features::pro::data::monitor_teaser_store::MockMonitorTeaserStore;
+use muxr::features::pro::di::{SharedMonitorTeaserStore, expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
+use muxr::features::pro::domain::repositories::MonitorTeaserStore;
 use muxr::features::servers::di::{
     BANNER_CONNECTING_DELAY_MS, expect_servers_controller, set_banner_connecting_delay_for_tests,
     set_banner_timings_for_tests,
@@ -43,6 +48,7 @@ use muxr::features::sessions::presentation::controllers::{
     ConnectionTrouble, POLL_PERIOD_SECS, SessionsController,
 };
 use muxr::features::sessions::presentation::pages::{
+    DISMISS_LABEL, STALE_SUFFIX, TEASER_TEXT, TEASER_VALUE, VITALS_LABEL,
     deferred_rain_arms_for_tests, rain_overlay_builds_for_tests, resolve_poll_interval,
     sessions_page, set_loading_rain_for_tests, trouble_reconnects_for_tests,
 };
@@ -50,7 +56,7 @@ use muxr::features::settings::data::repositories::MockPreferencesRepository;
 use muxr::features::settings::di::SharedPreferencesRepository;
 use muxr::features::settings::domain::entities::{AppearancePrefs, PollPrefs, Preferences};
 use muxr::features::settings::domain::repositories::PreferencesRepository;
-use muxr::routes::{app_nav, install_app_router};
+use muxr::routes::{BarAction, MONITOR_ROUTE, app_nav, install_app_router};
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -120,6 +126,15 @@ impl Harness {
         preferences: Option<SharedPreferencesRepository>,
         surface: Size,
     ) -> Self {
+        Harness::mount_full(repository, preferences, None, surface)
+    }
+
+    fn mount_full(
+        repository: Option<SharedSessionsRepository>,
+        preferences: Option<SharedPreferencesRepository>,
+        teaser: Option<SharedMonitorTeaserStore>,
+        surface: Size,
+    ) -> Self {
         // The real composition root, unbuilt: publishes DI including this
         // feature's repository, but never plays a splash.
         let state = MuxrApp.init();
@@ -128,6 +143,9 @@ impl Harness {
         }
         if let Some(preferences) = preferences {
             provide_context(preferences);
+        }
+        if let Some(teaser) = teaser {
+            provide_context(teaser);
         }
         let nav: NavigatorController<AppState> = NavigatorController::new();
         let _router = install_app_router(&nav, &nav, expect_connection_controller());
@@ -3217,3 +3235,362 @@ fn a_disconnected_screen_polls_nothing_and_toasts_nothing() {
     assert_eq!(repo.list_calls(), after_first, "no poll RPC while offline");
     assert!(toasts.pending_untracked().is_empty());
 }
+
+const SEEDED_VITALS: &str = "cpu 24 percent, memory 38 percent, disk 41 percent";
+const SEEDED_METERS: [f64; 3] = [23.5, 37.5, 41.2];
+const VITALS_UPGRADE: &str = "Upgrade \u{b7} $4.99";
+
+#[derive(Clone, Copy, Debug)]
+enum VitalsLayout {
+    Compact,
+    Tablet,
+}
+
+impl VitalsLayout {
+    fn size(self) -> Size {
+        match self {
+            VitalsLayout::Compact => PHONE,
+            VitalsLayout::Tablet => FULL_TABLET,
+        }
+    }
+}
+
+macro_rules! vitals_layouts {
+    ($name:ident) => {
+        mod $name {
+            #[test]
+            fn compact() {
+                super::$name(super::VitalsLayout::Compact);
+            }
+
+            #[test]
+            fn tablet() {
+                super::$name(super::VitalsLayout::Tablet);
+            }
+        }
+    };
+}
+
+fn give_host_vitals() {
+    let connection = expect_connection_controller();
+    let mut info = connection
+        .server_info
+        .get_untracked()
+        .expect("a connected server reports its info");
+    info.capabilities.insert(CAP_HOST_VITALS.to_string());
+    connection.server_info.set(Some(info));
+}
+
+fn grant_pro() {
+    mock_entitlement()
+        .expect("the test seam publishes the scriptable store")
+        .set_entitlement(Entitlement::Pro);
+    expect_pro_controller().entitlement.set(Entitlement::Pro);
+}
+
+/// A connected screen at `layout` with the entitlement resolved, over `teaser` when given.
+fn vitals_mount(layout: VitalsLayout, teaser: Option<SharedMonitorTeaserStore>) -> Harness {
+    let size = layout.size();
+    let metrics = support::metrics_at(size.width, size.height);
+    let mut h = support::mount_with_metrics(Some(metrics), || {
+        Harness::mount_full(None, None, teaser, size)
+    });
+    expect_connection_controller().connect(mock_target(false));
+    h.frame();
+    h.await_sessions();
+    let pro = expect_pro_controller();
+    h.pump_until("the entitlement", |_| pro.resolved.get_untracked());
+    h
+}
+
+fn summary_opens() -> usize {
+    expect_mock_monitor_repository()
+        .vitals_opens()
+        .iter()
+        .filter(|detail| **detail == VitalsDetail::Summary)
+        .count()
+}
+
+fn vitals_value(h: &Harness) -> Option<String> {
+    h.root.semantics().nodes.iter().find_map(|(_, node)| {
+        (node.label() == Some(VITALS_LABEL))
+            .then(|| node.value().map(str::to_string))
+            .flatten()
+    })
+}
+
+fn meter_values(h: &Harness) -> Vec<f64> {
+    h.root
+        .semantics()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == frust_core::accesskit::Role::ProgressIndicator)
+        .filter_map(|(_, node)| node.numeric_value())
+        .collect()
+}
+
+fn texts(h: &Harness) -> Vec<String> {
+    let mut texts = node_labels(&h.root);
+    texts.extend(node_values(&h.root));
+    texts
+}
+
+fn live_on(layout: VitalsLayout) -> Harness {
+    let mut h = vitals_mount(layout, None);
+    grant_pro();
+    give_host_vitals();
+    h.settle();
+    h.pump_until_values("the seeded vitals", |values| {
+        values.iter().any(|v| v == SEEDED_VITALS)
+    });
+    h
+}
+
+fn without_the_capability_there_is_no_row_and_no_monitor_call(layout: VitalsLayout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = vitals_mount(layout, None);
+    grant_pro();
+    h.settle();
+
+    assert!(!has_label(&h, VITALS_LABEL), "{layout:?}: {:?}", texts(&h));
+    assert!(meter_values(&h).is_empty(), "{layout:?}");
+    assert!(
+        expect_mock_monitor_repository().vitals_opens().is_empty(),
+        "{layout:?}: no monitor call"
+    );
+    assert!(
+        has_value(&h, "zellij 0.44.3"),
+        "{layout:?}: the strip is as before"
+    );
+}
+
+vitals_layouts!(without_the_capability_there_is_no_row_and_no_monitor_call);
+
+fn a_pro_row_shows_the_seeded_vitals_and_holds_one_stream_while_uncovered(layout: VitalsLayout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = live_on(layout);
+    let mock = expect_mock_monitor_repository();
+
+    assert_eq!(
+        vitals_value(&h).as_deref(),
+        Some(SEEDED_VITALS),
+        "{layout:?}"
+    );
+    for percent in ["24%", "38%", "41%"] {
+        assert!(
+            has_value(&h, percent),
+            "{layout:?}: {percent}: {:?}",
+            texts(&h)
+        );
+    }
+    let meters = meter_values(&h);
+    assert_eq!(meters.len(), SEEDED_METERS.len(), "{layout:?}: {meters:?}");
+    for (meter, seeded) in meters.iter().zip(SEEDED_METERS) {
+        assert!((meter - seeded).abs() < 0.01, "{layout:?}: {meters:?}");
+    }
+    assert_eq!(summary_opens(), 1, "{layout:?}");
+    assert_eq!(mock.open_watches(), 1, "{layout:?}");
+
+    h.tap_value("new session");
+    h.settle();
+    assert_eq!(
+        h.depth(),
+        2,
+        "{layout:?}: the create dialog covers the screen"
+    );
+    h.pump_until("the covering push to close the stream", |_| {
+        mock.open_watches() == 0
+    });
+    h.tap(SCRIM_POINT);
+    h.flush();
+    h.pump_until("the stream back once uncovered", |_| {
+        mock.open_watches() == 1
+    });
+    assert_eq!(summary_opens(), 2, "{layout:?}");
+
+    h.logic = Box::new(|_state: &mut AppState| {
+        any(SizedBox::<AppState>(
+            Some(f64::INFINITY),
+            Some(f64::INFINITY),
+        ))
+    });
+    h.frame();
+    h.pump_until("the unmount to close the stream", |_| {
+        mock.open_watches() == 0
+    });
+}
+
+vitals_layouts!(a_pro_row_shows_the_seeded_vitals_and_holds_one_stream_while_uncovered);
+
+fn a_tap_on_the_live_row_opens_the_monitor(layout: VitalsLayout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = live_on(layout);
+
+    h.tap_label(VITALS_LABEL);
+    h.settle();
+
+    assert_eq!(h.depth(), 2, "{layout:?}: one push");
+    assert_eq!(
+        app_nav().bar().meta.and_then(|meta| meta.action),
+        Some(BarAction::MonitorMenu),
+        "{layout:?}: {MONITOR_ROUTE} is on top"
+    );
+}
+
+vitals_layouts!(a_tap_on_the_live_row_opens_the_monitor);
+
+fn a_free_install_sees_the_teaser_and_opens_no_stream(layout: VitalsLayout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = vitals_mount(layout, None);
+    give_host_vitals();
+    h.pump_until_values("the teaser", |values| {
+        values.iter().any(|v| v == TEASER_TEXT)
+    });
+
+    assert_eq!(
+        vitals_value(&h).as_deref(),
+        Some(TEASER_VALUE),
+        "{layout:?}"
+    );
+    assert!(has_label(&h, DISMISS_LABEL), "{layout:?}");
+    assert_eq!(
+        meter_values(&h),
+        Vec::<f64>::new(),
+        "{layout:?}: empty tracks"
+    );
+    assert!(
+        expect_mock_monitor_repository().vitals_opens().is_empty(),
+        "{layout:?}: the teaser fetches nothing"
+    );
+
+    h.tap_label(VITALS_LABEL);
+    h.settle();
+    h.pump_until("the upgrade sheet", |h| has_value(h, "Server monitor"));
+    let shown = texts(&h);
+    let position = |needle: &str| shown.iter().position(|t| t == needle);
+    assert!(
+        position("Server monitor") < position("Multiple servers"),
+        "{layout:?}: {shown:?}"
+    );
+    assert!(expect_mock_monitor_repository().vitals_opens().is_empty());
+}
+
+vitals_layouts!(a_free_install_sees_the_teaser_and_opens_no_stream);
+
+fn dismissing_the_teaser_removes_it_for_good(layout: VitalsLayout) {
+    let _g = serial();
+    let _ambient = setup();
+    let backing = MockMonitorTeaserStore::new();
+    let mut h = vitals_mount(layout, Some(Arc::new(backing.clone())));
+    give_host_vitals();
+    h.pump_until_values("the teaser", |values| {
+        values.iter().any(|v| v == TEASER_TEXT)
+    });
+
+    h.tap_label(DISMISS_LABEL);
+    h.settle();
+
+    assert!(!has_label(&h, VITALS_LABEL), "{layout:?}: gone at once");
+    assert!(!has_value(&h, TEASER_TEXT), "{layout:?}");
+    assert!(!has_value(&h, "Server monitor"), "{layout:?}: no sheet");
+    assert!(backing.is_dismissed());
+    drop(h);
+
+    let fresh = MockMonitorTeaserStore::sharing_backing_with(&backing);
+    let mut h = vitals_mount(layout, Some(Arc::new(fresh)));
+    give_host_vitals();
+    h.settle();
+    h.pump_until("a settled frame", |_| true);
+
+    assert!(!has_label(&h, VITALS_LABEL), "{layout:?}: {:?}", texts(&h));
+    assert!(!has_value(&h, TEASER_TEXT), "{layout:?}");
+}
+
+vitals_layouts!(dismissing_the_teaser_removes_it_for_good);
+
+fn a_purchase_from_the_teaser_turns_the_row_live(layout: VitalsLayout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = vitals_mount(layout, None);
+    give_host_vitals();
+    h.pump_until_values("the teaser", |values| {
+        values.iter().any(|v| v == TEASER_TEXT)
+    });
+
+    h.tap_label(VITALS_LABEL);
+    h.settle();
+    h.pump_until("the offer", |h| has_label(h, VITALS_UPGRADE));
+    h.tap_label(VITALS_UPGRADE);
+    let deadline = Instant::now() + PUMP_DEADLINE;
+    while !has_value(&h, SEEDED_VITALS) {
+        assert!(
+            Instant::now() < deadline,
+            "{layout:?}: no live row after the purchase: {:?}",
+            texts(&h)
+        );
+        pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 1);
+        h.flush();
+    }
+
+    assert!(!has_value(&h, TEASER_TEXT), "{layout:?}");
+    assert_eq!(h.depth(), 1, "{layout:?}: still on Sessions");
+    assert_eq!(summary_opens(), 1, "{layout:?}");
+}
+
+vitals_layouts!(a_purchase_from_the_teaser_turns_the_row_live);
+
+fn an_unresolved_entitlement_shows_no_row(layout: VitalsLayout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = vitals_mount(layout, None);
+    expect_pro_controller().resolved.set(false);
+    give_host_vitals();
+    h.settle();
+    h.pump_until("a settled frame", |_| true);
+
+    assert!(!has_label(&h, VITALS_LABEL), "{layout:?}: {:?}", texts(&h));
+    assert!(!has_value(&h, TEASER_TEXT), "{layout:?}");
+    assert!(expect_mock_monitor_repository().vitals_opens().is_empty());
+}
+
+vitals_layouts!(an_unresolved_entitlement_shows_no_row);
+
+fn monitoring_turned_off_removes_the_row(layout: VitalsLayout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = live_on(layout);
+
+    expect_mock_monitor_repository().set_disabled(true);
+    h.pump_until("the row to go", |h| !has_label(h, VITALS_LABEL));
+
+    assert!(meter_values(&h).is_empty(), "{layout:?}");
+    assert_eq!(expect_mock_monitor_repository().open_watches(), 0);
+}
+
+vitals_layouts!(monitoring_turned_off_removes_the_row);
+
+fn a_stale_stream_keeps_the_last_values(layout: VitalsLayout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = live_on(layout);
+
+    expect_mock_monitor_repository().set_dropped(true);
+    let stale = format!("{SEEDED_VITALS}{STALE_SUFFIX}");
+    h.pump_until("the stale row", |h| {
+        vitals_value(h).as_deref() == Some(&stale)
+    });
+
+    assert!(has_value(&h, "24%"), "{layout:?}: the last values stay");
+    assert_eq!(meter_values(&h).len(), SEEDED_METERS.len(), "{layout:?}");
+
+    expect_mock_monitor_repository().set_dropped(false);
+    h.pump_until("live again", |h| {
+        vitals_value(h).as_deref() == Some(SEEDED_VITALS)
+    });
+}
+
+vitals_layouts!(a_stale_stream_keeps_the_last_values);

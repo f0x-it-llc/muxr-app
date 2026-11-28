@@ -10,6 +10,7 @@ mod server_strip;
 mod session_card;
 mod snapshot;
 mod switcher_fab;
+mod vitals_strip;
 
 use frust::View;
 use frust::{Axis, CrossAxisAlignment, FlexChild, FlexView, SizedBox, container, inflexible};
@@ -21,11 +22,16 @@ use super::pages::SessionsState;
 pub(crate) use server_strip::host_of;
 pub(crate) use snapshot::{built as snapshots_built, sessions_snapshot};
 pub(crate) use switcher_fab::{shell_responsive, switcher_fab};
+pub use vitals_strip::{
+    DISMISS_LABEL, LiveVitals, STALE_SUFFIX, TEASER_TEXT, TEASER_VALUE, VITALS_LABEL,
+    live_vitals_strip, vitals_teaser,
+};
 
 pub(in crate::features::sessions::presentation) use crate::ui::palette::active_theme;
 pub(in crate::features::sessions::presentation) use detail::detail_pane;
 pub(in crate::features::sessions::presentation) use list::{
-    empty_view, loading_view, master_detail, new_session_row, tablet_list, tablet_list_pieces,
+    empty_view, header_band, loading_view, master_detail, new_session_row, tablet_list,
+    tablet_list_pieces,
 };
 pub(in crate::features::sessions::presentation) use manage_sheet::sheet_body;
 pub(in crate::features::sessions::presentation) use new_session_dialog::open_new_session_dialog;

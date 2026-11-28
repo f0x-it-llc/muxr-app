@@ -7,7 +7,10 @@ use crate::connection::expect_connection_controller;
 use crate::features::monitor::data::repositories::{GrpcMonitorRepository, MockMonitorRepository};
 use crate::features::monitor::domain::repositories::MonitorRepository;
 use crate::features::monitor::presentation::controllers::{
-    MonitorController, MonitorEnv, ProcessesController, Scheduler, VitalsSummaryController,
+    MonitorController, MonitorEnv, ProcessesController, Scheduler,
+};
+pub use crate::features::monitor::presentation::controllers::{
+    SUMMARY_CPU, SUMMARY_DISK, SUMMARY_MEMORY, VitalsSummary, VitalsSummaryController,
 };
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;

@@ -7,6 +7,7 @@ mod states;
 pub use host_strip::{HostStrip, host_strip, uptime_label};
 pub use menu::{MENU_TITLE, PAUSE_LABEL, RESUME_LABEL, menu_body};
 pub use states::{
-    DISABLED_BODY, DISABLED_TITLE, OFFLINE_TITLE, UNSUPPORTED_TITLE, dimmed, disabled_state,
-    offline_state, placeholder, unsupported_body, unsupported_state,
+    DECIDING_TITLE, DISABLED_BODY, DISABLED_TITLE, OFFLINE_TITLE, UNSUPPORTED_TITLE,
+    deciding_state, dimmed, disabled_state, offline_state, placeholder, unsupported_body,
+    unsupported_state,
 };
