@@ -1,4 +1,4 @@
-//! Monitor view models: the app-scoped vitals summary and the per-mount vitals and process views.
+//! Monitor view models: the app-scoped vitals summary and vitals session, and the process view.
 //! Every stream is fenced by a generation; a screen calls `observe` from `build`, so a connection
 //! epoch change ends the old server's stream and state before anything reopens.
 
@@ -21,5 +21,6 @@ pub use summary::{
 };
 pub use vitals::{
     DEFAULT_INTERVAL_MS, INTERVALS_MS, LIVE_WINDOW_MS, LiveSeries, METER_MEMORY_CACHE,
-    METER_MEMORY_USED, METER_SWAP_USED, MonitorController, RangeHistory, live_capacity, resample,
+    METER_MEMORY_USED, METER_SWAP_USED, MonitorController, RangeHistory, RangeSeries,
+    live_capacity, resample,
 };

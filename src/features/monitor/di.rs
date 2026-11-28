@@ -77,9 +77,18 @@ pub fn expect_vitals_summary() -> Arc<VitalsSummaryController> {
     )
 }
 
-/// A factory for `use_controller`, run from a screen's `Component::init`.
-pub fn new_monitor_controller() -> MonitorController {
-    MonitorController::new(monitor_env())
+/// The one vitals session the `/monitor` routes share.
+pub fn provide_monitor_controller() -> Arc<MonitorController> {
+    let controller = Arc::new(MonitorController::new(monitor_env()));
+    provide_context(Arc::clone(&controller));
+    controller
+}
+
+pub fn expect_monitor_controller() -> Arc<MonitorController> {
+    use_context::<Arc<MonitorController>>().expect(
+        "expect_monitor_controller: features::monitor::di::provide_monitor_controller() must run \
+         first (MuxrApp::init calls it)",
+    )
 }
 
 pub fn new_processes_controller() -> ProcessesController {

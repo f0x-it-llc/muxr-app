@@ -140,6 +140,35 @@ pub(super) fn missing_slots(last_unix_ms: i64, unix_ms: i64, interval_ms: u32) -
     (spans.round() as i64).saturating_sub(1).max(0) as usize
 }
 
+/// A fetched range loaded into handles of its own slot count; a `None` slot stays a gap.
+#[derive(Clone, Debug)]
+pub struct RangeSeries {
+    pub range: HistoryRange,
+    pub cpu_total: Series,
+    pub cpu_system: Series,
+}
+
+fn loaded(history: &VitalsHistory, kind: SeriesKind, slots: usize) -> Series {
+    let series = Series::new(slots.max(1));
+    series.replace(
+        history
+            .series(kind)
+            .map_or_else(|| vec![None; slots], <[_]>::to_vec),
+    );
+    series
+}
+
+impl RangeSeries {
+    pub fn of(range: HistoryRange, history: &VitalsHistory) -> Self {
+        let slots = history.series(SeriesKind::CpuTotal).map_or(0, <[_]>::len);
+        Self {
+            range,
+            cpu_total: loaded(history, SeriesKind::CpuTotal, slots),
+            cpu_system: loaded(history, SeriesKind::CpuSystem, slots),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RangeHistory {
     pub range: HistoryRange,
@@ -157,11 +186,12 @@ struct VitalsState {
     wanted_range: Option<HistoryRange>,
 }
 
-/// Per `/monitor` mount, hosted through `use_controller`.
+/// App-scoped: the `/monitor` routes share it, and `start`/`stop` are counted.
 pub struct MonitorController {
     base: Base<VitalsItem>,
     state: Mutex<VitalsState>,
-    started: AtomicBool,
+    starts: Mutex<usize>,
+    core_watchers: Mutex<usize>,
     history_in_flight: AtomicBool,
     history_generation: AtomicU64,
     history_revision: AtomicU64,
@@ -181,6 +211,10 @@ pub struct MonitorController {
     pub disks: RwSignal<Samples>,
     pub range: RwSignal<Option<HistoryRange>>,
     pub history: RwSignal<Option<RangeHistory>>,
+    /// What a range other than the live minute draws; the previous one stays while a fetch runs.
+    pub range_series: RwSignal<Option<RangeSeries>>,
+    /// One live-minute handle per core, kept only while a view follows the cores.
+    pub core_history: RwSignal<Vec<Series>>,
 }
 
 impl MonitorController {
@@ -189,7 +223,8 @@ impl MonitorController {
         Self {
             base: Base::new(env),
             state: Mutex::new(VitalsState::default()),
-            started: AtomicBool::new(false),
+            starts: Mutex::new(0),
+            core_watchers: Mutex::new(0),
             history_in_flight: AtomicBool::new(false),
             history_generation: AtomicU64::new(0),
             history_revision: AtomicU64::new(0),
@@ -206,7 +241,13 @@ impl MonitorController {
             disks: RwSignal::new(Samples::new(0)),
             range: RwSignal::new(None),
             history: RwSignal::new(None),
+            range_series: RwSignal::new(None),
+            core_history: RwSignal::new(Vec::new()),
         }
+    }
+
+    pub fn core(&self) -> &ControllerCore<AppFailure> {
+        &self.base.core
     }
 
     pub fn start(self: &Arc<Self>) {
@@ -214,9 +255,43 @@ impl MonitorController {
             return;
         }
         hook_once(self);
-        self.started.store(true, Ordering::SeqCst);
+        *lock(&self.starts) += 1;
         self.base.disabled.store(false, Ordering::SeqCst);
         self.reconcile();
+    }
+
+    /// The last stop closes the stream and forgets the visit; interval and pause persist.
+    pub fn stop(&self) {
+        let idle = {
+            let mut starts = lock(&self.starts);
+            *starts = starts.saturating_sub(1);
+            *starts == 0
+        };
+        if idle {
+            self.forget_server();
+        }
+    }
+
+    /// Counted; the last release drops the per-core handles.
+    pub fn follow_cores(&self, on: bool) {
+        let following = {
+            let mut watchers = lock(&self.core_watchers);
+            *watchers = if on {
+                *watchers + 1
+            } else {
+                watchers.saturating_sub(1)
+            };
+            *watchers > 0
+        };
+        if !following {
+            self.drop_core_history();
+        }
+    }
+
+    fn drop_core_history(&self) {
+        if self.core_history.try_with_untracked(Vec::is_empty) == Some(false) {
+            let _ = self.core_history.try_set(Vec::new());
+        }
     }
 
     pub fn observe(self: &Arc<Self>) {
@@ -262,15 +337,20 @@ impl MonitorController {
         }
     }
 
-    /// Single-flight: a selection made while a fetch is out supersedes it once it lands.
+    /// Single-flight: a selection made while a fetch is out supersedes it once it lands. The live
+    /// minute needs no fetch; a failed fetch returns the selection to what is drawn and is emitted.
     pub fn select_range(self: &Arc<Self>, range: HistoryRange) {
         if self.base.core.is_disposed() {
             return;
         }
-        put(self.range, Some(range));
+        if range == HistoryRange::OneMinute {
+            self.show_live_window();
+            return;
+        }
         if !self.qualifies() {
             return;
         }
+        put(self.range, Some(range));
         lock(&self.state).wanted_range = Some(range);
         if self.history_in_flight.swap(true, Ordering::SeqCst) {
             return;
@@ -279,6 +359,26 @@ impl MonitorController {
         self.base.env.scheduler.run(async move {
             controller.fetch_wanted_ranges().await;
         });
+    }
+
+    fn show_live_window(&self) {
+        self.history_generation.fetch_add(1, Ordering::SeqCst);
+        lock(&self.state).wanted_range = None;
+        put(self.range, Some(HistoryRange::OneMinute));
+        self.clear_range_series();
+    }
+
+    fn clear_range_series(&self) {
+        if self.range_series.try_with_untracked(Option::is_some) == Some(true) {
+            let _ = self.range_series.try_set(None);
+        }
+    }
+
+    fn shown_range(&self) -> HistoryRange {
+        self.range_series
+            .try_with_untracked(|shown| shown.as_ref().map(|shown| shown.range))
+            .flatten()
+            .unwrap_or_default()
     }
 
     async fn fetch_wanted_ranges(&self) {
@@ -305,13 +405,19 @@ impl MonitorController {
             match answer {
                 Ok(history) => {
                     let revision = self.history_revision.fetch_add(1, Ordering::SeqCst) + 1;
+                    let _ = self
+                        .range_series
+                        .try_set(Some(RangeSeries::of(range, &history)));
                     let _ = self.history.try_set(Some(RangeHistory {
                         range,
                         history,
                         revision,
                     }));
                 }
-                Err(failure) => log::debug!("monitor: vitals_history failed: {failure}"),
+                Err(failure) => {
+                    put(self.range, Some(self.shown_range()));
+                    self.base.core.failures().emit(&failure);
+                }
             }
         }
     }
@@ -367,6 +473,8 @@ impl MonitorController {
         put(self.latest, None);
         put(self.range, None);
         put(self.history, None);
+        self.clear_range_series();
+        self.drop_core_history();
         let _ = self.live.try_with_untracked(LiveSeries::clear);
         for samples in [self.cores, self.disks] {
             let _ = samples.try_with_untracked(|samples| samples.set_all([]));
@@ -402,6 +510,7 @@ impl MonitorController {
         });
         let cores = sample.core_percent.iter().copied().map(Some);
         refill(self.cores, sample.core_percent.len(), cores);
+        self.record_cores(&sample.core_percent, gaps, interval_ms);
         let disks = sample.disks.iter();
         refill(
             self.disks,
@@ -414,6 +523,28 @@ impl MonitorController {
             percent(memory.cache, memory.total),
             percent(sample.swap_used_bytes, sample.swap_total_bytes),
         ]);
+    }
+
+    fn record_cores(&self, cores: &[f32], gaps: usize, interval_ms: u32) {
+        if *lock(&self.core_watchers) == 0 {
+            return;
+        }
+        let capacity = live_capacity(interval_ms);
+        let fits = self.core_history.try_with_untracked(|history| {
+            history.len() == cores.len() && history.iter().all(|core| core.capacity() == capacity)
+        });
+        if fits == Some(false) {
+            let fresh = cores.iter().map(|_| Series::new(capacity)).collect();
+            let _ = self.core_history.try_set(fresh);
+        }
+        let _ = self.core_history.try_with_untracked(|history| {
+            for (series, percent) in history.iter().zip(cores) {
+                for _ in 0..gaps {
+                    series.push_gap();
+                }
+                series.push(*percent);
+            }
+        });
     }
 
     /// The next sample fills the slots the pause spanned as gaps.
@@ -453,7 +584,8 @@ impl Streamed for MonitorController {
             return;
         }
         let paused = self.paused.try_get_untracked().unwrap_or(true);
-        if !self.started.load(Ordering::SeqCst) || paused || !base.env.permitted() {
+        let started = *lock(&self.starts) > 0;
+        if !started || paused || !base.env.permitted() {
             base.stream.close();
         } else if !base.stream.is_open() {
             self.open();

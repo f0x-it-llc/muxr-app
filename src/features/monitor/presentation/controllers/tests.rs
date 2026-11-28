@@ -1243,3 +1243,145 @@ fn resampling_picks_the_nearest_history_slot_from_the_end() {
     assert_eq!(resample(&series, 1_000, 1_000, 7)[..2], [None, None]);
     assert_eq!(resample(&series, 0, 1_000, 2), [None, None]);
 }
+
+#[test]
+fn counted_starts_share_one_stream_and_the_last_stop_closes_it_keeping_interval_and_pause() {
+    run(async {
+        let rig = Rig::capable();
+        let monitor = rig.monitor();
+        monitor.start();
+        monitor.start();
+        settle().await;
+        assert_eq!(rig.mock.vitals_opens().len(), 1);
+        monitor.set_interval(5_000);
+        monitor.select_range(HistoryRange::FiveMinutes);
+        settle().await;
+        monitor.stop();
+        assert_eq!(rig.mock.open_watches(), 1, "one view is still up");
+        assert!(monitor.range_series.get_untracked().is_some());
+        monitor.set_paused(true);
+        monitor.stop();
+        assert_eq!(rig.mock.open_watches(), 0);
+        assert_eq!(monitor.range.get_untracked(), None);
+        assert!(monitor.range_series.get_untracked().is_none());
+        assert!(monitor.latest.get_untracked().is_none());
+        assert_eq!(monitor.interval_ms.get_untracked(), 5_000);
+        assert!(monitor.paused.get_untracked());
+        monitor.start();
+        assert_eq!(rig.mock.open_watches(), 0, "still paused");
+        monitor.set_paused(false);
+        assert_eq!(
+            rig.mock.vitals_opens().last(),
+            Some(&VitalsDetail::Full { interval_ms: 5_000 })
+        );
+        assert_eq!(rig.mock.open_watches(), 1);
+    });
+}
+
+#[test]
+fn a_loaded_range_keeps_its_missing_slots_as_gaps() {
+    run(async {
+        let rig = Rig::capable();
+        let monitor = rig.monitor();
+        monitor.select_range(HistoryRange::FifteenMinutes);
+        settle().await;
+        let loaded = monitor
+            .range_series
+            .get_untracked()
+            .expect("a loaded range");
+        assert_eq!(loaded.range, HistoryRange::FifteenMinutes);
+        assert_eq!(loaded.cpu_total.capacity(), 60);
+        let cpu = slots(&loaded.cpu_total);
+        assert_eq!(cpu.len(), 60);
+        assert_eq!(cpu[..3], [None, None, None]);
+        assert!(cpu[3..].iter().all(Option::is_some));
+        assert_eq!(slots(&loaded.cpu_system)[..3], [None, None, None]);
+    });
+}
+
+#[test]
+fn a_failed_range_fetch_keeps_the_drawn_range_selected_and_emits_the_failure() {
+    run(async {
+        let rig = Rig::capable();
+        let monitor = rig.monitor();
+        let seen: Arc<Mutex<Vec<AppFailure>>> = Arc::default();
+        let sink = Arc::clone(&seen);
+        let _listening = monitor
+            .core()
+            .failures()
+            .subscribe(move |failure: &AppFailure| lock(&sink).push(failure.clone()));
+        monitor.select_range(HistoryRange::FiveMinutes);
+        settle().await;
+        let drawn = monitor.range_series.get_untracked().expect("five minutes");
+        rig.mock.set_disabled(true);
+        monitor.select_range(HistoryRange::OneHour);
+        assert_eq!(monitor.range.get_untracked(), Some(HistoryRange::OneHour));
+        settle().await;
+        assert_eq!(
+            monitor.range.get_untracked(),
+            Some(HistoryRange::FiveMinutes)
+        );
+        let still = monitor.range_series.get_untracked().expect("kept");
+        assert!(still.cpu_total.ptr_eq(&drawn.cpu_total));
+        assert_eq!(lock(&seen).len(), 1);
+    });
+}
+
+#[test]
+fn selecting_the_live_minute_drops_the_loaded_range_without_a_fetch() {
+    run(async {
+        let rig = Rig::capable();
+        let monitor = rig.monitor();
+        monitor.select_range(HistoryRange::FifteenMinutes);
+        settle().await;
+        assert!(monitor.range_series.get_untracked().is_some());
+        monitor.select_range(HistoryRange::OneMinute);
+        assert!(monitor.range_series.get_untracked().is_none());
+        assert_eq!(monitor.range.get_untracked(), Some(HistoryRange::OneMinute));
+        monitor.select_range(HistoryRange::OneHour);
+        monitor.select_range(HistoryRange::OneMinute);
+        settle().await;
+        assert!(monitor.range_series.get_untracked().is_none());
+        assert_eq!(monitor.range.get_untracked(), Some(HistoryRange::OneMinute));
+        assert_eq!(rig.mock.history_requests()[0], HistoryRange::FifteenMinutes);
+    });
+}
+
+#[test]
+fn the_per_core_history_fills_only_while_followed_and_a_server_switch_drops_it() {
+    run(async {
+        let rig = Rig::capable();
+        let monitor = rig.monitor();
+        monitor.start();
+        settle().await;
+        assert!(monitor.core_history.get_untracked().is_empty());
+        monitor.follow_cores(true);
+        rig.mock.push_sample(VitalsSample {
+            core_percent: vec![12.0, 34.0],
+            ..sample(SEED_MS + 3_000, 30.0)
+        });
+        settle().await;
+        let history = monitor.core_history.get_untracked();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[1].latest(), Some(34.0));
+        assert_eq!(history[0].capacity(), live_capacity(DEFAULT_INTERVAL_MS));
+        rig.mock.push_sample(VitalsSample {
+            core_percent: vec![15.0, 30.0],
+            ..sample(SEED_MS + 6_000, 30.0)
+        });
+        settle().await;
+        assert!(monitor.core_history.get_untracked()[0].ptr_eq(&history[0]));
+        assert_eq!(slots(&history[0]), [Some(12.0), Some(15.0)]);
+        rig.land(Some(server("other:7777", true)));
+        monitor.observe();
+        assert!(monitor.core_history.get_untracked().is_empty());
+        settle().await;
+        monitor.follow_cores(false);
+        rig.mock.push_sample(VitalsSample {
+            core_percent: vec![1.0],
+            ..sample(SEED_MS + 9_000, 30.0)
+        });
+        settle().await;
+        assert!(monitor.core_history.get_untracked().is_empty());
+    });
+}

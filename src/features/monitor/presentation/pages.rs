@@ -1,5 +1,5 @@
-//! The `/monitor`, `/monitor/cpu` and `/monitor/processes` screens: one scaffold per route over a
-//! per-mount [`MonitorController`], with the Pro guard, the host strip and the full-page states.
+//! The `/monitor`, `/monitor/cpu` and `/monitor/processes` screens: one scaffold per route over the
+//! shared [`MonitorController`], with the Pro guard, the host strip and the full-page states.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clean_signals::ControllerCore;
-use clean_signals_frust::use_controller;
+use clean_signals_frust::use_failure_listener;
 use frust::{
     Align, Alignment, AnyView, Axis, Component, CrossAxisAlignment, Either, FlexView, Get,
     GetUntracked, NavigatorController, RwSignal, Set, SizedBox, View, WindowMetrics, any,
@@ -19,8 +19,10 @@ use frust::{
 use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller, host_of};
 use crate::failure::AppFailure;
-use crate::features::monitor::di::{monitor_env, new_monitor_controller};
-use crate::features::monitor::domain::entities::{ProcessQuery, ProcessSnapshot, ProcessSort};
+use crate::features::monitor::di::{expect_monitor_controller, monitor_env};
+use crate::features::monitor::domain::entities::{
+    HistoryRange, ProcessQuery, ProcessSnapshot, ProcessSort,
+};
 use crate::features::monitor::presentation::controllers::{
     Link, MonitorController, MonitorEnv, ProcessesController, default_process_query,
 };
@@ -33,13 +35,14 @@ use crate::responsive::Responsive;
 use crate::routes::{MONITOR_ROUTE, MonitorView, Nav, app_nav, monitor_location};
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::show_sheet;
+use crate::ui::toasts::app_toasts;
 
 use super::widgets::{
-    HostStrip, OVERVIEW_ROWS, Overview, OverviewTaps, deciding_state, dimmed, disabled_state,
-    host_strip, menu_body, offline_state, overview, placeholder, unsupported_state,
+    CpuDetail, HostStrip, OVERVIEW_ROWS, Overview, OverviewTaps, cpu_detail, cpu_identity,
+    cpu_reading, deciding_state, dimmed, disabled_state, host_strip, menu_body, offline_state,
+    overview, placeholder, unsupported_state,
 };
 
-pub const CPU_PLACEHOLDER: &str = "cpu detail";
 pub const PROCESSES_PLACEHOLDER: &str = "process table";
 
 const CLAMP_WIDTH: f64 = 640.0;
@@ -61,6 +64,7 @@ pub struct MonitorScreen {
 
 pub struct MonitorState {
     controller: Arc<MonitorController>,
+    started: Arc<AtomicBool>,
     connection: Arc<ConnectionController>,
     pro: Arc<ProController>,
     guard: Guard,
@@ -208,6 +212,19 @@ fn deciding_timer() -> RwSignal<bool> {
     elapsed
 }
 
+/// The per-core history runs while the cpu view is mounted; leaving it returns to the live minute.
+fn follow_the_cpu_view(controller: &Arc<MonitorController>) {
+    controller.follow_cores(true);
+    use_failure_listener(controller.core().failures(), |failure: AppFailure| {
+        app_toasts().raise(&failure);
+    });
+    let held = Arc::clone(controller);
+    on_cleanup(move || {
+        held.follow_cores(false);
+        held.select_range(HistoryRange::OneMinute);
+    });
+}
+
 /// Pops rather than going: a `go` would replace the retained Sessions page under the monitor.
 fn redirect_to_sessions(
     nav: Nav,
@@ -233,7 +250,17 @@ impl Component for MonitorScreen {
     type State = MonitorState;
 
     fn init(&self) -> MonitorState {
-        let controller = use_controller::<MonitorController, AppFailure>(new_monitor_controller);
+        let controller = expect_monitor_controller();
+        let started = Arc::new(AtomicBool::new(false));
+        let (held, mounted) = (Arc::clone(&controller), Arc::clone(&started));
+        on_cleanup(move || {
+            if mounted.swap(false, Ordering::SeqCst) {
+                held.stop();
+            }
+        });
+        if self.view == MonitorView::Cpu {
+            follow_the_cpu_view(&controller);
+        }
         let rows = (self.view == MonitorView::Overview).then(|| {
             self.publish_menu(&controller);
             let rows = TopRows::new(monitor_env());
@@ -243,6 +270,7 @@ impl Component for MonitorScreen {
         });
         MonitorState {
             controller,
+            started,
             connection: expect_connection_controller(),
             pro: expect_pro_controller(),
             guard: Guard::Deciding,
@@ -290,7 +318,9 @@ impl MonitorScreen {
         if usable {
             if state.guard != Guard::Allowed {
                 state.guard = Guard::Allowed;
-                state.controller.start();
+                if !state.started.swap(true, Ordering::SeqCst) {
+                    state.controller.start();
+                }
             }
         } else if !deciding {
             state.guard = Guard::Redirected;
@@ -362,6 +392,33 @@ impl MonitorScreen {
         )
     }
 
+    fn cpu_page(&self, state: &MonitorState, colors: &Palette) -> impl View<MonitorState> + use<> {
+        let controller = &state.controller;
+        let (sample, host) = (controller.latest.get(), controller.host.get());
+        let (live, shown) = (controller.live.get(), controller.range_series.get());
+        let (cores, core_history) = (controller.cores.get(), controller.core_history.get());
+        let (total, system, drawn) = match &shown {
+            Some(range) => (&range.cpu_total, &range.cpu_system, range.range),
+            None => (&live.cpu_total, &live.cpu_system, HistoryRange::OneMinute),
+        };
+        let selector = Arc::clone(controller);
+        cpu_detail(
+            &CpuDetail {
+                sample: sample.as_ref(),
+                host: host.as_ref(),
+                now_ms: now_ms(),
+                selected: controller.range.get().unwrap_or_default(),
+                shown: drawn,
+                total,
+                system,
+                cores: &cores,
+                core_history: &core_history,
+            },
+            Rc::new(move |range| selector.select_range(range)),
+            colors,
+        )
+    }
+
     fn publish_menu(&self, controller: &Arc<MonitorController>) {
         let id = NEXT_CHROME_ID.fetch_add(1, Ordering::Relaxed);
         MONITOR_CHROME.with(|cell| {
@@ -388,6 +445,15 @@ impl MonitorScreen {
         colors: &Palette,
     ) -> AnyView<MonitorState> {
         let host = state.controller.host.get();
+        let (identity, reading) = if self.view == MonitorView::Cpu {
+            let sample = state.controller.latest.get();
+            (
+                cpu_identity(host.as_ref(), sample.as_ref()),
+                cpu_reading(sample.as_ref()),
+            )
+        } else {
+            (None, None)
+        };
         let strip = host_strip::<MonitorState>(
             &HostStrip {
                 link,
@@ -395,13 +461,15 @@ impl MonitorScreen {
                 interval_ms: state.controller.interval_ms.get(),
                 paused: state.controller.paused.get(),
                 now_ms: now_ms(),
+                identity,
+                reading,
             },
             colors,
         );
         let page: AnyView<MonitorState> = match (self.view, &state.rows) {
             (MonitorView::Overview, Some(rows)) => any(self.overview_page(state, rows, colors)),
-            (MonitorView::Processes, _) => any(placeholder(PROCESSES_PLACEHOLDER, colors)),
-            _ => any(placeholder(CPU_PLACEHOLDER, colors)),
+            (MonitorView::Cpu, _) => any(self.cpu_page(state, colors)),
+            _ => any(placeholder(PROCESSES_PLACEHOLDER, colors)),
         };
         let content = safe_area(scroll_view(page)).top(false);
         any(FlexView::new(

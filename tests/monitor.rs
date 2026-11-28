@@ -1,5 +1,5 @@
 //! Headless coverage of the `/monitor` routes: the Pro guard, the host strip, the full-page states,
-//! the overflow menu and the overview cards, driven through the real router.
+//! the overflow menu, the overview and the cpu view, driven through the real router.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -15,21 +15,20 @@ use frust_text::TextContext;
 use kurbo::{Point, Size};
 
 use muxr::connection::{CAP_HOST_VITALS, ConnectTarget, TrustMode, expect_connection_controller};
-use muxr::features::monitor::di::expect_mock_monitor_repository;
+use muxr::features::monitor::di::{expect_mock_monitor_repository, expect_monitor_controller};
 use muxr::features::monitor::domain::entities::{
-    DiskVolume, HostInfo, LoadAverage, Memory, NetInterface, ProcessRow, ProcessSnapshot,
-    ProcessSort, Temperature, VitalsDetail, VitalsSample,
+    DiskVolume, HistoryRange, HostInfo, LoadAverage, Memory, NetInterface, ProcessRow,
+    ProcessSnapshot, ProcessSort, Temperature, VitalsDetail, VitalsSample,
 };
 use muxr::features::monitor::presentation::controllers::{INTERVALS_MS, LiveSeries};
-use muxr::features::monitor::presentation::pages::{
-    CPU_PLACEHOLDER, DECIDING_LIMIT, PROCESSES_PLACEHOLDER,
-};
+use muxr::features::monitor::presentation::pages::{DECIDING_LIMIT, PROCESSES_PLACEHOLDER};
 use muxr::features::monitor::presentation::widgets::{
-    ALL_PROCESSES, CORE_HEAT_LABEL, CORE_STRIP_LABEL, CPU_CARD_LABEL, CPU_CHART_LABEL, CPU_TITLE,
-    DECIDING_TITLE, DISABLED_BODY, DISABLED_TITLE, DISKS_TITLE, IO_KEY, LOAD_KEY,
-    MEMORY_METER_LABEL, MEMORY_TITLE, NETWORK_CHART_LABEL, NETWORK_TITLE, OFFLINE_TITLE,
+    ALL_PROCESSES, CORE_GRID_LABEL, CORE_HEAT_LABEL, CORE_STRIP_LABEL, CORES_TITLE, CPU_CARD_LABEL,
+    CPU_CHART_LABEL, CPU_TITLE, DECIDING_TITLE, DISABLED_BODY, DISABLED_TITLE, DISKS_TITLE, IO_KEY,
+    LOAD_KEY, MEMORY_METER_LABEL, MEMORY_TITLE, NETWORK_CHART_LABEL, NETWORK_TITLE, OFFLINE_TITLE,
     OVERVIEW_ROWS, Overview, OverviewTaps, PAUSE_LABEL, PROCESSES_CARD_LABEL, PROCESSES_TITLE,
-    RESUME_LABEL, SWAP_METER_LABEL, UNSUPPORTED_TITLE, dimmed, overview, unsupported_body,
+    RANGE_CHIPS, RESUME_LABEL, SWAP_METER_LABEL, SYSTEM_TITLE, UNSUPPORTED_TITLE,
+    USAGE_CHART_LABEL, USAGE_TITLE, dimmed, overview, unsupported_body,
 };
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
@@ -41,6 +40,7 @@ use muxr::routes::{
     monitor_location,
 };
 use muxr::ui::palette::Palette;
+use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -1007,7 +1007,7 @@ fn the_cpu_and_processes_cards_open_their_routes_and_the_rest_are_not_buttons() 
     assert!(h.tappable_at(ALL_PROCESSES));
 
     h.tap(CPU_CARD_LABEL);
-    h.until("the cpu route", |h| h.shows(CPU_PLACEHOLDER));
+    h.until("the cpu route", |h| h.shows(&USAGE_TITLE.to_uppercase()));
     assert!(!h.shows(HOST), "{:?}", h.texts());
     h.back_to_the_overview();
 
@@ -1034,16 +1034,21 @@ fn the_row_stream_runs_only_while_the_overview_is_on_top() {
 
     let (drops, screens) = (mock.watch_drops(), full_opens());
     h.tap(CPU_CARD_LABEL);
-    h.until("the cpu route", |h| h.shows(CPU_PLACEHOLDER));
-    assert_eq!(full_opens(), screens + 1, "the cpu view's own vitals");
+    h.until("the cpu route", |h| h.shows(&USAGE_TITLE.to_uppercase()));
+    assert_eq!(
+        full_opens(),
+        screens,
+        "the cpu view shares the overview's vitals"
+    );
     assert_eq!(mock.watch_drops(), drops + 1, "the rows closed");
-    assert_eq!(mock.open_watches(), 2, "two vitals streams, no rows");
+    assert_eq!(mock.open_watches(), 1, "one vitals stream, no rows");
 
     h.back_to_the_overview();
     h.until("the rows reopened", |_| {
         expect_mock_monitor_repository().process_opens().len() == 2
     });
-    assert_eq!(mock.open_watches(), 2, "the cpu view's vitals closed");
+    assert_eq!(mock.open_watches(), 2, "the vitals and the rows");
+    assert_eq!(full_opens(), screens, "popping back kept the stream");
 
     let drops = mock.watch_drops();
     h.tap(BACK);
@@ -1067,7 +1072,7 @@ fn a_stale_overview_keeps_its_readings_under_the_wash() {
     }
     h.tap(CPU_CARD_LABEL);
     assert!(h.shows(HOST), "the wash takes the tap: {:?}", h.texts());
-    assert!(!h.shows(CPU_PLACEHOLDER));
+    assert!(!h.shows(&USAGE_TITLE.to_uppercase()));
 }
 
 #[test]
@@ -1131,4 +1136,243 @@ fn the_monitor_presentation_reaches_no_sibling_slice() {
         }
     }
     assert!(hits.is_empty(), "{hits:?}");
+}
+
+const USAGE: &str = "USAGE";
+const LIVE_SPAN: &str = "LAST 60S";
+const PAUSED: &str = "paused";
+
+impl Harness {
+    fn cpu_view(layout: Layout) -> Self {
+        let mut h = Harness::pro(layout);
+        h.push(MONITOR_ROUTE);
+        h.until("the live strip", |h| h.shows(LIVE_3S));
+        h.tap(CPU_CARD_LABEL);
+        h.until("the cpu view", |h| h.shows(USAGE) && h.shows(LIVE_3S));
+        h
+    }
+
+    fn chip_selected(&self, label: &str) -> bool {
+        self.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::RadioButton && node.label() == Some(label))
+            .and_then(|(_, node)| node.is_selected())
+            .unwrap_or_else(|| panic!("no chip {label:?}: {:?}", self.texts()))
+    }
+
+    fn selected_chips(&self) -> Vec<&'static str> {
+        RANGE_CHIPS
+            .into_iter()
+            .filter(|chip| self.chip_selected(chip))
+            .collect()
+    }
+
+    fn push_sample(&mut self, sample: VitalsSample, shown: &str) {
+        expect_mock_monitor_repository().push_sample(sample);
+        self.until(shown, |h| h.shows(shown));
+    }
+}
+
+fn history_calls(range: HistoryRange) -> usize {
+    expect_mock_monitor_repository()
+        .history_requests()
+        .iter()
+        .filter(|asked| **asked == range)
+        .count()
+}
+
+#[test]
+fn the_cpu_route_shares_one_full_stream_its_interval_and_its_pause_with_the_overview() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(Layout::Compact);
+    h.push(MONITOR_ROUTE);
+    h.until("the live strip", |h| h.shows(LIVE_3S));
+    let mock = expect_mock_monitor_repository();
+    h.tap(MENU_BUTTON);
+    h.tap("5 s");
+    h.until("the 5 s stream", |h| h.shows(LIVE_5S));
+    let screens = full_opens();
+
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu view", |h| h.shows(USAGE));
+    assert!(h.shows(LIVE_5S), "the overview's interval: {:?}", h.texts());
+    assert_eq!(full_opens(), screens, "no second stream");
+    assert_eq!(mock.open_watches(), 1, "exactly one open vitals stream");
+    assert!(
+        h.shows("AMD Ryzen 7 7840U \u{b7} 16 cores"),
+        "{:?}",
+        h.texts()
+    );
+    let clocked = VitalsSample {
+        cpu_freq_mhz: Some(2_400),
+        ..overview_sample(8)
+    };
+    h.push_sample(clocked, "AMD Ryzen 7 7840U \u{b7} 8 cores \u{b7} 2.4 GHz");
+    assert!(h.shows("54\u{b0}C"), "the temperature on the right");
+
+    h.back_to_the_overview();
+    assert_eq!(full_opens(), screens, "popping back keeps the stream");
+    h.tap(MENU_BUTTON);
+    h.tap(PAUSE_LABEL);
+    h.until("the pause", |h| h.shows(PAUSED));
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu view", |h| h.shows(USAGE));
+    assert!(h.shows(PAUSED), "the overview's pause: {:?}", h.texts());
+    assert_eq!(mock.open_watches(), 0);
+
+    h.back_to_the_overview();
+    h.tap(MENU_BUTTON);
+    h.tap(RESUME_LABEL);
+    h.until("the resume", |h| h.shows(LIVE_5S));
+    let resumed = full_opens();
+    h.tap(BACK);
+    h.until("sessions", |h| h.shows(BRAND));
+    assert!(mock.open_watches() <= 1, "at most the sessions summary");
+    assert_eq!(full_opens(), resumed, "nothing reopened after leaving");
+}
+
+#[test]
+fn the_range_chips_fetch_once_keep_the_last_selection_and_toast_a_failure() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::cpu_view(Layout::Compact);
+    assert_eq!(h.selected_chips(), ["1m"]);
+    assert!(h.shows(LIVE_SPAN), "{:?}", h.texts());
+    assert!(h.shows(USAGE_CHART_LABEL));
+
+    h.tap("15m");
+    h.until("the 15m range", |h| h.shows("LAST 15M"));
+    assert_eq!(history_calls(HistoryRange::FifteenMinutes), 1);
+    assert_eq!(h.selected_chips(), ["15m"]);
+
+    h.tap("5m");
+    h.tap("1h");
+    h.until("the 1h range", |h| h.shows("LAST 1H"));
+    assert_eq!(h.selected_chips(), ["1h"]);
+
+    expect_monitor_controller().set_paused(true);
+    h.until("the pause", |h| h.shows(PAUSED));
+    app_toasts().clear();
+    let mock = expect_mock_monitor_repository();
+    mock.set_disabled(true);
+    h.tap("15m");
+    h.until("the failure toast", |_| {
+        !app_toasts().pending_untracked().is_empty()
+    });
+    mock.set_disabled(false);
+    h.pump();
+    assert_eq!(h.selected_chips(), ["1h"], "the previous chip stays");
+    assert!(h.shows("LAST 1H"));
+    assert_eq!(history_calls(HistoryRange::FifteenMinutes), 2);
+}
+
+#[test]
+fn back_restores_the_live_minute_on_the_next_cpu_visit() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::cpu_view(Layout::Compact);
+    h.tap("15m");
+    h.until("the 15m range", |h| h.shows("LAST 15M"));
+
+    h.back_to_the_overview();
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu view", |h| h.shows(USAGE));
+
+    assert_eq!(h.selected_chips(), ["1m"]);
+    assert!(h.shows(LIVE_SPAN), "{:?}", h.texts());
+    assert_eq!(history_calls(HistoryRange::FifteenMinutes), 1);
+}
+
+#[test]
+fn the_usage_legend_appears_only_with_the_hosts_split() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::cpu_view(Layout::Compact);
+    let split = VitalsSample {
+        cpu_user_percent: Some(48.0),
+        cpu_system_percent: Some(12.0),
+        cpu_iowait_percent: Some(3.0),
+        ..overview_sample(8)
+    };
+    h.push_sample(split, "user 48%");
+    for entry in ["system 12%", "iowait 3%", "idle 37%"] {
+        assert!(h.shows(entry), "{entry}: {:?}", h.texts());
+    }
+
+    let bare = VitalsSample {
+        cpu_user_percent: None,
+        cpu_system_percent: None,
+        cpu_percent: 41.0,
+        ..overview_sample(8)
+    };
+    h.push_sample(bare, "41");
+    assert!(
+        !h.texts()
+            .iter()
+            .any(|t| t.starts_with("user ") || t.starts_with("idle ")),
+        "{:?}",
+        h.texts()
+    );
+}
+
+#[test]
+fn eight_cores_draw_eight_rows_and_sixty_four_draw_the_grid() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::cpu_view(Layout::TallCompact);
+    expect_mock_monitor_repository().push_sample(overview_sample(8));
+    h.until("eight rows", |h| h.shows("core 7") && !h.shows("core 8"));
+
+    assert!(h.shows(&CORES_TITLE.to_uppercase()));
+    for core in 0..8 {
+        assert!(h.shows(&format!("core {core}")), "{core}: {:?}", h.texts());
+    }
+    for percent in ["0%", "7%", "49%"] {
+        assert!(h.shows(percent), "{percent}: {:?}", h.texts());
+    }
+    assert!(!h.shows(CORE_GRID_LABEL));
+
+    h.push_sample(overview_sample(64), CORE_GRID_LABEL);
+    assert!(!h.shows("core 0"), "{:?}", h.texts());
+}
+
+#[test]
+fn the_system_card_lists_the_slow_facts_and_omits_absent_temperatures() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::cpu_view(Layout::TallCompact);
+    h.push_sample(overview_sample(8), "2.41");
+
+    assert!(h.shows(&SYSTEM_TITLE.to_uppercase()));
+    for fact in [
+        "LOAD 1M",
+        "1.18",
+        "0.92",
+        "TASKS",
+        "214",
+        "TCTL",
+        "54\u{b0}C",
+        "UPTIME",
+    ] {
+        assert!(h.shows(fact), "{fact}: {:?}", h.texts());
+    }
+    assert!(!h.shows("FREQUENCY"), "no frequency reported");
+
+    let cold = VitalsSample {
+        temperatures: Vec::new(),
+        process_count: None,
+        ..overview_sample(8)
+    };
+    expect_mock_monitor_repository().push_sample(cold);
+    h.until("no temperature", |h| !h.shows("TCTL"));
+    assert!(
+        !h.texts().iter().any(|t| t.contains('\u{b0}')),
+        "{:?}",
+        h.texts()
+    );
+    assert!(!h.shows("TASKS"));
+    assert!(h.shows("LOAD 1M"));
 }
