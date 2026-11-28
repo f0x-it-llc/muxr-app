@@ -31,7 +31,6 @@ use muxr::features::terminal::presentation::pages::{
     debug_controller, open_terminal_menu, terminal_page,
 };
 use muxr::routes::{BarAction, app_nav, install_app_router, route_meta};
-use muxr::ui::paint::RADIUS_FULL;
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
 
@@ -527,14 +526,17 @@ fn rounded_fills_at(scene: &RecScene, radius: f64) -> Vec<(Point, Size)> {
         .collect()
 }
 
+/// The scene records a pill's radius resolved to half its shorter side.
+fn pill(radius: f64, size: &Size) -> bool {
+    (radius - size.width.min(size.height) / 2.0).abs() < EPSILON
+}
+
 /// Wide and not transparent: excludes the mark box, the focused dot and the add-pane row.
 fn tree_pane_rows(scene: &RecScene) -> Vec<(Point, Size)> {
     let mut candidates: Vec<(Point, Size)> = scene
         .rounded_fills
         .iter()
-        .filter(|(_, _, r, color)| {
-            (*r - RADIUS_FULL).abs() < EPSILON && *color != Color::TRANSPARENT
-        })
+        .filter(|(_, size, r, color)| pill(*r, size) && *color != Color::TRANSPARENT)
         .map(|(origin, size, _, _)| (*origin, *size))
         .collect();
     let widest = candidates
@@ -553,9 +555,7 @@ fn tree_focused_row(scene: &RecScene) -> Option<usize> {
     scene
         .rounded_fills
         .iter()
-        .filter(|(_, _, r, color)| {
-            (*r - RADIUS_FULL).abs() < EPSILON && *color == colors.amber_faint
-        })
+        .filter(|(_, size, r, color)| pill(*r, size) && *color == colors.amber_faint)
         .find_map(|(origin, size, _, _)| rows.iter().position(|row| same(row, &(*origin, *size))))
 }
 
