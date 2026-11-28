@@ -3,41 +3,42 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use clean_signals::ControllerCore;
 use clean_signals_frust::use_controller;
 use frust::{
-    Align, Alignment, AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, FlexView,
-    Get, NavigatorController, Padding, RwSignal, Set, SizedBox, View, WindowMetrics, any,
+    Align, Alignment, AnyView, Axis, Component, CrossAxisAlignment, Either, FlexView, Get,
+    GetUntracked, NavigatorController, RwSignal, Set, SizedBox, View, WindowMetrics, any,
     component, container, flexible, inflexible, on_cleanup, safe_area, scroll_view, spawn_local,
     use_context,
 };
 
 use crate::AppState;
-use crate::connection::{ConnectionController, expect_connection_controller};
+use crate::connection::{ConnectionController, expect_connection_controller, host_of};
 use crate::failure::AppFailure;
-use crate::features::connect::domain::entities::epoch_millis;
-use crate::features::monitor::di::new_monitor_controller;
-use crate::features::monitor::presentation::controllers::{Link, MonitorController};
+use crate::features::monitor::di::{monitor_env, new_monitor_controller};
+use crate::features::monitor::domain::entities::{ProcessQuery, ProcessSnapshot, ProcessSort};
+use crate::features::monitor::presentation::controllers::{
+    Link, MonitorController, MonitorEnv, ProcessesController, default_process_query,
+};
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
 use crate::features::pro::presentation::UpgradeContext;
 use crate::features::pro::presentation::controller::ProController;
 use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
-use crate::features::sessions::presentation::widgets::host_of;
 use crate::responsive::Responsive;
-use crate::routes::{MONITOR_ROUTE, MonitorView, Nav, app_nav};
+use crate::routes::{MONITOR_ROUTE, MonitorView, Nav, app_nav, monitor_location};
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::show_sheet;
 
 use super::widgets::{
-    HostStrip, deciding_state, dimmed, disabled_state, host_strip, menu_body, offline_state,
-    placeholder, unsupported_state,
+    HostStrip, OVERVIEW_ROWS, Overview, OverviewTaps, deciding_state, dimmed, disabled_state,
+    host_strip, menu_body, offline_state, overview, placeholder, unsupported_state,
 };
 
-pub const OVERVIEW_PLACEHOLDER: &str = "overview cards";
 pub const CPU_PLACEHOLDER: &str = "cpu detail";
 pub const PROCESSES_PLACEHOLDER: &str = "process table";
 
@@ -64,6 +65,8 @@ pub struct MonitorState {
     pro: Arc<ProController>,
     guard: Guard,
     deciding_elapsed: RwSignal<bool>,
+    nav: Nav,
+    rows: Option<TopRows>,
 }
 
 /// The Pro guard's verdict: waits while the entitlement is unresolved, then lets in or sends away.
@@ -87,6 +90,99 @@ thread_local! {
 }
 
 static NEXT_CHROME_ID: AtomicU64 = AtomicU64::new(1);
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+fn overview_query() -> ProcessQuery {
+    ProcessQuery {
+        sort: ProcessSort::Cpu,
+        limit: OVERVIEW_ROWS,
+        ..default_process_query()
+    }
+}
+
+#[derive(Default)]
+struct RowsInner {
+    live: Option<Arc<ProcessesController>>,
+    last: Option<ProcessSnapshot>,
+    covered: bool,
+    landed: bool,
+}
+
+/// The overview's top processes: one controller per stretch on top, disposed when a push covers
+/// the overview or it unmounts, so no row stream runs under a sub-route.
+#[derive(Clone)]
+struct TopRows {
+    env: MonitorEnv,
+    inner: Arc<Mutex<RowsInner>>,
+}
+
+impl TopRows {
+    fn new(env: MonitorEnv) -> Self {
+        Self {
+            env,
+            inner: Arc::default(),
+        }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut RowsInner) -> R) -> R {
+        f(&mut self.inner.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn stop(&self) {
+        let ended = self.with(|inner| inner.live.take());
+        if let Some(controller) = ended {
+            if let Some(snapshot) = controller.snapshot.try_get_untracked().flatten() {
+                self.with(|inner| inner.last = Some(snapshot));
+            }
+            AsRef::<ControllerCore<AppFailure>>::as_ref(&*controller).dispose();
+        }
+    }
+
+    /// Held until the route has moved off the overview and come back.
+    fn cover(&self) {
+        self.stop();
+        self.with(|inner| {
+            inner.covered = true;
+            inner.landed = false;
+        });
+    }
+
+    /// Runs while the overview is on top and the monitor is not paused.
+    fn sync(&self, on_top: bool, paused: bool) -> Option<ProcessSnapshot> {
+        let run = self.with(|inner| {
+            if inner.covered {
+                if !on_top {
+                    inner.landed = true;
+                } else if inner.landed {
+                    inner.covered = false;
+                }
+            }
+            on_top && !inner.covered && !paused
+        });
+        if !run {
+            self.stop();
+            return self.with(|inner| inner.last.clone());
+        }
+        let started = self.with(|inner| inner.live.clone());
+        let controller = started.unwrap_or_else(|| {
+            let controller = Arc::new(ProcessesController::new(self.env.clone()));
+            controller.query.set(overview_query());
+            controller.start();
+            self.with(|inner| inner.live = Some(Arc::clone(&controller)));
+            controller
+        });
+        controller.observe();
+        controller
+            .snapshot
+            .get()
+            .or_else(|| self.with(|inner| inner.last.clone()))
+    }
+}
 
 /// A press with no overview mounted is ignored.
 pub fn open_monitor_menu(_state: &mut AppState) {
@@ -138,20 +234,31 @@ impl Component for MonitorScreen {
 
     fn init(&self) -> MonitorState {
         let controller = use_controller::<MonitorController, AppFailure>(new_monitor_controller);
-        if self.view == MonitorView::Overview {
+        let rows = (self.view == MonitorView::Overview).then(|| {
             self.publish_menu(&controller);
-        }
+            let rows = TopRows::new(monitor_env());
+            let unmounted = rows.clone();
+            on_cleanup(move || unmounted.stop());
+            rows
+        });
         MonitorState {
             controller,
             connection: expect_connection_controller(),
             pro: expect_pro_controller(),
             guard: Guard::Deciding,
             deciding_elapsed: deciding_timer(),
+            nav: app_nav(),
+            rows,
         }
     }
 
     fn build(&self, state: &mut MonitorState) -> impl View<MonitorState> {
         self.apply_guard(state);
+        if state.guard != Guard::Allowed
+            && let Some(rows) = &state.rows
+        {
+            rows.stop();
+        }
         let responsive = Responsive::of(use_context::<WindowMetrics>());
         let colors = Palette::from_theme(&active_theme());
         let body: AnyView<MonitorState> = match state.guard {
@@ -194,6 +301,11 @@ impl MonitorScreen {
     fn body(&self, state: &MonitorState, colors: &Palette) -> AnyView<MonitorState> {
         state.controller.observe();
         let link = state.controller.link.get();
+        if !matches!(link, Link::Live | Link::Stale { .. })
+            && let Some(rows) = &state.rows
+        {
+            rows.stop();
+        }
         match link {
             Link::Unsupported => {
                 let (host, version) = state
@@ -208,6 +320,46 @@ impl MonitorScreen {
             Link::Disconnected => any(offline_state()),
             Link::Live | Link::Stale { .. } => self.live_body(state, link, colors),
         }
+    }
+
+    fn overview_page(
+        &self,
+        state: &MonitorState,
+        rows: &TopRows,
+        colors: &Palette,
+    ) -> impl View<MonitorState> + use<> {
+        let on_top = state.nav.route_observer().path() == MONITOR_ROUTE;
+        let controller = &state.controller;
+        let processes = rows.sync(on_top, controller.paused.get());
+        let (sample, host) = (controller.latest.get(), controller.host.get());
+        let (live, cores, disks) = (
+            controller.live.get(),
+            controller.cores.get(),
+            controller.disks.get(),
+        );
+        let push = |view: MonitorView| -> Rc<dyn Fn()> {
+            let (rows, nav) = (rows.clone(), state.nav.clone());
+            Rc::new(move || {
+                rows.cover();
+                nav.push(monitor_location(view));
+            })
+        };
+        overview(
+            &Overview {
+                sample: sample.as_ref(),
+                host: host.as_ref(),
+                live: &live,
+                cores: &cores,
+                meters: &controller.meters,
+                disks: &disks,
+                processes: processes.as_ref(),
+            },
+            &OverviewTaps {
+                on_cpu: push(MonitorView::Cpu),
+                on_processes: push(MonitorView::Processes),
+            },
+            colors,
+        )
     }
 
     fn publish_menu(&self, controller: &Arc<MonitorController>) {
@@ -242,20 +394,16 @@ impl MonitorScreen {
                 host: host.as_ref(),
                 interval_ms: state.controller.interval_ms.get(),
                 paused: state.controller.paused.get(),
-                now_ms: epoch_millis(),
+                now_ms: now_ms(),
             },
             colors,
         );
-        let label = match self.view {
-            MonitorView::Overview => OVERVIEW_PLACEHOLDER,
-            MonitorView::Cpu => CPU_PLACEHOLDER,
-            MonitorView::Processes => PROCESSES_PLACEHOLDER,
+        let page: AnyView<MonitorState> = match (self.view, &state.rows) {
+            (MonitorView::Overview, Some(rows)) => any(self.overview_page(state, rows, colors)),
+            (MonitorView::Processes, _) => any(placeholder(PROCESSES_PLACEHOLDER, colors)),
+            _ => any(placeholder(CPU_PLACEHOLDER, colors)),
         };
-        let content = safe_area(scroll_view(Padding(
-            EdgeInsets::all(0.0),
-            placeholder::<MonitorState>(label, colors),
-        )))
-        .top(false);
+        let content = safe_area(scroll_view(page)).top(false);
         any(FlexView::new(
             Axis::Vertical,
             vec![

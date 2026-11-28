@@ -62,6 +62,11 @@ impl ServerInfo {
     }
 }
 
+/// The host half of a `host:port` endpoint.
+pub fn host_of(endpoint: &str) -> &str {
+    endpoint.rsplit_once(':').map_or(endpoint, |(host, _)| host)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ServerBackend {
     Zellij,

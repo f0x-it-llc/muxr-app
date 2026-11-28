@@ -1,25 +1,35 @@
-//! Headless coverage of the `/monitor` routes: the Pro guard, the host strip, the full-page states
-//! and the overflow menu, driven through the real router at Compact and Tablet sizes.
+//! Headless coverage of the `/monitor` routes: the Pro guard, the host strip, the full-page states,
+//! the overflow menu and the overview cards, driven through the real router.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use frust::{AnyView, Component, GetUntracked, Set, any, button, spawn_local};
+use frust::{AnyView, Component, GetUntracked, Set, any, button, scroll_view, spawn_local};
+use frust_charts::Samples;
 use frust_core::RenderRoot;
-use frust_core::accesskit::Role;
+use frust_core::accesskit::{Action, Role};
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
-use kurbo::Size;
+use kurbo::{Point, Size};
 
 use muxr::connection::{CAP_HOST_VITALS, ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::features::monitor::di::expect_mock_monitor_repository;
-use muxr::features::monitor::domain::entities::{HostInfo, VitalsDetail};
-use muxr::features::monitor::presentation::controllers::INTERVALS_MS;
-use muxr::features::monitor::presentation::pages::DECIDING_LIMIT;
+use muxr::features::monitor::domain::entities::{
+    DiskVolume, HostInfo, LoadAverage, Memory, NetInterface, ProcessRow, ProcessSnapshot,
+    ProcessSort, Temperature, VitalsDetail, VitalsSample,
+};
+use muxr::features::monitor::presentation::controllers::{INTERVALS_MS, LiveSeries};
+use muxr::features::monitor::presentation::pages::{
+    CPU_PLACEHOLDER, DECIDING_LIMIT, PROCESSES_PLACEHOLDER,
+};
 use muxr::features::monitor::presentation::widgets::{
-    DECIDING_TITLE, DISABLED_BODY, DISABLED_TITLE, OFFLINE_TITLE, PAUSE_LABEL, RESUME_LABEL,
-    UNSUPPORTED_TITLE, dimmed, unsupported_body,
+    ALL_PROCESSES, CORE_HEAT_LABEL, CORE_STRIP_LABEL, CPU_CARD_LABEL, CPU_CHART_LABEL, CPU_TITLE,
+    DECIDING_TITLE, DISABLED_BODY, DISABLED_TITLE, DISKS_TITLE, IO_KEY, LOAD_KEY,
+    MEMORY_METER_LABEL, MEMORY_TITLE, NETWORK_CHART_LABEL, NETWORK_TITLE, OFFLINE_TITLE,
+    OVERVIEW_ROWS, Overview, OverviewTaps, PAUSE_LABEL, PROCESSES_CARD_LABEL, PROCESSES_TITLE,
+    RESUME_LABEL, SWAP_METER_LABEL, UNSUPPORTED_TITLE, dimmed, overview, unsupported_body,
 };
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
@@ -30,12 +40,13 @@ use muxr::routes::{
     MONITOR_CPU_ROUTE, MONITOR_PROCESSES_ROUTE, MONITOR_ROUTE, MonitorView, app_nav,
     monitor_location,
 };
+use muxr::ui::palette::Palette;
 use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    metrics_at, node_center_by_label, node_labels, node_roles, node_values, serial, settle_sized,
-    setup, tap,
+    metrics_at, node_center_by_label, node_centers_by_value, node_labels, node_roles, node_values,
+    serial, settle_sized, setup, tap,
 };
 
 const HOST: &str = "mock.example";
@@ -57,6 +68,7 @@ const DEADLINE: Duration = Duration::from_secs(5);
 enum Layout {
     Compact,
     Tablet,
+    TallCompact,
 }
 
 macro_rules! both_layouts {
@@ -80,6 +92,7 @@ impl Layout {
         match self {
             Layout::Compact => Size::new(390.0, 844.0),
             Layout::Tablet => Size::new(1024.0, 768.0),
+            Layout::TallCompact => Size::new(390.0, 1_600.0),
         }
     }
 }
@@ -408,7 +421,11 @@ fn the_menu_reopens_the_stream_at_the_chosen_interval_and_pauses_it(layout: Layo
     h.until("the 5 s stream", |h| h.shows(LIVE_5S));
 
     assert_eq!(opens_at(5_000), 1, "{layout:?}");
-    assert_eq!(mock.open_watches(), 1, "{layout:?}");
+    assert_eq!(
+        mock.open_watches(),
+        2,
+        "{layout:?}: vitals and the top rows"
+    );
 
     h.tap(MENU_BUTTON);
     h.tap(PAUSE_LABEL);
@@ -420,7 +437,7 @@ fn the_menu_reopens_the_stream_at_the_chosen_interval_and_pauses_it(layout: Layo
     assert!(h.shows(RESUME_LABEL), "{layout:?}");
     h.tap(RESUME_LABEL);
     h.until("the resume", |h| h.shows(LIVE_5S));
-    assert_eq!(mock.open_watches(), 1, "{layout:?}");
+    assert_eq!(mock.open_watches(), 2, "{layout:?}");
 }
 
 both_layouts!(the_menu_reopens_the_stream_at_the_chosen_interval_and_pauses_it);
@@ -699,3 +716,419 @@ fn leaving_while_deciding_never_redirects_later(layout: Layout) {
 }
 
 both_layouts!(leaving_while_deciding_never_redirects_later);
+
+const GIB: u64 = 1 << 30;
+const MIB: u64 = 1 << 20;
+const DASH: &str = "\u{2014}";
+
+fn overview_sample(cores: usize) -> VitalsSample {
+    VitalsSample {
+        unix_ms: 1_790_086_500_000,
+        cpu_percent: 63.0,
+        cpu_user_percent: Some(50.0),
+        cpu_system_percent: Some(13.0),
+        cpu_iowait_percent: None,
+        core_percent: (0..cores).map(|core| (core * 7 % 100) as f32).collect(),
+        load: Some(LoadAverage {
+            one: 2.41,
+            five: 1.18,
+            fifteen: 0.92,
+        }),
+        cpu_freq_mhz: None,
+        memory: Memory {
+            total: 16 * GIB,
+            used: 98 * GIB / 10,
+            cache: 3 * GIB,
+            free: 16 * GIB - 98 * GIB / 10 - 3 * GIB,
+            available: 6 * GIB,
+        },
+        swap_used_bytes: GIB / 2,
+        swap_total_bytes: 4 * GIB,
+        disks: vec![
+            DiskVolume {
+                mount: "/".to_string(),
+                fs: "ext4".to_string(),
+                total_bytes: 256 * GIB,
+                used_bytes: 118 * GIB,
+            },
+            DiskVolume {
+                mount: "/data".to_string(),
+                fs: "xfs".to_string(),
+                total_bytes: 2_048 * GIB,
+                used_bytes: 1_782 * GIB,
+            },
+        ],
+        disk_read_bps: Some(12 * MIB),
+        disk_write_bps: Some(34 * MIB / 10),
+        net: Some(NetInterface {
+            name: "eth0".to_string(),
+            address: Some("192.168.1.20".to_string()),
+            rx_bps: Some(42 * MIB / 10),
+            tx_bps: Some(380 * 1024),
+            rx_total_bytes: 184 * GIB / 10,
+            tx_total_bytes: 21 * GIB / 10,
+        }),
+        temperatures: vec![Temperature {
+            label: "Tctl".to_string(),
+            celsius: 54.0,
+        }],
+        process_count: Some(214),
+        running_count: Some(3),
+    }
+}
+
+fn process(name: &str, user: &str, command: &str, cpu: f32, memory: Option<u64>) -> ProcessRow {
+    ProcessRow {
+        pid: name.len() as u32,
+        name: name.to_string(),
+        user: user.to_string(),
+        command: command.to_string(),
+        cpu_percent: cpu,
+        memory_bytes: memory,
+        ..ProcessRow::default()
+    }
+}
+
+fn overview_snapshot() -> ProcessSnapshot {
+    ProcessSnapshot {
+        revision: 2,
+        unix_ms: 1_790_086_500_000,
+        total: 214,
+        running: 3,
+        rows: vec![
+            process(
+                "cargo",
+                "ed",
+                "cargo build --workspace",
+                61.4,
+                Some(12 * GIB / 10),
+            ),
+            process("kworker", "root", "", 18.2, None),
+            process("zellij", "ed", "zellij --server", 6.3, Some(184 * MIB)),
+            process("muxrd", "ed", "muxrd --config", 1.1, Some(38 * MIB)),
+        ],
+    }
+}
+
+impl Harness {
+    fn overview_with(layout: Layout, sample: VitalsSample) -> Self {
+        let mut h = Harness::pro(layout);
+        h.push(MONITOR_ROUTE);
+        h.until("the live strip", |h| h.shows(LIVE_3S));
+        let mock = expect_mock_monitor_repository();
+        mock.push_sample(sample);
+        mock.push_snapshot(overview_snapshot());
+        h.until("the cards' readings", |h| h.shows("63") && h.shows("cargo"));
+        h
+    }
+
+    fn descriptions(&self) -> Vec<String> {
+        self.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.description().map(str::to_string))
+            .collect()
+    }
+
+    fn center_of(&self, text: &str) -> Point {
+        node_center_by_label(&self.root, text)
+            .or_else(|| node_centers_by_value(&self.root, text).first().copied())
+            .unwrap_or_else(|| panic!("nothing reads {text:?}; on screen: {:?}", self.texts()))
+    }
+
+    fn tap_text(&mut self, text: &str) {
+        let point = self.center_of(text);
+        tap(&mut self.root, &mut self.state, point);
+        self.settle();
+        self.pump();
+    }
+
+    fn tappable_at(&self, text: &str) -> bool {
+        let point = self.center_of(text);
+        self.root.semantics().nodes.iter().any(|(_, node)| {
+            node.supports_action(Action::Click)
+                && node.bounds().is_some_and(|b| {
+                    (b.x0..=b.x1).contains(&point.x) && (b.y0..=b.y1).contains(&point.y)
+                })
+        })
+    }
+
+    fn back_to_the_overview(&mut self) {
+        self.tap(BACK);
+        self.until("the overview", |h| h.shows(HOST) && h.shows(MENU_BUTTON));
+    }
+}
+
+#[test]
+fn the_five_cards_title_themselves_and_show_the_readings() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::overview_with(Layout::Compact, overview_sample(8));
+
+    let titles = [
+        CPU_TITLE,
+        MEMORY_TITLE,
+        DISKS_TITLE,
+        NETWORK_TITLE,
+        PROCESSES_TITLE,
+    ];
+    for title in titles {
+        assert!(h.shows(&title.to_uppercase()), "{title}: {:?}", h.texts());
+    }
+    for reading in [
+        "8 CORES \u{b7} 54\u{b0}C",
+        &LOAD_KEY.to_uppercase(),
+        "2.41  1.18  0.92",
+        "9.8",
+        "GB used",
+        "61%",
+        "used 9.8 GB",
+        "cache 3.0 GB",
+        "0.5 / 4.0 GB",
+        "2 VOLUMES",
+        "118 / 256 GB",
+        "46%",
+        "/data",
+        "87%",
+        &IO_KEY.to_uppercase(),
+        "read 12.0 MB/s   write 3.4 MB/s",
+        "ETH0",
+        "4.2",
+        "MB/s",
+        "380",
+        "KB/s",
+        "total \u{2193} 18.4 GB  \u{2191} 2.1 GB \u{b7} 192.168.1.20",
+        "214 \u{b7} 3 RUNNING",
+        "ed \u{b7} cargo build --workspace",
+        "61.4",
+        "1.2 GB",
+        "184 MB",
+        ALL_PROCESSES,
+    ] {
+        assert!(h.shows(reading), "{reading}: {:?}", h.texts());
+    }
+    for label in [
+        CPU_CHART_LABEL,
+        MEMORY_METER_LABEL,
+        SWAP_METER_LABEL,
+        NETWORK_CHART_LABEL,
+        "disk /",
+        "disk /data",
+        "cargo cpu",
+    ] {
+        assert!(h.shows(label), "{label} is labelled");
+    }
+    let descriptions = h.descriptions();
+    assert!(
+        descriptions.iter().any(|d| d == "cpu 63 percent"),
+        "{descriptions:?}"
+    );
+    assert!(
+        descriptions
+            .iter()
+            .any(|d| d == "down 4.2 MB/s, up 380 KB/s"),
+        "{descriptions:?}"
+    );
+}
+
+#[test]
+fn a_sample_without_optional_fields_drops_their_labels() {
+    let _g = serial();
+    let _ambient = setup();
+    let sample = VitalsSample {
+        cpu_user_percent: None,
+        cpu_system_percent: None,
+        temperatures: Vec::new(),
+        disk_read_bps: None,
+        disk_write_bps: None,
+        ..overview_sample(8)
+    };
+    let h = Harness::overview_with(Layout::Compact, sample);
+
+    assert!(h.shows("8 CORES"), "{:?}", h.texts());
+    assert!(
+        !h.texts().iter().any(|t| t.contains('\u{b0}')),
+        "no temperature: {:?}",
+        h.texts()
+    );
+    assert!(!h.shows(&IO_KEY.to_uppercase()), "no disk I/O line");
+    assert!(!h.texts().iter().any(|t| t.starts_with("read ")));
+    assert!(h.shows("118 / 256 GB"), "the disks themselves stay");
+}
+
+#[test]
+fn eight_cores_draw_a_meter_strip_and_sixty_four_draw_heat_cells() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::overview_with(Layout::Compact, overview_sample(8));
+
+    assert!(h.shows(CORE_STRIP_LABEL), "{:?}", h.texts());
+    assert!(!h.shows(CORE_HEAT_LABEL));
+
+    expect_mock_monitor_repository().push_sample(VitalsSample {
+        cpu_percent: 64.0,
+        ..overview_sample(64)
+    });
+    h.until("the heat cells", |h| h.shows(CORE_HEAT_LABEL));
+
+    assert!(!h.shows(CORE_STRIP_LABEL));
+    assert!(h.shows("64 CORES \u{b7} 54\u{b0}C"), "{:?}", h.texts());
+}
+
+#[test]
+fn a_row_without_a_command_shows_its_user_and_unknown_memory_a_dash() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::overview_with(Layout::Compact, overview_sample(8));
+
+    assert!(h.shows("kworker"));
+    assert!(h.shows("root"), "{:?}", h.texts());
+    assert!(!h.texts().iter().any(|t| t.starts_with("root \u{b7}")));
+    let dashes = h.texts().iter().filter(|t| *t == DASH).count();
+    assert_eq!(dashes, 1, "only kworker's memory: {:?}", h.texts());
+}
+
+#[test]
+fn the_cpu_and_processes_cards_open_their_routes_and_the_rest_are_not_buttons() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::overview_with(Layout::TallCompact, overview_sample(8));
+
+    for title in [MEMORY_TITLE, DISKS_TITLE, NETWORK_TITLE] {
+        assert!(
+            !h.tappable_at(&title.to_uppercase()),
+            "{title} has no tap target"
+        );
+    }
+    h.tap_text(&MEMORY_TITLE.to_uppercase());
+    assert!(h.shows(HOST), "a memory tap stays on the overview");
+    assert!(h.tappable_at(&CPU_TITLE.to_uppercase()));
+    assert!(h.tappable_at(ALL_PROCESSES));
+
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu route", |h| h.shows(CPU_PLACEHOLDER));
+    assert!(!h.shows(HOST), "{:?}", h.texts());
+    h.back_to_the_overview();
+
+    h.tap(PROCESSES_CARD_LABEL);
+    h.until("the processes route", |h| h.shows(PROCESSES_PLACEHOLDER));
+    h.back_to_the_overview();
+
+    h.tap(ALL_PROCESSES);
+    h.until("the processes route", |h| h.shows(PROCESSES_PLACEHOLDER));
+}
+
+#[test]
+fn the_row_stream_runs_only_while_the_overview_is_on_top() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::overview_with(Layout::Compact, overview_sample(8));
+    let mock = expect_mock_monitor_repository();
+
+    let opens = mock.process_opens();
+    assert_eq!(opens.len(), 1, "{opens:?}");
+    assert_eq!(opens[0].limit, OVERVIEW_ROWS);
+    assert_eq!(opens[0].sort, ProcessSort::Cpu);
+    assert_eq!(mock.open_watches(), 2, "the overview's vitals and rows");
+
+    let (drops, screens) = (mock.watch_drops(), full_opens());
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu route", |h| h.shows(CPU_PLACEHOLDER));
+    assert_eq!(full_opens(), screens + 1, "the cpu view's own vitals");
+    assert_eq!(mock.watch_drops(), drops + 1, "the rows closed");
+    assert_eq!(mock.open_watches(), 2, "two vitals streams, no rows");
+
+    h.back_to_the_overview();
+    h.until("the rows reopened", |_| {
+        expect_mock_monitor_repository().process_opens().len() == 2
+    });
+    assert_eq!(mock.open_watches(), 2, "the cpu view's vitals closed");
+
+    let drops = mock.watch_drops();
+    h.tap(BACK);
+    h.until("sessions", |h| h.shows(BRAND));
+    assert_eq!(mock.watch_drops(), drops + 2, "the vitals and the rows");
+    assert_eq!(mock.process_opens().len(), 2, "nothing reopened");
+    assert!(mock.open_watches() <= 1, "at most the sessions summary");
+}
+
+#[test]
+fn a_stale_overview_keeps_its_readings_under_the_wash() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::overview_with(Layout::Compact, overview_sample(8));
+
+    expect_mock_monitor_repository().set_dropped(true);
+    h.until("the stale strip", |h| h.shows_prefix(RECONNECTING));
+
+    for reading in ["63", "9.8", "cargo", "118 / 256 GB", "4.2"] {
+        assert!(h.shows(reading), "{reading} kept: {:?}", h.texts());
+    }
+    h.tap(CPU_CARD_LABEL);
+    assert!(h.shows(HOST), "the wash takes the tap: {:?}", h.texts());
+    assert!(!h.shows(CPU_PLACEHOLDER));
+}
+
+#[test]
+fn before_the_first_sample_the_cards_show_dashes_and_empty_charts() {
+    let _g = serial();
+    let _ambient = setup();
+    let colors = Palette::from_theme(&frust_glyph::baseline());
+    let (live, empty, meters) = (LiveSeries::new(20), Samples::new(0), Samples::new(3));
+    let data = Overview {
+        sample: None,
+        host: None,
+        live: &live,
+        cores: &empty,
+        meters: &meters,
+        disks: &empty,
+        processes: None,
+    };
+    let taps = OverviewTaps {
+        on_cpu: Rc::new(|| {}),
+        on_processes: Rc::new(|| {}),
+    };
+    let mut root: RenderRoot<u32, AnyView<u32>> = RenderRoot::new();
+    root.set_theme(Box::new(frust_glyph::baseline()));
+    let mut logic = |_: &mut u32| any(scroll_view(overview::<u32>(&data, &taps, &colors)));
+    let mut tcx = TextContext::new();
+    settle_sized(
+        &mut root,
+        &mut logic,
+        &mut 0,
+        &mut tcx,
+        Layout::Compact.size(),
+    );
+
+    let mut labels = node_labels(&root);
+    labels.extend(node_values(&root));
+    assert!(labels.iter().any(|t| t == DASH), "{labels:?}");
+    assert!(labels.iter().any(|t| t == "used \u{2014}"), "{labels:?}");
+    assert!(labels.iter().any(|t| t == CPU_CHART_LABEL), "{labels:?}");
+    assert!(labels.iter().any(|t| t == CORE_STRIP_LABEL), "{labels:?}");
+    assert!(!labels.iter().any(|t| t.ends_with("CORES")), "{labels:?}");
+    assert!(!labels.iter().any(|t| t.starts_with("total")), "{labels:?}");
+}
+
+#[test]
+fn the_monitor_presentation_reaches_no_sibling_slice() {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/features/monitor/presentation");
+    let mut pending = vec![root];
+    let mut hits = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("the presentation tree") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("a source file");
+            if source.contains("features::sessions") || source.contains("features::connect") {
+                hits.push(path.display().to_string());
+            }
+        }
+    }
+    assert!(hits.is_empty(), "{hits:?}");
+}
