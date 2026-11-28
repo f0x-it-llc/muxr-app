@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use clean_signals::ControllerCore;
 use frust::{GetUntracked, RwSignal, Set, Update, WithUntracked};
+use frust_charts::Series;
 
 use crate::failure::AppFailure;
 use crate::features::monitor::domain::entities::{
@@ -15,7 +16,6 @@ use super::stream::{
     stale_after, tick_while_stale,
 };
 use super::vitals::live_capacity;
-use crate::features::monitor::presentation::series::SeriesBuffer;
 
 pub const FILTER_DEBOUNCE: Duration = Duration::from_millis(300);
 pub const PROCESS_LIMIT: u32 = 50;
@@ -59,7 +59,7 @@ pub struct ProcessesController {
     pub link: RwSignal<Link>,
     pub stale_tick: RwSignal<u64>,
     pub selected: RwSignal<Option<(u32, i64)>>,
-    pub selected_cpu: RwSignal<SeriesBuffer>,
+    pub selected_cpu: Series,
     pub signalling: RwSignal<bool>,
 }
 
@@ -80,7 +80,7 @@ impl ProcessesController {
             link: RwSignal::new(link),
             stale_tick: RwSignal::new(0),
             selected: RwSignal::new(None),
-            selected_cpu: RwSignal::new(SeriesBuffer::new(live_capacity(PROCESS_INTERVAL_MS))),
+            selected_cpu: Series::new(live_capacity(PROCESS_INTERVAL_MS)),
             signalling: RwSignal::new(false),
         }
     }
@@ -91,6 +91,7 @@ impl ProcessesController {
         }
         hook_once(self);
         self.started.store(true, Ordering::SeqCst);
+        self.base.disabled.store(false, Ordering::SeqCst);
         self.reconcile();
     }
 
@@ -133,7 +134,7 @@ impl ProcessesController {
             return;
         }
         put(self.selected, pick);
-        let _ = self.selected_cpu.try_update(SeriesBuffer::clear);
+        self.selected_cpu.clear();
         self.requery(|query| query.pinned = pick);
     }
 
@@ -198,7 +199,7 @@ impl ProcessesController {
         *lock(&self.snapshot_epoch) = None;
         put(self.snapshot, None);
         put(self.selected, None);
-        let _ = self.selected_cpu.try_update(SeriesBuffer::clear);
+        self.selected_cpu.clear();
         let _ = self.query.try_update(|query| query.pinned = None);
         put(self.link, self.base.env.gate().link());
     }
@@ -214,7 +215,7 @@ impl ProcessesController {
             .iter()
             .find(|row| row.pid == pid && row.start_unix_s == start_unix_s)
             .map(|row| row.cpu_percent);
-        let _ = self.selected_cpu.try_update(|buffer| buffer.push_slot(cpu));
+        self.selected_cpu.push_slot(cpu);
     }
 }
 
@@ -316,7 +317,7 @@ impl Aged for ProcessesController {
 
     fn go_stale(&self) -> Link {
         if self.selected.try_get_untracked().flatten().is_some() {
-            let _ = self.selected_cpu.try_update(SeriesBuffer::push_gap);
+            self.selected_cpu.push_gap();
         }
         let since_unix_ms = lock(&self.last_received_ms).unwrap_or_else(|| self.base.env.now_ms());
         Link::Stale { since_unix_ms }

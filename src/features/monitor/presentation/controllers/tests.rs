@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use clean_signals::ControllerCore;
 use frust::{GetUntracked, Set, Update};
+use frust_charts::Series;
 use tokio::sync::{Notify, Semaphore};
 
 use super::stream::lock;
@@ -249,8 +250,12 @@ fn snapshot(pid: u32, start_unix_s: i64, cpu: f32) -> ProcessSnapshot {
     }
 }
 
+fn slots(series: &Series) -> Vec<Option<f32>> {
+    series.with_slots(|view| view.iter().collect())
+}
+
 fn cpu_tail(monitor: &MonitorController, count: usize) -> Vec<Option<f32>> {
-    let values: Vec<Option<f32>> = monitor.live.get_untracked().cpu_total.values().collect();
+    let values = slots(&monitor.live.get_untracked().cpu_total);
     values[values.len().saturating_sub(count)..].to_vec()
 }
 
@@ -374,7 +379,7 @@ fn an_epoch_change_reopens_the_summary_once_and_clears_the_old_reading() {
 }
 
 #[test]
-fn a_disabled_summary_stays_unavailable_until_the_next_epoch() {
+fn a_wake_reopens_a_disabled_summary_once_and_a_second_disabled_sticks() {
     run(async {
         let rig = Rig::capable();
         let summary = rig.summary();
@@ -383,15 +388,58 @@ fn a_disabled_summary_stays_unavailable_until_the_next_epoch() {
         rig.mock.set_disabled(true);
         settle().await;
         assert!(!summary.available.get_untracked());
+        assert_eq!(summary.meters.get(SUMMARY_CPU), None);
         summary.observe();
+        assert_eq!(rig.mock.vitals_opens().len(), 1);
         rig.bus.publish(WakeReason::Foregrounded);
         settle().await;
-        assert_eq!(rig.mock.vitals_opens().len(), 1);
+        assert_eq!(rig.mock.vitals_opens().len(), 2);
+        assert!(!summary.available.get_untracked());
+        summary.observe();
+        rig.clock.advance(Duration::from_secs(60));
+        settle().await;
+        assert_eq!(rig.mock.vitals_opens().len(), 2);
+        rig.mock.set_disabled(false);
+        rig.bus.publish(WakeReason::NetworkChanged);
+        settle().await;
+        assert!(summary.available.get_untracked());
+        assert_eq!(rig.mock.vitals_opens().len(), 3);
+    });
+}
+
+#[test]
+fn a_disabled_summary_comes_back_on_the_next_server() {
+    run(async {
+        let rig = Rig::capable();
+        let summary = rig.summary();
+        summary.start();
+        settle().await;
+        rig.mock.set_disabled(true);
+        settle().await;
+        assert!(!summary.available.get_untracked());
         rig.mock.set_disabled(false);
         rig.land(Some(server("other:7777", true)));
         summary.observe();
         assert!(summary.available.get_untracked());
         assert_eq!(rig.mock.vitals_opens().len(), 2);
+    });
+}
+
+#[test]
+fn no_summary_for_twice_its_interval_plus_two_seconds_reads_stale() {
+    run(async {
+        let rig = Rig::capable();
+        let summary = rig.summary();
+        summary.start();
+        settle().await;
+        let limit = stale_after(SUMMARY_INTERVAL_MS);
+        assert_eq!(limit, Duration::from_secs(12));
+        rig.clock.advance(limit - Duration::from_millis(1));
+        settle().await;
+        assert!(!summary.stale.get_untracked());
+        rig.clock.advance(Duration::from_millis(1));
+        settle().await;
+        assert!(summary.stale.get_untracked());
     });
 }
 
@@ -416,8 +464,10 @@ fn the_first_sample_lands_with_the_host_in_one_drain_and_seeds_the_live_minute()
         let live = monitor.live.get_untracked();
         assert_eq!(live.cpu_total.len(), live_capacity(DEFAULT_INTERVAL_MS));
         assert_eq!(cpu_tail(&monitor, 1), [Some(23.5)]);
-        let seeded = live.cpu_total.values().filter(Option::is_some).count();
-        assert!(seeded > 10, "{seeded} seeded slots");
+        let seeded = slots(&live.cpu_total);
+        assert_eq!(seeded[0], None, "a history gap survives the seed");
+        let filled = seeded.into_iter().flatten().count();
+        assert!(filled > 10, "{filled} seeded slots");
         assert_eq!(monitor.link.get_untracked(), Link::Live);
         assert_eq!(rig.mock.history_requests(), [HistoryRange::OneMinute]);
     });
@@ -479,7 +529,7 @@ fn no_sample_for_twice_the_interval_plus_two_seconds_reads_stale() {
 }
 
 #[test]
-fn a_disabled_monitor_reads_disabled_and_never_retries() {
+fn a_disabled_monitor_reopens_once_on_a_wake_or_a_fresh_start_and_never_on_a_timer() {
     run(async {
         let rig = Rig::capable();
         let monitor = rig.monitor();
@@ -488,12 +538,130 @@ fn a_disabled_monitor_reads_disabled_and_never_retries() {
         rig.mock.set_disabled(true);
         settle().await;
         assert_eq!(monitor.link.get_untracked(), Link::Disabled);
-        rig.bus.publish(WakeReason::NetworkChanged);
         monitor.observe();
         rig.clock.advance(Duration::from_secs(60));
         settle().await;
-        assert_eq!(monitor.link.get_untracked(), Link::Disabled);
         assert_eq!(rig.mock.vitals_opens().len(), 1);
+        rig.bus.publish(WakeReason::NetworkChanged);
+        settle().await;
+        assert_eq!(rig.mock.vitals_opens().len(), 2);
+        assert_eq!(monitor.link.get_untracked(), Link::Disabled);
+        monitor.observe();
+        rig.clock.advance(Duration::from_secs(60));
+        settle().await;
+        assert_eq!(rig.mock.vitals_opens().len(), 2);
+        assert_eq!(monitor.link.get_untracked(), Link::Disabled);
+        rig.mock.set_disabled(false);
+        monitor.start();
+        settle().await;
+        assert_eq!(rig.mock.vitals_opens().len(), 3);
+        assert_eq!(monitor.link.get_untracked(), Link::Live);
+    });
+}
+
+#[test]
+fn a_sample_writes_the_live_handles_in_place_and_an_interval_change_installs_new_ones() {
+    run(async {
+        let rig = Rig::capable();
+        let monitor = rig.monitor();
+        monitor.start();
+        settle().await;
+        let before = monitor.live.get_untracked();
+        rig.mock.push_sample(sample(SEED_MS + 3_000, 42.0));
+        settle().await;
+        let after = monitor.live.get_untracked();
+        assert!(after.cpu_total.ptr_eq(&before.cpu_total));
+        assert!(after.net_tx.ptr_eq(&before.net_tx));
+        assert_eq!(before.cpu_total.latest(), Some(42.0));
+        monitor.set_interval(5_000);
+        let installed = monitor.live.get_untracked();
+        assert!(!installed.cpu_total.ptr_eq(&before.cpu_total));
+        assert_eq!(installed.cpu_total.capacity(), live_capacity(5_000));
+        assert_eq!(
+            before.cpu_total.capacity(),
+            live_capacity(DEFAULT_INTERVAL_MS)
+        );
+    });
+}
+
+#[test]
+fn the_per_core_handle_is_re_created_only_when_the_core_count_changes() {
+    run(async {
+        let rig = Rig::capable();
+        let monitor = rig.monitor();
+        monitor.start();
+        settle().await;
+        let cores = monitor.cores.get_untracked();
+        assert_eq!(cores.len(), 16);
+        assert_eq!(cores.get(7), Some(60.0));
+        rig.mock.push_sample(VitalsSample {
+            core_percent: vec![5.0; 16],
+            ..sample(SEED_MS + 3_000, 30.0)
+        });
+        settle().await;
+        assert!(monitor.cores.get_untracked().ptr_eq(&cores));
+        assert_eq!(cores.get(7), Some(5.0));
+        rig.mock.push_sample(VitalsSample {
+            core_percent: vec![9.0; 4],
+            ..sample(SEED_MS + 6_000, 30.0)
+        });
+        settle().await;
+        let fewer = monitor.cores.get_untracked();
+        assert!(!fewer.ptr_eq(&cores));
+        assert_eq!(fewer.len(), 4);
+        assert_eq!(fewer.get(3), Some(9.0));
+    });
+}
+
+#[test]
+fn the_meters_read_percent_and_a_server_switch_leaves_every_handle_gapped() {
+    run(async {
+        let rig = Rig::capable();
+        let summary = rig.summary();
+        let monitor = rig.monitor();
+        assert_eq!(summary.meters.get(SUMMARY_CPU), None);
+        summary.start();
+        settle().await;
+        assert_eq!(summary.meters.get(SUMMARY_CPU), Some(23.5));
+        assert_eq!(summary.meters.get(SUMMARY_MEMORY), Some(37.5));
+        let fullest = summary.meters.get(SUMMARY_DISK).expect("a disk");
+        assert!((fullest - 41.2).abs() < 1e-3, "{fullest}");
+        monitor.start();
+        rig.mock.push_sample(VitalsSample {
+            memory: Memory {
+                total: 32,
+                used: 12,
+                cache: 9,
+                free: 11,
+                available: 19,
+            },
+            core_percent: vec![10.0, 20.0],
+            swap_used_bytes: 1,
+            swap_total_bytes: 16,
+            disks: vec![DiskVolume {
+                mount: "/".to_string(),
+                total_bytes: 4,
+                used_bytes: 1,
+                ..DiskVolume::default()
+            }],
+            ..sample(SEED_MS + 3_000, 30.0)
+        });
+        settle().await;
+        assert_eq!(monitor.meters.get(METER_MEMORY_USED), Some(37.5));
+        assert_eq!(monitor.meters.get(METER_MEMORY_CACHE), Some(28.125));
+        assert_eq!(monitor.meters.get(METER_SWAP_USED), Some(6.25));
+        let disks = monitor.disks.get_untracked();
+        assert_eq!(disks.len(), 1);
+        assert_eq!(disks.get(0), Some(25.0));
+        let cores = monitor.cores.get_untracked();
+        assert_eq!(cores.get(1), Some(20.0));
+        rig.land(Some(server("other:7777", true)));
+        summary.observe();
+        monitor.observe();
+        assert_eq!(summary.meters.with_values(<[_]>::to_vec), [None; 3]);
+        assert_eq!(monitor.meters.with_values(<[_]>::to_vec), [None; 3]);
+        assert_eq!(disks.get(0), None);
+        assert_eq!(cores.with_values(<[_]>::to_vec), [None; 2]);
     });
 }
 
@@ -889,10 +1057,9 @@ fn selecting_a_process_pins_it_once_and_builds_its_cpu_run() {
         settle().await;
         rig.mock.push_snapshot(snapshot(cargo.0, cargo.1, 60.0));
         settle().await;
-        let cpu_run: Vec<_> = processes.selected_cpu.get_untracked().values().collect();
-        assert_eq!(cpu_run, [Some(50.0), Some(60.0)]);
+        assert_eq!(slots(&processes.selected_cpu), [Some(50.0), Some(60.0)]);
         processes.select(Some((902, 1_790_000_902)));
-        assert!(processes.selected_cpu.get_untracked().is_empty());
+        assert!(processes.selected_cpu.is_empty());
         assert_eq!(rig.mock.process_opens().len(), 3);
     });
 }
@@ -953,10 +1120,59 @@ fn an_epoch_change_clears_the_process_snapshot_and_selection() {
         processes.observe();
         assert_eq!(processes.snapshot.get_untracked(), None);
         assert_eq!(processes.selected.get_untracked(), None);
-        assert!(processes.selected_cpu.get_untracked().is_empty());
+        assert!(processes.selected_cpu.is_empty());
         let opens = rig.mock.process_opens();
         assert_eq!(opens.len(), 3);
         assert_eq!(opens[2].pinned, None);
+    });
+}
+
+#[test]
+fn a_disabled_process_view_reopens_once_on_a_wake_or_a_fresh_start() {
+    run(async {
+        let rig = Rig::capable();
+        let processes = rig.processes();
+        processes.start();
+        settle().await;
+        rig.mock.set_disabled(true);
+        settle().await;
+        assert_eq!(processes.link.get_untracked(), Link::Disabled);
+        rig.bus.publish(WakeReason::Foregrounded);
+        settle().await;
+        assert_eq!(rig.mock.process_opens().len(), 2);
+        assert_eq!(processes.link.get_untracked(), Link::Disabled);
+        processes.observe();
+        rig.clock.advance(Duration::from_secs(60));
+        settle().await;
+        assert_eq!(rig.mock.process_opens().len(), 2);
+        rig.mock.set_disabled(false);
+        processes.start();
+        settle().await;
+        assert_eq!(rig.mock.process_opens().len(), 3);
+        assert_eq!(processes.link.get_untracked(), Link::Live);
+    });
+}
+
+#[test]
+fn no_snapshot_for_twice_the_query_interval_plus_two_seconds_reads_stale() {
+    run(async {
+        let rig = Rig::capable();
+        let processes = rig.processes();
+        processes.start();
+        settle().await;
+        let limit = stale_after(PROCESS_INTERVAL_MS);
+        assert_eq!(limit, Duration::from_secs(8));
+        rig.clock.advance(limit - Duration::from_millis(1));
+        settle().await;
+        assert_eq!(processes.link.get_untracked(), Link::Live);
+        rig.clock.advance(Duration::from_millis(1));
+        settle().await;
+        assert_eq!(
+            processes.link.get_untracked(),
+            Link::Stale {
+                since_unix_ms: LOCAL_MS
+            }
+        );
     });
 }
 

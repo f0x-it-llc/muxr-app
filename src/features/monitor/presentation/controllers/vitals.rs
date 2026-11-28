@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clean_signals::ControllerCore;
-use frust::{GetUntracked, RwSignal, Set, Update};
+use frust::{GetUntracked, RwSignal, Set, WithUntracked};
+use frust_charts::{Samples, Series};
 
 use crate::failure::AppFailure;
 use crate::features::monitor::domain::entities::{
@@ -14,11 +15,15 @@ use super::stream::{
     Aged, Base, Gate, Link, MonitorEnv, Streamed, hook_once, launch, lock, put, quiet_stale,
     stale_after, tick_while_stale,
 };
-use crate::features::monitor::presentation::series::SeriesBuffer;
+use super::summary::percent;
 
 pub const INTERVALS_MS: [u32; 3] = [2_000, 3_000, 5_000];
 pub const DEFAULT_INTERVAL_MS: u32 = 3_000;
 pub const LIVE_WINDOW_MS: u32 = 60_000;
+pub const METER_MEMORY_USED: usize = 0;
+pub const METER_MEMORY_CACHE: usize = 1;
+pub const METER_SWAP_USED: usize = 2;
+const METERS: usize = 3;
 
 const LIVE_KINDS: [SeriesKind; 4] = [
     SeriesKind::CpuTotal,
@@ -31,60 +36,61 @@ pub fn live_capacity(interval_ms: u32) -> usize {
     (LIVE_WINDOW_MS / interval_ms.max(1)).max(1) as usize
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// One live minute per chart; an interval change installs handles of the new capacity.
+#[derive(Clone, Debug)]
 pub struct LiveSeries {
-    pub cpu_total: SeriesBuffer,
-    pub cpu_system: SeriesBuffer,
-    pub net_rx: SeriesBuffer,
-    pub net_tx: SeriesBuffer,
+    pub cpu_total: Series,
+    pub cpu_system: Series,
+    pub net_rx: Series,
+    pub net_tx: Series,
 }
 
 impl LiveSeries {
     pub fn new(capacity: usize) -> Self {
         Self {
-            cpu_total: SeriesBuffer::new(capacity),
-            cpu_system: SeriesBuffer::new(capacity),
-            net_rx: SeriesBuffer::new(capacity),
-            net_tx: SeriesBuffer::new(capacity),
+            cpu_total: Series::new(capacity),
+            cpu_system: Series::new(capacity),
+            net_rx: Series::new(capacity),
+            net_tx: Series::new(capacity),
         }
     }
 
-    fn buffers_mut(&mut self) -> [&mut SeriesBuffer; 4] {
+    fn handles(&self) -> [&Series; 4] {
         [
-            &mut self.cpu_total,
-            &mut self.cpu_system,
-            &mut self.net_rx,
-            &mut self.net_tx,
+            &self.cpu_total,
+            &self.cpu_system,
+            &self.net_rx,
+            &self.net_tx,
         ]
     }
 
-    fn push(&mut self, point: [Option<f32>; 4]) {
-        for (buffer, slot) in self.buffers_mut().into_iter().zip(point) {
-            buffer.push_slot(slot);
+    fn push(&self, point: [Option<f32>; 4]) {
+        for (series, slot) in self.handles().into_iter().zip(point) {
+            series.push_slot(slot);
         }
     }
 
-    fn push_gap(&mut self) {
+    fn push_gap(&self) {
         self.push([None; 4]);
     }
 
-    fn reset(&mut self, capacity: usize) {
-        for buffer in self.buffers_mut() {
-            buffer.reset(capacity);
+    fn clear(&self) {
+        for series in self.handles() {
+            series.clear();
         }
     }
 
     /// History resampled to the live spacing, then the `kept` newest live slots after it.
-    fn seed(&mut self, history: &VitalsHistory, interval_ms: u32, kept: usize) {
-        for (buffer, kind) in self.buffers_mut().into_iter().zip(LIVE_KINDS) {
-            let slots = buffer.capacity();
+    fn seed(&self, history: &VitalsHistory, interval_ms: u32, kept: usize) {
+        for (series, kind) in self.handles().into_iter().zip(LIVE_KINDS) {
+            let slots = series.capacity();
             let mut values = history.series(kind).map_or_else(
                 || vec![None; slots],
-                |series| resample(series, history.step_ms, interval_ms, slots),
+                |past| resample(past, history.step_ms, interval_ms, slots),
             );
-            let tail = buffer.len().saturating_sub(kept.min(slots));
-            values.extend(buffer.values().skip(tail));
-            buffer.replace_all(values);
+            let tail = series.len().saturating_sub(kept.min(slots));
+            series.with_slots(|live| values.extend(live.iter().skip(tail)));
+            series.replace(values);
         }
     }
 }
@@ -97,6 +103,14 @@ fn live_point(sample: &VitalsSample) -> [Option<f32>; 4] {
         net.and_then(|net| net.rx_bps).map(|bps| bps as f32),
         net.and_then(|net| net.tx_bps).map(|bps| bps as f32),
     ]
+}
+
+/// Writes in place, publishing a new handle only when the count changes.
+fn refill(samples: RwSignal<Samples>, len: usize, values: impl IntoIterator<Item = Option<f32>>) {
+    if samples.try_with_untracked(Samples::len) != Some(len) {
+        let _ = samples.try_set(Samples::new(len));
+    }
+    let _ = samples.try_with_untracked(|samples| samples.set_all(values));
 }
 
 /// `slots` values `interval_ms` apart ending where `series` ends, each its nearest history slot.
@@ -159,6 +173,12 @@ pub struct MonitorController {
     pub interval_ms: RwSignal<u32>,
     pub paused: RwSignal<bool>,
     pub live: RwSignal<LiveSeries>,
+    /// Percent per core, re-published when the core count changes.
+    pub cores: RwSignal<Samples>,
+    /// Percent per [`METER_MEMORY_USED`], [`METER_MEMORY_CACHE`] and [`METER_SWAP_USED`].
+    pub meters: Samples,
+    /// Percent used per listed volume, re-published when the volume count changes.
+    pub disks: RwSignal<Samples>,
     pub range: RwSignal<Option<HistoryRange>>,
     pub history: RwSignal<Option<RangeHistory>>,
 }
@@ -181,6 +201,9 @@ impl MonitorController {
             interval_ms: RwSignal::new(DEFAULT_INTERVAL_MS),
             paused: RwSignal::new(false),
             live: RwSignal::new(LiveSeries::new(live_capacity(DEFAULT_INTERVAL_MS))),
+            cores: RwSignal::new(Samples::new(0)),
+            meters: Samples::new(METERS),
+            disks: RwSignal::new(Samples::new(0)),
             range: RwSignal::new(None),
             history: RwSignal::new(None),
         }
@@ -192,6 +215,7 @@ impl MonitorController {
         }
         hook_once(self);
         self.started.store(true, Ordering::SeqCst);
+        self.base.disabled.store(false, Ordering::SeqCst);
         self.reconcile();
     }
 
@@ -216,7 +240,7 @@ impl MonitorController {
         }
         let _ = self
             .live
-            .try_update(|live| live.reset(live_capacity(interval_ms)));
+            .try_set(LiveSeries::new(live_capacity(interval_ms)));
         self.base.stream.close();
         self.reconcile();
     }
@@ -331,7 +355,7 @@ impl MonitorController {
         let kept = lock(&self.state).pushed_since_open;
         let _ = self
             .live
-            .try_update(|live| live.seed(history, interval_ms, kept));
+            .try_with_untracked(|live| live.seed(history, interval_ms, kept));
     }
 
     fn forget_server(&self) {
@@ -343,11 +367,11 @@ impl MonitorController {
         put(self.latest, None);
         put(self.range, None);
         put(self.history, None);
-        let _ = self.live.try_update(|live| {
-            for buffer in live.buffers_mut() {
-                buffer.clear();
-            }
-        });
+        let _ = self.live.try_with_untracked(LiveSeries::clear);
+        for samples in [self.cores, self.disks] {
+            let _ = samples.try_with_untracked(|samples| samples.set_all([]));
+        }
+        self.meters.set_all([]);
         put(self.link, self.base.env.gate().link());
     }
 
@@ -370,12 +394,26 @@ impl MonitorController {
             gaps
         };
         let point = live_point(sample);
-        let _ = self.live.try_update(|live| {
+        let _ = self.live.try_with_untracked(|live| {
             for _ in 0..gaps {
                 live.push_gap();
             }
             live.push(point);
         });
+        let cores = sample.core_percent.iter().copied().map(Some);
+        refill(self.cores, sample.core_percent.len(), cores);
+        let disks = sample.disks.iter();
+        refill(
+            self.disks,
+            sample.disks.len(),
+            disks.map(|disk| percent(disk.used_bytes, disk.total_bytes)),
+        );
+        let memory = &sample.memory;
+        self.meters.set_all([
+            percent(memory.used, memory.total),
+            percent(memory.cache, memory.total),
+            percent(sample.swap_used_bytes, sample.swap_total_bytes),
+        ]);
     }
 
     /// The next sample fills the slots the pause spanned as gaps.
@@ -495,7 +533,7 @@ impl Aged for MonitorController {
             (state.last_received_ms.unwrap_or(now), first)
         };
         if first {
-            let _ = self.live.try_update(LiveSeries::push_gap);
+            let _ = self.live.try_with_untracked(LiveSeries::push_gap);
         }
         Link::Stale { since_unix_ms }
     }

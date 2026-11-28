@@ -349,10 +349,15 @@ pub(super) trait Streamed: Send + Sync + Sized + 'static {
     fn absorb(self: &Arc<Self>, generation: u64, items: Vec<Self::Item>);
     fn went_quiet(self: &Arc<Self>);
 
+    /// Lifts a `Disabled` mark once, and reopens a stream that went stale.
     fn woken(self: &Arc<Self>) {
-        let stream = &self.base().stream;
-        if self.is_stale() && stream.is_open() {
-            stream.close();
+        let base = self.base();
+        let lifted = base.disabled.swap(false, Ordering::SeqCst);
+        let stale = self.is_stale() && base.stream.is_open();
+        if stale {
+            base.stream.close();
+        }
+        if lifted || stale {
             self.reconcile();
         }
     }

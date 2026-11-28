@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use clean_signals::ControllerCore;
 use frust::{GetUntracked, RwSignal};
+use frust_charts::Samples;
 
 use crate::failure::AppFailure;
 use crate::features::monitor::domain::entities::{VitalsDetail, VitalsItem, VitalsSample};
@@ -11,6 +12,10 @@ use crate::features::monitor::domain::entities::{VitalsDetail, VitalsItem, Vital
 use super::stream::{Base, Gate, MonitorEnv, Streamed, hook_once, launch, lock, put, stale_after};
 
 pub const SUMMARY_INTERVAL_MS: u32 = 5_000;
+pub const SUMMARY_CPU: usize = 0;
+pub const SUMMARY_MEMORY: usize = 1;
+pub const SUMMARY_DISK: usize = 2;
+const SUMMARY_METERS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiskFill {
@@ -33,6 +38,11 @@ fn fraction(used: u64, total: u64) -> f32 {
     }
 }
 
+/// `None` when there is no total to measure against.
+pub(super) fn percent(used: u64, total: u64) -> Option<f32> {
+    (total > 0).then(|| fraction(used, total) * 100.0)
+}
+
 impl VitalsSummary {
     pub fn of(sample: &VitalsSample) -> Self {
         let fullest_disk = sample
@@ -50,6 +60,16 @@ impl VitalsSummary {
             fullest_disk,
         }
     }
+
+    fn meters(&self) -> [Option<f32>; SUMMARY_METERS] {
+        [
+            Some(self.cpu_percent),
+            Some(self.memory_used_fraction * 100.0),
+            self.fullest_disk
+                .as_ref()
+                .map(|disk| disk.used_fraction * 100.0),
+        ]
+    }
 }
 
 /// App-scoped: `start`/`stop` are counted, so two mounts share one stream.
@@ -59,6 +79,8 @@ pub struct VitalsSummaryController {
     pub available: RwSignal<bool>,
     pub summary: RwSignal<Option<VitalsSummary>>,
     pub stale: RwSignal<bool>,
+    /// Percent per [`SUMMARY_CPU`], [`SUMMARY_MEMORY`] and [`SUMMARY_DISK`].
+    pub meters: Samples,
 }
 
 impl VitalsSummaryController {
@@ -69,6 +91,7 @@ impl VitalsSummaryController {
             available: RwSignal::new(false),
             summary: RwSignal::new(None),
             stale: RwSignal::new(false),
+            meters: Samples::new(SUMMARY_METERS),
         }
     }
 
@@ -100,8 +123,13 @@ impl VitalsSummaryController {
     fn forget_server(&self) {
         self.base.stream.close();
         self.base.disabled.store(false, Ordering::SeqCst);
+        self.clear();
+    }
+
+    fn clear(&self) {
         put(self.summary, None);
         put(self.stale, false);
+        self.meters.set_all([]);
     }
 }
 
@@ -161,13 +189,13 @@ impl Streamed for VitalsSummaryController {
                     self.base.disabled.store(true, Ordering::SeqCst);
                     self.base.stream.close();
                     put(self.available, false);
-                    put(self.summary, None);
-                    put(self.stale, false);
+                    self.clear();
                     return;
                 }
             }
         }
         if let Some(summary) = summary {
+            self.meters.set_all(summary.meters());
             put(self.summary, Some(summary));
         }
         if let Some(stale) = stale {
