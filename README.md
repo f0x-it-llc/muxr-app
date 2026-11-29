@@ -23,6 +23,7 @@ and others) run in, so you can watch and steer them from your phone. It needs
 - Uses a tablet layout with a pane rail beside the terminal.
 - Lists the coding agents running on herdr: blocked, done, working or idle.
 - Supports read-only tokens, for a device that should watch without typing.
+- Shows the connected server's live cpu, memory, disks, network and processes on a Monitor page, with a vitals row on the Sessions screen; a full-access token can terminate or kill a process. This is a Muxr Pro feature and needs monitoring turned on in `muxrd`, where it is off by default.
 - Protects saved credentials with the device's biometrics. There is no account.
 - Has settings for tokens, fonts and appearance.
 
@@ -68,7 +69,7 @@ frust run --flavor production
 
 ## Project layout
 
-- `src/features/<slice>/` holds one feature per slice (connect, servers, sessions, settings, terminal, pro), split into domain, data and presentation.
+- `src/features/<slice>/` holds one feature per slice (connect, servers, sessions, settings, terminal, monitor, pro), split into domain, data and presentation.
 - `src/net/` is the gRPC client, TLS and authentication.
 - `src/ui/` holds the shared widgets and painting helpers.
 - `src/fonts/` is the font catalog and downloader.
