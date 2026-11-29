@@ -72,12 +72,19 @@ pub fn span_label(range: HistoryRange) -> &'static str {
     }
 }
 
-struct Kit<'a> {
+pub(super) struct Kit<'a> {
     colors: &'a Palette,
     tone: Tone,
 }
 
-impl Kit<'_> {
+impl<'a> Kit<'a> {
+    pub(super) fn new(colors: &'a Palette) -> Self {
+        Kit {
+            colors,
+            tone: Tone::load(colors.success, colors.warning, colors.error),
+        }
+    }
+
     fn ink(&self, percent: Option<f32>) -> Color {
         percent.map_or(self.colors.fg_faintest, |p| self.tone.color_at(p))
     }
@@ -96,22 +103,9 @@ pub fn cpu_detail<S: 'static>(
     on_range: Rc<dyn Fn(HistoryRange)>,
     colors: &Palette,
 ) -> impl View<S> + use<S> {
-    let kit = Kit {
-        colors,
-        tone: Tone::load(colors.success, colors.warning, colors.error),
-    };
-    let selected = RANGES
-        .iter()
-        .position(|range| *range == data.selected)
-        .unwrap_or(0);
-    let chips = range_chips::<S>(
-        &RANGE_CHIPS,
-        selected,
-        Rc::new(move |index| on_range(RANGES[index])),
-        colors,
-    );
+    let kit = Kit::new(colors);
     let cards: Vec<AnyView<S>> = vec![
-        any(chips),
+        any(range_row::<S>(data.selected, on_range, colors)),
         any(usage_card(data, &kit)),
         any(cores_card(data, &kit)),
         any(system_card(data, &kit)),
@@ -122,6 +116,23 @@ pub fn cpu_detail<S: 'static>(
             .children(cards)
             .gap(CARD_GAP)
             .cross_axis(CrossAxisAlignment::Stretch),
+    )
+}
+
+pub(super) fn range_row<S: 'static>(
+    selected: HistoryRange,
+    on_range: Rc<dyn Fn(HistoryRange)>,
+    colors: &Palette,
+) -> impl View<S> + use<S> {
+    let selected = RANGES
+        .iter()
+        .position(|range| *range == selected)
+        .unwrap_or(0);
+    range_chips::<S>(
+        &RANGE_CHIPS,
+        selected,
+        Rc::new(move |index| on_range(RANGES[index])),
+        colors,
     )
 }
 
@@ -138,7 +149,10 @@ pub fn usage_split(sample: &VitalsSample) -> Vec<(&'static str, f32)> {
     split
 }
 
-fn legend<S: 'static>(sample: &VitalsSample, kit: &Kit<'_>) -> Option<impl View<S> + use<S>> {
+pub(super) fn legend<S: 'static>(
+    sample: &VitalsSample,
+    kit: &Kit<'_>,
+) -> Option<impl View<S> + use<S>> {
     let colors = kit.colors;
     let entries: Vec<AnyView<S>> = usage_split(sample)
         .into_iter()
@@ -182,22 +196,19 @@ fn legend<S: 'static>(sample: &VitalsSample, kit: &Kit<'_>) -> Option<impl View<
     )
 }
 
-fn usage_card<S: 'static>(data: &CpuDetail<'_>, kit: &Kit<'_>) -> impl View<S> + use<S> {
+/// Total usage over the shown range with the system share drawn over it.
+pub(super) fn usage_chart<S: 'static>(
+    data: &CpuDetail<'_>,
+    kit: &Kit<'_>,
+) -> impl View<S> + use<S> {
     let colors = kit.colors;
     let percent = data.sample.map(|s| s.cpu_percent);
-    let value = percent.map_or_else(|| NO_READING.to_string(), format::whole_percent);
-    let mut top = row()
-        .flex(1, reading(&value, "%", kit.ink(percent), colors))
-        .cross_axis(CrossAxisAlignment::Start);
-    if let Some(legend) = data.sample.and_then(|s| legend(s, kit)) {
-        top = top.child(legend);
-    }
     let span = span_label(data.shown);
     let spoken = percent.map_or_else(
         || format!("no reading, last {span}"),
         |p| format!("{} percent, last {span}", format::whole_percent(p)),
     );
-    let chart = time_series::<S>()
+    time_series::<S>()
         .series(
             data.total.clone(),
             SeriesStyle::color(colors.success).tone_along_value(kit.tone.clone()),
@@ -212,7 +223,21 @@ fn usage_card<S: 'static>(data: &CpuDetail<'_>, kit: &Kit<'_>) -> impl View<S> +
         .label_style(CORNER_LABEL_SIZE, colors.fg_faintest)
         .height(USAGE_HEIGHT)
         .semantics(USAGE_CHART_LABEL)
-        .semantic_value(spoken);
+        .semantic_value(spoken)
+}
+
+fn usage_card<S: 'static>(data: &CpuDetail<'_>, kit: &Kit<'_>) -> impl View<S> + use<S> {
+    let colors = kit.colors;
+    let percent = data.sample.map(|s| s.cpu_percent);
+    let value = percent.map_or_else(|| NO_READING.to_string(), format::whole_percent);
+    let mut top = row()
+        .flex(1, reading(&value, "%", kit.ink(percent), colors))
+        .cross_axis(CrossAxisAlignment::Start);
+    if let Some(legend) = data.sample.and_then(|s| legend(s, kit)) {
+        top = top.child(legend);
+    }
+    let span = span_label(data.shown);
+    let chart = usage_chart::<S>(data, kit);
     monitor_card(
         &CardHead {
             title: USAGE_TITLE,

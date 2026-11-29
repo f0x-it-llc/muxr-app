@@ -1,5 +1,6 @@
 //! Headless coverage of the `/monitor` routes: the Pro guard, the host strip, the full-page states,
-//! the overflow menu, the overview, the cpu view and the processes view with its sheet.
+//! the overflow menu, the overview, the cpu view, the processes view with its sheet, and the
+//! full-band tablet dashboard.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -24,7 +25,7 @@ use muxr::features::monitor::domain::entities::{
     VitalsDetail, VitalsSample,
 };
 use muxr::features::monitor::presentation::controllers::{
-    FILTER_DEBOUNCE, INTERVALS_MS, LiveSeries,
+    FILTER_DEBOUNCE, INTERVALS_MS, LiveSeries, PROCESS_LIMIT,
 };
 use muxr::features::monitor::presentation::pages::DECIDING_LIMIT;
 use muxr::features::monitor::presentation::widgets::{
@@ -39,6 +40,10 @@ use muxr::features::monitor::presentation::widgets::{
     ASCENDING, DESCENDING, EXITED, NO_MATCHES, OTHER_SIGNALS, PROCESS_CHART_LABEL,
     PROCESS_CHART_TITLE, READ_ONLY_BADGE, READ_ONLY_NOTE, SIGNAL_HINT, confirm_title, row_label,
     sent_toast, signal_label, sort_chip,
+};
+use muxr::features::monitor::presentation::widgets::{
+    CPU_HEADING, DETAILS, MEM_HEADING, PID_HEADING, PROCESS_HEADING, SELECTED, USER_HEADING,
+    action_meta,
 };
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
@@ -79,6 +84,7 @@ enum Layout {
     Compact,
     Tablet,
     TallCompact,
+    TabletPortrait,
 }
 
 macro_rules! both_layouts {
@@ -103,6 +109,7 @@ impl Layout {
             Layout::Compact => Size::new(390.0, 844.0),
             Layout::Tablet => Size::new(1024.0, 768.0),
             Layout::TallCompact => Size::new(390.0, 1_600.0),
+            Layout::TabletPortrait => Size::new(768.0, 1_024.0),
         }
     }
 }
@@ -1890,4 +1897,281 @@ fn a_server_switch_under_an_open_sheet_never_signals_the_new_server() {
     }
     assert!(!h.shows(&confirm_title(ProcessSignal::Kill, "cargo")));
     assert!(mock.signals().is_empty());
+}
+
+const SEEDED_BRAND: &str = "AMD Ryzen 7 7840U";
+
+impl Harness {
+    fn dashboard() -> Self {
+        app_toasts().clear();
+        let mut h = Harness::pro(Layout::Tablet);
+        h.push(MONITOR_ROUTE);
+        h.until("the dashboard", |h| {
+            h.shows(LIVE_3S) && h.shows(PID_HEADING)
+        });
+        h.show_table(process_table());
+        h
+    }
+
+    fn resize(&mut self, layout: Layout) {
+        self.size = layout.size();
+        support::reprovide_metrics(metrics_at(self.size.width, self.size.height));
+        self.settle();
+        self.pump();
+    }
+
+    fn select(&mut self, name: &str) {
+        self.tap(&label_of(name));
+        self.until("the action bar", |h| h.shows(DETAILS));
+    }
+}
+
+#[test]
+fn a_full_band_tablet_shows_every_card_and_the_process_table_at_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(Layout::Tablet);
+    h.push(MONITOR_ROUTE);
+    h.until("the live strip", |h| h.shows(LIVE_3S));
+    let mock = expect_mock_monitor_repository();
+    mock.push_sample(overview_sample(8));
+    mock.push_snapshot(overview_snapshot());
+    let cargo = row_label(&overview_snapshot().rows[0]);
+    h.until("the readings", |h| h.shows("63") && h.shows(&cargo));
+
+    for title in [
+        CPU_TITLE,
+        MEMORY_TITLE,
+        DISKS_TITLE,
+        NETWORK_TITLE,
+        PROCESSES_TITLE,
+    ] {
+        assert!(h.shows(&title.to_uppercase()), "{title}: {:?}", h.texts());
+    }
+    let active = format!("{CPU_HEADING} {DESCENDING}");
+    for heading in [
+        PID_HEADING,
+        USER_HEADING,
+        PROCESS_HEADING,
+        &active,
+        MEM_HEADING,
+    ] {
+        assert!(h.shows(heading), "{heading}: {:?}", h.texts());
+    }
+    for label in [
+        USAGE_CHART_LABEL,
+        CORE_STRIP_LABEL,
+        MEMORY_METER_LABEL,
+        NETWORK_CHART_LABEL,
+        "disk /data",
+        "user 50%",
+        "214 \u{b7} 3 RUNNING",
+    ] {
+        assert!(h.shows(label), "{label}: {:?}", h.texts());
+    }
+    assert_eq!(h.selected_chips(), ["1m"]);
+    for absent in [ALL_PROCESSES, CPU_CARD_LABEL, PROCESSES_CARD_LABEL] {
+        assert!(!h.shows(absent), "{absent} is not a link here");
+    }
+    assert!(
+        h.texts()
+            .iter()
+            .any(|t| t.starts_with(SEEDED_IDENTITY) && t.ends_with(SEEDED_BRAND)),
+        "the strip names the processor: {:?}",
+        h.texts()
+    );
+
+    assert_eq!(full_opens(), 1, "one vitals stream");
+    let lists = mock.process_opens();
+    assert_eq!(lists.len(), 1, "one process stream: {lists:?}");
+    assert_eq!(lists[0].limit, PROCESS_LIMIT);
+    assert_eq!(mock.open_watches(), 2);
+}
+
+#[test]
+fn a_collapsed_tablet_keeps_the_phone_stack() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::overview_with(Layout::TabletPortrait, overview_sample(8));
+
+    assert!(h.shows(ALL_PROCESSES), "{:?}", h.texts());
+    assert!(h.shows(CPU_CARD_LABEL));
+    assert!(!h.shows(PID_HEADING));
+    assert!(!h.shows(USAGE_CHART_LABEL));
+    let lists = expect_mock_monitor_repository().process_opens();
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert_eq!(lists[0].limit, OVERVIEW_ROWS);
+}
+
+#[test]
+fn a_header_tap_sorts_by_its_column_and_a_second_tap_reverses_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    let mock = expect_mock_monitor_repository();
+    let before = mock.process_opens().len();
+
+    h.tap(MEM_HEADING);
+    let chosen = last_open();
+    assert_eq!(mock.process_opens().len(), before + 1);
+    assert_eq!((chosen.sort, chosen.reverse), (ProcessSort::Memory, false));
+    let descending = format!("{MEM_HEADING} {DESCENDING}");
+    assert!(h.shows(&descending), "{:?}", h.texts());
+    assert!(h.shows(CPU_HEADING), "the old column loses its marker");
+
+    h.tap(&descending);
+    let flipped = last_open();
+    assert_eq!(mock.process_opens().len(), before + 2);
+    assert_eq!((flipped.sort, flipped.reverse), (ProcessSort::Memory, true));
+    assert!(h.shows(&format!("{MEM_HEADING} {ASCENDING}")));
+
+    h.tap(PID_HEADING);
+    assert_eq!(
+        (last_open().sort, last_open().reverse),
+        (ProcessSort::Pid, false)
+    );
+    assert!(h.shows(&format!("{PID_HEADING} {ASCENDING}")));
+    let sorted = mock.process_opens().len();
+    h.tap_text(USER_HEADING);
+    assert_eq!(
+        mock.process_opens().len(),
+        sorted,
+        "the user column sorts nothing"
+    );
+}
+
+#[test]
+fn a_selected_row_raises_the_action_bar_and_kill_signals_it_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    let mock = expect_mock_monitor_repository();
+    set_server_version(SERVER_VERSION);
+
+    h.select("cargo");
+
+    assert_eq!(last_open().pinned, Some((CARGO_PID, CARGO_START)));
+    assert!(h.shows(&action_meta(&cargo_row(), 0)), "{:?}", h.texts());
+    assert!(h.shows(SELECTED), "the row reads as selected");
+    for control in [DETAILS, "Terminate", "Kill"] {
+        assert!(h.shows(control), "{control}: {:?}", h.texts());
+    }
+
+    let title = confirm_title(ProcessSignal::Kill, "cargo");
+    h.tap("Kill");
+    h.until("the confirmation", |h| h.shows(&title));
+    let body = h
+        .texts()
+        .into_iter()
+        .find(|t| t.starts_with("SIGKILL"))
+        .unwrap_or_else(|| panic!("no body: {:?}", h.texts()));
+    for part in ["48213", HOST, SERVER_VERSION] {
+        assert!(body.contains(part), "{part}: {body}");
+    }
+    h.confirm("Kill");
+    let toast = sent_toast(ProcessSignal::Kill, "cargo");
+    h.until("the sent toast", |h| h.toasted(&toast));
+
+    assert_eq!(
+        mock.signals(),
+        [(CARGO_PID, CARGO_START, ProcessSignal::Kill)]
+    );
+}
+
+#[test]
+fn tapping_the_selected_row_again_clears_the_selection() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    let zellij = process_table().rows[0].clone();
+    let threadless = row_label(&zellij);
+
+    h.select("zellij");
+    let meta = action_meta(&zellij, 0);
+    assert!(!meta.contains("threads"), "{meta}");
+    assert!(h.shows(&meta), "{meta}: {:?}", h.texts());
+
+    h.tap(&threadless);
+    h.until("the bar gone", |h| !h.shows(DETAILS));
+    assert_eq!(last_open().pinned, None);
+    assert!(!h.shows(SELECTED));
+}
+
+#[test]
+fn a_read_only_dashboard_offers_only_details() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    expect_connection_controller().is_read_only.set(true);
+
+    h.select("cargo");
+
+    assert!(!h.shows("Terminate"), "{:?}", h.texts());
+    assert!(!h.shows("Kill"));
+    h.tap(DETAILS);
+    h.until("the process sheet", |h| h.shows(READ_ONLY_BADGE));
+    assert!(expect_mock_monitor_repository().signals().is_empty());
+}
+
+#[test]
+fn a_resize_across_the_band_keeps_the_stream_the_range_and_the_selection() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    let mock = expect_mock_monitor_repository();
+    let screens = full_opens();
+    h.tap("15m");
+    h.until("the 15m range", |h| {
+        h.descriptions().iter().any(|d| d.ends_with("last 15m"))
+    });
+    h.select("cargo");
+
+    h.resize(Layout::TabletPortrait);
+    h.until("the phone stack", |h| h.shows(ALL_PROCESSES));
+    assert!(!h.shows(PID_HEADING), "{:?}", h.texts());
+    assert_eq!(full_opens(), screens, "the vitals stream stayed open");
+    assert_eq!(mock.open_watches(), 2, "the vitals and the top rows");
+
+    h.resize(Layout::Tablet);
+    h.until("the dashboard", |h| h.shows(PID_HEADING));
+    assert_eq!(full_opens(), screens, "still the same vitals stream");
+    assert_eq!(mock.open_watches(), 2, "the vitals and the process list");
+    assert_eq!(h.selected_chips(), ["15m"]);
+    h.until("the kept selection", |h| h.shows(DETAILS));
+    assert!(h.shows(&action_meta(&cargo_row(), 0)));
+    assert_eq!(last_open().pinned, Some((CARGO_PID, CARGO_START)));
+}
+
+#[test]
+fn a_sub_route_on_a_full_band_shows_the_dashboard_on_the_same_streams() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    let mock = expect_mock_monitor_repository();
+    let (lists, screens) = (mock.process_opens().len(), full_opens());
+
+    for view in [MonitorView::Processes, MonitorView::Cpu] {
+        h.push(monitor_location(view));
+        h.until("the sub-route", |h| {
+            !h.shows(MENU_BUTTON) && h.shows(LIVE_3S)
+        });
+
+        assert!(h.shows(PID_HEADING), "{view:?}: {:?}", h.texts());
+        assert!(h.shows(&MEMORY_TITLE.to_uppercase()), "{view:?}");
+        assert!(!h.shows(ALL_PROCESSES), "{view:?}");
+        assert_eq!(
+            mock.process_opens().len(),
+            lists,
+            "{view:?}: no second list"
+        );
+        assert_eq!(full_opens(), screens, "{view:?}");
+        assert_eq!(mock.open_watches(), 2, "{view:?}");
+
+        h.back_to_the_overview();
+        assert_eq!(
+            mock.process_opens().len(),
+            lists,
+            "{view:?}: popping kept the list"
+        );
+    }
 }

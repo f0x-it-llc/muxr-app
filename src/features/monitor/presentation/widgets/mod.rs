@@ -1,13 +1,16 @@
 //! The monitor screens' widget clusters: the host strip, the full-page states, the overflow menu,
-//! the card chrome, the overview and cpu cards, the range chips, the process line, list and sheet.
+//! the card chrome, the overview and cpu cards, the range chips, the process line, list, sheet and
+//! table, and the tablet dashboard.
 
 mod card;
 mod cpu_detail;
+mod dashboard;
 mod host_strip;
 mod menu;
 mod overview;
 mod process_row;
 mod process_sheet;
+mod process_table;
 mod processes;
 mod range_chips;
 mod states;
@@ -18,8 +21,10 @@ pub use cpu_detail::{
     RANGE_CHIPS, RANGES, SYSTEM_TITLE, USAGE_CHART_LABEL, USAGE_TITLE, cpu_detail, span_label,
     system_facts, usage_split,
 };
+pub use dashboard::{Dashboard, DashboardTaps, dashboard};
 pub use host_strip::{
-    HostStrip, cpu_identity, cpu_reading, frequency_label, host_strip, uptime_label,
+    HostStrip, branded_identity, cpu_identity, cpu_reading, frequency_label, host_strip,
+    uptime_label,
 };
 pub use menu::{MENU_TITLE, PAUSE_LABEL, RESUME_LABEL, menu_body};
 pub use overview::{
@@ -37,6 +42,10 @@ pub use process_sheet::{
     EXITED, OTHER_SIGNAL_SET, OTHER_SIGNALS, PROCESS_CHART_LABEL, PROCESS_CHART_TITLE,
     ProcessSheet, READ_ONLY_BADGE, READ_ONLY_NOTE, SIGNAL_HINT, SIGNALS, SheetTaps, confirm_body,
     confirm_title, parent_line, process_sheet, sent_toast, signal_label, signal_name, state_badge,
+};
+pub use process_table::{
+    DETAILS, PID_HEADING, ProcessTable, SELECTED, TableTaps, USER_HEADING, action_meta,
+    process_table,
 };
 pub use processes::{
     ASCENDING, DESCENDING, FILTER_PLACEHOLDER, NO_MATCHES, ProcessList, ProcessTaps, SORTS,

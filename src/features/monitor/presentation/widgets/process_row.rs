@@ -13,8 +13,8 @@ use crate::ui::spacing;
 pub const PROCESS_HEADING: &str = "PROCESS";
 pub const CPU_HEADING: &str = "CPU%";
 pub const MEM_HEADING: &str = "MEM";
-const CPU_COLUMN: f64 = 64.0;
-const MEM_COLUMN: f64 = 64.0;
+pub(super) const CPU_COLUMN: f64 = 64.0;
+pub(super) const MEM_COLUMN: f64 = 64.0;
 const HAIR_THICKNESS: f32 = 3.0;
 const HAIR_LENGTH: f32 = 38.0;
 const SEPARATOR: &str = " \u{b7} ";
@@ -32,7 +32,7 @@ pub fn process_memory(row: &ProcessRow) -> String {
         .map_or_else(|| NO_READING.to_string(), format::bytes)
 }
 
-fn right<S: 'static>(width: f64, child: impl View<S>) -> impl View<S> {
+pub(super) fn right<S: 'static>(width: f64, child: impl View<S>) -> impl View<S> {
     SizedBox::<S>(Some(width), None).child(
         row()
             .child(child)
@@ -49,22 +49,28 @@ fn sorts_column(sort: ProcessSort, column: &str) -> bool {
     }
 }
 
-/// The sorted column reads in the accent, with `marker` after it when given.
+/// A column title: the sorted one in the accent, with `marker` after it when given.
+pub(super) fn heading<S: 'static>(
+    label: &str,
+    active: bool,
+    marker: Option<&str>,
+    colors: &Palette,
+) -> impl View<S> + use<S> {
+    let (shown, ink) = if active {
+        let shown = marker.map_or_else(|| label.to_string(), |m| format!("{label} {m}"));
+        (shown, colors.amber)
+    } else {
+        (label.to_string(), colors.fg_dim)
+    };
+    text(shown).style(inked(&active_theme().type_scale.label_small, ink))
+}
+
 pub fn process_header<S: 'static>(
     sort: ProcessSort,
     marker: Option<&str>,
     colors: &Palette,
 ) -> impl View<S> + use<S> {
-    let theme = active_theme();
-    let heading = |label: &str| {
-        let (label, ink) = if sorts_column(sort, label) {
-            let shown = marker.map_or_else(|| label.to_string(), |m| format!("{label} {m}"));
-            (shown, colors.amber)
-        } else {
-            (label.to_string(), colors.fg_dim)
-        };
-        text(label).style(inked(&theme.type_scale.label_small, ink))
-    };
+    let heading = |label: &str| heading(label, sorts_column(sort, label), marker, colors);
     row()
         .flex(1, heading(PROCESS_HEADING))
         .child(right(CPU_COLUMN, heading(CPU_HEADING)))
@@ -72,33 +78,41 @@ pub fn process_header<S: 'static>(
         .cross_axis(CrossAxisAlignment::Center)
 }
 
-pub fn process_row<S: 'static>(
-    row_data: &ProcessRow,
-    tone: &Tone,
+/// The name over one dimmed line, both cut to one line.
+pub(super) fn name_cell<S: 'static>(
+    name: &str,
+    subtitle: String,
     colors: &Palette,
 ) -> impl View<S> + use<S> {
     let theme = active_theme();
-    let cpu = row_data.cpu_percent;
-    let identity = column()
+    column()
         .child(
-            text(row_data.name.clone())
+            text(name.to_string())
                 .style(inked(&theme.type_scale.label_large, colors.fg))
                 .max_lines(1)
                 .overflow(TextOverflow::Ellipsis),
         )
         .child(
-            text(process_subtitle(row_data))
+            text(subtitle)
                 .style(inked(&theme.type_scale.label_small, colors.fg_dim))
                 .max_lines(1)
                 .overflow(TextOverflow::Ellipsis),
         )
         .gap(spacing::MICRO)
-        .cross_axis(CrossAxisAlignment::Stretch);
+        .cross_axis(CrossAxisAlignment::Stretch)
+}
+
+pub(super) fn cpu_cell<S: 'static>(
+    row_data: &ProcessRow,
+    tone: &Tone,
+    colors: &Palette,
+) -> impl View<S> + use<S> {
+    let cpu = row_data.cpu_percent;
     let load = column()
-        .child(
-            text(format!("{cpu:.1}"))
-                .style(inked(&theme.type_scale.label_large, tone.color_at(cpu))),
-        )
+        .child(text(format!("{cpu:.1}")).style(inked(
+            &active_theme().type_scale.label_large,
+            tone.color_at(cpu),
+        )))
         .child(
             meter(cpu)
                 .thickness(HAIR_THICKNESS)
@@ -109,13 +123,32 @@ pub fn process_row<S: 'static>(
         )
         .gap(spacing::TIGHT)
         .cross_axis(CrossAxisAlignment::Start);
+    right(CPU_COLUMN, load)
+}
+
+pub(super) fn memory_cell<S: 'static>(
+    row_data: &ProcessRow,
+    colors: &Palette,
+) -> impl View<S> + use<S> {
+    right(
+        MEM_COLUMN,
+        text(process_memory(row_data))
+            .style(inked(&active_theme().type_scale.label_large, colors.fg)),
+    )
+}
+
+pub fn process_row<S: 'static>(
+    row_data: &ProcessRow,
+    tone: &Tone,
+    colors: &Palette,
+) -> impl View<S> + use<S> {
     row()
-        .flex(1, identity)
-        .child(right(CPU_COLUMN, load))
-        .child(right(
-            MEM_COLUMN,
-            text(process_memory(row_data)).style(inked(&theme.type_scale.label_large, colors.fg)),
-        ))
+        .flex(
+            1,
+            name_cell(&row_data.name, process_subtitle(row_data), colors),
+        )
+        .child(cpu_cell(row_data, tone, colors))
+        .child(memory_cell(row_data, colors))
         .gap(spacing::SM)
         .cross_axis(CrossAxisAlignment::Start)
 }

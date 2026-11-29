@@ -286,13 +286,13 @@ fn cpu_chart<S: 'static>(
         .cross_axis(CrossAxisAlignment::Stretch)
 }
 
-fn signal_button<S: 'static>(
+pub(super) fn signal_button<S: 'static>(
     signal: ProcessSignal,
     style: ButtonStyle,
     disabled: bool,
-    taps: &SheetTaps,
+    on_signal: &Rc<dyn Fn(ProcessSignal)>,
 ) -> impl View<S> + use<S> {
-    let on_signal = Rc::clone(&taps.on_signal);
+    let on_signal = Rc::clone(on_signal);
     button(signal_label(signal), move |_: &mut S| {
         if !disabled {
             on_signal(signal);
@@ -309,8 +309,8 @@ fn signal_pair<S: 'static>(
     taps: &SheetTaps,
 ) -> impl View<S> + use<S> {
     row()
-        .flex(1, signal_button(pair[0], style, disabled, taps))
-        .flex(1, signal_button(pair[1], style, disabled, taps))
+        .flex(1, signal_button(pair[0], style, disabled, &taps.on_signal))
+        .flex(1, signal_button(pair[1], style, disabled, &taps.on_signal))
         .gap(spacing::BASE)
         .cross_axis(CrossAxisAlignment::Center)
 }

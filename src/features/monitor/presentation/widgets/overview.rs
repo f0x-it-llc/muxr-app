@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use frust::{
-    AnyView, Color, CrossAxisAlignment, EdgeInsets, IconSource, Padding, SizedBox, View, any,
-    column, divider, icon, icons, row, semantics, text,
+    AnyView, Color, CrossAxisAlignment, EdgeInsets, FlexView, IconSource, Padding, SizedBox, View,
+    any, column, divider, icon, icons, row, semantics, text,
 };
 use frust_charts::{
     MeterValue, PlotStyle, Samples, Segment, SeriesStyle, Tone, YDomain, heat_cells, meter,
@@ -50,6 +50,7 @@ const CARD_GAP: f64 = spacing::SHEET;
 const PAGE_PAD: f64 = spacing::XL;
 const CPU_CHART_HEIGHT: f32 = 56.0;
 const NET_CHART_HEIGHT: f32 = 64.0;
+const NET_BESIDE_HEIGHT: f32 = 112.0;
 const CORE_HEIGHT: f32 = 28.0;
 const CORE_GAP: f32 = 6.0;
 const DENSE_CORE_GAP: f32 = 2.0;
@@ -82,13 +83,21 @@ pub struct OverviewTaps {
     pub on_processes: Rc<dyn Fn()>,
 }
 
-struct Kit<'a> {
+pub(super) struct Kit<'a> {
     colors: &'a Palette,
     tone: Tone,
     upload: Color,
 }
 
-impl Kit<'_> {
+impl<'a> Kit<'a> {
+    pub(super) fn new(colors: &'a Palette) -> Self {
+        Kit {
+            colors,
+            tone: Tone::load(colors.success, colors.warning, colors.error),
+            upload: colors.amber,
+        }
+    }
+
     fn ink(&self, percent: Option<f32>) -> Color {
         percent.map_or(self.colors.fg_faintest, |p| self.tone.color_at(p))
     }
@@ -114,11 +123,7 @@ pub fn overview<S: 'static>(
     taps: &OverviewTaps,
     colors: &Palette,
 ) -> impl View<S> + use<S> {
-    let kit = Kit {
-        colors,
-        tone: Tone::load(colors.success, colors.warning, colors.error),
-        upload: colors.amber,
-    };
+    let kit = Kit::new(colors);
     let cards: Vec<AnyView<S>> = vec![
         any(tappable_card(
             cpu_card(data, &kit),
@@ -159,20 +164,28 @@ pub fn cpu_meta(sample: Option<&VitalsSample>, host: Option<&HostInfo>) -> Optio
     (!parts.is_empty()).then(|| parts.join(SEPARATOR))
 }
 
-fn cpu_card<S: 'static>(data: &Overview<'_>, kit: &Kit<'_>) -> impl View<S> + use<S> {
+/// The big percent and, when reported, the load averages beside it.
+pub(super) fn cpu_top<S: 'static>(sample: Option<&VitalsSample>, kit: &Kit<'_>) -> FlexView<S> {
     let colors = kit.colors;
-    let percent = data.sample.map(|s| s.cpu_percent);
+    let percent = sample.map(|s| s.cpu_percent);
     let value = percent.map_or_else(|| NO_READING.to_string(), format::whole_percent);
     let mut top = row()
         .child(reading(&value, "%", kit.ink(percent), colors))
         .gap(spacing::HERO)
         .cross_axis(CrossAxisAlignment::Start);
-    if let Some(load) = data.sample.and_then(|s| s.load) {
+    if let Some(load) = sample.and_then(|s| s.load) {
         let loads = [load.one, load.five, load.fifteen]
             .map(format::load)
             .join("  ");
         top = top.child(key_value(LOAD_KEY, kit.label(loads, colors.fg), colors));
     }
+    top
+}
+
+fn cpu_card<S: 'static>(data: &Overview<'_>, kit: &Kit<'_>) -> impl View<S> + use<S> {
+    let colors = kit.colors;
+    let percent = data.sample.map(|s| s.cpu_percent);
+    let top = cpu_top(data.sample, kit);
     let spoken = percent.map_or_else(
         || format!("{CPU_CHART_LABEL} no reading"),
         |p| format!("{CPU_CHART_LABEL} {} percent", format::whole_percent(p)),
@@ -211,7 +224,7 @@ fn cpu_card<S: 'static>(data: &Overview<'_>, kit: &Kit<'_>) -> impl View<S> + us
     )
 }
 
-fn cores_view<S: 'static>(cores: &Samples, kit: &Kit<'_>) -> AnyView<S> {
+pub(super) fn cores_view<S: 'static>(cores: &Samples, kit: &Kit<'_>) -> AnyView<S> {
     if cores.len() > MAX_STRIP_CORES {
         return any(heat_cells::<S>(cores.clone())
             .columns(HEAT_COLUMNS)
@@ -233,7 +246,7 @@ fn cores_view<S: 'static>(cores: &Samples, kit: &Kit<'_>) -> AnyView<S> {
         .semantics(CORE_STRIP_LABEL))
 }
 
-fn memory_card<S: 'static>(data: &Overview<'_>, kit: &Kit<'_>) -> impl View<S> + use<S> {
+pub(super) fn memory_card<S: 'static>(data: &Overview<'_>, kit: &Kit<'_>) -> impl View<S> + use<S> {
     let colors = kit.colors;
     let memory = data.sample.map(|s| s.memory);
     let used_percent = memory.and_then(|m| format::fraction_percent(m.used, m.total));
@@ -346,7 +359,7 @@ pub fn io_line(read: Option<u64>, write: Option<u64>) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("   "))
 }
 
-fn disks_card<S: 'static>(data: &Overview<'_>, kit: &Kit<'_>) -> impl View<S> + use<S> {
+pub(super) fn disks_card<S: 'static>(data: &Overview<'_>, kit: &Kit<'_>) -> impl View<S> + use<S> {
     let colors = kit.colors;
     let mut body = column()
         .gap(spacing::MD)
@@ -454,13 +467,22 @@ pub fn network_totals(rx_total: u64, tx_total: u64, address: Option<&str>) -> St
 }
 
 fn network_card<S: 'static>(data: &Overview<'_>, kit: &Kit<'_>) -> impl View<S> + use<S> {
+    network_card_laid(data, kit, false)
+}
+
+/// `beside` puts the readouts in a column left of a taller chart; otherwise they sit above it.
+pub(super) fn network_card_laid<S: 'static>(
+    data: &Overview<'_>,
+    kit: &Kit<'_>,
+    beside: bool,
+) -> impl View<S> + use<S> {
     let colors = kit.colors;
     let net = data.sample.and_then(|s| s.net.as_ref());
     let (rx, tx) = (net.and_then(|n| n.rx_bps), net.and_then(|n| n.tx_bps));
-    let rates = row()
-        .flex(1, rate_reading(icons::ARROW_DOWNWARD, colors.cyan, rx, kit))
-        .flex(1, rate_reading(icons::ARROW_UPWARD, kit.upload, tx, kit))
-        .cross_axis(CrossAxisAlignment::Center);
+    let (down, up) = (
+        rate_reading(icons::ARROW_DOWNWARD, colors.cyan, rx, kit),
+        rate_reading(icons::ARROW_UPWARD, kit.upload, tx, kit),
+    );
     let spoken = |bps: Option<u64>| bps.map_or_else(|| NO_READING.to_string(), format::rate);
     let chart = time_series::<S>()
         .mirrored(
@@ -469,24 +491,52 @@ fn network_card<S: 'static>(data: &Overview<'_>, kit: &Kit<'_>) -> impl View<S> 
         )
         .domain(YDomain::auto_from_zero())
         .grid_color(colors.rule)
-        .height(NET_CHART_HEIGHT)
+        .height(if beside {
+            NET_BESIDE_HEIGHT
+        } else {
+            NET_CHART_HEIGHT
+        })
         .semantics(NETWORK_CHART_LABEL)
         .semantic_value(format!("down {}, up {}", spoken(rx), spoken(tx)));
-    let mut body = column()
-        .child(rates)
-        .child(chart)
-        .gap(spacing::MD)
-        .cross_axis(CrossAxisAlignment::Stretch);
-    if let Some(net) = net {
-        body = body.child(kit.small(
+    let totals = net.map(|net| {
+        kit.small::<S>(
             network_totals(
                 net.rx_total_bytes,
                 net.tx_total_bytes,
                 net.address.as_deref(),
             ),
             colors.fg_dim,
-        ));
-    }
+        )
+    });
+    let body: AnyView<S> = if beside {
+        let mut readouts = column()
+            .child(down)
+            .child(up)
+            .gap(spacing::MD)
+            .cross_axis(CrossAxisAlignment::Start);
+        if let Some(totals) = totals {
+            readouts = readouts.child(totals);
+        }
+        any(row()
+            .child(readouts)
+            .flex(1, chart)
+            .gap(spacing::XL)
+            .cross_axis(CrossAxisAlignment::Start))
+    } else {
+        let rates = row()
+            .flex(1, down)
+            .flex(1, up)
+            .cross_axis(CrossAxisAlignment::Center);
+        let mut body = column()
+            .child(rates)
+            .child(chart)
+            .gap(spacing::MD)
+            .cross_axis(CrossAxisAlignment::Stretch);
+        if let Some(totals) = totals {
+            body = body.child(totals);
+        }
+        any(body)
+    };
     monitor_card(
         &CardHead {
             title: NETWORK_TITLE,

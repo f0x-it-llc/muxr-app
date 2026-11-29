@@ -138,23 +138,30 @@ pub fn processes_view<S: 'static>(
     .cross_axis(CrossAxisAlignment::Stretch)
 }
 
+/// The listed rows, or the line shown instead: no snapshot yet, or none matching.
+pub(super) fn listed_rows<'a, S: 'static>(
+    snapshot: Option<&'a ProcessSnapshot>,
+    colors: &Palette,
+) -> Result<&'a [ProcessRow], AnyView<S>> {
+    let line = match snapshot {
+        Some(snapshot) if !snapshot.rows.is_empty() => return Ok(&snapshot.rows),
+        Some(_) => NO_MATCHES,
+        None => NO_READING,
+    };
+    Err(any(Padding(
+        EdgeInsets::symmetric(0.0, PAGE_PAD),
+        text(line.to_string()).style(inked(&active_theme().type_scale.body_small, colors.fg_dim)),
+    )))
+}
+
 fn lines<S: 'static>(data: &ProcessList<'_>, taps: &ProcessTaps, colors: &Palette) -> AnyView<S> {
-    let notice = |line: &str| {
-        any(Padding(
-            EdgeInsets::symmetric(0.0, PAGE_PAD),
-            text(line.to_string())
-                .style(inked(&active_theme().type_scale.body_small, colors.fg_dim)),
-        ))
+    let rows = match listed_rows(data.snapshot, colors) {
+        Ok(rows) => rows,
+        Err(notice) => return notice,
     };
-    let Some(snapshot) = data.snapshot else {
-        return notice(NO_READING);
-    };
-    if snapshot.rows.is_empty() {
-        return notice(NO_MATCHES);
-    }
     let tone = Tone::load(colors.success, colors.warning, colors.error);
     let mut body = column().cross_axis(CrossAxisAlignment::Stretch);
-    for process in &snapshot.rows {
+    for process in rows {
         body = body
             .child(line(process, taps, &tone, colors))
             .child(divider(colors.rule));

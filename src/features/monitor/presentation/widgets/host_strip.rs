@@ -96,6 +96,16 @@ fn identity(host: &HostInfo, now_ms: i64) -> String {
     parts.join(SEPARATOR)
 }
 
+/// The host line with the processor's brand after it, when the host names one.
+pub fn branded_identity(host: &HostInfo, now_ms: i64) -> String {
+    let brand = host.cpu_brand.trim();
+    if brand.is_empty() {
+        identity(host, now_ms)
+    } else {
+        format!("{}{SEPARATOR}{brand}", identity(host, now_ms))
+    }
+}
+
 fn since(since_unix_ms: i64, now_ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(now_ms.saturating_sub(since_unix_ms)).unwrap_or(0))
 }
@@ -194,6 +204,18 @@ mod tests {
             ..host
         };
         assert_eq!(identity(&no_boot, 0), "Arch Linux rolling \u{b7} x86_64");
+        assert_eq!(
+            branded_identity(&no_boot, 0),
+            "Arch Linux rolling \u{b7} x86_64"
+        );
+        let branded = HostInfo {
+            cpu_brand: " Cortex-A76 ".to_string(),
+            ..no_boot
+        };
+        assert_eq!(
+            branded_identity(&branded, 0),
+            "Arch Linux rolling \u{b7} x86_64 \u{b7} Cortex-A76"
+        );
     }
 
     #[test]
