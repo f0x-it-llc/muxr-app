@@ -2211,6 +2211,13 @@ fn a_paused_processes_route_streams_nothing_keeps_its_rows_and_resumes_one_list(
     assert!(h.shows(&label_of("cargo")), "{:?}", h.texts());
     assert!(h.shows(&label_of("kworker")));
 
+    h.tap("memory");
+    h.tap(&label_of("cargo"));
+    h.pump();
+    assert!(h.chip_selected(ACTIVE_SORT), "{:?}", h.texts());
+    assert!(h.shows(&format!("CPU% {DESCENDING}")), "the header");
+    assert!(!h.shows(PROCESS_CHART_LABEL), "no sheet on a still list");
+
     expect_monitor_controller().set_paused(false);
     h.until("the resume", |h| h.shows(LIVE_3S));
     assert_eq!(mock.process_opens().len(), opened + 1, "one reopen");

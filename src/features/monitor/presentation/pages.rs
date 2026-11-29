@@ -466,12 +466,14 @@ impl MonitorScreen {
         }
     }
 
+    /// Paused, the list holds still and takes no taps, as the dashboard's does.
     fn processes_page(
         &self,
         state: &MonitorState,
         colors: &Palette,
     ) -> impl View<MonitorState> + use<> {
         let controller = state.list.list();
+        let live = !state.controller.paused.get();
         let (snapshot, query, filter) = (
             controller.snapshot.get(),
             controller.query.get(),
@@ -492,9 +494,21 @@ impl MonitorScreen {
                 reverse: query.reverse,
             },
             &ProcessTaps {
-                on_filter: Rc::new(move |typed| filtering.set_filter(typed)),
-                on_sort: Rc::new(move |sort| choose_sort(&sorting, sort)),
-                on_open: Rc::new(move |row| opener.open(row)),
+                on_filter: Rc::new(move |typed| {
+                    if live {
+                        filtering.set_filter(typed);
+                    }
+                }),
+                on_sort: Rc::new(move |sort| {
+                    if live {
+                        choose_sort(&sorting, sort);
+                    }
+                }),
+                on_open: Rc::new(move |row| {
+                    if live {
+                        opener.open(row);
+                    }
+                }),
             },
             colors,
         )
