@@ -1,24 +1,49 @@
-//! Headless coverage of the `/monitor` routes: the Pro guard, the host strip, the full-page states
-//! and the overflow menu, driven through the real router at Compact and Tablet sizes.
+//! Headless coverage of the `/monitor` routes: the Pro guard, the host strip, the full-page states,
+//! the overflow menu, the overview, the cpu view, the processes view with its sheet, and the
+//! full-band tablet dashboard.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use frust::{AnyView, Component, GetUntracked, Set, any, button, spawn_local};
+use clean_signals::Failure;
+use frust::{AnyView, Component, GetUntracked, Set, any, button, scroll_view, spawn_local};
+use frust_charts::Samples;
 use frust_core::RenderRoot;
-use frust_core::accesskit::Role;
+use frust_core::accesskit::{Action, Role};
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
-use kurbo::Size;
+use kurbo::{Point, Size};
 
 use muxr::connection::{CAP_HOST_VITALS, ConnectTarget, TrustMode, expect_connection_controller};
-use muxr::features::monitor::di::expect_mock_monitor_repository;
-use muxr::features::monitor::domain::entities::{HostInfo, VitalsDetail};
-use muxr::features::monitor::presentation::controllers::INTERVALS_MS;
+use muxr::failure::AppFailure;
+use muxr::features::monitor::di::{expect_mock_monitor_repository, expect_monitor_controller};
+use muxr::features::monitor::domain::entities::{
+    DiskVolume, HistoryRange, HostInfo, LoadAverage, Memory, NetInterface, ProcessQuery,
+    ProcessRow, ProcessSignal, ProcessSnapshot, ProcessSort, ProcessState, Temperature,
+    VitalsDetail, VitalsSample,
+};
+use muxr::features::monitor::presentation::controllers::{
+    FILTER_DEBOUNCE, INTERVALS_MS, LiveSeries, PROCESS_LIMIT,
+};
+use muxr::features::monitor::presentation::pages::DECIDING_LIMIT;
 use muxr::features::monitor::presentation::widgets::{
-    DISABLED_BODY, DISABLED_TITLE, OFFLINE_TITLE, PAUSE_LABEL, RESUME_LABEL, UNSUPPORTED_TITLE,
-    dimmed, unsupported_body,
+    ALL_PROCESSES, CORE_GRID_LABEL, CORE_HEAT_LABEL, CORE_STRIP_LABEL, CORES_TITLE, CPU_CARD_LABEL,
+    CPU_CHART_LABEL, CPU_TITLE, DECIDING_TITLE, DISABLED_BODY, DISABLED_TITLE, DISKS_TITLE, IO_KEY,
+    LOAD_KEY, MEMORY_METER_LABEL, MEMORY_TITLE, NETWORK_CHART_LABEL, NETWORK_TITLE, OFFLINE_TITLE,
+    OVERVIEW_ROWS, Overview, OverviewTaps, PAUSE_LABEL, PROCESSES_CARD_LABEL, PROCESSES_TITLE,
+    RANGE_CHIPS, RESUME_LABEL, SWAP_METER_LABEL, SYSTEM_TITLE, UNSUPPORTED_TITLE,
+    USAGE_CHART_LABEL, USAGE_TITLE, dimmed, overview, unsupported_body,
+};
+use muxr::features::monitor::presentation::widgets::{
+    ASCENDING, DESCENDING, EXITED, NO_MATCHES, OTHER_SIGNALS, PROCESS_CHART_LABEL,
+    PROCESS_CHART_TITLE, READ_ONLY_BADGE, READ_ONLY_NOTE, SIGNAL_HINT, confirm_title, row_label,
+    sent_toast, signal_label, sort_chip,
+};
+use muxr::features::monitor::presentation::widgets::{
+    CPU_HEADING, DETAILS, MEM_HEADING, PID_HEADING, PROCESS_HEADING, SELECTED, USER_HEADING,
+    action_meta,
 };
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
@@ -29,12 +54,14 @@ use muxr::routes::{
     MONITOR_CPU_ROUTE, MONITOR_PROCESSES_ROUTE, MONITOR_ROUTE, MonitorView, app_nav,
     monitor_location,
 };
+use muxr::ui::palette::Palette;
+use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    metrics_at, node_center_by_label, node_labels, node_roles, node_values, serial, settle_sized,
-    setup, tap,
+    char_key, metrics_at, node_center_by_label, node_center_by_role, node_centers_by_label,
+    node_centers_by_value, node_labels, node_roles, node_values, serial, settle_sized, setup, tap,
 };
 
 const HOST: &str = "mock.example";
@@ -56,6 +83,8 @@ const DEADLINE: Duration = Duration::from_secs(5);
 enum Layout {
     Compact,
     Tablet,
+    TallCompact,
+    TabletPortrait,
 }
 
 macro_rules! both_layouts {
@@ -79,6 +108,8 @@ impl Layout {
         match self {
             Layout::Compact => Size::new(390.0, 844.0),
             Layout::Tablet => Size::new(1024.0, 768.0),
+            Layout::TallCompact => Size::new(390.0, 1_600.0),
+            Layout::TabletPortrait => Size::new(768.0, 1_024.0),
         }
     }
 }
@@ -232,6 +263,15 @@ impl Harness {
     }
 }
 
+/// The screen's own opens; the Sessions vitals row underneath opens the summary.
+fn full_opens() -> usize {
+    expect_mock_monitor_repository()
+        .vitals_opens()
+        .iter()
+        .filter(|detail| **detail != VitalsDetail::Summary)
+        .count()
+}
+
 fn opens_at(interval_ms: u32) -> usize {
     expect_mock_monitor_repository()
         .vitals_opens()
@@ -315,7 +355,7 @@ fn a_server_without_the_capability_gets_the_too_old_state_naming_its_muxrd(layou
     );
     assert!(body.starts_with(HOST));
     assert!(!h.shows_prefix("live"), "{layout:?}");
-    assert!(expect_mock_monitor_repository().vitals_opens().is_empty());
+    assert_eq!(full_opens(), 0, "{layout:?}: the screen opened no stream");
 }
 
 both_layouts!(a_server_without_the_capability_gets_the_too_old_state_naming_its_muxrd);
@@ -398,7 +438,11 @@ fn the_menu_reopens_the_stream_at_the_chosen_interval_and_pauses_it(layout: Layo
     h.until("the 5 s stream", |h| h.shows(LIVE_5S));
 
     assert_eq!(opens_at(5_000), 1, "{layout:?}");
-    assert_eq!(mock.open_watches(), 1, "{layout:?}");
+    assert_eq!(
+        mock.open_watches(),
+        2,
+        "{layout:?}: vitals and the top rows"
+    );
 
     h.tap(MENU_BUTTON);
     h.tap(PAUSE_LABEL);
@@ -410,7 +454,7 @@ fn the_menu_reopens_the_stream_at_the_chosen_interval_and_pauses_it(layout: Layo
     assert!(h.shows(RESUME_LABEL), "{layout:?}");
     h.tap(RESUME_LABEL);
     h.until("the resume", |h| h.shows(LIVE_5S));
-    assert_eq!(mock.open_watches(), 1, "{layout:?}");
+    assert_eq!(mock.open_watches(), 2, "{layout:?}");
 }
 
 both_layouts!(the_menu_reopens_the_stream_at_the_chosen_interval_and_pauses_it);
@@ -588,6 +632,11 @@ fn an_unresolved_entitlement_waits_and_a_pro_answer_never_bounces(layout: Layout
 
     assert!(!h.shows(SHEET_TITLE), "{layout:?}: no bounce while unknown");
     assert!(h.shows(BACK), "{layout:?}: still on the monitor route");
+    assert!(
+        h.shows(DECIDING_TITLE),
+        "{layout:?}: the wait is a loading state, not a blank box: {:?}",
+        h.texts()
+    );
     assert!(!h.shows(LIVE_3S), "{layout:?}");
     assert!(expect_mock_monitor_repository().vitals_opens().is_empty());
 
@@ -596,10 +645,49 @@ fn an_unresolved_entitlement_waits_and_a_pro_answer_never_bounces(layout: Layout
     h.until("the live strip once Pro resolves", |h| h.shows(LIVE_3S));
 
     assert!(!h.shows(SHEET_TITLE), "{layout:?}");
+    assert!(!h.shows(DECIDING_TITLE), "{layout:?}");
     assert!(h.shows(HOST), "{layout:?}");
 }
 
 both_layouts!(an_unresolved_entitlement_waits_and_a_pro_answer_never_bounces);
+
+fn an_entitlement_still_unresolved_at_the_limit_redirects_once(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::free(layout);
+    expect_pro_controller().resolved.set(false);
+
+    let pushed = Instant::now();
+    h.push(MONITOR_ROUTE);
+    let deadline = pushed + DECIDING_LIMIT + DEADLINE;
+    while !h.shows(SHEET_TITLE) {
+        assert!(
+            Instant::now() < deadline,
+            "{layout:?}: no redirect after the limit: {:?}",
+            h.texts()
+        );
+        if pushed.elapsed() < DECIDING_LIMIT {
+            assert!(h.shows(DECIDING_TITLE), "{layout:?}: {:?}", h.texts());
+        }
+        h.pump();
+    }
+
+    assert!(
+        pushed.elapsed() >= DECIDING_LIMIT,
+        "{layout:?}: redirected after {:?}, before the limit",
+        pushed.elapsed()
+    );
+    let sheets = h.texts().iter().filter(|t| *t == SHEET_TITLE).count();
+    assert_eq!(sheets, 1, "{layout:?}: one sheet");
+    h.tap("Not now");
+
+    assert!(h.shows(BRAND), "{layout:?}: Sessions is underneath");
+    assert!(!h.shows(BACK), "{layout:?}");
+    assert!(!h.shows(SHEET_TITLE), "{layout:?}");
+    assert_eq!(full_opens(), 0, "{layout:?}");
+}
+
+both_layouts!(an_entitlement_still_unresolved_at_the_limit_redirects_once);
 
 fn a_revocation_while_mounted_redirects_to_sessions(layout: Layout) {
     let _g = serial();
@@ -625,3 +713,1578 @@ fn a_revocation_while_mounted_redirects_to_sessions(layout: Layout) {
 }
 
 both_layouts!(a_revocation_while_mounted_redirects_to_sessions);
+
+fn leaving_while_deciding_never_redirects_later(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::free(layout);
+    expect_pro_controller().resolved.set(false);
+    h.push(MONITOR_ROUTE);
+    assert!(h.shows(DECIDING_TITLE), "{layout:?}: {:?}", h.texts());
+
+    h.tap(BACK);
+    let after = Instant::now() + DECIDING_LIMIT + Duration::from_millis(500);
+    while Instant::now() < after {
+        h.pump();
+    }
+
+    assert!(!h.shows(SHEET_TITLE), "{layout:?}: {:?}", h.texts());
+    assert!(h.shows(BRAND), "{layout:?}");
+}
+
+both_layouts!(leaving_while_deciding_never_redirects_later);
+
+const GIB: u64 = 1 << 30;
+const MIB: u64 = 1 << 20;
+const DASH: &str = "\u{2014}";
+
+fn overview_sample(cores: usize) -> VitalsSample {
+    VitalsSample {
+        unix_ms: 1_790_086_500_000,
+        cpu_percent: 63.0,
+        cpu_user_percent: Some(50.0),
+        cpu_system_percent: Some(13.0),
+        cpu_iowait_percent: None,
+        core_percent: (0..cores).map(|core| (core * 7 % 100) as f32).collect(),
+        load: Some(LoadAverage {
+            one: 2.41,
+            five: 1.18,
+            fifteen: 0.92,
+        }),
+        cpu_freq_mhz: None,
+        memory: Memory {
+            total: 16 * GIB,
+            used: 98 * GIB / 10,
+            cache: 3 * GIB,
+            free: 16 * GIB - 98 * GIB / 10 - 3 * GIB,
+            available: 6 * GIB,
+        },
+        swap_used_bytes: GIB / 2,
+        swap_total_bytes: 4 * GIB,
+        disks: vec![
+            DiskVolume {
+                mount: "/".to_string(),
+                fs: "ext4".to_string(),
+                total_bytes: 256 * GIB,
+                used_bytes: 118 * GIB,
+            },
+            DiskVolume {
+                mount: "/data".to_string(),
+                fs: "xfs".to_string(),
+                total_bytes: 2_048 * GIB,
+                used_bytes: 1_782 * GIB,
+            },
+        ],
+        disk_read_bps: Some(12 * MIB),
+        disk_write_bps: Some(34 * MIB / 10),
+        net: Some(NetInterface {
+            name: "eth0".to_string(),
+            address: Some("192.168.1.20".to_string()),
+            rx_bps: Some(42 * MIB / 10),
+            tx_bps: Some(380 * 1024),
+            rx_total_bytes: 184 * GIB / 10,
+            tx_total_bytes: 21 * GIB / 10,
+        }),
+        temperatures: vec![Temperature {
+            label: "Tctl".to_string(),
+            celsius: 54.0,
+        }],
+        process_count: Some(214),
+        running_count: Some(3),
+    }
+}
+
+fn process(name: &str, user: &str, command: &str, cpu: f32, memory: Option<u64>) -> ProcessRow {
+    ProcessRow {
+        pid: name.len() as u32,
+        name: name.to_string(),
+        user: user.to_string(),
+        command: command.to_string(),
+        cpu_percent: cpu,
+        memory_bytes: memory,
+        ..ProcessRow::default()
+    }
+}
+
+fn overview_snapshot() -> ProcessSnapshot {
+    ProcessSnapshot {
+        revision: 2,
+        unix_ms: 1_790_086_500_000,
+        total: 214,
+        running: 3,
+        rows: vec![
+            process(
+                "cargo",
+                "ed",
+                "cargo build --workspace",
+                61.4,
+                Some(12 * GIB / 10),
+            ),
+            process("kworker", "root", "", 18.2, None),
+            process("zellij", "ed", "zellij --server", 6.3, Some(184 * MIB)),
+            process("muxrd", "ed", "muxrd --config", 1.1, Some(38 * MIB)),
+        ],
+    }
+}
+
+impl Harness {
+    fn overview_with(layout: Layout, sample: VitalsSample) -> Self {
+        let mut h = Harness::pro(layout);
+        h.push(MONITOR_ROUTE);
+        h.until("the live strip", |h| h.shows(LIVE_3S));
+        let mock = expect_mock_monitor_repository();
+        mock.push_sample(sample);
+        mock.push_snapshot(overview_snapshot());
+        h.until("the cards' readings", |h| h.shows("63") && h.shows("cargo"));
+        h
+    }
+
+    fn descriptions(&self) -> Vec<String> {
+        self.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.description().map(str::to_string))
+            .collect()
+    }
+
+    fn center_of(&self, text: &str) -> Point {
+        node_center_by_label(&self.root, text)
+            .or_else(|| node_centers_by_value(&self.root, text).first().copied())
+            .unwrap_or_else(|| panic!("nothing reads {text:?}; on screen: {:?}", self.texts()))
+    }
+
+    fn tap_text(&mut self, text: &str) {
+        let point = self.center_of(text);
+        tap(&mut self.root, &mut self.state, point);
+        self.settle();
+        self.pump();
+    }
+
+    fn tappable_at(&self, text: &str) -> bool {
+        let point = self.center_of(text);
+        self.root.semantics().nodes.iter().any(|(_, node)| {
+            node.supports_action(Action::Click)
+                && node.bounds().is_some_and(|b| {
+                    (b.x0..=b.x1).contains(&point.x) && (b.y0..=b.y1).contains(&point.y)
+                })
+        })
+    }
+
+    fn back_to_the_overview(&mut self) {
+        self.tap(BACK);
+        self.until("the overview", |h| h.shows(HOST) && h.shows(MENU_BUTTON));
+    }
+}
+
+#[test]
+fn the_five_cards_title_themselves_and_show_the_readings() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::overview_with(Layout::Compact, overview_sample(8));
+
+    let titles = [
+        CPU_TITLE,
+        MEMORY_TITLE,
+        DISKS_TITLE,
+        NETWORK_TITLE,
+        PROCESSES_TITLE,
+    ];
+    for title in titles {
+        assert!(h.shows(&title.to_uppercase()), "{title}: {:?}", h.texts());
+    }
+    for reading in [
+        "8 CORES \u{b7} 54\u{b0}C",
+        &LOAD_KEY.to_uppercase(),
+        "2.41  1.18  0.92",
+        "9.8",
+        "GB used",
+        "61%",
+        "used 9.8 GB",
+        "cache 3.0 GB",
+        "0.5 / 4.0 GB",
+        "2 VOLUMES",
+        "118 / 256 GB",
+        "46%",
+        "/data",
+        "87%",
+        &IO_KEY.to_uppercase(),
+        "read 12.0 MB/s   write 3.4 MB/s",
+        "ETH0",
+        "4.2",
+        "MB/s",
+        "380",
+        "KB/s",
+        "total \u{2193} 18.4 GB  \u{2191} 2.1 GB \u{b7} 192.168.1.20",
+        "214 \u{b7} 3 RUNNING",
+        "ed \u{b7} cargo build --workspace",
+        "61.4",
+        "1.2 GB",
+        "184 MB",
+        ALL_PROCESSES,
+    ] {
+        assert!(h.shows(reading), "{reading}: {:?}", h.texts());
+    }
+    for label in [
+        CPU_CHART_LABEL,
+        MEMORY_METER_LABEL,
+        SWAP_METER_LABEL,
+        NETWORK_CHART_LABEL,
+        "disk /",
+        "disk /data",
+        "cargo cpu",
+    ] {
+        assert!(h.shows(label), "{label} is labelled");
+    }
+    let descriptions = h.descriptions();
+    assert!(
+        descriptions.iter().any(|d| d == "cpu 63 percent"),
+        "{descriptions:?}"
+    );
+    assert!(
+        descriptions
+            .iter()
+            .any(|d| d == "down 4.2 MB/s, up 380 KB/s"),
+        "{descriptions:?}"
+    );
+}
+
+#[test]
+fn a_sample_without_optional_fields_drops_their_labels() {
+    let _g = serial();
+    let _ambient = setup();
+    let sample = VitalsSample {
+        cpu_user_percent: None,
+        cpu_system_percent: None,
+        temperatures: Vec::new(),
+        disk_read_bps: None,
+        disk_write_bps: None,
+        ..overview_sample(8)
+    };
+    let h = Harness::overview_with(Layout::Compact, sample);
+
+    assert!(h.shows("8 CORES"), "{:?}", h.texts());
+    assert!(
+        !h.texts().iter().any(|t| t.contains('\u{b0}')),
+        "no temperature: {:?}",
+        h.texts()
+    );
+    assert!(!h.shows(&IO_KEY.to_uppercase()), "no disk I/O line");
+    assert!(!h.texts().iter().any(|t| t.starts_with("read ")));
+    assert!(h.shows("118 / 256 GB"), "the disks themselves stay");
+}
+
+#[test]
+fn eight_cores_draw_a_meter_strip_and_sixty_four_draw_heat_cells() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::overview_with(Layout::Compact, overview_sample(8));
+
+    assert!(h.shows(CORE_STRIP_LABEL), "{:?}", h.texts());
+    assert!(!h.shows(CORE_HEAT_LABEL));
+
+    expect_mock_monitor_repository().push_sample(VitalsSample {
+        cpu_percent: 64.0,
+        ..overview_sample(64)
+    });
+    h.until("the heat cells", |h| h.shows(CORE_HEAT_LABEL));
+
+    assert!(!h.shows(CORE_STRIP_LABEL));
+    assert!(h.shows("64 CORES \u{b7} 54\u{b0}C"), "{:?}", h.texts());
+}
+
+#[test]
+fn a_row_without_a_command_shows_its_user_and_unknown_memory_a_dash() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::overview_with(Layout::Compact, overview_sample(8));
+
+    assert!(h.shows("kworker"));
+    assert!(h.shows("root"), "{:?}", h.texts());
+    assert!(!h.texts().iter().any(|t| t.starts_with("root \u{b7}")));
+    let dashes = h.texts().iter().filter(|t| *t == DASH).count();
+    assert_eq!(dashes, 1, "only kworker's memory: {:?}", h.texts());
+}
+
+#[test]
+fn the_cpu_and_processes_cards_open_their_routes_and_the_rest_are_not_buttons() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::overview_with(Layout::TallCompact, overview_sample(8));
+
+    for title in [MEMORY_TITLE, DISKS_TITLE, NETWORK_TITLE] {
+        assert!(
+            !h.tappable_at(&title.to_uppercase()),
+            "{title} has no tap target"
+        );
+    }
+    h.tap_text(&MEMORY_TITLE.to_uppercase());
+    assert!(h.shows(HOST), "a memory tap stays on the overview");
+    assert!(h.tappable_at(&CPU_TITLE.to_uppercase()));
+    assert!(h.tappable_at(ALL_PROCESSES));
+
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu route", |h| h.shows(&USAGE_TITLE.to_uppercase()));
+    assert!(!h.shows(HOST), "{:?}", h.texts());
+    h.back_to_the_overview();
+
+    h.tap(PROCESSES_CARD_LABEL);
+    h.until("the processes route", |h| h.shows(ACTIVE_SORT));
+    h.back_to_the_overview();
+
+    h.tap(ALL_PROCESSES);
+    h.until("the processes route", |h| h.shows(ACTIVE_SORT));
+}
+
+#[test]
+fn the_row_stream_runs_only_while_the_overview_is_on_top() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::overview_with(Layout::Compact, overview_sample(8));
+    let mock = expect_mock_monitor_repository();
+
+    let opens = mock.process_opens();
+    assert_eq!(opens.len(), 1, "{opens:?}");
+    assert_eq!(opens[0].limit, OVERVIEW_ROWS);
+    assert_eq!(opens[0].sort, ProcessSort::Cpu);
+    assert_eq!(mock.open_watches(), 2, "the overview's vitals and rows");
+
+    let (drops, screens) = (mock.watch_drops(), full_opens());
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu route", |h| h.shows(&USAGE_TITLE.to_uppercase()));
+    assert_eq!(
+        full_opens(),
+        screens,
+        "the cpu view shares the overview's vitals"
+    );
+    assert_eq!(mock.watch_drops(), drops + 1, "the rows closed");
+    assert_eq!(mock.open_watches(), 1, "one vitals stream, no rows");
+
+    h.back_to_the_overview();
+    h.until("the rows reopened", |_| {
+        expect_mock_monitor_repository().process_opens().len() == 2
+    });
+    assert_eq!(mock.open_watches(), 2, "the vitals and the rows");
+    assert_eq!(full_opens(), screens, "popping back kept the stream");
+
+    let drops = mock.watch_drops();
+    h.tap(BACK);
+    h.until("sessions", |h| h.shows(BRAND));
+    assert_eq!(mock.watch_drops(), drops + 2, "the vitals and the rows");
+    assert_eq!(mock.process_opens().len(), 2, "nothing reopened");
+    assert!(mock.open_watches() <= 1, "at most the sessions summary");
+}
+
+#[test]
+fn a_stale_overview_keeps_its_readings_under_the_wash() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::overview_with(Layout::Compact, overview_sample(8));
+
+    expect_mock_monitor_repository().set_dropped(true);
+    h.until("the stale strip", |h| h.shows_prefix(RECONNECTING));
+
+    for reading in ["63", "9.8", "cargo", "118 / 256 GB", "4.2"] {
+        assert!(h.shows(reading), "{reading} kept: {:?}", h.texts());
+    }
+    h.tap(CPU_CARD_LABEL);
+    assert!(h.shows(HOST), "the wash takes the tap: {:?}", h.texts());
+    assert!(!h.shows(&USAGE_TITLE.to_uppercase()));
+}
+
+#[test]
+fn before_the_first_sample_the_cards_show_dashes_and_empty_charts() {
+    let _g = serial();
+    let _ambient = setup();
+    let colors = Palette::from_theme(&frust_glyph::baseline());
+    let (live, empty, meters) = (LiveSeries::new(20), Samples::new(0), Samples::new(3));
+    let data = Overview {
+        sample: None,
+        host: None,
+        live: &live,
+        cores: &empty,
+        meters: &meters,
+        disks: &empty,
+        processes: None,
+    };
+    let taps = OverviewTaps {
+        on_cpu: Rc::new(|| {}),
+        on_processes: Rc::new(|| {}),
+    };
+    let mut root: RenderRoot<u32, AnyView<u32>> = RenderRoot::new();
+    root.set_theme(Box::new(frust_glyph::baseline()));
+    let mut logic = |_: &mut u32| any(scroll_view(overview::<u32>(&data, &taps, &colors)));
+    let mut tcx = TextContext::new();
+    settle_sized(
+        &mut root,
+        &mut logic,
+        &mut 0,
+        &mut tcx,
+        Layout::Compact.size(),
+    );
+
+    let mut labels = node_labels(&root);
+    labels.extend(node_values(&root));
+    assert!(labels.iter().any(|t| t == DASH), "{labels:?}");
+    assert!(labels.iter().any(|t| t == "used \u{2014}"), "{labels:?}");
+    assert!(labels.iter().any(|t| t == CPU_CHART_LABEL), "{labels:?}");
+    assert!(labels.iter().any(|t| t == CORE_STRIP_LABEL), "{labels:?}");
+    assert!(!labels.iter().any(|t| t.ends_with("CORES")), "{labels:?}");
+    assert!(!labels.iter().any(|t| t.starts_with("total")), "{labels:?}");
+}
+
+#[test]
+fn the_monitor_presentation_reaches_no_sibling_slice() {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/features/monitor/presentation");
+    let mut pending = vec![root];
+    let mut hits = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("the presentation tree") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("a source file");
+            if source.contains("features::sessions") || source.contains("features::connect") {
+                hits.push(path.display().to_string());
+            }
+        }
+    }
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+const USAGE: &str = "USAGE";
+const LIVE_SPAN: &str = "LAST 60S";
+const PAUSED: &str = "paused";
+
+impl Harness {
+    fn cpu_view(layout: Layout) -> Self {
+        let mut h = Harness::pro(layout);
+        h.push(MONITOR_ROUTE);
+        h.until("the live strip", |h| h.shows(LIVE_3S));
+        h.tap(CPU_CARD_LABEL);
+        h.until("the cpu view", |h| h.shows(USAGE) && h.shows(LIVE_3S));
+        h
+    }
+
+    fn chip_selected(&self, label: &str) -> bool {
+        self.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::RadioButton && node.label() == Some(label))
+            .and_then(|(_, node)| node.is_selected())
+            .unwrap_or_else(|| panic!("no chip {label:?}: {:?}", self.texts()))
+    }
+
+    fn selected_chips(&self) -> Vec<&'static str> {
+        RANGE_CHIPS
+            .into_iter()
+            .filter(|chip| self.chip_selected(chip))
+            .collect()
+    }
+
+    fn push_sample(&mut self, sample: VitalsSample, shown: &str) {
+        expect_mock_monitor_repository().push_sample(sample);
+        self.until(shown, |h| h.shows(shown));
+    }
+}
+
+fn history_calls(range: HistoryRange) -> usize {
+    expect_mock_monitor_repository()
+        .history_requests()
+        .iter()
+        .filter(|asked| **asked == range)
+        .count()
+}
+
+#[test]
+fn the_cpu_route_shares_one_full_stream_its_interval_and_its_pause_with_the_overview() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(Layout::Compact);
+    h.push(MONITOR_ROUTE);
+    h.until("the live strip", |h| h.shows(LIVE_3S));
+    let mock = expect_mock_monitor_repository();
+    h.tap(MENU_BUTTON);
+    h.tap("5 s");
+    h.until("the 5 s stream", |h| h.shows(LIVE_5S));
+    let screens = full_opens();
+
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu view", |h| h.shows(USAGE));
+    assert!(h.shows(LIVE_5S), "the overview's interval: {:?}", h.texts());
+    assert_eq!(full_opens(), screens, "no second stream");
+    assert_eq!(mock.open_watches(), 1, "exactly one open vitals stream");
+    assert!(
+        h.shows("AMD Ryzen 7 7840U \u{b7} 16 cores"),
+        "{:?}",
+        h.texts()
+    );
+    let clocked = VitalsSample {
+        cpu_freq_mhz: Some(2_400),
+        ..overview_sample(8)
+    };
+    h.push_sample(clocked, "AMD Ryzen 7 7840U \u{b7} 8 cores \u{b7} 2.4 GHz");
+    assert!(h.shows("54\u{b0}C"), "the temperature on the right");
+
+    h.back_to_the_overview();
+    assert_eq!(full_opens(), screens, "popping back keeps the stream");
+    h.tap(MENU_BUTTON);
+    h.tap(PAUSE_LABEL);
+    h.until("the pause", |h| h.shows(PAUSED));
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu view", |h| h.shows(USAGE));
+    assert!(h.shows(PAUSED), "the overview's pause: {:?}", h.texts());
+    assert_eq!(mock.open_watches(), 0);
+
+    h.back_to_the_overview();
+    h.tap(MENU_BUTTON);
+    h.tap(RESUME_LABEL);
+    h.until("the resume", |h| h.shows(LIVE_5S));
+    let resumed = full_opens();
+    h.tap(BACK);
+    h.until("sessions", |h| h.shows(BRAND));
+    assert!(mock.open_watches() <= 1, "at most the sessions summary");
+    assert_eq!(full_opens(), resumed, "nothing reopened after leaving");
+}
+
+#[test]
+fn the_range_chips_fetch_once_keep_the_last_selection_and_toast_a_failure() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::cpu_view(Layout::Compact);
+    assert_eq!(h.selected_chips(), ["1m"]);
+    assert!(h.shows(LIVE_SPAN), "{:?}", h.texts());
+    assert!(h.shows(USAGE_CHART_LABEL));
+
+    h.tap("15m");
+    h.until("the 15m range", |h| h.shows("LAST 15M"));
+    assert_eq!(history_calls(HistoryRange::FifteenMinutes), 1);
+    assert_eq!(h.selected_chips(), ["15m"]);
+
+    h.tap("5m");
+    h.tap("1h");
+    h.until("the 1h range", |h| h.shows("LAST 1H"));
+    assert_eq!(h.selected_chips(), ["1h"]);
+
+    expect_monitor_controller().set_paused(true);
+    h.until("the pause", |h| h.shows(PAUSED));
+    app_toasts().clear();
+    let mock = expect_mock_monitor_repository();
+    mock.set_disabled(true);
+    h.tap("15m");
+    h.until("the failure toast", |_| {
+        !app_toasts().pending_untracked().is_empty()
+    });
+    mock.set_disabled(false);
+    h.pump();
+    assert_eq!(h.selected_chips(), ["1h"], "the previous chip stays");
+    assert!(h.shows("LAST 1H"));
+    assert_eq!(history_calls(HistoryRange::FifteenMinutes), 2);
+}
+
+#[test]
+fn back_restores_the_live_minute_on_the_next_cpu_visit() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::cpu_view(Layout::Compact);
+    h.tap("15m");
+    h.until("the 15m range", |h| h.shows("LAST 15M"));
+
+    h.back_to_the_overview();
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu view", |h| h.shows(USAGE));
+
+    assert_eq!(h.selected_chips(), ["1m"]);
+    assert!(h.shows(LIVE_SPAN), "{:?}", h.texts());
+    assert_eq!(history_calls(HistoryRange::FifteenMinutes), 1);
+}
+
+#[test]
+fn the_usage_legend_appears_only_with_the_hosts_split() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::cpu_view(Layout::Compact);
+    let split = VitalsSample {
+        cpu_user_percent: Some(48.0),
+        cpu_system_percent: Some(12.0),
+        cpu_iowait_percent: Some(3.0),
+        ..overview_sample(8)
+    };
+    h.push_sample(split, "user 48%");
+    for entry in ["system 12%", "iowait 3%", "idle 37%"] {
+        assert!(h.shows(entry), "{entry}: {:?}", h.texts());
+    }
+
+    let bare = VitalsSample {
+        cpu_user_percent: None,
+        cpu_system_percent: None,
+        cpu_percent: 41.0,
+        ..overview_sample(8)
+    };
+    h.push_sample(bare, "41");
+    assert!(
+        !h.texts()
+            .iter()
+            .any(|t| t.starts_with("user ") || t.starts_with("idle ")),
+        "{:?}",
+        h.texts()
+    );
+}
+
+#[test]
+fn eight_cores_draw_eight_rows_and_sixty_four_draw_the_grid() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::cpu_view(Layout::TallCompact);
+    expect_mock_monitor_repository().push_sample(overview_sample(8));
+    h.until("eight rows", |h| h.shows("core 7") && !h.shows("core 8"));
+
+    assert!(h.shows(&CORES_TITLE.to_uppercase()));
+    for core in 0..8 {
+        assert!(h.shows(&format!("core {core}")), "{core}: {:?}", h.texts());
+    }
+    for percent in ["0%", "7%", "49%"] {
+        assert!(h.shows(percent), "{percent}: {:?}", h.texts());
+    }
+    assert!(!h.shows(CORE_GRID_LABEL));
+
+    h.push_sample(overview_sample(64), CORE_GRID_LABEL);
+    assert!(!h.shows("core 0"), "{:?}", h.texts());
+}
+
+#[test]
+fn the_system_card_lists_the_slow_facts_and_omits_absent_temperatures() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::cpu_view(Layout::TallCompact);
+    h.push_sample(overview_sample(8), "2.41");
+
+    assert!(h.shows(&SYSTEM_TITLE.to_uppercase()));
+    for fact in [
+        "LOAD 1M",
+        "1.18",
+        "0.92",
+        "TASKS",
+        "214",
+        "TCTL",
+        "54\u{b0}C",
+        "UPTIME",
+    ] {
+        assert!(h.shows(fact), "{fact}: {:?}", h.texts());
+    }
+    assert!(!h.shows("FREQUENCY"), "no frequency reported");
+
+    let cold = VitalsSample {
+        temperatures: Vec::new(),
+        process_count: None,
+        ..overview_sample(8)
+    };
+    expect_mock_monitor_repository().push_sample(cold);
+    h.until("no temperature", |h| !h.shows("TCTL"));
+    assert!(
+        !h.texts().iter().any(|t| t.contains('\u{b0}')),
+        "{:?}",
+        h.texts()
+    );
+    assert!(!h.shows("TASKS"));
+    assert!(h.shows("LOAD 1M"));
+}
+
+const ACTIVE_SORT: &str = "cpu \u{25be}";
+const SERVER_VERSION: &str = "0.7.1";
+const CARGO_PID: u32 = 48_213;
+const CARGO_START: i64 = 1_790_085_000;
+const CARGO_COMMAND: &str = "cargo build --workspace --release";
+const SCRIM: Point = Point::new(195.0, 40.0);
+
+#[allow(clippy::too_many_arguments)]
+fn listed(
+    pid: u32,
+    parent_pid: Option<u32>,
+    name: &str,
+    user: &str,
+    command: &str,
+    cpu: f32,
+    memory: Option<u64>,
+    threads: Option<u32>,
+) -> ProcessRow {
+    ProcessRow {
+        pid,
+        parent_pid,
+        name: name.to_string(),
+        command: command.to_string(),
+        user: user.to_string(),
+        cpu_percent: cpu,
+        memory_bytes: memory,
+        threads,
+        start_unix_s: 1_790_000_000 + i64::from(pid),
+        cpu_time_ms: 0,
+        state: ProcessState::Sleeping,
+    }
+}
+
+fn cargo_row() -> ProcessRow {
+    ProcessRow {
+        start_unix_s: CARGO_START,
+        cpu_time_ms: (6 * 60 + 12) * 1_000,
+        state: ProcessState::Running,
+        ..listed(
+            CARGO_PID,
+            Some(47_120),
+            "cargo",
+            "ed",
+            CARGO_COMMAND,
+            61.4,
+            Some(12 * GIB / 10),
+            Some(17),
+        )
+    }
+}
+
+fn process_table() -> ProcessSnapshot {
+    ProcessSnapshot {
+        revision: 7,
+        unix_ms: 1_790_086_500_000,
+        total: 214,
+        running: 3,
+        rows: vec![
+            listed(
+                3_100,
+                Some(1),
+                "zellij",
+                "ed",
+                "zellij --server",
+                6.3,
+                Some(184 * MIB),
+                None,
+            ),
+            cargo_row(),
+            listed(
+                47_120,
+                Some(3_100),
+                "zsh",
+                "ed",
+                "-zsh",
+                0.2,
+                Some(6 * MIB),
+                None,
+            ),
+            listed(12, Some(2), "kworker", "root", "", 0.0, None, None),
+        ],
+    }
+}
+
+fn without_commands(mut snapshot: ProcessSnapshot) -> ProcessSnapshot {
+    snapshot.rows.iter_mut().for_each(|row| row.command.clear());
+    snapshot
+}
+
+fn last_open() -> ProcessQuery {
+    expect_mock_monitor_repository()
+        .process_opens()
+        .last()
+        .cloned()
+        .expect("the processes view opened a stream")
+}
+
+fn label_of(name: &str) -> String {
+    let table = process_table();
+    let row = table
+        .rows
+        .iter()
+        .find(|row| row.name == name)
+        .expect("a listed process");
+    row_label(row)
+}
+
+impl Harness {
+    fn processes(layout: Layout) -> Self {
+        app_toasts().clear();
+        let mut h = Harness::pro(layout);
+        h.push(MONITOR_ROUTE);
+        h.until("the live strip", |h| h.shows(LIVE_3S));
+        h.push(monitor_location(MonitorView::Processes));
+        h.until("the processes view", |h| {
+            h.shows(ACTIVE_SORT) && h.shows(LIVE_3S)
+        });
+        h.show_table(process_table());
+        h
+    }
+
+    fn show_table(&mut self, snapshot: ProcessSnapshot) {
+        let shown = row_label(&snapshot.rows[0]);
+        expect_mock_monitor_repository().push_snapshot(snapshot);
+        self.until("the table", |h| h.shows(&shown));
+    }
+
+    fn open_sheet(&mut self, name: &str) {
+        self.tap(&label_of(name));
+        self.until("the process sheet", |h| h.shows_prefix("pid "));
+    }
+
+    fn close_sheet(&mut self) {
+        tap(&mut self.root, &mut self.state, SCRIM);
+        self.settle();
+        self.pump();
+        self.until("the sheet closed", |h| !h.shows_prefix("pid "));
+    }
+
+    fn type_filter(&mut self, typed: &str) {
+        let field = node_center_by_role(&self.root, Role::TextInput).expect("the filter field");
+        tap(&mut self.root, &mut self.state, field);
+        self.settle();
+        for c in typed.chars() {
+            self.root.event(&mut self.state, &char_key(&c.to_string()));
+        }
+        self.settle();
+    }
+
+    /// The dialog sits above the sheet, so its action is the last node with the label.
+    fn confirm_raw(&mut self, label: &str) {
+        let action = node_centers_by_label(&self.root, label)
+            .last()
+            .copied()
+            .unwrap_or_else(|| panic!("no {label:?} action: {:?}", self.texts()));
+        tap(&mut self.root, &mut self.state, action);
+    }
+
+    fn confirm(&mut self, label: &str) {
+        self.confirm_raw(label);
+        self.settle();
+        self.pump();
+    }
+
+    fn disabled(&self, label: &str) -> bool {
+        self.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+            .map(|(_, node)| node.is_disabled())
+            .unwrap_or_else(|| panic!("no button {label:?}: {:?}", self.texts()))
+    }
+
+    fn toasted(&self, message: &str) -> bool {
+        app_toasts()
+            .pending_untracked()
+            .iter()
+            .any(|toast| toast == message)
+    }
+}
+
+fn set_server_version(version: &str) {
+    let connection = expect_connection_controller();
+    let mut info = connection.server_info.get_untracked().expect("connected");
+    info.server_version = version.to_string();
+    connection.server_info.set(Some(info));
+}
+
+#[test]
+fn the_list_keeps_the_servers_order_and_requeries_on_filter_and_sort() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::processes(Layout::Compact);
+    let mock = expect_mock_monitor_repository();
+
+    assert!(h.shows("214 processes \u{b7} 3 running"), "{:?}", h.texts());
+    let texts = h.texts();
+    let at = |name: &str| texts.iter().position(|t| *t == label_of(name));
+    assert!(at("zellij") < at("cargo"), "{texts:?}");
+    assert!(at("cargo") < at("zsh"));
+    assert!(at("zsh") < at("kworker"));
+    assert!(h.shows(&format!("CPU% {DESCENDING}")), "{texts:?}");
+    assert!(h.chip_selected(ACTIVE_SORT));
+
+    let before = mock.process_opens().len();
+    h.type_filter("car");
+    h.until("the debounced reopen", |_| {
+        expect_mock_monitor_repository().process_opens().len() > before
+    });
+    let quiet = Instant::now() + FILTER_DEBOUNCE * 2;
+    while Instant::now() < quiet {
+        h.pump();
+    }
+    let filtered = mock.process_opens()[before..].to_vec();
+    assert_eq!(
+        filtered.len(),
+        1,
+        "one reopen for the whole word: {filtered:?}"
+    );
+    assert_eq!(filtered[0].filter, "car");
+
+    let before = mock.process_opens().len();
+    h.tap("memory");
+    let chosen = last_open();
+    assert_eq!(mock.process_opens().len(), before + 1);
+    assert_eq!(
+        (chosen.sort, chosen.reverse, chosen.filter.as_str()),
+        (ProcessSort::Memory, false, "car")
+    );
+    let descending = sort_chip(ProcessSort::Memory, ProcessSort::Memory, false);
+    assert!(h.chip_selected(&descending), "{:?}", h.texts());
+    assert!(h.shows(&format!("MEM {DESCENDING}")));
+
+    h.tap(&descending);
+    let flipped = last_open();
+    assert_eq!(mock.process_opens().len(), before + 2);
+    assert_eq!((flipped.sort, flipped.reverse), (ProcessSort::Memory, true));
+    assert!(h.chip_selected(&sort_chip(ProcessSort::Memory, ProcessSort::Memory, true)));
+    assert!(h.shows(&format!("MEM {ASCENDING}")), "{:?}", h.texts());
+
+    expect_mock_monitor_repository().push_snapshot(ProcessSnapshot {
+        rows: Vec::new(),
+        ..process_table()
+    });
+    h.until("the empty result", |h| h.shows(NO_MATCHES));
+}
+
+#[test]
+fn opening_a_row_pins_it_shows_the_command_and_closing_releases_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::processes(Layout::Compact);
+    let mock = expect_mock_monitor_repository();
+
+    h.open_sheet("cargo");
+
+    assert_eq!(last_open().pinned, Some((CARGO_PID, CARGO_START)));
+    for line in [
+        CARGO_COMMAND,
+        "pid 48213 \u{b7} parent zsh (47120)",
+        "running",
+        "61.4%",
+        "1.2 GB",
+        "17",
+        "6m 12s",
+        "CPU TIME",
+        "STARTED",
+        "THREADS",
+        SIGNAL_HINT,
+        OTHER_SIGNALS,
+        signal_label(ProcessSignal::Term),
+        signal_label(ProcessSignal::Kill),
+        &PROCESS_CHART_TITLE.to_uppercase(),
+        PROCESS_CHART_LABEL,
+    ] {
+        assert!(h.shows(line), "{line}: {:?}", h.texts());
+    }
+    assert!(
+        h.texts().iter().any(|t| t.ends_with(" ago")),
+        "{:?}",
+        h.texts()
+    );
+    for absent in ["tree", "nice", "NICE", "Interrupt", "Hang up"] {
+        assert!(!h.shows(absent), "{absent}: {:?}", h.texts());
+    }
+
+    h.tap(OTHER_SIGNALS);
+    assert!(
+        h.shows("Interrupt") && h.shows("Hang up"),
+        "{:?}",
+        h.texts()
+    );
+    assert!(!h.shows(OTHER_SIGNALS));
+
+    h.close_sheet();
+    assert_eq!(
+        last_open().pinned,
+        None,
+        "closing the sheet releases the pin"
+    );
+    assert!(mock.signals().is_empty());
+}
+
+#[test]
+fn a_read_only_token_sees_no_command_and_no_signal_controls() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::processes(Layout::Compact);
+    let mock = expect_mock_monitor_repository();
+    expect_connection_controller().is_read_only.set(true);
+    let read_only = without_commands(ProcessSnapshot {
+        revision: 8,
+        ..process_table()
+    });
+    mock.push_snapshot(read_only);
+    h.pump();
+
+    h.open_sheet("cargo");
+
+    assert!(h.shows(READ_ONLY_BADGE), "{:?}", h.texts());
+    assert!(h.shows(READ_ONLY_NOTE));
+    for absent in [
+        CARGO_COMMAND,
+        SIGNAL_HINT,
+        OTHER_SIGNALS,
+        "Terminate",
+        "Kill",
+        "Interrupt",
+        "Hang up",
+    ] {
+        assert!(!h.shows(absent), "{absent}: {:?}", h.texts());
+    }
+    for target in [
+        READ_ONLY_NOTE,
+        READ_ONLY_BADGE,
+        "cargo",
+        PROCESS_CHART_LABEL,
+        "CPU",
+    ] {
+        h.tap_text(target);
+    }
+    h.close_sheet();
+    assert!(mock.signals().is_empty(), "{:?}", mock.signals());
+}
+
+#[test]
+fn kill_confirms_naming_the_process_pid_host_and_version_and_sends_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::processes(Layout::Compact);
+    let mock = expect_mock_monitor_repository();
+    set_server_version(SERVER_VERSION);
+    h.open_sheet("cargo");
+    let title = confirm_title(ProcessSignal::Kill, "cargo");
+
+    h.tap("Kill");
+    h.until("the confirmation", |h| h.shows(&title));
+    let body = h
+        .texts()
+        .into_iter()
+        .find(|t| t.starts_with("SIGKILL"))
+        .unwrap_or_else(|| panic!("no body: {:?}", h.texts()));
+    for part in ["48213", HOST, SERVER_VERSION] {
+        assert!(body.contains(part), "{part}: {body}");
+    }
+    assert!(title.contains("cargo"));
+
+    h.tap("Cancel");
+    h.until("the dialog gone", |h| !h.shows(&title));
+    assert!(mock.signals().is_empty(), "Cancel sends nothing");
+    assert!(h.shows(SIGNAL_HINT), "the sheet stays");
+
+    h.tap("Kill");
+    h.until("the confirmation", |h| h.shows(&title));
+    h.confirm("Kill");
+    let toast = sent_toast(ProcessSignal::Kill, "cargo");
+    h.until("the sent toast", |h| h.toasted(&toast));
+    h.until("the sheet closed", |h| !h.shows(SIGNAL_HINT));
+
+    assert_eq!(
+        mock.signals(),
+        [(CARGO_PID, CARGO_START, ProcessSignal::Kill)]
+    );
+    assert_eq!(toast, "Sent SIGKILL to cargo");
+}
+
+#[test]
+fn a_failing_signal_leaves_the_sheet_open_and_toasts_the_failure() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::processes(Layout::Compact);
+    let mock = expect_mock_monitor_repository();
+    let failure = AppFailure::Network("refused".to_string());
+    mock.fail_signal(Some(failure.clone()));
+    h.open_sheet("cargo");
+
+    h.tap("Terminate");
+    h.until("the confirmation", |h| {
+        h.shows(&confirm_title(ProcessSignal::Term, "cargo"))
+    });
+    h.confirm("Terminate");
+    h.until("the failure toast", |h| h.toasted(&failure.user_message()));
+
+    assert_eq!(
+        mock.signals(),
+        [(CARGO_PID, CARGO_START, ProcessSignal::Term)]
+    );
+    assert!(h.shows(SIGNAL_HINT), "the sheet stays: {:?}", h.texts());
+    assert!(!h.disabled("Terminate"), "a retry is allowed");
+    mock.fail_signal(None);
+}
+
+#[test]
+fn a_second_confirm_while_one_is_in_flight_sends_one_call() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::processes(Layout::Compact);
+    let mock = expect_mock_monitor_repository();
+    h.open_sheet("cargo");
+    let title = confirm_title(ProcessSignal::Kill, "cargo");
+    h.tap("Kill");
+    h.until("the confirmation", |h| h.shows(&title));
+
+    h.confirm_raw("Kill");
+    h.confirm_raw("Kill");
+    h.settle();
+
+    assert!(!h.shows(&title), "{:?}", h.texts());
+    assert!(h.disabled("Kill"), "in flight: {:?}", h.texts());
+    assert!(h.disabled("Terminate"));
+    let again = node_center_by_label(&h.root, "Kill").expect("the sheet's Kill");
+    tap(&mut h.root, &mut h.state, again);
+    h.settle();
+    assert!(
+        !h.shows(&title),
+        "no second confirmation while one is in flight"
+    );
+
+    let toast = sent_toast(ProcessSignal::Kill, "cargo");
+    h.until("the sent toast", |h| h.toasted(&toast));
+    assert_eq!(mock.signals().len(), 1, "{:?}", mock.signals());
+}
+
+#[test]
+fn a_vanished_process_reads_exited_and_disables_the_signals() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::processes(Layout::Compact);
+    let mock = expect_mock_monitor_repository();
+    h.open_sheet("cargo");
+
+    let mut gone = process_table();
+    gone.rows.retain(|row| row.pid != CARGO_PID);
+    mock.push_snapshot(gone);
+    h.until("the exited sheet", |h| h.shows(EXITED));
+
+    assert!(!h.shows("61.4%"), "{:?}", h.texts());
+    assert!(h.disabled("Kill") && h.disabled("Terminate"));
+    let kill = node_center_by_label(&h.root, "Kill").expect("the sheet's Kill");
+    tap(&mut h.root, &mut h.state, kill);
+    h.settle();
+    h.pump();
+    assert!(!h.shows(&confirm_title(ProcessSignal::Kill, "cargo")));
+    assert!(mock.signals().is_empty());
+}
+
+#[test]
+fn a_row_without_threads_or_memory_shows_dashes_not_zero() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::processes(Layout::Compact);
+    h.open_sheet("kworker");
+
+    let texts = h.texts();
+    let dashes = texts.iter().filter(|t| *t == DASH).count();
+    assert_eq!(dashes, 2, "memory and threads: {texts:?}");
+    assert!(!texts.iter().any(|t| t == "0"), "{texts:?}");
+    assert!(h.shows("pid 12 \u{b7} parent 2"), "{texts:?}");
+    assert!(h.shows("root"));
+}
+
+#[test]
+fn a_server_switch_under_an_open_sheet_never_signals_the_new_server() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::processes(Layout::Compact);
+    let mock = expect_mock_monitor_repository();
+    h.open_sheet("cargo");
+
+    expect_connection_controller().switch_to(target(OTHER_HOST), |_| {});
+    give_host_vitals();
+    h.until("the sheet gives the process up", |h| {
+        h.shows(EXITED) || !h.shows(SIGNAL_HINT)
+    });
+
+    if let Some(kill) = node_center_by_label(&h.root, "Kill") {
+        tap(&mut h.root, &mut h.state, kill);
+        h.settle();
+        h.pump();
+    }
+    assert!(!h.shows(&confirm_title(ProcessSignal::Kill, "cargo")));
+    assert!(mock.signals().is_empty());
+}
+
+const SEEDED_BRAND: &str = "AMD Ryzen 7 7840U";
+
+impl Harness {
+    fn dashboard() -> Self {
+        app_toasts().clear();
+        let mut h = Harness::pro(Layout::Tablet);
+        h.push(MONITOR_ROUTE);
+        h.until("the dashboard", |h| {
+            h.shows(LIVE_3S) && h.shows(PID_HEADING)
+        });
+        h.show_table(process_table());
+        h
+    }
+
+    fn resize(&mut self, layout: Layout) {
+        self.size = layout.size();
+        support::reprovide_metrics(metrics_at(self.size.width, self.size.height));
+        self.settle();
+        self.pump();
+    }
+
+    fn select(&mut self, name: &str) {
+        self.tap(&label_of(name));
+        self.until("the action bar", |h| h.shows(DETAILS));
+    }
+}
+
+#[test]
+fn a_full_band_tablet_shows_every_card_and_the_process_table_at_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(Layout::Tablet);
+    h.push(MONITOR_ROUTE);
+    h.until("the live strip", |h| h.shows(LIVE_3S));
+    let mock = expect_mock_monitor_repository();
+    mock.push_sample(overview_sample(8));
+    mock.push_snapshot(overview_snapshot());
+    let cargo = row_label(&overview_snapshot().rows[0]);
+    h.until("the readings", |h| h.shows("63") && h.shows(&cargo));
+
+    for title in [
+        CPU_TITLE,
+        MEMORY_TITLE,
+        DISKS_TITLE,
+        NETWORK_TITLE,
+        PROCESSES_TITLE,
+    ] {
+        assert!(h.shows(&title.to_uppercase()), "{title}: {:?}", h.texts());
+    }
+    let active = format!("{CPU_HEADING} {DESCENDING}");
+    for heading in [
+        PID_HEADING,
+        USER_HEADING,
+        PROCESS_HEADING,
+        &active,
+        MEM_HEADING,
+    ] {
+        assert!(h.shows(heading), "{heading}: {:?}", h.texts());
+    }
+    for label in [
+        USAGE_CHART_LABEL,
+        CORE_STRIP_LABEL,
+        MEMORY_METER_LABEL,
+        NETWORK_CHART_LABEL,
+        "disk /data",
+        "user 50%",
+        "214 \u{b7} 3 RUNNING",
+    ] {
+        assert!(h.shows(label), "{label}: {:?}", h.texts());
+    }
+    assert_eq!(h.selected_chips(), ["1m"]);
+    for absent in [ALL_PROCESSES, CPU_CARD_LABEL, PROCESSES_CARD_LABEL] {
+        assert!(!h.shows(absent), "{absent} is not a link here");
+    }
+    assert!(
+        h.texts()
+            .iter()
+            .any(|t| t.starts_with(SEEDED_IDENTITY) && t.ends_with(SEEDED_BRAND)),
+        "the strip names the processor: {:?}",
+        h.texts()
+    );
+
+    assert_eq!(full_opens(), 1, "one vitals stream");
+    let lists = mock.process_opens();
+    assert_eq!(lists.len(), 1, "one process stream: {lists:?}");
+    assert_eq!(lists[0].limit, PROCESS_LIMIT);
+    assert_eq!(mock.open_watches(), 2);
+}
+
+#[test]
+fn a_collapsed_tablet_keeps_the_phone_stack() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::overview_with(Layout::TabletPortrait, overview_sample(8));
+
+    assert!(h.shows(ALL_PROCESSES), "{:?}", h.texts());
+    assert!(h.shows(CPU_CARD_LABEL));
+    assert!(!h.shows(PID_HEADING));
+    assert!(!h.shows(USAGE_CHART_LABEL));
+    let lists = expect_mock_monitor_repository().process_opens();
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert_eq!(lists[0].limit, OVERVIEW_ROWS);
+}
+
+#[test]
+fn a_header_tap_sorts_by_its_column_and_a_second_tap_reverses_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    let mock = expect_mock_monitor_repository();
+    let before = mock.process_opens().len();
+
+    h.tap(MEM_HEADING);
+    let chosen = last_open();
+    assert_eq!(mock.process_opens().len(), before + 1);
+    assert_eq!((chosen.sort, chosen.reverse), (ProcessSort::Memory, false));
+    let descending = format!("{MEM_HEADING} {DESCENDING}");
+    assert!(h.shows(&descending), "{:?}", h.texts());
+    assert!(h.shows(CPU_HEADING), "the old column loses its marker");
+
+    h.tap(&descending);
+    let flipped = last_open();
+    assert_eq!(mock.process_opens().len(), before + 2);
+    assert_eq!((flipped.sort, flipped.reverse), (ProcessSort::Memory, true));
+    assert!(h.shows(&format!("{MEM_HEADING} {ASCENDING}")));
+
+    h.tap(PID_HEADING);
+    assert_eq!(
+        (last_open().sort, last_open().reverse),
+        (ProcessSort::Pid, false)
+    );
+    assert!(h.shows(&format!("{PID_HEADING} {ASCENDING}")));
+    let sorted = mock.process_opens().len();
+    h.tap_text(USER_HEADING);
+    assert_eq!(
+        mock.process_opens().len(),
+        sorted,
+        "the user column sorts nothing"
+    );
+}
+
+#[test]
+fn a_selected_row_raises_the_action_bar_and_kill_signals_it_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    let mock = expect_mock_monitor_repository();
+    set_server_version(SERVER_VERSION);
+
+    h.select("cargo");
+
+    assert_eq!(last_open().pinned, Some((CARGO_PID, CARGO_START)));
+    assert!(h.shows(&action_meta(&cargo_row(), 0)), "{:?}", h.texts());
+    assert!(h.shows(SELECTED), "the row reads as selected");
+    for control in [DETAILS, "Terminate", "Kill"] {
+        assert!(h.shows(control), "{control}: {:?}", h.texts());
+    }
+
+    let title = confirm_title(ProcessSignal::Kill, "cargo");
+    h.tap("Kill");
+    h.until("the confirmation", |h| h.shows(&title));
+    let body = h
+        .texts()
+        .into_iter()
+        .find(|t| t.starts_with("SIGKILL"))
+        .unwrap_or_else(|| panic!("no body: {:?}", h.texts()));
+    for part in ["48213", HOST, SERVER_VERSION] {
+        assert!(body.contains(part), "{part}: {body}");
+    }
+    h.confirm("Kill");
+    let toast = sent_toast(ProcessSignal::Kill, "cargo");
+    h.until("the sent toast", |h| h.toasted(&toast));
+
+    assert_eq!(
+        mock.signals(),
+        [(CARGO_PID, CARGO_START, ProcessSignal::Kill)]
+    );
+}
+
+#[test]
+fn tapping_the_selected_row_again_clears_the_selection() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    let zellij = process_table().rows[0].clone();
+    let threadless = row_label(&zellij);
+
+    h.select("zellij");
+    let meta = action_meta(&zellij, 0);
+    assert!(!meta.contains("threads"), "{meta}");
+    assert!(h.shows(&meta), "{meta}: {:?}", h.texts());
+
+    h.tap(&threadless);
+    h.until("the bar gone", |h| !h.shows(DETAILS));
+    assert_eq!(last_open().pinned, None);
+    assert!(!h.shows(SELECTED));
+}
+
+#[test]
+fn a_read_only_dashboard_offers_only_details() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    expect_connection_controller().is_read_only.set(true);
+
+    h.select("cargo");
+
+    assert!(!h.shows("Terminate"), "{:?}", h.texts());
+    assert!(!h.shows("Kill"));
+    h.tap(DETAILS);
+    h.until("the process sheet", |h| h.shows(READ_ONLY_BADGE));
+    assert!(expect_mock_monitor_repository().signals().is_empty());
+}
+
+#[test]
+fn a_resize_across_the_band_keeps_the_stream_the_range_and_the_selection() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    let mock = expect_mock_monitor_repository();
+    let screens = full_opens();
+    h.tap("15m");
+    h.until("the 15m range", |h| {
+        h.descriptions().iter().any(|d| d.ends_with("last 15m"))
+    });
+    h.select("cargo");
+
+    h.resize(Layout::TabletPortrait);
+    h.until("the phone stack", |h| h.shows(ALL_PROCESSES));
+    assert!(!h.shows(PID_HEADING), "{:?}", h.texts());
+    assert_eq!(full_opens(), screens, "the vitals stream stayed open");
+    assert_eq!(mock.open_watches(), 2, "the vitals and the top rows");
+
+    h.resize(Layout::Tablet);
+    h.until("the dashboard", |h| h.shows(PID_HEADING));
+    assert_eq!(full_opens(), screens, "still the same vitals stream");
+    assert_eq!(mock.open_watches(), 2, "the vitals and the process list");
+    assert_eq!(h.selected_chips(), ["15m"]);
+    h.until("the kept selection", |h| h.shows(DETAILS));
+    assert!(h.shows(&action_meta(&cargo_row(), 0)));
+    assert_eq!(last_open().pinned, Some((CARGO_PID, CARGO_START)));
+}
+
+#[test]
+fn a_sub_route_on_a_full_band_shows_the_dashboard_on_the_same_streams() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    let mock = expect_mock_monitor_repository();
+    let (lists, screens) = (mock.process_opens().len(), full_opens());
+
+    for view in [MonitorView::Processes, MonitorView::Cpu] {
+        h.push(monitor_location(view));
+        h.until("the sub-route", |h| {
+            !h.shows(MENU_BUTTON) && h.shows(LIVE_3S)
+        });
+
+        assert!(h.shows(PID_HEADING), "{view:?}: {:?}", h.texts());
+        assert!(h.shows(&MEMORY_TITLE.to_uppercase()), "{view:?}");
+        assert!(!h.shows(ALL_PROCESSES), "{view:?}");
+        assert_eq!(
+            mock.process_opens().len(),
+            lists,
+            "{view:?}: no second list"
+        );
+        assert_eq!(full_opens(), screens, "{view:?}");
+        assert_eq!(mock.open_watches(), 2, "{view:?}");
+
+        h.back_to_the_overview();
+        assert_eq!(
+            mock.process_opens().len(),
+            lists,
+            "{view:?}: popping kept the list"
+        );
+    }
+}
+
+#[test]
+fn a_paused_overview_shows_no_row_of_the_old_server_after_a_switch() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::overview_with(Layout::Compact, overview_sample(8));
+    expect_monitor_controller().set_paused(true);
+    h.until("the pause", |h| h.shows(PAUSED));
+    assert!(h.shows("cargo"), "the rows hold still: {:?}", h.texts());
+
+    expect_connection_controller().switch_to(target(OTHER_HOST), |_| {});
+    give_host_vitals();
+    h.until("the paused overview on the new server", |h| {
+        h.shows(OTHER_HOST) && h.shows(PAUSED)
+    });
+    h.pump();
+
+    for old in ["cargo", "kworker", "zellij", "muxrd"] {
+        assert!(!h.shows(old), "{old}: {:?}", h.texts());
+    }
+}
+
+#[test]
+fn a_paused_processes_route_streams_nothing_keeps_its_rows_and_resumes_one_list() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::processes(Layout::Compact);
+    let mock = expect_mock_monitor_repository();
+    let (opened, query) = (mock.process_opens().len(), last_open());
+
+    expect_monitor_controller().set_paused(true);
+    h.until("the pause", |h| h.shows(PAUSED));
+    assert_eq!(mock.open_watches(), 0, "no vitals and no process stream");
+    assert!(h.shows(&label_of("cargo")), "{:?}", h.texts());
+    assert!(h.shows(&label_of("kworker")));
+
+    h.tap("memory");
+    h.tap(&label_of("cargo"));
+    h.pump();
+    assert!(h.chip_selected(ACTIVE_SORT), "{:?}", h.texts());
+    assert!(h.shows(&format!("CPU% {DESCENDING}")), "the header");
+    assert!(!h.shows(PROCESS_CHART_LABEL), "no sheet on a still list");
+
+    expect_monitor_controller().set_paused(false);
+    h.until("the resume", |h| h.shows(LIVE_3S));
+    assert_eq!(mock.process_opens().len(), opened + 1, "one reopen");
+    assert_eq!(last_open(), query, "the same query");
+    assert_eq!(mock.open_watches(), 2, "the vitals and the list");
+}
+
+#[test]
+fn a_failed_range_fetch_on_the_full_band_overview_and_processes_toasts_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    let mock = expect_mock_monitor_repository();
+    expect_monitor_controller().set_paused(true);
+    h.until("the pause", |h| h.shows(PAUSED));
+
+    for (view, chip) in [
+        (MonitorView::Overview, "15m"),
+        (MonitorView::Processes, "1h"),
+    ] {
+        if view != MonitorView::Overview {
+            h.push(monitor_location(view));
+            h.until("the sub-route", |h| {
+                !h.shows(MENU_BUTTON) && h.shows(PID_HEADING)
+            });
+        }
+        app_toasts().clear();
+        mock.set_disabled(true);
+        h.tap(chip);
+        h.until("the failure toast", |_| {
+            !app_toasts().pending_untracked().is_empty()
+        });
+        h.pump();
+        mock.set_disabled(false);
+
+        let toasts = app_toasts().pending_untracked();
+        assert_eq!(toasts.len(), 1, "{view:?}: {toasts:?}");
+    }
+}
+
+fn leaving_every_monitor_route_closes_every_monitor_stream(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(layout);
+    let mock = expect_mock_monitor_repository();
+    let sessions = mock.open_watches();
+    h.push(MONITOR_ROUTE);
+    h.until("the live strip", |h| h.shows(LIVE_3S));
+    for view in [MonitorView::Processes, MonitorView::Cpu] {
+        h.push(monitor_location(view));
+        h.until("the sub-route", |h| {
+            !h.shows(MENU_BUTTON) && h.shows(LIVE_3S)
+        });
+        h.back_to_the_overview();
+    }
+    let (screens, lists) = (full_opens(), mock.process_opens().len());
+
+    h.tap(BACK);
+    h.until("sessions", |h| h.shows(BRAND));
+    h.until("only the sessions streams", |_| {
+        expect_mock_monitor_repository().open_watches() == sessions
+    });
+    h.pump();
+
+    assert_eq!(mock.open_watches(), sessions, "{layout:?}");
+    assert_eq!(full_opens(), screens, "{layout:?}: no vitals reopened");
+    assert_eq!(mock.process_opens().len(), lists, "{layout:?}");
+}
+
+both_layouts!(leaving_every_monitor_route_closes_every_monitor_stream);

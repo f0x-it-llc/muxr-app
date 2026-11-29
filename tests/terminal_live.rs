@@ -1273,13 +1273,13 @@ fn herdr_keeps_tap_to_keyboard_while_its_scroll_raises_nothing() {
 /// `side_sheet_tree`'s private mid-level tab radius: herdr's nested tab rect.
 const TREE_TAB_RADIUS: f64 = 7.0;
 
-/// Wide enough to be a row, not the pill mark box or focused dot drawn at the same radius.
+/// A pill records half its shorter side; wide enough to be a row, not the mark box or focused dot.
 fn tree_pane_rows(scene: &RecScene) -> Vec<(Point, Size)> {
     let mut candidates: Vec<(Point, Size)> = scene
         .rounded_fills
         .iter()
-        .filter(|(_, _, r, color)| {
-            (*r - muxr::ui::paint::RADIUS_FULL).abs() < EPSILON
+        .filter(|(_, size, r, color)| {
+            (*r - size.width.min(size.height) / 2.0).abs() < EPSILON
                 && *color != peniko::Color::TRANSPARENT
         })
         .map(|(origin, size, _, _)| (*origin, *size))

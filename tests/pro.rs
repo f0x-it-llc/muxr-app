@@ -292,7 +292,7 @@ fn a_failed_refresh_is_logged_never_announced_and_leaves_the_entitlement_alone()
 }
 
 #[test]
-fn the_entitlement_is_unresolved_until_the_first_refresh_answers_or_fails() {
+fn a_failed_first_refresh_leaves_the_entitlement_unresolved_until_one_answers() {
     let _g = serial();
     let _ambient = setup();
     let (mock, controller) = controller();
@@ -303,9 +303,14 @@ fn the_entitlement_is_unresolved_until_the_first_refresh_answers_or_fails() {
     block_on(controller.refresh());
 
     assert!(
-        controller.resolved.get_untracked(),
-        "a failed refresh settles on the cache"
+        !controller.resolved.get_untracked(),
+        "a failed refresh is no answer: the cached Free stays a guess"
     );
+    assert!(controller.is_deciding(ProFeature::ServerMonitor));
+
+    block_on(controller.refresh());
+
+    assert!(controller.resolved.get_untracked());
     assert!(!controller.is_deciding(ProFeature::ServerMonitor));
 }
 

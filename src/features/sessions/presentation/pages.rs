@@ -22,6 +22,14 @@ use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller};
 use crate::failure::AppFailure;
 use crate::features::connect::di::{KeyringHandle, expect_keyring};
+use crate::features::monitor::di::{VitalsSummaryController, expect_vitals_summary};
+use crate::features::pro::di::{
+    SharedMonitorTeaserStore, expect_monitor_teaser_store, expect_pro_controller,
+};
+use crate::features::pro::domain::entities::ProFeature;
+use crate::features::pro::presentation::UpgradeContext;
+use crate::features::pro::presentation::controller::ProController;
+use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
 use crate::features::servers::di::{stage_settled, use_servers_controller};
 use crate::features::servers::domain::entities::PageSnapshot;
 use crate::features::servers::presentation::controller::ServersSwitcherController;
@@ -31,8 +39,8 @@ use crate::features::settings::di::{SharedPreferencesRepository, expect_preferen
 use crate::net::wake::WakeReason;
 use crate::responsive::Responsive;
 use crate::routes::{
-    Nav, TERMINAL_PANE_QUERY_KEY, TERMINAL_SESSION_QUERY_KEY, TERMINAL_SPACE_QUERY_KEY,
-    TERMINAL_TAB_QUERY_KEY, app_nav, sessions_back_signal,
+    MONITOR_ROUTE, Nav, TERMINAL_PANE_QUERY_KEY, TERMINAL_SESSION_QUERY_KEY,
+    TERMINAL_SPACE_QUERY_KEY, TERMINAL_TAB_QUERY_KEY, app_nav, sessions_back_signal,
 };
 use crate::ui::dialogs::{confirm_dialog, name_input_dialog};
 use crate::ui::palette::Palette;
@@ -43,7 +51,9 @@ use crate::ui::toasts::app_toasts;
 
 use super::controllers::{ConnectionTrouble, POLL_PERIOD_SECS, SessionsController, each_wake};
 use super::heartbeat::{self, HeartbeatState};
-use super::widgets::{self, CardMode, LoadPhase};
+use super::widgets::{self, CardMode, LiveVitals, LoadPhase};
+
+pub use super::widgets::{DISMISS_LABEL, STALE_SUFFIX, TEASER_TEXT, TEASER_VALUE, VITALS_LABEL};
 
 /// The route this screen attaches into; the session id rides as a query param.
 const TERMINAL_ROUTE: &str = "/terminal";
@@ -126,6 +136,77 @@ pub struct SessionsState {
     /// Bumped when the close tail ends, so a build resumes the poll the tail held paused.
     tail_wake: RwSignal<u64>,
     tail_watch: Arc<AtomicBool>,
+    vitals: VitalsRow,
+}
+
+/// The vitals row's inputs. A route pushed past `/sessions` without [`Actions`] covers it too, once it was seen on top.
+struct VitalsRow {
+    pro: Arc<ProController>,
+    teaser: SharedMonitorTeaserStore,
+    dismissed: RwSignal<bool>,
+    seen_on_route: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VitalsForm {
+    Live,
+    Teaser,
+}
+
+/// This screen's one counted `start` on the app-scoped summary, so starts and stops stay balanced.
+/// A push covers from its pre-push depth until the stack has grown past it and come back.
+struct VitalsHold {
+    summary: Arc<VitalsSummaryController>,
+    held: AtomicBool,
+    covered_at: AtomicUsize,
+    landed: AtomicBool,
+}
+
+const UNCOVERED: usize = usize::MAX;
+
+impl VitalsHold {
+    fn new(summary: Arc<VitalsSummaryController>) -> Self {
+        Self {
+            summary,
+            held: AtomicBool::new(false),
+            covered_at: AtomicUsize::new(UNCOVERED),
+            landed: AtomicBool::new(false),
+        }
+    }
+
+    fn cover(&self, depth: usize) {
+        self.release();
+        self.landed.store(false, Ordering::SeqCst);
+        self.covered_at.store(depth, Ordering::SeqCst);
+    }
+
+    fn is_covered(&self, depth: usize) -> bool {
+        let mark = self.covered_at.load(Ordering::SeqCst);
+        if mark == UNCOVERED {
+            return false;
+        }
+        if depth > mark {
+            self.landed.store(true, Ordering::SeqCst);
+            return true;
+        }
+        if self.landed.load(Ordering::SeqCst) {
+            self.covered_at.store(UNCOVERED, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    fn hold(&self) {
+        if !self.held.swap(true, Ordering::SeqCst) {
+            self.summary.start();
+        }
+    }
+
+    fn release(&self) {
+        if self.held.swap(false, Ordering::SeqCst) {
+            self.summary.stop();
+        }
+    }
 }
 
 /// What a back press on `/sessions` means to this screen.
@@ -183,6 +264,7 @@ pub struct Actions {
     pub app_nav: Nav,
     pub controller: Arc<SessionsController>,
     pub keyring: KeyringHandle,
+    vitals: Arc<VitalsHold>,
 }
 
 /// Resolves the live session-poll cadence (`layout_refresh_secs`) through the one `preferences`
@@ -449,6 +531,11 @@ impl Component for SessionsScreen {
         let alive_flag = Arc::clone(&alive);
         on_cleanup(move || alive_flag.store(false, Ordering::SeqCst));
 
+        let hold = Arc::new(VitalsHold::new(expect_vitals_summary()));
+        let held = Arc::clone(&hold);
+        on_cleanup(move || held.release());
+        let teaser = expect_monitor_teaser_store();
+
         SessionsState {
             actions: Actions {
                 nav: self.nav.clone(),
@@ -456,6 +543,7 @@ impl Component for SessionsScreen {
                 app_nav: app_nav(),
                 controller,
                 keyring: expect_keyring(),
+                vitals: hold,
             },
             connection,
             switcher: use_servers_controller(),
@@ -475,6 +563,12 @@ impl Component for SessionsScreen {
             alive,
             tail_wake: RwSignal::new(0),
             tail_watch: Arc::new(AtomicBool::new(false)),
+            vitals: VitalsRow {
+                pro: expect_pro_controller(),
+                dismissed: RwSignal::new(teaser.is_dismissed()),
+                teaser,
+                seen_on_route: false,
+            },
         }
     }
 
@@ -488,9 +582,9 @@ impl Component for SessionsScreen {
         state.tail_wake.get();
         if let Some(switcher) = state.switcher.clone() {
             if switcher.open.get() {
-                state.actions.pause_for_push();
+                state.actions.pause_for_stage();
             } else if !stage_settled() {
-                state.actions.pause_for_push();
+                state.actions.pause_for_stage();
                 spawn_tail_watch(state);
             }
         }
@@ -644,7 +738,10 @@ impl Component for SessionsScreen {
                 state.loading_done,
             ));
         }
-        let strip = widgets::server_strip(info.as_ref(), beat, strip_read_only, &colors);
+        let strip = widgets::header_band(
+            widgets::server_strip(info.as_ref(), beat, strip_read_only, &colors),
+            vitals_row(state, &colors),
+        );
         let list = Stack(children);
         let mut bands = match layout {
             ListLayout::Compact { .. } => vec![inflexible(strip), flexible(1, list)],
@@ -673,6 +770,63 @@ impl Component for SessionsScreen {
             FlexView::new(Axis::Vertical, bands).cross_axis(CrossAxisAlignment::Stretch),
             &colors,
         )
+    }
+}
+
+/// Which vitals row this build shows, if any; the summary is held only while the live form is up and uncovered.
+fn vitals_form(state: &mut SessionsState) -> Option<VitalsForm> {
+    let summary = &state.actions.vitals.summary;
+    summary.observe();
+    let row = &mut state.vitals;
+    let feature = ProFeature::ServerMonitor;
+    let form = if !summary.available.get() {
+        None
+    } else if row.pro.can_use(feature) {
+        Some(VitalsForm::Live)
+    } else if row.pro.is_deciding(feature) || row.dismissed.get() {
+        None
+    } else {
+        Some(VitalsForm::Teaser)
+    };
+    let on_route = state.actions.app_nav.on_sessions();
+    row.seen_on_route |= on_route;
+    let routed_over = row.seen_on_route && !on_route;
+    let pushed_over = state.actions.vitals.is_covered(state.actions.stack_depth());
+    let uncovered = !routed_over && !pushed_over && state.actions.controller.is_polling();
+    if form == Some(VitalsForm::Live) && uncovered {
+        state.actions.vitals.hold();
+    } else {
+        state.actions.vitals.release();
+    }
+    form
+}
+
+fn vitals_row(state: &mut SessionsState, colors: &Palette) -> Option<AnyView<SessionsState>> {
+    let form = vitals_form(state)?;
+    let actions = state.actions.clone();
+    match form {
+        VitalsForm::Live => {
+            let summary = &state.actions.vitals.summary;
+            let current = summary.summary.get();
+            let vitals = LiveVitals {
+                summary: current.as_ref(),
+                meters: &summary.meters,
+                stale: summary.stale.get(),
+            };
+            let on_open = Rc::new(move || actions.open_monitor());
+            Some(any(widgets::live_vitals_strip(&vitals, on_open, colors)))
+        }
+        VitalsForm::Teaser => {
+            let pro = Arc::clone(&state.vitals.pro);
+            let on_upgrade = Rc::new(move || actions.open_vitals_upgrade(&pro));
+            let teaser = Arc::clone(&state.vitals.teaser);
+            let dismissed = state.vitals.dismissed;
+            let on_dismiss = Rc::new(move || {
+                teaser.dismiss();
+                dismissed.set(true);
+            });
+            Some(any(widgets::vitals_teaser(on_upgrade, on_dismiss, colors)))
+        }
     }
 }
 
@@ -777,7 +931,35 @@ impl Actions {
     }
 
     fn pause_for_push(&self) {
+        self.vitals.cover(self.stack_depth());
         self.controller.pause_until_depth(self.stack_depth());
+    }
+
+    /// The switcher stage covers without moving a navigator.
+    fn pause_for_stage(&self) {
+        self.controller.pause_until_depth(self.stack_depth());
+    }
+
+    pub fn open_monitor(&self) {
+        if self.controller.is_offline() {
+            return;
+        }
+        self.pause_for_push();
+        self.app_nav.push(MONITOR_ROUTE);
+    }
+
+    /// The teaser's sheet; a purchase needs no callback, the row follows the entitlement.
+    pub fn open_vitals_upgrade(&self, pro: &Arc<ProController>) {
+        self.pause_for_push();
+        show_upgrade_sheet_for(
+            &self.overlays,
+            Arc::clone(pro),
+            ProFeature::ServerMonitor,
+            UpgradeContext {
+                on_unlocked: Rc::new(|| {}),
+                server_limit: None,
+            },
+        );
     }
 
     pub fn attach(&self, id: &str) {

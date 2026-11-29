@@ -7,6 +7,7 @@ use frust::{
 };
 use frust_glyph::{BadgeVariant, badge};
 
+pub(crate) use crate::connection::host_of;
 use crate::connection::{ServerInfo, TrustMode};
 use crate::ui::palette::{Palette, inked};
 use crate::ui::spacing;
@@ -94,11 +95,6 @@ fn insecure_chip(mode: TrustMode) -> Option<&'static str> {
         TrustMode::NoVerification => Some(INSECURE_CHIP),
         TrustMode::System | TrustMode::Pinned => None,
     }
-}
-
-/// The host half of a `host:port` endpoint; `pub(crate)` because the route table's bar title resolves through it.
-pub(crate) fn host_of(endpoint: &str) -> &str {
-    endpoint.rsplit_once(':').map_or(endpoint, |(host, _)| host)
 }
 
 #[cfg(test)]

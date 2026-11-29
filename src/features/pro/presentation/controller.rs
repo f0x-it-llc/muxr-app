@@ -36,7 +36,7 @@ pub struct ProController {
     restore_purchases: RestorePurchases,
     store: SharedEntitlementRepository,
     pub entitlement: RwSignal<Entitlement>,
-    /// False until the first refresh, purchase or restore answers; a cached `Free` before then is only a guess.
+    /// False until a refresh, purchase or restore answers; a failed refresh leaves it, so a cached `Free` stays a guess.
     pub resolved: RwSignal<bool>,
     /// `None` covers both "not asked yet" and "this platform cannot sell it".
     pub offer: RwSignal<Option<ProOffer>>,
@@ -86,10 +86,12 @@ impl ProController {
             .run(&self.refresh_entitlement, NoParams, quietly())
             .await
         {
-            Ok(entitlement) => self.entitlement.set(entitlement),
+            Ok(entitlement) => {
+                self.entitlement.set(entitlement);
+                self.resolved.set(true);
+            }
             Err(failure) => log::warn!("pro: entitlement refresh failed: {failure}"),
         }
-        self.resolved.set(true);
     }
 
     pub async fn follow_store_changes(&self) {

@@ -1013,11 +1013,17 @@ mod tests {
             self.boxes_at(radius, true)
         }
 
+        /// The scene records a pill's radius already resolved to half its shorter side.
         fn boxes_at(&self, radius: f64, transparent: bool) -> Vec<(Point, Size)> {
             self.rounded
                 .iter()
-                .filter(|(_, _, r, fill)| {
-                    *r == radius && (*fill == Color::TRANSPARENT) == transparent
+                .filter(|(_, size, r, fill)| {
+                    let shape = if radius == RADIUS_FULL {
+                        (*r - size.width.min(size.height) / 2.0).abs() < 1e-9
+                    } else {
+                        *r == radius
+                    };
+                    shape && (*fill == Color::TRANSPARENT) == transparent
                 })
                 .map(|(origin, size, _, _)| (*origin, *size))
                 .collect()
