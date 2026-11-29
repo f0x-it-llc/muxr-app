@@ -165,6 +165,7 @@ impl Component for MuxrApp {
         features::monitor::di::provide();
         features::monitor::di::provide_controller();
         features::monitor::di::provide_monitor_controller();
+        features::monitor::di::provide_process_lists();
         // Before any sessions controller, which resolves the last-seen handle once.
         features::servers::di::provide_last_seen();
         features::servers::di::provide_controller();

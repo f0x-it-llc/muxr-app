@@ -17,9 +17,9 @@ mod states;
 
 pub use card::{CardHead, key_value, legend_dot, monitor_card, reading, tappable_card};
 pub use cpu_detail::{
-    CORE_GRID_LABEL, CORES_TITLE, CpuDetail, HEAT_CORES, MAX_SPARK_CORES, MAX_SYSTEM_TEMPERATURES,
-    RANGE_CHIPS, RANGES, SYSTEM_TITLE, USAGE_CHART_LABEL, USAGE_TITLE, cpu_detail, span_label,
-    system_facts, usage_split,
+    CORE_GRID_LABEL, CORES_TITLE, CpuDetail, CpuReadings, HEAT_CORES, MAX_SPARK_CORES,
+    MAX_SYSTEM_TEMPERATURES, RANGE_CHIPS, RANGES, SYSTEM_TITLE, USAGE_CHART_LABEL, USAGE_TITLE,
+    cpu_detail, span_label, system_facts, usage_split,
 };
 pub use dashboard::{Dashboard, DashboardTaps, dashboard};
 pub use host_strip::{

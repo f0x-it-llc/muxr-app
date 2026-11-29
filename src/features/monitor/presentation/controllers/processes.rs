@@ -44,7 +44,8 @@ pub fn default_process_query() -> ProcessQuery {
     }
 }
 
-/// Per processes view; `query` is what the stream runs, `filter` the text as typed.
+/// App-scoped and counted like the vitals session; `query` is what the stream runs, `filter` the
+/// text as typed. A stopped list keeps its query, filter, pin and rows until the server changes.
 pub struct ProcessesController {
     base: Base<ProcessItem>,
     last_received_ms: Mutex<Option<i64>>,
@@ -52,7 +53,7 @@ pub struct ProcessesController {
     ticking: AtomicBool,
     filter_seq: AtomicU64,
     signal_claim: AtomicBool,
-    started: AtomicBool,
+    starts: Mutex<usize>,
     pub query: RwSignal<ProcessQuery>,
     pub filter: RwSignal<String>,
     pub snapshot: RwSignal<Option<ProcessSnapshot>>,
@@ -65,6 +66,10 @@ pub struct ProcessesController {
 
 impl ProcessesController {
     pub fn new(env: MonitorEnv) -> Self {
+        Self::with_query(env, default_process_query())
+    }
+
+    pub fn with_query(env: MonitorEnv, query: ProcessQuery) -> Self {
         let link = env.gate().link();
         Self {
             base: Base::new(env),
@@ -73,8 +78,8 @@ impl ProcessesController {
             ticking: AtomicBool::new(false),
             filter_seq: AtomicU64::new(0),
             signal_claim: AtomicBool::new(false),
-            started: AtomicBool::new(false),
-            query: RwSignal::new(default_process_query()),
+            starts: Mutex::new(0),
+            query: RwSignal::new(query),
             filter: RwSignal::new(String::new()),
             snapshot: RwSignal::new(None),
             link: RwSignal::new(link),
@@ -90,9 +95,28 @@ impl ProcessesController {
             return;
         }
         hook_once(self);
-        self.started.store(true, Ordering::SeqCst);
+        *lock(&self.starts) += 1;
         self.base.disabled.store(false, Ordering::SeqCst);
         self.reconcile();
+    }
+
+    /// The last stop closes the stream and leaves what it showed in place.
+    pub fn stop(&self) {
+        let idle = {
+            let mut starts = lock(&self.starts);
+            *starts = starts.saturating_sub(1);
+            *starts == 0
+        };
+        if idle {
+            self.base.stream.close();
+            if self.link.try_get_untracked().is_some_and(Link::is_stale) {
+                put(self.link, Link::Live);
+            }
+        }
+    }
+
+    fn running(&self) -> bool {
+        *lock(&self.starts) > 0
     }
 
     pub fn observe(self: &Arc<Self>) {
@@ -106,6 +130,14 @@ impl ProcessesController {
 
     pub fn set_reverse(self: &Arc<Self>, reverse: bool) {
         self.requery(|query| query.reverse = reverse);
+    }
+
+    /// Sort and direction in one requery.
+    pub fn set_order(self: &Arc<Self>, sort: ProcessSort, reverse: bool) {
+        self.requery(|query| {
+            query.sort = sort;
+            query.reverse = reverse;
+        });
     }
 
     /// Applied [`FILTER_DEBOUNCE`] after the last keystroke.
@@ -250,7 +282,7 @@ impl Streamed for ProcessesController {
         if !base.admit(self.link) {
             return;
         }
-        if !self.started.load(Ordering::SeqCst) || !base.env.permitted() {
+        if !self.running() || !base.env.permitted() {
             base.stream.close();
         } else if !base.stream.is_open()
             && let Some(query) = self.query.try_get_untracked()
@@ -321,6 +353,42 @@ impl Aged for ProcessesController {
         }
         let since_unix_ms = lock(&self.last_received_ms).unwrap_or_else(|| self.base.env.now_ms());
         Link::Stale { since_unix_ms }
+    }
+}
+
+/// One holder's share of a counted list: `run(true)` starts it once, `run(false)` stops it once.
+pub struct ProcessesHold {
+    list: Arc<ProcessesController>,
+    held: AtomicBool,
+}
+
+impl ProcessesHold {
+    pub fn new(list: Arc<ProcessesController>) -> Self {
+        Self {
+            list,
+            held: AtomicBool::new(false),
+        }
+    }
+
+    pub fn list(&self) -> &Arc<ProcessesController> {
+        &self.list
+    }
+
+    pub fn run(&self, on: bool) {
+        if self.held.swap(on, Ordering::SeqCst) == on {
+            return;
+        }
+        if on {
+            self.list.start();
+        } else {
+            self.list.stop();
+        }
+    }
+}
+
+impl Drop for ProcessesHold {
+    fn drop(&mut self) {
+        self.run(false);
     }
 }
 

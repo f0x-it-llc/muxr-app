@@ -1037,6 +1037,100 @@ fn a_sort_or_reverse_change_reopens_and_a_repeat_does_not() {
 }
 
 #[test]
+fn one_order_change_sets_sort_and_reverse_in_a_single_reopen() {
+    run(async {
+        let rig = Rig::capable();
+        let processes = rig.processes();
+        processes.start();
+        processes.set_reverse(true);
+        let before = rig.mock.process_opens().len();
+        processes.set_order(ProcessSort::Memory, false);
+        let opens = rig.mock.process_opens();
+        assert_eq!(opens.len(), before + 1);
+        let last = opens.last().expect("the reopen");
+        assert_eq!((last.sort, last.reverse), (ProcessSort::Memory, false));
+        processes.set_order(ProcessSort::Memory, false);
+        assert_eq!(rig.mock.process_opens().len(), before + 1);
+        assert_eq!(rig.mock.open_watches(), 1);
+    });
+}
+
+#[test]
+fn process_starts_are_counted_and_a_restart_keeps_the_query_filter_and_pin() {
+    run(async {
+        let rig = Rig::capable();
+        let processes = rig.processes();
+        processes.start();
+        processes.start();
+        settle().await;
+        assert_eq!(rig.mock.process_opens().len(), 1);
+        processes.set_filter("car".to_string());
+        rig.clock.advance(FILTER_DEBOUNCE);
+        settle().await;
+        processes.set_sort(ProcessSort::Memory);
+        processes.select(Some((4211, 7)));
+        let wanted = processes.query.get_untracked();
+        processes.stop();
+        assert_eq!(rig.mock.open_watches(), 1, "one holder is left");
+        processes.stop();
+        assert_eq!(rig.mock.open_watches(), 0, "the last stop closes it");
+        let opened = rig.mock.process_opens().len();
+        processes.start();
+        settle().await;
+        let opens = rig.mock.process_opens();
+        assert_eq!(opens.len(), opened + 1);
+        assert_eq!(opens.last(), Some(&wanted));
+        assert_eq!(wanted.filter, "car");
+        assert_eq!(wanted.pinned, Some((4211, 7)));
+        assert_eq!(processes.filter.get_untracked(), "car");
+        assert_eq!(processes.selected.get_untracked(), Some((4211, 7)));
+        assert_eq!(rig.mock.open_watches(), 1);
+    });
+}
+
+#[test]
+fn a_stopped_list_keeps_its_rows_while_the_server_stays() {
+    run(async {
+        let rig = Rig::capable();
+        let processes = rig.processes();
+        processes.start();
+        settle().await;
+        processes.stop();
+        rig.clock.advance(Duration::from_secs(60));
+        settle().await;
+        processes.observe();
+        let rows = processes.snapshot.get_untracked().map(|s| s.rows.len());
+        assert_eq!(rows, Some(4));
+        assert_eq!(rig.mock.open_watches(), 0);
+        assert_eq!(rig.mock.process_opens().len(), 1);
+    });
+}
+
+#[test]
+fn a_server_switch_while_stopped_drops_the_rows_and_the_pin() {
+    run(async {
+        let rig = Rig::capable();
+        let processes = rig.processes();
+        processes.start();
+        settle().await;
+        processes.select(Some((4211, 1_790_004_211)));
+        processes.stop();
+        rig.land(Some(server("other:7777", true)));
+        processes.observe();
+        assert_eq!(processes.snapshot.get_untracked(), None);
+        assert_eq!(processes.selected.get_untracked(), None);
+        assert_eq!(processes.query.get_untracked().pinned, None);
+        assert_eq!(rig.mock.open_watches(), 0);
+        processes.start();
+        settle().await;
+        assert_eq!(
+            rig.mock.process_opens().last().map(|q| q.pinned),
+            Some(None)
+        );
+    });
+}
+
+#[test]
 fn selecting_a_process_pins_it_once_and_builds_its_cpu_run() {
     run(async {
         let rig = Rig::capable();

@@ -2175,3 +2175,109 @@ fn a_sub_route_on_a_full_band_shows_the_dashboard_on_the_same_streams() {
         );
     }
 }
+
+#[test]
+fn a_paused_overview_shows_no_row_of_the_old_server_after_a_switch() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::overview_with(Layout::Compact, overview_sample(8));
+    expect_monitor_controller().set_paused(true);
+    h.until("the pause", |h| h.shows(PAUSED));
+    assert!(h.shows("cargo"), "the rows hold still: {:?}", h.texts());
+
+    expect_connection_controller().switch_to(target(OTHER_HOST), |_| {});
+    give_host_vitals();
+    h.until("the paused overview on the new server", |h| {
+        h.shows(OTHER_HOST) && h.shows(PAUSED)
+    });
+    h.pump();
+
+    for old in ["cargo", "kworker", "zellij", "muxrd"] {
+        assert!(!h.shows(old), "{old}: {:?}", h.texts());
+    }
+}
+
+#[test]
+fn a_paused_processes_route_streams_nothing_keeps_its_rows_and_resumes_one_list() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::processes(Layout::Compact);
+    let mock = expect_mock_monitor_repository();
+    let (opened, query) = (mock.process_opens().len(), last_open());
+
+    expect_monitor_controller().set_paused(true);
+    h.until("the pause", |h| h.shows(PAUSED));
+    assert_eq!(mock.open_watches(), 0, "no vitals and no process stream");
+    assert!(h.shows(&label_of("cargo")), "{:?}", h.texts());
+    assert!(h.shows(&label_of("kworker")));
+
+    expect_monitor_controller().set_paused(false);
+    h.until("the resume", |h| h.shows(LIVE_3S));
+    assert_eq!(mock.process_opens().len(), opened + 1, "one reopen");
+    assert_eq!(last_open(), query, "the same query");
+    assert_eq!(mock.open_watches(), 2, "the vitals and the list");
+}
+
+#[test]
+fn a_failed_range_fetch_on_the_full_band_overview_and_processes_toasts_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::dashboard();
+    let mock = expect_mock_monitor_repository();
+    expect_monitor_controller().set_paused(true);
+    h.until("the pause", |h| h.shows(PAUSED));
+
+    for (view, chip) in [
+        (MonitorView::Overview, "15m"),
+        (MonitorView::Processes, "1h"),
+    ] {
+        if view != MonitorView::Overview {
+            h.push(monitor_location(view));
+            h.until("the sub-route", |h| {
+                !h.shows(MENU_BUTTON) && h.shows(PID_HEADING)
+            });
+        }
+        app_toasts().clear();
+        mock.set_disabled(true);
+        h.tap(chip);
+        h.until("the failure toast", |_| {
+            !app_toasts().pending_untracked().is_empty()
+        });
+        h.pump();
+        mock.set_disabled(false);
+
+        let toasts = app_toasts().pending_untracked();
+        assert_eq!(toasts.len(), 1, "{view:?}: {toasts:?}");
+    }
+}
+
+fn leaving_every_monitor_route_closes_every_monitor_stream(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(layout);
+    let mock = expect_mock_monitor_repository();
+    let sessions = mock.open_watches();
+    h.push(MONITOR_ROUTE);
+    h.until("the live strip", |h| h.shows(LIVE_3S));
+    for view in [MonitorView::Processes, MonitorView::Cpu] {
+        h.push(monitor_location(view));
+        h.until("the sub-route", |h| {
+            !h.shows(MENU_BUTTON) && h.shows(LIVE_3S)
+        });
+        h.back_to_the_overview();
+    }
+    let (screens, lists) = (full_opens(), mock.process_opens().len());
+
+    h.tap(BACK);
+    h.until("sessions", |h| h.shows(BRAND));
+    h.until("only the sessions streams", |_| {
+        expect_mock_monitor_repository().open_watches() == sessions
+    });
+    h.pump();
+
+    assert_eq!(mock.open_watches(), sessions, "{layout:?}");
+    assert_eq!(full_opens(), screens, "{layout:?}: no vitals reopened");
+    assert_eq!(mock.process_opens().len(), lists, "{layout:?}");
+}
+
+both_layouts!(leaving_every_monitor_route_closes_every_monitor_stream);

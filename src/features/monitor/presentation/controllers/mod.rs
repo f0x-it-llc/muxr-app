@@ -1,4 +1,4 @@
-//! Monitor view models: the app-scoped vitals summary and vitals session, and the process view.
+//! Monitor view models: the app-scoped vitals summary, vitals session and process lists.
 //! Every stream is fenced by a generation; a screen calls `observe` from `build`, so a connection
 //! epoch change ends the old server's stream and state before anything reopens.
 
@@ -12,7 +12,7 @@ mod tests;
 
 pub use processes::{
     FILTER_DEBOUNCE, MONITOR_UNAVAILABLE, PROCESS_INTERVAL_MS, PROCESS_LIMIT, ProcessesController,
-    SIGNAL_IN_FLIGHT, default_process_query,
+    ProcessesHold, SIGNAL_IN_FLIGHT, default_process_query,
 };
 pub use stream::{Link, MonitorEnv, STALE_TICK, Scheduler, Task, stale_after};
 pub use summary::{

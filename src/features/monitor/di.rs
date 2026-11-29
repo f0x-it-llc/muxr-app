@@ -5,13 +5,15 @@ use frust::{provide_context, use_context};
 
 use crate::connection::expect_connection_controller;
 use crate::features::monitor::data::repositories::{GrpcMonitorRepository, MockMonitorRepository};
+use crate::features::monitor::domain::entities::{ProcessQuery, ProcessSort};
 use crate::features::monitor::domain::repositories::MonitorRepository;
 use crate::features::monitor::presentation::controllers::{
-    MonitorController, MonitorEnv, ProcessesController, Scheduler,
+    MonitorController, MonitorEnv, ProcessesController, Scheduler, default_process_query,
 };
 pub use crate::features::monitor::presentation::controllers::{
     SUMMARY_CPU, SUMMARY_DISK, SUMMARY_MEMORY, VitalsSummary, VitalsSummaryController,
 };
+use crate::features::monitor::presentation::widgets::OVERVIEW_ROWS;
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
 
@@ -91,6 +93,30 @@ pub fn expect_monitor_controller() -> Arc<MonitorController> {
     )
 }
 
-pub fn new_processes_controller() -> ProcessesController {
-    ProcessesController::new(monitor_env())
+/// The list every monitor route shares, and the phone overview's top rows by cpu.
+#[derive(Clone)]
+pub struct ProcessLists {
+    pub shared: Arc<ProcessesController>,
+    pub top: Arc<ProcessesController>,
+}
+
+pub fn provide_process_lists() -> ProcessLists {
+    let top = ProcessQuery {
+        sort: ProcessSort::Cpu,
+        limit: OVERVIEW_ROWS,
+        ..default_process_query()
+    };
+    let lists = ProcessLists {
+        shared: Arc::new(ProcessesController::new(monitor_env())),
+        top: Arc::new(ProcessesController::with_query(monitor_env(), top)),
+    };
+    provide_context(lists.clone());
+    lists
+}
+
+pub fn expect_process_lists() -> ProcessLists {
+    use_context::<ProcessLists>().expect(
+        "expect_process_lists: features::monitor::di::provide_process_lists() must run first \
+         (MuxrApp::init calls it)",
+    )
 }

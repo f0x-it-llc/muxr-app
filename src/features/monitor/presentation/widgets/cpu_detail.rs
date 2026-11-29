@@ -1,12 +1,12 @@
 //! The cpu route's cards: the range chips, usage over the selected range, one row per core and
-//! the slow system facts. Page-agnostic: borrowed vitals and chart handles in, a range request out.
+//! the slow system facts. Page-agnostic: vitals and chart handles in, a range request out.
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use frust::{
-    AnyView, Color, CrossAxisAlignment, EdgeInsets, Padding, SizedBox, View, any, column, divider,
-    row, text,
+    AnyView, Color, CrossAxisAlignment, EdgeInsets, Get, Padding, SizedBox, View, any, column,
+    divider, row, text,
 };
 use frust_charts::{
     Corner, PlotStyle, Samples, Series, SeriesStyle, SparkStyle, Tone, YDomain, heat_cells, meter,
@@ -14,6 +14,9 @@ use frust_charts::{
 };
 
 use crate::features::monitor::domain::entities::{HistoryRange, HostInfo, VitalsSample};
+use crate::features::monitor::presentation::controllers::{
+    LiveSeries, MonitorController, RangeSeries,
+};
 use crate::features::monitor::presentation::format::{self, NO_READING};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
@@ -61,6 +64,54 @@ pub struct CpuDetail<'a> {
     pub system: &'a Series,
     pub cores: &'a Samples,
     pub core_history: &'a [Series],
+}
+
+/// The vitals a cpu chart reads, taken tracked from the shared controller.
+pub struct CpuReadings {
+    pub sample: Option<VitalsSample>,
+    pub host: Option<HostInfo>,
+    pub live: LiveSeries,
+    pub shown: Option<RangeSeries>,
+    pub cores: Samples,
+    pub core_history: Vec<Series>,
+    pub selected: HistoryRange,
+}
+
+impl CpuReadings {
+    pub fn of(controller: &MonitorController) -> Self {
+        CpuReadings {
+            sample: controller.latest.get(),
+            host: controller.host.get(),
+            live: controller.live.get(),
+            shown: controller.range_series.get(),
+            cores: controller.cores.get(),
+            core_history: controller.core_history.get(),
+            selected: controller.range.get().unwrap_or_default(),
+        }
+    }
+
+    /// The selected range's series once fetched, else the live minute.
+    pub fn detail(&self, now_ms: i64) -> CpuDetail<'_> {
+        let (total, system, shown) = match &self.shown {
+            Some(range) => (&range.cpu_total, &range.cpu_system, range.range),
+            None => (
+                &self.live.cpu_total,
+                &self.live.cpu_system,
+                HistoryRange::OneMinute,
+            ),
+        };
+        CpuDetail {
+            sample: self.sample.as_ref(),
+            host: self.host.as_ref(),
+            now_ms,
+            selected: self.selected,
+            shown,
+            total,
+            system,
+            cores: &self.cores,
+            core_history: &self.core_history,
+        }
+    }
 }
 
 pub fn span_label(range: HistoryRange) -> &'static str {
