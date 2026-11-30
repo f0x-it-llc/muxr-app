@@ -2846,17 +2846,21 @@ fn a_read_only_tablet_mounts_no_key_bar() {
 }
 
 #[test]
-fn a_live_phone_keeps_the_ime_only_compact_bar() {
+fn a_live_phone_mounts_the_key_rail_only_with_the_keyboard_up() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::mount_session(SESSION_ID);
     h.enter_live();
-    assert!(!h.labelled("Escape"), "no keyboard, no bar");
+    assert!(!h.labelled("Escape"), "no keyboard, no rail");
 
     provide_context(support::ime_bottom_inset(300.0));
     h.frame();
     assert!(h.labelled("Escape"), "the keyboard is up");
-    assert!(!h.labelled(HOME_CAP), "the Compact tier: no Home cap");
+    assert!(
+        h.labelled("History search") && h.labelled("Panes and tabs"),
+        "the rail's smart keys"
+    );
+    assert!(!h.labelled(HOME_CAP), "the phone's rail: no Home cap");
 }
 
 #[test]

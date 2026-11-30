@@ -448,6 +448,19 @@ pub fn tap<S: 'static, V: View<S>>(root: &mut RenderRoot<S, V>, state: &mut S, p
     root.event(state, &pointer(PointerPhase::Up, p));
 }
 
+/// `Down` at `from`, then one `Move` per point of `path`; the caller ends it with `Up` or `Cancel`.
+pub fn drag<S: 'static, V: View<S>>(
+    root: &mut RenderRoot<S, V>,
+    state: &mut S,
+    from: Point,
+    path: &[Point],
+) {
+    root.event(state, &pointer(PointerPhase::Down, from));
+    for &p in path {
+        root.event(state, &pointer(PointerPhase::Move, p));
+    }
+}
+
 pub fn center((origin, size): (Point, Size)) -> Point {
     Point::new(origin.x + size.width / 2.0, origin.y + size.height / 2.0)
 }

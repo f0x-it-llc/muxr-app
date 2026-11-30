@@ -1,6 +1,6 @@
 //! Headless end-to-end coverage for the terminal keystroke source: the grid as an IME client,
-//! the last-known-state diff, the Ctrl/Alt/Shift latch and the key bar, asserted on the bytes
-//! that reach the session through `DemoFeed`'s echo.
+//! the last-known-state diff, the Ctrl/Alt/Shift latch, the key rail and the tablet bar,
+//! asserted on the bytes that reach the session through `DemoFeed`'s echo.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -11,30 +11,34 @@ use frust::authoring::{
     NamedKey,
 };
 use frust::{
-    AnyView, Axis, Component, Either, FlexView, Get, RwSignal, Set, View, any, component, flexible,
-    inflexible,
+    AnyView, Axis, Component, Either, FlexView, Get, GetUntracked, RwSignal, Set, View, any,
+    component, flexible, inflexible, provide_context,
 };
-use frust_core::RenderRoot;
 use frust_core::accesskit::Toggled;
+use frust_core::{PointerPhase, RenderRoot};
 use frust_text::TextContext;
-use kurbo::{Point, Size};
+use kurbo::{Point, Rect, Size};
 
 use muxr::features::terminal::data::feeds::demo_feed::DemoFeed;
 use muxr::features::terminal::domain::feed::TerminalFeed;
 use muxr::features::terminal::presentation::keybar::{
-    ARROW_CAP_HEIGHT, CAP_HEIGHT, CAP_PAD_X, ICON_SIZE, LABEL_SIZE, TABLET_CAP_HEIGHT, key_bar,
-    tablet_key_bar,
+    ARROW_CAP_HEIGHT, TABLET_CAP_HEIGHT, tablet_key_bar,
+};
+use muxr::features::terminal::presentation::keyrail::{
+    GROUP_HEIGHT, KEY_SIZE, KeyRail, NUB_SLOT, POP_HEIGHT, POP_WIDTH, RAIL_HEIGHT, RailSlot,
+    SWIPE_THRESHOLD, key_rail,
 };
 use muxr::features::terminal::presentation::term::{
     BarKey, Emission, InputSeam, LatchState, Modifier, ModifierLatch, RailKey, SharedEmulator,
     SharedFeed, TerminalEmulator, TerminalPalette, echo_label, pump_wake, terminal_grid,
 };
 use muxr::responsive::WidthBand;
+use muxr::ui::palette::Palette;
 
 mod support;
 use support::{
-    EPSILON, RecScene, frame_at_sized, ms, node_center_by_label, node_labels, pointer, serial,
-    setup,
+    EPSILON, RecScene, drag, frame_at_sized, ime_bottom_inset, ms, node_center_by_label,
+    node_labels, pointer, rounded_in, serial, setup,
 };
 
 const FONT_SIZE: f32 = 13.0;
@@ -56,6 +60,7 @@ struct TermScreen {
     /// Mounts the bar over a read-only grid, a shape no real screen has, to prove the seam's gate.
     force_bar: bool,
     tablet: Option<TabletBar>,
+    rail: KeyRail,
 }
 
 #[derive(Clone, Copy)]
@@ -93,7 +98,7 @@ impl Component for TermScreen {
                     &self.seam,
                 ))
             }
-            None => Either::Right(key_bar::<Self::State>(active, &self.seam)),
+            None => Either::Right(key_rail::<Self::State>(active, &self.seam, &self.rail)),
         };
         any(FlexView::new(
             Axis::Vertical,
@@ -116,6 +121,7 @@ struct Mounted {
     seam: InputSeam,
     bar_active: RwSignal<bool>,
     tablet: Option<TabletBar>,
+    rail: KeyRail,
     surface: Size,
     mounted: Rc<std::cell::Cell<bool>>,
 }
@@ -157,8 +163,10 @@ impl Mounted {
         let generation = RwSignal::new(0u64);
         let bar_active = RwSignal::new(false);
         let mounted = Rc::new(std::cell::Cell::new(true));
+        let rail = KeyRail::new();
 
         let screen_seam = seam.clone();
+        let screen_rail = rail.clone();
         let screen_emulator = Rc::clone(&emulator);
         let logic_mounted = Rc::clone(&mounted);
         let logic: Logic = Box::new(move |_state: &mut ()| {
@@ -173,6 +181,7 @@ impl Mounted {
                 read_only,
                 force_bar,
                 tablet,
+                rail: screen_rail.clone(),
             }))
         });
 
@@ -190,6 +199,7 @@ impl Mounted {
             seam,
             bar_active,
             tablet,
+            rail,
             surface: if band.is_some() { TABLET } else { PHONE },
             mounted,
         };
@@ -315,6 +325,32 @@ impl Mounted {
         let at = node_center_by_label(&self.root, label)
             .unwrap_or_else(|| panic!("no key-bar cap labelled {label:?}"));
         self.tap(at);
+    }
+
+    fn bounds(&self, label: &str) -> Rect {
+        self.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .and_then(|(_, node)| node.bounds())
+            .map(|b| Rect::new(b.x0, b.y0, b.x1, b.y1))
+            .unwrap_or_else(|| panic!("no node labelled {label:?}"))
+    }
+
+    fn scene(&mut self) -> RecScene {
+        let width = self.surface.width;
+        self.frame_at_width(width)
+    }
+
+    /// Rises `rise` from the key's centre and ends with `end`.
+    fn swipe(&mut self, label: &str, rise: f64, end: PointerPhase) {
+        let from = self.bounds(label).center();
+        let to = Point::new(from.x, from.y - rise);
+        drag(&mut self.root, &mut self.state, from, &[to]);
+        self.frame();
+        self.root.event(&mut self.state, &pointer(end, to));
+        self.frame();
     }
 
     /// A tap on the bar's left padding claims no focus, which reads as a blur; the bar must be up.
@@ -683,7 +719,7 @@ fn a_composing_range_emits_nothing_and_leaves_the_published_state_alone() {
 }
 
 #[test]
-fn the_key_bar_is_absent_until_the_ime_is_up() {
+fn the_key_rail_is_absent_until_the_ime_is_up() {
     let _serial = serial();
     let _owner = setup();
     let mut mounted = Mounted::new();
@@ -692,14 +728,12 @@ fn the_key_bar_is_absent_until_the_ime_is_up() {
     let resting = node_labels(&mounted.root);
     assert!(
         !resting.iter().any(|label| label == "Escape"),
-        "the resting screen is bar-free: {resting:?}"
+        "the resting screen is rail-free: {resting:?}"
     );
 
     mounted.set_bar(true);
     let raised = node_labels(&mounted.root);
-    for name in [
-        "Control", "Alt", "Shift", "Escape", "Tab", "Up arrow", "Delete",
-    ] {
+    for name in RAIL_KEYS {
         assert!(
             raised.iter().any(|label| label == name),
             "{name} missing from {raised:?}"
@@ -715,8 +749,19 @@ fn the_key_bar_is_absent_until_the_ime_is_up() {
     );
 }
 
+const RAIL_KEYS: [&str; 6] = [
+    "Escape",
+    "Control",
+    "Alt",
+    "Tab",
+    "History search",
+    "Panes and tabs",
+];
+
+const RISE: f64 = SWIPE_THRESHOLD + 6.0;
+
 #[test]
-fn a_key_bar_tap_sends_its_sequence_and_keeps_the_grid_focused() {
+fn a_rail_tap_sends_its_sequence_and_keeps_the_grid_focused() {
     let _serial = serial();
     let _owner = setup();
     let mut mounted = Mounted::new();
@@ -727,16 +772,13 @@ fn a_key_bar_tap_sends_its_sequence_and_keeps_the_grid_focused() {
     mounted.tap_cap("Escape");
     assert_eq!(mounted.drain_hex(), "1b");
 
-    mounted.tap_cap("Up arrow");
-    assert_eq!(mounted.drain_hex(), "1b5b41");
-
-    mounted.tap_cap("Delete");
-    assert_eq!(mounted.drain_hex(), "1b5b337e", "forward delete, not \\x7f");
+    mounted.tap_cap("Tab");
+    assert_eq!(mounted.drain_hex(), "09");
 
     let ime = mounted
         .root
         .ime_state()
-        .expect("a bar tap must never dismiss the keyboard");
+        .expect("a rail tap must never dismiss the keyboard");
     assert!(ime.active);
     assert_eq!(ime.content_type, ImeContentType::Terminal);
 
@@ -765,10 +807,10 @@ fn the_ctrl_latch_transforms_the_next_soft_keyboard_character() {
     assert_eq!(
         mounted.toggled("Control"),
         Some(Toggled::True),
-        "the cap shows itself armed"
+        "the key shows itself armed"
     );
 
-    // A character typed on the OS keyboard, not the bar, is the one the latch transforms.
+    // A character typed on the OS keyboard, not the rail, is the one the latch transforms.
     mounted.type_text("c");
     assert_eq!(mounted.drain_hex(), "03");
 
@@ -776,12 +818,64 @@ fn the_ctrl_latch_transforms_the_next_soft_keyboard_character() {
     assert_eq!(
         mounted.toggled("Control"),
         Some(Toggled::False),
-        "one shot: the latch disarmed itself, and the bar noticed"
+        "one shot: the latch disarmed itself, and the rail noticed"
     );
 }
 
+fn palette() -> Palette {
+    Palette::from_theme(&frust_glyph::baseline())
+}
+
 #[test]
-fn the_shift_cap_sends_the_shifted_sequence_and_keeps_the_grid_focused() {
+fn a_ctrl_tap_cycles_off_once_locked_off_with_three_looks() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.set_bar(true);
+    mounted.drain();
+    let colors = palette();
+    let on_amber = frust_glyph::baseline().scheme().on_primary;
+    let key = mounted.bounds("Control");
+    let in_key = |scene: &RecScene, color| {
+        rounded_in(scene, color)
+            .into_iter()
+            .any(|(o, s, _)| key.contains(o) && s.width <= KEY_SIZE + EPSILON)
+    };
+
+    let rest = mounted.scene();
+    assert_eq!(mounted.toggled("Control"), Some(Toggled::False));
+    assert!(!in_key(&rest, colors.amber) && !in_key(&rest, colors.amber_faint));
+
+    mounted.tap_cap("Control");
+    let once = mounted.scene();
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Once);
+    assert_eq!(mounted.toggled("Control"), Some(Toggled::True));
+    assert!(in_key(&once, colors.amber_faint), "the one-shot wash");
+
+    mounted.tap_cap("Control");
+    let locked = mounted.scene();
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Locked);
+    assert_eq!(mounted.toggled("Control"), Some(Toggled::Mixed));
+    assert!(in_key(&locked, colors.amber), "the solid lock");
+    let underline = rounded_in(&locked, on_amber)
+        .into_iter()
+        .any(|(_, s, _)| (s.width - 16.0).abs() < EPSILON && (s.height - 2.0).abs() < EPSILON);
+    assert!(underline, "the lock's underline");
+
+    for _ in 0..3 {
+        mounted.type_text("w");
+    }
+    assert_eq!(mounted.drain_hex(), "171717", "a lock survives every key");
+
+    mounted.tap_cap("Control");
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Off);
+    assert_eq!(mounted.toggled("Control"), Some(Toggled::False));
+    assert!(mounted.drain().is_empty());
+}
+
+#[test]
+fn a_swipe_up_on_alt_arms_shift_for_the_next_sequence_only() {
     let _serial = serial();
     let _owner = setup();
     let mut mounted = Mounted::new();
@@ -789,39 +883,26 @@ fn the_shift_cap_sends_the_shifted_sequence_and_keeps_the_grid_focused() {
     mounted.set_bar(true);
     mounted.drain();
 
-    mounted.tap_cap("Shift");
-    assert!(
-        mounted.drain().is_empty(),
-        "a latch key sends nothing of its own"
-    );
+    mounted.swipe("Alt", RISE, PointerPhase::Up);
+    assert!(mounted.drain().is_empty(), "arming sends nothing");
+    assert!(mounted.seam.latch().shift);
     assert_eq!(
-        mounted.toggled("Shift"),
-        Some(Toggled::True),
-        "the cap shows itself armed"
+        mounted.seam.latch().alt,
+        LatchState::Off,
+        "alt itself untouched"
     );
 
     mounted.tap_cap("Tab");
     assert_eq!(mounted.drain_hex(), "1b5b5a", "back-tab, not \\t");
-
-    let ime = mounted
-        .root
-        .ime_state()
-        .expect("a bar tap must never dismiss the keyboard");
-    assert!(ime.active);
-
-    mounted.frame();
-    assert_eq!(
-        mounted.toggled("Shift"),
-        Some(Toggled::False),
-        "one shot: the sequence that used it spent it, and the bar noticed"
-    );
+    assert!(!mounted.seam.latch().shift, "the sequence spent it");
+    assert!(mounted.root.ime_state().is_some_and(|ime| ime.active));
 
     mounted.tap_cap("Tab");
     assert_eq!(mounted.drain_hex(), "09");
 }
 
 #[test]
-fn the_shift_latch_never_transforms_a_typed_character() {
+fn an_armed_shift_never_transforms_a_typed_character() {
     let _serial = serial();
     let _owner = setup();
     let mut mounted = Mounted::new();
@@ -830,20 +911,17 @@ fn the_shift_latch_never_transforms_a_typed_character() {
     mounted.drain();
 
     // `Shift` is not on the character path: the IME's own Shift already delivered the case.
-    mounted.tap_cap("Shift");
+    mounted.swipe("Alt", RISE, PointerPhase::Up);
     mounted.type_text("a");
     assert_eq!(mounted.drain_hex(), "61", "'a', byte for byte");
-
-    mounted.frame();
-    assert_eq!(
-        mounted.toggled("Shift"),
-        Some(Toggled::False),
+    assert!(
+        !mounted.seam.latch().shift,
         "…and the one shot is spent even though it changed nothing"
     );
 }
 
 #[test]
-fn an_arrow_cap_leaves_the_latch_armed_for_the_character_after_it() {
+fn a_back_tab_swipe_leaves_the_latch_armed_for_the_character_after_it() {
     let _serial = serial();
     let _owner = setup();
     let mut mounted = Mounted::new();
@@ -852,8 +930,8 @@ fn an_arrow_cap_leaves_the_latch_armed_for_the_character_after_it() {
     mounted.drain();
 
     mounted.tap_cap("Control");
-    mounted.tap_cap("Left arrow");
-    assert_eq!(mounted.drain_hex(), "1b5b44", "the sequence passes through");
+    mounted.swipe("Tab", RISE, PointerPhase::Up);
+    assert_eq!(mounted.drain_hex(), "1b5b5a", "the sequence passes through");
     assert_eq!(
         mounted.toggled("Control"),
         Some(Toggled::True),
@@ -863,65 +941,244 @@ fn an_arrow_cap_leaves_the_latch_armed_for_the_character_after_it() {
     assert_eq!(mounted.drain_hex(), "01", "Ctrl+a");
 }
 
-/// The narrowest phone width the twelve caps must fit; a wider phone spends the rest on padding.
-const NARROW_PHONE_W: f64 = 360.0;
-
 #[test]
-fn twelve_caps_and_their_padding_fit_a_narrow_phone_row() {
+fn each_swipe_up_sends_its_keys_alternate() {
     let _serial = serial();
     let _owner = setup();
     let mut mounted = Mounted::new();
     mounted.tap(IN_GRID);
     mounted.set_bar(true);
+    mounted.drain();
 
-    // A cap paints its fill and its border at the same box, so one entry per distinct x is one cap.
-    let scene = mounted.frame_at_width(NARROW_PHONE_W);
-    let mut caps: Vec<(Point, Size)> = Vec::new();
-    for (origin, size, _, _) in &scene.rounded_fills {
-        if (size.height - CAP_HEIGHT).abs() < EPSILON
-            && !caps
-                .iter()
-                .any(|(seen, _)| (seen.x - origin.x).abs() < EPSILON)
-        {
-            caps.push((*origin, *size));
-        }
+    for (label, hex) in [("Tab", "1b5b5a"), ("Escape", "7e"), ("Control", "7c")] {
+        mounted.swipe(label, RISE, PointerPhase::Up);
+        assert_eq!(mounted.drain_hex(), hex, "{label}'s alternate");
+        assert_eq!(
+            mounted.seam.latch(),
+            ModifierLatch::NONE,
+            "{label} armed nothing"
+        );
     }
-    caps.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
-    assert_eq!(
-        caps.len(),
-        BarKey::ORDER.len(),
-        "twelve caps, all painted: {caps:?}"
-    );
+}
 
-    let (origin, size) = *caps.last().expect("a cap");
+#[test]
+fn a_swipe_back_below_the_threshold_is_a_tap_and_a_cancel_sends_nothing() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.set_bar(true);
+    mounted.drain();
+
+    let from = mounted.bounds("Escape").center();
+    let high = Point::new(from.x, from.y - RISE);
+    let back = Point::new(from.x, from.y - 4.0);
+    drag(&mut mounted.root, &mut mounted.state, from, &[high]);
+    assert_eq!(mounted.rail.lifted(), Some(RailSlot::Esc));
+    drag_on(&mut mounted, back);
+    assert_eq!(mounted.rail.lifted(), None, "lowered again: no pop");
+    mounted
+        .root
+        .event(&mut mounted.state, &pointer(PointerPhase::Up, back));
+    assert_eq!(mounted.drain_hex(), "1b", "the plain key");
+
+    mounted.swipe("Escape", RISE, PointerPhase::Cancel);
     assert!(
-        origin.x + size.width <= NARROW_PHONE_W,
-        "the row runs past its surface: {:.2} > {NARROW_PHONE_W}",
-        origin.x + size.width
+        mounted.drain().is_empty(),
+        "a cancelled swipe sends nothing"
+    );
+    assert_eq!(mounted.rail.lifted(), None);
+    assert!(
+        mounted.root.ime_state().is_some_and(|ime| ime.active),
+        "and the keyboard stays"
+    );
+}
+
+fn drag_on(mounted: &mut Mounted, to: Point) {
+    mounted
+        .root
+        .event(&mut mounted.state, &pointer(PointerPhase::Move, to));
+}
+
+#[test]
+fn the_pop_floats_over_the_grid_without_resizing_it() {
+    let _serial = serial();
+    let _owner = setup();
+    provide_context(ime_bottom_inset(300.0));
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.set_bar(true);
+    mounted.drain();
+    let _ = mounted.emulator.borrow_mut().take_pending_resize();
+    let amber = palette().amber;
+    let pops = |scene: &RecScene| {
+        rounded_in(scene, amber)
+            .into_iter()
+            .filter(|(_, s, _)| {
+                (s.width - POP_WIDTH).abs() < EPSILON && (s.height - POP_HEIGHT).abs() < EPSILON
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(pops(&mounted.scene()).is_empty(), "no pop at rest");
+
+    let key = mounted.bounds("Tab");
+    let from = key.center();
+    let high = Point::new(from.x, from.y - RISE);
+    drag(&mut mounted.root, &mut mounted.state, from, &[high]);
+    let held = mounted.scene();
+    assert_eq!(mounted.rail.lifted(), Some(RailSlot::Tab));
+    let pop = pops(&held);
+    assert_eq!(pop.len(), 1, "the pop is up mid-swipe");
+    let (origin, size, _) = pop[0];
+    assert!(
+        (origin.x + size.width / 2.0 - key.center().x).abs() < EPSILON,
+        "centred on its key"
+    );
+    assert!(
+        (origin.y + size.height - key.y1).abs() < EPSILON,
+        "rising from the key's foot"
+    );
+    let painted = |color| held.rounded_fills.iter().rposition(|f| f.3 == color);
+    assert!(
+        painted(amber) > painted(palette().raised),
+        "painted after the main tree"
+    );
+    assert_eq!(
+        mounted.emulator.borrow_mut().take_pending_resize(),
+        None,
+        "the pop floats: the grid keeps its size"
     );
 
-    // Asserted against the shaped label, not the estimate the flex weights are derived from.
-    let theme = frust_glyph::baseline();
-    let mut style = theme.type_scale.label_small.clone();
-    style.size = LABEL_SIZE;
-    let mut tcx = TextContext::new();
-    let row_y = caps[0].0.y;
-    for (key, (origin, size)) in BarKey::ORDER.iter().copied().zip(caps) {
-        assert!(
-            (origin.y - row_y).abs() < EPSILON,
-            "{key:?} is not on the one row"
-        );
-        let content = match key {
-            BarKey::Up | BarKey::Down | BarKey::Left | BarKey::Right => ICON_SIZE,
-            _ => tcx.layout(key.label(), &style, None).size().width,
-        };
-        assert!(
-            size.width - content >= 2.0 * CAP_PAD_X,
-            "{key:?}: a {:.2}px cap around {content:.2}px of content leaves \
-             less than {CAP_PAD_X}px a side",
-            size.width
-        );
+    mounted
+        .root
+        .event(&mut mounted.state, &pointer(PointerPhase::Up, high));
+    assert!(pops(&mounted.scene()).is_empty(), "gone on release");
+    assert_eq!(mounted.emulator.borrow_mut().take_pending_resize(), None);
+}
+
+/// The Compact bar the rail replaced: 34 px caps on a 6 px pad.
+const OLD_BAR_HEIGHT: f64 = 46.0;
+
+#[test]
+fn the_band_is_64_px_over_the_inset_and_18_px_taller_than_the_old_bar() {
+    let _serial = serial();
+    let _owner = setup();
+    let inset = 300.0;
+    provide_context(ime_bottom_inset(inset));
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    let full = mounted.bounds(LABEL);
+    mounted.set_bar(true);
+    let grid = mounted.bounds(LABEL);
+
+    assert_eq!(RAIL_HEIGHT, 64.0);
+    let band = full.height() - grid.height();
+    assert!(
+        (band - (RAIL_HEIGHT + inset)).abs() < EPSILON,
+        "band {band} over a {inset} px inset"
+    );
+    let old_grid = PHONE.height - OLD_BAR_HEIGHT - inset;
+    assert!(
+        (old_grid - grid.height() - 18.0).abs() < EPSILON,
+        "the grid is 18 px shorter than over the old bar: {}",
+        grid.height()
+    );
+}
+
+const NARROW_PHONE_W: f64 = 360.0;
+
+#[test]
+fn the_three_groups_fit_a_narrow_phone_and_every_key_is_44_px_square() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.set_bar(true);
+    mounted.surface = Size::new(NARROW_PHONE_W, PHONE.height);
+    let scene = mounted.scene();
+
+    let keys = RAIL_KEYS.map(|label| mounted.bounds(label));
+    for key in &keys {
+        let square =
+            (key.width() - KEY_SIZE).abs() < EPSILON && (key.height() - KEY_SIZE).abs() < EPSILON;
+        assert!(square, "{key:?}");
     }
+    for pair in keys.windows(2) {
+        assert!(pair[0].x1 <= pair[1].x0 + EPSILON, "{pair:?} overlap");
+    }
+
+    let mut capsules: Vec<(Point, Size)> = rounded_in(&scene, palette().raised)
+        .into_iter()
+        .filter(|(_, s, _)| (s.height - GROUP_HEIGHT).abs() < EPSILON)
+        .map(|(o, s, _)| (o, s))
+        .collect();
+    capsules.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    capsules.dedup_by(|a, b| (a.0.x - b.0.x).abs() < EPSILON);
+    assert_eq!(
+        capsules.len(),
+        2,
+        "the key and smart capsules: {capsules:?}"
+    );
+    let (keys_at, keys_size) = capsules[0];
+    let (smart_at, smart_size) = capsules[1];
+    assert!(keys_at.x >= 0.0 && smart_at.x + smart_size.width <= NARROW_PHONE_W);
+    assert!(
+        smart_at.x - (keys_at.x + keys_size.width) >= NUB_SLOT - EPSILON,
+        "room for the nub slot between them"
+    );
+    assert!(keys[3].x1 <= keys_at.x + keys_size.width && keys[4].x0 >= smart_at.x);
+}
+
+#[test]
+fn the_context_key_follows_the_alternate_screen() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.set_bar(true);
+    mounted.drain();
+    let shell = |m: &Mounted| shows(m, "History search") && !shows(m, "Command");
+
+    assert!(shell(&mounted), "the shell lane");
+    mounted.tap_cap("History search");
+    assert_eq!(mounted.drain_hex(), "12", "Ctrl-R");
+
+    mounted.emulator.borrow_mut().feed(b"\x1b[?1049h");
+    mounted
+        .generation
+        .set(mounted.generation.get_untracked() + 1);
+    mounted.frame();
+    assert!(shows(&mounted, "Command") && !shows(&mounted, "History search"));
+    mounted.tap_cap("Command");
+    assert_eq!(mounted.drain_hex(), "3a", "a typed ':'");
+
+    mounted.emulator.borrow_mut().feed(b"\x1b[?1049l");
+    mounted
+        .generation
+        .set(mounted.generation.get_untracked() + 1);
+    mounted.frame();
+    assert!(shell(&mounted), "back on the shell lane");
+}
+
+#[test]
+fn the_mux_key_toggles_mux_open() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.set_bar(true);
+    mounted.drain();
+    assert!(!mounted.rail.mux_open.get_untracked());
+    assert_eq!(mounted.toggled("Panes and tabs"), Some(Toggled::False));
+
+    mounted.tap_cap("Panes and tabs");
+    assert!(mounted.rail.mux_open.get_untracked());
+    assert_eq!(mounted.toggled("Panes and tabs"), Some(Toggled::True));
+    assert!(mounted.drain().is_empty(), "the toggle sends nothing");
+    assert!(mounted.root.ime_state().is_some_and(|ime| ime.active));
+
+    mounted.tap_cap("Panes and tabs");
+    assert!(!mounted.rail.mux_open.get_untracked());
 }
 
 /// The Collapsed band's row budget: without `Home`/`End`, the row fits it.
@@ -1115,7 +1372,7 @@ fn a_blur_scrubs_what_was_typed() {
 }
 
 #[test]
-fn a_key_bar_hand_off_is_not_a_blur_and_keeps_the_line_typeable() {
+fn a_rail_hand_off_is_not_a_blur_and_keeps_the_line_typeable() {
     let _serial = serial();
     let _owner = setup();
     let mut mounted = Mounted::new();
@@ -1125,8 +1382,8 @@ fn a_key_bar_hand_off_is_not_a_blur_and_keeps_the_line_typeable() {
     mounted.drain();
 
     // Same session, still being typed into: scrubbing here would cost the next Backspace.
-    mounted.tap_cap("Left arrow");
-    assert_eq!(mounted.drain_hex(), "1b5b44");
+    mounted.tap_cap("Escape");
+    assert_eq!(mounted.drain_hex(), "1b");
     assert_eq!(
         mounted.mirror(),
         "ls -l",
@@ -1470,7 +1727,7 @@ fn a_read_only_seam_refuses_a_paste() {
 }
 
 #[test]
-fn a_key_bar_cap_over_a_read_only_session_emits_nothing_either() {
+fn a_rail_over_a_read_only_session_emits_nothing_either() {
     let _serial = serial();
     let _owner = setup();
     let mut mounted = Mounted::read_only_with_bar();
@@ -1479,18 +1736,23 @@ fn a_key_bar_cap_over_a_read_only_session_emits_nothing_either() {
         node_labels(&mounted.root)
             .iter()
             .any(|label| label == "Escape"),
-        "the bar really is mounted for this one"
+        "the rail really is mounted for this one"
     );
 
-    mounted.tap_cap("Escape");
-    mounted.tap_cap("Up arrow");
+    for key in ["Escape", "Tab", "History search"] {
+        mounted.tap_cap(key);
+    }
+    for key in ["Escape", "Control", "Tab"] {
+        mounted.swipe(key, RISE, PointerPhase::Up);
+    }
     assert!(
         mounted.drain().is_empty(),
-        "a cap over a read-only session derives nothing and sends nothing"
+        "a key over a read-only session derives nothing and sends nothing"
     );
 
-    // `Shift` too: its one shot would otherwise outlive the gate.
-    for latch in ["Control", "Alt", "Shift"] {
+    // Shift too, through Alt's swipe: its one shot would otherwise outlive the gate.
+    mounted.swipe("Alt", RISE, PointerPhase::Up);
+    for latch in ["Control", "Alt"] {
         mounted.tap_cap(latch);
         assert_eq!(
             mounted.toggled(latch),
@@ -1498,6 +1760,7 @@ fn a_key_bar_cap_over_a_read_only_session_emits_nothing_either() {
             "{latch} armed behind the read-only gate"
         );
     }
+    assert_eq!(mounted.seam.latch(), ModifierLatch::NONE);
     assert!(
         mounted.drain().is_empty(),
         "and no latch tap derived a byte either"

@@ -1,6 +1,6 @@
-//! The terminal key bar: Compact while the IME is up, Tablet behind "Show key bar". Its slot is
-//! always mounted (an appearing child shifts the grid's index and drops focus), and every cap
-//! claims focus on tap (an unclaimed `Down` blurs and closes the keyboard).
+//! The tablet key bar behind "Show key bar", plus the band and press helpers the phone's key rail
+//! shares. Its slot is always mounted (an appearing child shifts the grid's index and drops focus),
+//! and every cap claims focus on tap (an unclaimed `Down` blurs and closes the keyboard).
 
 use std::rc::Rc;
 
@@ -25,28 +25,9 @@ use super::term::input::BarKey;
 use super::term::{InputSeam, ModifierLatch};
 use super::widgets::card::CardInk;
 
-// The Compact bar has no mock: these are original values.
-
-pub const CAP_HEIGHT: f64 = 34.0;
-const BAR_PAD_Y: f64 = 6.0;
-const BAR_PAD_X: f64 = 4.0;
-
-pub const KEY_BAR_HEIGHT: f64 = CAP_HEIGHT + 2.0 * BAR_PAD_Y;
-
-/// Replaced, not added to, by a group rule at the three group boundaries.
-const CAP_GAP: f64 = 2.0;
 const CAP_RADIUS: f64 = 8.0;
-/// Twelve caps spend `24 ×` this of a ~360 lp row, which [`LABEL_SIZE`] pays for.
-pub const CAP_PAD_X: f64 = 4.0;
-/// The largest half-step leaving every cap its full padding at 360 lp; `PgUp` binds.
-pub const LABEL_SIZE: f32 = 8.5;
-/// IBM Plex Mono's 0.6em pitch plus `label_small`'s 0.475px tracking.
-const LABEL_ADVANCE: f64 = 0.6 * LABEL_SIZE as f64 + 0.475;
-pub const ICON_SIZE: f64 = 13.0;
 const SEPARATOR_W: f64 = 1.0;
-const SEPARATOR_H: f64 = CAP_HEIGHT - 14.0;
-const SEPARATOR_MARGIN: f64 = 3.0;
-const PRESS_SCALE: f64 = 0.92;
+pub(super) const PRESS_SCALE: f64 = 0.92;
 /// Only when a parent offers an unbounded width; every real frame is bounded.
 const FALLBACK_CAP_WIDTH: f64 = 32.0;
 const DANGER_BORDER_ALPHA: f32 = 0.35;
@@ -72,12 +53,6 @@ struct CapShape {
     label: f32,
 }
 
-const COMPACT_CAP: CapShape = CapShape {
-    height: CAP_HEIGHT,
-    pad_x: CAP_PAD_X,
-    icon: ICON_SIZE,
-    label: LABEL_SIZE,
-};
 const TABLET_CAP: CapShape = CapShape {
     height: TABLET_CAP_HEIGHT,
     pad_x: TABLET_CAP_PAD_X,
@@ -104,51 +79,15 @@ fn arrow_mark(key: BarKey) -> Option<IconSource> {
     }
 }
 
-/// A flex weight, not a size: the row fills its width and never overflows, so a narrower
-/// phone shrinks every cap by the same share.
-fn cap_weight(key: BarKey) -> u32 {
-    let content = match arrow_mark(key) {
-        Some(_) => ICON_SIZE,
-        None => key.label().chars().count() as f64 * LABEL_ADVANCE,
-    };
-    (content + 2.0 * CAP_PAD_X).round() as u32
-}
-
-/// Reads `seam.revision` tracked, so a latch change repaints the armed pips.
-pub fn key_bar<State: 'static>(active: bool, seam: &InputSeam) -> impl View<State> + use<State> {
-    // Read before the early-out, so the subscription exists while the bar is hidden.
-    let _revision = seam.revision.get();
-    if !active {
-        return Either::Left(SizedBox::<State>(None, Some(0.0)));
-    }
-
-    let kit = Kit::new(seam);
-    let mut children: Vec<FlexChild<State>> = Vec::with_capacity(BarKey::ORDER.len() * 2);
-    for (index, key) in BarKey::ORDER.iter().copied().enumerate() {
-        if key.separator_before() {
-            children.push(inflexible(separator::<State>(
-                &kit.colors,
-                SEPARATOR_H,
-                SEPARATOR_MARGIN,
-            )));
-        } else if index > 0 {
-            children.push(inflexible(SizedBox::<State>(Some(CAP_GAP), None)));
-        }
-        children.push(flexible(cap_weight(key), kit.cap(key, COMPACT_CAP)));
-    }
-
-    let row = FlexView::new(Axis::Horizontal, children).cross_axis(CrossAxisAlignment::Center);
-    Either::Right(kit.band(BAR_PAD_X, BAR_PAD_Y, row))
-}
-
-fn keyboard_inset() -> f64 {
+/// The soft keyboard's height: a band pads its foot by it, which keeps the grid above the keyboard.
+pub(super) fn keyboard_inset() -> f64 {
     frust::use_context::<WindowInsets>()
         .map(|insets| insets.view_insets.bottom)
         .unwrap_or(0.0)
 }
 
 /// Hidden, it keeps only the keyboard's inset. Read-only is re-checked on the seam: this tier
-/// never waits for an IME, whose absence keeps the Compact tier off a read-only session.
+/// never waits for an IME, whose absence keeps the phone's rail off a read-only session.
 pub fn tablet_key_bar<State: 'static>(
     shown: bool,
     band: WidthBand,
@@ -274,19 +213,7 @@ impl<'a> Kit<'a> {
         pad_y: f64,
         content: Content,
     ) -> impl View<State> + use<State, Content> {
-        BarBackdropView {
-            fill: self.ink.head,
-            hairline: self.ink.card_border,
-            child: Padding(
-                EdgeInsets {
-                    left: pad_x,
-                    top: pad_y,
-                    right: pad_x,
-                    bottom: pad_y + keyboard_inset(),
-                },
-                content,
-            ),
-        }
+        band_backdrop(&self.ink, pad_x, pad_y, content)
     }
 
     fn cap<State: 'static>(&self, key: BarKey, shape: CapShape) -> KeyCapView<State> {
@@ -343,6 +270,28 @@ impl<'a> Kit<'a> {
             seam: self.seam.clone(),
             on_press,
         }
+    }
+}
+
+/// The key band's surface: head ink, one top hairline, and the keyboard's inset under `content`.
+pub(super) fn band_backdrop<State: 'static, Content: View<State>>(
+    ink: &CardInk,
+    pad_x: f64,
+    pad_y: f64,
+    content: Content,
+) -> impl View<State> + use<State, Content> {
+    BarBackdropView {
+        fill: ink.head,
+        hairline: ink.card_border,
+        child: Padding(
+            EdgeInsets {
+                left: pad_x,
+                top: pad_y,
+                right: pad_x,
+                bottom: pad_y + keyboard_inset(),
+            },
+            content,
+        ),
     }
 }
 
@@ -618,6 +567,6 @@ impl Widget for KeyCapWidget {
     }
 }
 
-fn inside(position: Point, size: Size) -> bool {
+pub(super) fn inside(position: Point, size: Size) -> bool {
     position.x >= 0.0 && position.y >= 0.0 && position.x < size.width && position.y < size.height
 }

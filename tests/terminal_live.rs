@@ -687,7 +687,7 @@ fn fullscreen_with_the_live_pane_still_fills_the_screen() {
     );
 }
 
-/// `BarKey::name()`, the accessible name, which deliberately differs from the printed label.
+/// A rail key's accessible name, which deliberately differs from the printed label.
 const A_KEY_CAP_LABEL: &str = "Control";
 
 fn keyboard_insets(bottom: f64) -> WindowInsets {
@@ -698,7 +698,7 @@ fn keyboard_insets(bottom: f64) -> WindowInsets {
 }
 
 #[test]
-fn the_key_bar_never_appears_in_mock_mode_even_with_the_keyboard_up() {
+fn the_key_rail_never_appears_in_mock_mode_even_with_the_keyboard_up() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::mount();
@@ -707,12 +707,12 @@ fn the_key_bar_never_appears_in_mock_mode_even_with_the_keyboard_up() {
     h.frame();
     assert!(
         !node_labels(&h.root).iter().any(|l| l == A_KEY_CAP_LABEL),
-        "the mock stays bar-free"
+        "the mock stays rail-free"
     );
 }
 
 #[test]
-fn the_key_bar_mounts_only_while_live_and_the_keyboard_is_up() {
+fn the_key_rail_mounts_only_while_live_and_the_keyboard_is_up() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::mount();
@@ -722,21 +722,21 @@ fn the_key_bar_mounts_only_while_live_and_the_keyboard_is_up() {
     h.frame();
     assert!(
         !node_labels(&h.root).iter().any(|l| l == A_KEY_CAP_LABEL),
-        "no keyboard, no bar"
+        "no keyboard, no rail"
     );
 
     provide_context(keyboard_insets(300.0));
     h.frame();
     assert!(
         node_labels(&h.root).iter().any(|l| l == A_KEY_CAP_LABEL),
-        "the keyboard is up: the bar mounts"
+        "the keyboard is up: the rail mounts"
     );
 
     provide_context(keyboard_insets(0.0));
     h.frame();
     assert!(
         !node_labels(&h.root).iter().any(|l| l == A_KEY_CAP_LABEL),
-        "the keyboard went away: the bar collapses again"
+        "the keyboard went away: the rail collapses again"
     );
 }
 

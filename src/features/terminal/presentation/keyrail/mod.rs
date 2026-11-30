@@ -1,0 +1,105 @@
+//! The phone's key rail: esc / ctrl / alt / tab with swipe-up alternates, a slot for the arrow
+//! nub, and the context and mux keys. Like the tablet bar, its slot is always mounted.
+
+mod band;
+mod icons;
+mod key;
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use frust::{Either, Get, RwSignal, SizedBox, View};
+
+use crate::ui::spacing;
+
+use super::term::InputSeam;
+
+pub use icons::{BACK_TAB_MARK, MUX_PANES, SHIFT_MARK};
+
+pub const KEY_SIZE: f64 = 44.0;
+const CAPSULE_PAD: f64 = 3.0;
+pub const GROUP_HEIGHT: f64 = KEY_SIZE + 2.0 * CAPSULE_PAD;
+const PAD_Y: f64 = 7.0;
+const PAD_X: f64 = spacing::SM;
+/// The band without the keyboard inset under it.
+pub const RAIL_HEIGHT: f64 = GROUP_HEIGHT + 2.0 * PAD_Y;
+pub const NUB_SLOT: f64 = GROUP_HEIGHT;
+const KEY_GAP: f64 = spacing::MICRO;
+const CAPSULE_RADIUS: f64 = 14.0;
+const KEY_RADIUS: f64 = 11.0;
+const LABEL_SIZE: f32 = 13.0;
+const CORNER_SIZE: f32 = 9.0;
+const CORNER_RIGHT: f64 = 7.0;
+const CORNER_TOP: f64 = 5.0;
+const CORNER_ALPHA: f32 = 0.6;
+const LATCH_BORDER: f64 = 1.5;
+const UNDERLINE_W: f64 = 16.0;
+const UNDERLINE_H: f64 = 2.0;
+const UNDERLINE_LIFT: f64 = 5.0;
+const CONTEXT_GLYPH: f32 = 13.0;
+const CONTEXT_LABEL: f32 = 9.0;
+const MUX_ICON: f64 = 20.0;
+pub const SWIPE_THRESHOLD: f64 = 18.0;
+pub const POP_WIDTH: f64 = 64.0;
+pub const POP_HEIGHT: f64 = 90.0;
+const POP_RADIUS: f64 = 14.0;
+const POP_GLYPH: f32 = 20.0;
+const POP_NAME: f32 = 10.0;
+const POP_SHADOW_BLUR: f64 = 8.0;
+const POP_SHADOW_DROP: f64 = 4.0;
+const POP_SHADOW_ALPHA: f32 = 0.4;
+
+const _: () = assert!(RAIL_HEIGHT == 64.0 && GROUP_HEIGHT == 50.0);
+
+/// The capsule keys a swipe up can lift.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailSlot {
+    Esc,
+    Ctrl,
+    Alt,
+    Tab,
+}
+
+/// Kept by the host across builds. `lifted` is a cell, not a signal: the pop follows the finger
+/// on paint alone, so a swipe never rebuilds the screen around the grid.
+#[derive(Clone)]
+pub struct KeyRail {
+    pub mux_open: RwSignal<bool>,
+    lifted: Rc<Cell<Option<RailSlot>>>,
+}
+
+impl KeyRail {
+    pub fn new() -> Self {
+        Self {
+            mux_open: RwSignal::new(false),
+            lifted: Rc::new(Cell::new(None)),
+        }
+    }
+
+    /// The key whose swipe-up pop is showing.
+    pub fn lifted(&self) -> Option<RailSlot> {
+        self.lifted.get()
+    }
+}
+
+impl Default for KeyRail {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Reads `seam.revision` and `mux_open` tracked. The host's build must also read the session's
+/// `generation`, which is what keeps the context key on the alternate screen's lane.
+pub fn key_rail<State: 'static>(
+    active: bool,
+    seam: &InputSeam,
+    rail: &KeyRail,
+) -> impl View<State> + use<State> {
+    // Read before the early-out, so the subscriptions exist while the rail is hidden.
+    let _revision = seam.revision.get();
+    let mux_open = rail.mux_open.get();
+    if !active {
+        return Either::Left(SizedBox::<State>(None, Some(0.0)));
+    }
+    Either::Right(band::band(seam, rail, mux_open))
+}
