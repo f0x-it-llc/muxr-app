@@ -33,8 +33,8 @@ use muxr::features::monitor::presentation::widgets::{
     CPU_CHART_LABEL, CPU_TITLE, DECIDING_TITLE, DISABLED_BODY, DISABLED_TITLE, DISKS_TITLE, IO_KEY,
     LOAD_KEY, MEMORY_METER_LABEL, MEMORY_TITLE, NETWORK_CHART_LABEL, NETWORK_TITLE, OFFLINE_TITLE,
     OVERVIEW_ROWS, Overview, OverviewTaps, PAUSE_LABEL, PROCESSES_CARD_LABEL, PROCESSES_TITLE,
-    RANGE_CHIPS, RESUME_LABEL, SWAP_METER_LABEL, SYSTEM_TITLE, UNSUPPORTED_TITLE,
-    USAGE_CHART_LABEL, USAGE_TITLE, dimmed, overview, unsupported_body,
+    RANGE_CHIPS, RESUME_LABEL, SWAP_METER_LABEL, SYSTEM_TITLE, UNSUPPORTED_TITLE, UNVERIFIED_RETRY,
+    UNVERIFIED_TITLE, USAGE_CHART_LABEL, USAGE_TITLE, dimmed, overview, unsupported_body,
 };
 use muxr::features::monitor::presentation::widgets::{
     ASCENDING, DESCENDING, EXITED, NO_MATCHES, OTHER_SIGNALS, PROCESS_CHART_LABEL,
@@ -624,9 +624,9 @@ fn an_unresolved_entitlement_waits_and_a_pro_answer_never_bounces(layout: Layout
     let mut h = Harness::free(layout);
     let pro = expect_pro_controller();
     pro.resolved.set(false);
-    mock_entitlement()
-        .expect("the test seam publishes the scriptable store")
-        .set_entitlement(Entitlement::Pro);
+    let store = mock_entitlement().expect("the test seam publishes the scriptable store");
+    store.set_entitlement(Entitlement::Pro);
+    store.fail_next_refresh(store_unreachable());
 
     h.push(MONITOR_ROUTE);
 
@@ -651,32 +651,76 @@ fn an_unresolved_entitlement_waits_and_a_pro_answer_never_bounces(layout: Layout
 
 both_layouts!(an_unresolved_entitlement_waits_and_a_pro_answer_never_bounces);
 
-fn an_entitlement_still_unresolved_at_the_limit_redirects_once(layout: Layout) {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::free(layout);
+fn store_unreachable() -> AppFailure {
+    AppFailure::Network("store unreachable".to_string())
+}
+
+/// Mounts with the store failing, and pumps to the retry state; the wait never bounces or streams.
+fn wait_out_an_unreachable_store(h: &mut Harness, layout: Layout) {
     expect_pro_controller().resolved.set(false);
+    let store = mock_entitlement().expect("the test seam publishes the scriptable store");
+    store.fail_next_refresh(store_unreachable());
+    let asked = store.refresh_calls();
 
     let pushed = Instant::now();
     h.push(MONITOR_ROUTE);
     let deadline = pushed + DECIDING_LIMIT + DEADLINE;
-    while !h.shows(SHEET_TITLE) {
+    while !h.shows(UNVERIFIED_TITLE) {
         assert!(
             Instant::now() < deadline,
-            "{layout:?}: no redirect after the limit: {:?}",
+            "{layout:?}: no retry state after the limit: {:?}",
             h.texts()
         );
-        if pushed.elapsed() < DECIDING_LIMIT {
-            assert!(h.shows(DECIDING_TITLE), "{layout:?}: {:?}", h.texts());
-        }
+        assert!(h.shows(DECIDING_TITLE), "{layout:?}: {:?}", h.texts());
+        assert!(!h.shows(SHEET_TITLE), "{layout:?}: no upgrade sheet");
         h.pump();
     }
 
     assert!(
         pushed.elapsed() >= DECIDING_LIMIT,
-        "{layout:?}: redirected after {:?}, before the limit",
+        "{layout:?}: gave up after {:?}, before the limit",
         pushed.elapsed()
     );
+    assert_eq!(
+        store.refresh_calls(),
+        asked + 1,
+        "{layout:?}: the mount asked the store once"
+    );
+    assert!(h.shows(BACK), "{layout:?}: still on the monitor route");
+    assert!(!h.shows(SHEET_TITLE), "{layout:?}: {:?}", h.texts());
+    assert_eq!(full_opens(), 0, "{layout:?}");
+}
+
+fn a_store_that_never_answers_offers_a_retry_that_lets_a_paying_user_in(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::free(layout);
+    mock_entitlement()
+        .expect("the test seam publishes the scriptable store")
+        .set_entitlement(Entitlement::Pro);
+    wait_out_an_unreachable_store(&mut h, layout);
+
+    h.tap(UNVERIFIED_RETRY);
+    h.until("the live strip once the store answers", |h| {
+        h.shows(LIVE_3S)
+    });
+
+    assert!(!h.shows(SHEET_TITLE), "{layout:?}: {:?}", h.texts());
+    assert!(!h.shows(UNVERIFIED_TITLE), "{layout:?}");
+    assert!(h.shows(HOST), "{layout:?}");
+}
+
+both_layouts!(a_store_that_never_answers_offers_a_retry_that_lets_a_paying_user_in);
+
+fn a_retry_that_answers_free_redirects_once(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::free(layout);
+    wait_out_an_unreachable_store(&mut h, layout);
+
+    h.tap(UNVERIFIED_RETRY);
+    h.until("the upgrade sheet", |h| h.shows(SHEET_TITLE));
+
     let sheets = h.texts().iter().filter(|t| *t == SHEET_TITLE).count();
     assert_eq!(sheets, 1, "{layout:?}: one sheet");
     h.tap("Not now");
@@ -687,7 +731,7 @@ fn an_entitlement_still_unresolved_at_the_limit_redirects_once(layout: Layout) {
     assert_eq!(full_opens(), 0, "{layout:?}");
 }
 
-both_layouts!(an_entitlement_still_unresolved_at_the_limit_redirects_once);
+both_layouts!(a_retry_that_answers_free_redirects_once);
 
 fn a_revocation_while_mounted_redirects_to_sessions(layout: Layout) {
     let _g = serial();
@@ -719,6 +763,9 @@ fn leaving_while_deciding_never_redirects_later(layout: Layout) {
     let _ambient = setup();
     let mut h = Harness::free(layout);
     expect_pro_controller().resolved.set(false);
+    mock_entitlement()
+        .expect("the test seam publishes the scriptable store")
+        .fail_next_refresh(store_unreachable());
     h.push(MONITOR_ROUTE);
     assert!(h.shows(DECIDING_TITLE), "{layout:?}: {:?}", h.texts());
 
@@ -729,6 +776,7 @@ fn leaving_while_deciding_never_redirects_later(layout: Layout) {
     }
 
     assert!(!h.shows(SHEET_TITLE), "{layout:?}: {:?}", h.texts());
+    assert!(!h.shows(UNVERIFIED_TITLE), "{layout:?}");
     assert!(h.shows(BRAND), "{layout:?}");
 }
 

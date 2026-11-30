@@ -3,6 +3,7 @@
 //! store never downgrades a paying install. `busy` is single-flight: buying and restoring share it.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clean_signals::{ControllerCore, Failure, NoParams, RunOptions};
 use frust::{Get, GetUntracked, RwSignal, Set};
@@ -43,6 +44,7 @@ pub struct ProController {
     pub offer_settled: RwSignal<bool>,
     pub busy: RwSignal<bool>,
     pub last_outcome: RwSignal<Option<PurchaseOutcome>>,
+    refreshing: AtomicBool,
 }
 
 fn quietly() -> RunOptions<AppFailure> {
@@ -72,6 +74,7 @@ impl ProController {
             offer_settled: RwSignal::new(false),
             busy: RwSignal::new(false),
             last_outcome: RwSignal::new(None),
+            refreshing: AtomicBool::new(false),
         }
     }
 
@@ -81,16 +84,25 @@ impl ProController {
 
     /// Never user-initiated, so a failure is logged, not announced.
     pub async fn refresh(&self) {
-        match self
+        self.refreshing.store(true, Ordering::SeqCst);
+        let answer = self
             .core
             .run(&self.refresh_entitlement, NoParams, quietly())
-            .await
-        {
+            .await;
+        self.refreshing.store(false, Ordering::SeqCst);
+        match answer {
             Ok(entitlement) => {
                 self.entitlement.set(entitlement);
                 self.resolved.set(true);
             }
             Err(failure) => log::warn!("pro: entitlement refresh failed: {failure}"),
+        }
+    }
+
+    /// Asks the store again while the entitlement is still a guess; a refresh already in flight is left to answer.
+    pub async fn resolve(&self) {
+        if !self.resolved.get_untracked() && !self.refreshing.load(Ordering::SeqCst) {
+            self.refresh().await;
         }
     }
 

@@ -38,11 +38,12 @@ use super::widgets::{
     ProcessTable, ProcessTaps, TableTaps, branded_identity, cpu_detail, cpu_identity, cpu_reading,
     dashboard, deciding_state, dimmed, disabled_state, host_strip, menu_body, offline_state,
     overview, processes_identity, processes_meta, processes_view, unsupported_state,
+    unverified_state,
 };
 
 const CLAMP_WIDTH: f64 = 640.0;
 
-/// How long the guard waits on an unresolved entitlement before it fails closed.
+/// How long the guard waits on an unresolved entitlement before it offers a retry.
 pub const DECIDING_LIMIT: Duration = Duration::from_secs(5);
 
 pub fn monitor_page(
@@ -63,7 +64,7 @@ pub struct MonitorState {
     connection: Arc<ConnectionController>,
     pro: Arc<ProController>,
     guard: Guard,
-    deciding_elapsed: RwSignal<bool>,
+    deciding: DecidingWait,
     nav: Nav,
     list: Arc<ProcessesHold>,
     top: Option<Arc<ProcessesHold>>,
@@ -83,10 +84,12 @@ impl MonitorState {
     }
 }
 
-/// The Pro guard's verdict: waits while the entitlement is unresolved, then lets in or sends away.
+/// The Pro guard's verdict: waits while the entitlement is unresolved, then lets in, sends a free
+/// tier away, or holds on a retry when the store never answered.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Guard {
     Deciding,
+    Unverified,
     Allowed,
     Redirected,
 }
@@ -139,19 +142,41 @@ pub fn open_monitor_menu(_state: &mut AppState) {
     show_sheet(&chrome.overlays, move |sheet| menu_body(&controller, sheet));
 }
 
-/// Flips once [`DECIDING_LIMIT`] after mount; a screen torn down first is never written.
-fn deciding_timer() -> RwSignal<bool> {
-    let elapsed = RwSignal::new(false);
-    let alive = Arc::new(AtomicBool::new(true));
-    let mounted = Arc::clone(&alive);
-    on_cleanup(move || mounted.store(false, Ordering::SeqCst));
-    spawn_local(async move {
-        clean_signals::time::sleep(DECIDING_LIMIT).await;
-        if alive.load(Ordering::SeqCst) {
-            let _ = elapsed.try_set(true);
+/// The bounded wait on the store: `elapsed` flips [`DECIDING_LIMIT`] after the latest [`Self::begin`];
+/// a screen torn down first is never written.
+#[derive(Clone)]
+struct DecidingWait {
+    elapsed: RwSignal<bool>,
+    alive: Arc<AtomicBool>,
+    round: Arc<AtomicU64>,
+}
+
+impl DecidingWait {
+    fn mounted() -> Self {
+        let alive = Arc::new(AtomicBool::new(true));
+        let mounted = Arc::clone(&alive);
+        on_cleanup(move || mounted.store(false, Ordering::SeqCst));
+        Self {
+            elapsed: RwSignal::new(false),
+            alive,
+            round: Arc::default(),
         }
-    });
-    elapsed
+    }
+
+    /// Asks the store while the entitlement is still a guess and restarts the wait; an earlier round's timer is void.
+    fn begin(&self, pro: &Arc<ProController>) {
+        let round = self.round.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.elapsed.try_set(false);
+        let asking = Arc::clone(pro);
+        spawn_local(async move { asking.resolve().await });
+        let wait = self.clone();
+        spawn_local(async move {
+            clean_signals::time::sleep(DECIDING_LIMIT).await;
+            if wait.alive.load(Ordering::SeqCst) && wait.round.load(Ordering::SeqCst) == round {
+                let _ = wait.elapsed.try_set(true);
+            }
+        });
+    }
 }
 
 /// The per-core history runs while the cpu view is mounted; leaving it returns to the live minute.
@@ -226,13 +251,16 @@ impl Component for MonitorScreen {
                 top.run(false);
             }
         });
+        let pro = expect_pro_controller();
+        let deciding = DecidingWait::mounted();
+        deciding.begin(&pro);
         MonitorState {
             controller,
             started,
             connection: expect_connection_controller(),
-            pro: expect_pro_controller(),
+            pro,
             guard: Guard::Deciding,
-            deciding_elapsed: deciding_timer(),
+            deciding,
             nav: app_nav(),
             list,
             top,
@@ -253,6 +281,9 @@ impl Component for MonitorScreen {
         let body: AnyView<MonitorState> = match state.guard {
             Guard::Allowed => self.body(state, full, &colors),
             Guard::Deciding => any(deciding_state::<MonitorState>(&colors)),
+            Guard::Unverified => any(unverified_state(|state: &mut MonitorState| {
+                state.deciding.begin(&state.pro);
+            })),
             Guard::Redirected => any(SizedBox::<MonitorState>(Some(0.0), Some(0.0))),
         };
         let page = container(body).fill(colors.base);
@@ -274,8 +305,8 @@ impl MonitorScreen {
             return;
         }
         let usable = state.pro.can_use(ProFeature::ServerMonitor);
-        let elapsed = state.deciding_elapsed.get();
-        let deciding = state.pro.is_deciding(ProFeature::ServerMonitor) && !elapsed;
+        let elapsed = state.deciding.elapsed.get();
+        let unknown = state.pro.is_deciding(ProFeature::ServerMonitor);
         if usable {
             if state.guard != Guard::Allowed {
                 state.guard = Guard::Allowed;
@@ -283,9 +314,13 @@ impl MonitorScreen {
                     state.controller.start();
                 }
             }
-        } else if !deciding {
+        } else if !unknown {
             state.guard = Guard::Redirected;
             redirect_to_sessions(app_nav(), self.overlays.clone(), Arc::clone(&state.pro));
+        } else if elapsed {
+            state.guard = Guard::Unverified;
+        } else {
+            state.guard = Guard::Deciding;
         }
     }
 

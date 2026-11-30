@@ -54,6 +54,6 @@ pub use processes::{
 pub use range_chips::{SelectableView, SelectableWidget, range_chips};
 pub use states::{
     DECIDING_TITLE, DISABLED_BODY, DISABLED_TITLE, OFFLINE_TITLE, UNSUPPORTED_TITLE,
-    deciding_state, dimmed, disabled_state, offline_state, placeholder, unsupported_body,
-    unsupported_state,
+    UNVERIFIED_RETRY, UNVERIFIED_TITLE, deciding_state, dimmed, disabled_state, offline_state,
+    placeholder, unsupported_body, unsupported_state, unverified_state,
 };
