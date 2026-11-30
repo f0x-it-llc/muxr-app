@@ -26,8 +26,8 @@ use muxr::features::terminal::presentation::keybar::{
     tablet_key_bar,
 };
 use muxr::features::terminal::presentation::term::{
-    BarKey, InputSeam, SharedEmulator, SharedFeed, TerminalEmulator, TerminalPalette, pump_wake,
-    terminal_grid,
+    BarKey, Emission, InputSeam, LatchState, Modifier, ModifierLatch, RailKey, SharedEmulator,
+    SharedFeed, TerminalEmulator, TerminalPalette, echo_label, pump_wake, terminal_grid,
 };
 use muxr::responsive::WidthBand;
 
@@ -1221,7 +1221,242 @@ fn a_keyboard_paste_leaves_an_armed_latch_untouched() {
     mounted.seam.press_bar_key(BarKey::Ctrl);
     mounted.paste("c");
     assert_eq!(mounted.drain(), b"c", "a paste is literal text");
-    assert!(mounted.seam.latch().ctrl, "and does not spend the latch");
+    assert!(
+        mounted.seam.latch().ctrl.armed(),
+        "and does not spend the latch"
+    );
+}
+
+fn lock(mounted: &Mounted, modifier: Modifier) {
+    mounted.seam.cycle_latch(modifier);
+    mounted.seam.cycle_latch(modifier);
+}
+
+fn typed_with(mounted: &mut Mounted, text: &str, modifiers: Modifiers) {
+    mounted.root.event(
+        &mut mounted.state,
+        &InputEvent::Key(KeyEvent {
+            key: Key::Character(text.to_string()),
+            modifiers,
+            repeat: false,
+        }),
+    );
+}
+
+#[test]
+fn a_locked_ctrl_transforms_every_character_until_it_is_cycled_off() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.drain();
+
+    lock(&mounted, Modifier::Ctrl);
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Locked);
+    for _ in 0..3 {
+        mounted.type_text("w");
+    }
+    assert_eq!(mounted.drain_hex(), "171717");
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Locked);
+
+    mounted.seam.press_bar_key(BarKey::Left);
+    mounted.seam.press_bar_key(BarKey::Tab);
+    assert_eq!(mounted.drain_hex(), "1b5b4409");
+    assert_eq!(
+        mounted.seam.latch().ctrl,
+        LatchState::Locked,
+        "a sequence key and Tab leave the lock"
+    );
+
+    mounted.seam.cycle_latch(Modifier::Ctrl);
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Off);
+    mounted.type_text("c");
+    assert_eq!(mounted.drain_hex(), "63");
+}
+
+#[test]
+fn a_locked_alt_prefixes_every_character() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.drain();
+
+    lock(&mounted, Modifier::Alt);
+    mounted.type_text("b");
+    assert_eq!(mounted.drain_hex(), "1b62");
+    mounted.type_text("f");
+    assert_eq!(mounted.drain_hex(), "1b66");
+    assert_eq!(mounted.seam.latch().alt, LatchState::Locked);
+}
+
+#[test]
+fn a_hardware_modifier_leaves_no_state_and_a_rail_lock_survives_hardware_keys() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.drain();
+
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    typed_with(&mut mounted, "c", ctrl);
+    assert_eq!(mounted.drain_hex(), "03");
+    assert_eq!(mounted.seam.latch(), ModifierLatch::NONE);
+
+    lock(&mounted, Modifier::Ctrl);
+    typed_with(&mut mounted, "c", Modifiers::default());
+    assert_eq!(mounted.drain_hex(), "03");
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Locked);
+}
+
+#[test]
+fn a_rail_chord_sends_its_control_byte_from_off_once_and_locked() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.drain();
+    let chord = RailKey::Chord('c');
+
+    mounted.seam.press_rail_key(chord);
+    assert_eq!(mounted.drain_hex(), "03");
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Off);
+
+    mounted.seam.cycle_latch(Modifier::Ctrl);
+    mounted.seam.press_rail_key(chord);
+    assert_eq!(mounted.drain_hex(), "03");
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Off, "Once is spent");
+
+    lock(&mounted, Modifier::Ctrl);
+    mounted.seam.press_rail_key(chord);
+    assert_eq!(mounted.drain_hex(), "03");
+    assert_eq!(
+        mounted.seam.latch().ctrl,
+        LatchState::Locked,
+        "a lock stays"
+    );
+}
+
+#[test]
+fn the_rail_literals_and_back_tab_send_their_bytes() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.drain();
+
+    mounted.seam.press_rail_key(RailKey::Tilde);
+    mounted.seam.press_rail_key(RailKey::Pipe);
+    assert_eq!(mounted.drain_hex(), "7e7c");
+
+    mounted.seam.cycle_latch(Modifier::Shift);
+    mounted.seam.press_rail_key(RailKey::BackTab);
+    assert_eq!(mounted.drain_hex(), "1b5b5a");
+    assert!(mounted.seam.latch().shift, "back-tab spends no Shift");
+}
+
+#[test]
+fn a_read_only_seam_refuses_every_rail_entry_point() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::with_read_only(true);
+    mounted.drain();
+
+    for modifier in [Modifier::Ctrl, Modifier::Alt, Modifier::Shift] {
+        assert!(mounted.seam.cycle_latch(modifier).is_none());
+    }
+    for key in [
+        RailKey::Tilde,
+        RailKey::Pipe,
+        RailKey::BackTab,
+        RailKey::Chord('c'),
+    ] {
+        assert!(mounted.seam.press_rail_key(key).is_none(), "{key:?}");
+    }
+    assert!(mounted.drain().is_empty());
+    assert_eq!(mounted.seam.latch(), ModifierLatch::NONE);
+}
+
+#[test]
+fn a_paste_bypasses_a_locked_latch_too() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.drain();
+
+    lock(&mounted, Modifier::Ctrl);
+    mounted.paste("c");
+    assert_eq!(mounted.drain(), b"c");
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Locked);
+}
+
+#[test]
+fn every_rail_and_bar_press_reads_back_its_echo_label() {
+    let _serial = serial();
+    let _owner = setup();
+    let mounted = Mounted::new();
+    let label = |emission: Option<Emission>| emission.and_then(|e| e.echo).map(echo_label);
+    let seam = &mounted.seam;
+
+    assert_eq!(
+        label(seam.cycle_latch(Modifier::Ctrl)).as_deref(),
+        Some("ctrl \u{b7} pick a chord or type any key")
+    );
+    assert_eq!(
+        label(seam.cycle_latch(Modifier::Ctrl)).as_deref(),
+        Some("ctrl locked \u{b7} tap to release")
+    );
+    assert_eq!(
+        label(seam.cycle_latch(Modifier::Ctrl)).as_deref(),
+        Some("ctrl off")
+    );
+    assert_eq!(
+        label(seam.cycle_latch(Modifier::Shift)).as_deref(),
+        Some("shift one-shot")
+    );
+    assert_eq!(
+        label(seam.press_rail_key(RailKey::Chord('c'))).as_deref(),
+        Some("sent ^C")
+    );
+    assert_eq!(
+        label(seam.press_bar_key(BarKey::PageUp)).as_deref(),
+        Some("sent PgUp")
+    );
+    assert_eq!(
+        label(seam.press_rail_key(RailKey::BackTab)).as_deref(),
+        Some("sent \u{21e7}\u{21e5}")
+    );
+}
+
+#[test]
+fn the_alternate_screen_reads_through_the_seam() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    assert!(!mounted.seam.alternate_screen());
+
+    mounted.emulator.borrow_mut().feed(b"\x1b[?1049h");
+    assert!(mounted.seam.alternate_screen());
+    mounted.emulator.borrow_mut().feed(b"\x1b[?1049l");
+    mounted.frame();
+    assert!(!mounted.seam.alternate_screen());
+}
+
+#[test]
+fn the_tablet_bar_shows_a_locked_ctrl_armed_and_its_tap_releases_it() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::tablet(WidthBand::Full);
+
+    lock(&mounted, Modifier::Ctrl);
+    mounted.frame();
+    assert_eq!(mounted.toggled("Control"), Some(Toggled::True));
+
+    mounted.tap_cap("Control");
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Off);
+    assert_eq!(mounted.toggled("Control"), Some(Toggled::False));
 }
 
 #[test]

@@ -1,44 +1,133 @@
-//! The one-shot Ctrl/Alt/Shift latch, applied at the emission choke point rather than the key bar,
-//! so armed `Ctrl` plus an OS-keyboard `c` sends `0x03`.
+//! The Ctrl/Alt/Shift latch, applied at the emission choke point rather than the key bar, so
+//! armed `Ctrl` plus an OS-keyboard `c` sends `0x03`.
 
 use frust::authoring::Modifiers;
 
 use super::bytes::ESC;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LatchState {
+    #[default]
+    Off,
+    Once,
+    /// Survives every emission until released.
+    Locked,
+}
+
+impl LatchState {
+    pub fn armed(self) -> bool {
+        self != LatchState::Off
+    }
+
+    pub fn cycled(self) -> Self {
+        match self {
+            LatchState::Off => LatchState::Once,
+            LatchState::Once => LatchState::Locked,
+            LatchState::Locked => LatchState::Off,
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        if self.armed() {
+            LatchState::Off
+        } else {
+            LatchState::Once
+        }
+    }
+
+    pub fn spent(self) -> Self {
+        match self {
+            LatchState::Once => LatchState::Off,
+            held => held,
+        }
+    }
+
+    fn or(self, other: Self) -> Self {
+        if self.armed() { self } else { other }
+    }
+
+    pub fn held(down: bool) -> Self {
+        if down {
+            LatchState::Once
+        } else {
+            LatchState::Off
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Modifier {
+    Ctrl,
+    Alt,
+    Shift,
+}
 
 /// `ctrl`/`alt` transform a single-unit character and stay armed across a sequence key.
 /// `shift` never touches a character (the IME already cased it); it selects a shifted sequence.
 /// No chord arithmetic: armed Ctrl then Shift+Up sends `\x1b[1;2A` and leaves Ctrl armed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModifierLatch {
-    pub ctrl: bool,
-    pub alt: bool,
+    pub ctrl: LatchState,
+    pub alt: LatchState,
     pub shift: bool,
 }
 
 impl ModifierLatch {
     pub const NONE: Self = Self {
-        ctrl: false,
-        alt: false,
+        ctrl: LatchState::Off,
+        alt: LatchState::Off,
         shift: false,
     };
 
+    pub const CTRL: Self = Self {
+        ctrl: LatchState::Once,
+        ..Self::NONE
+    };
+
+    pub const ALT: Self = Self {
+        alt: LatchState::Once,
+        ..Self::NONE
+    };
+
+    pub const SHIFT: Self = Self {
+        shift: true,
+        ..Self::NONE
+    };
+
     pub fn armed(self) -> bool {
-        self.ctrl || self.alt || self.shift
+        self.ctrl.armed() || self.alt.armed() || self.shift
     }
 
     pub fn union(self, other: Self) -> Self {
         Self {
-            ctrl: self.ctrl || other.ctrl,
-            alt: self.alt || other.alt,
+            ctrl: self.ctrl.or(other.ctrl),
+            alt: self.alt.or(other.alt),
             shift: self.shift || other.shift,
         }
     }
 
-    /// Applied once to that event and never retained.
+    /// What a single-unit emission leaves: a lock stays, a one-shot is gone.
+    pub fn spent(self) -> Self {
+        Self {
+            ctrl: self.ctrl.spent(),
+            alt: self.alt.spent(),
+            shift: false,
+        }
+    }
+
+    pub fn spend(&mut self, modifier: Modifier) {
+        match modifier {
+            Modifier::Ctrl => self.ctrl = self.ctrl.spent(),
+            Modifier::Alt => self.alt = self.alt.spent(),
+            Modifier::Shift => self.shift = false,
+        }
+    }
+
+    /// Applied once to that event and never retained, so it can neither set nor clear a lock.
     pub fn from_modifiers(mods: Modifiers) -> Self {
         Self {
-            ctrl: mods.ctrl,
-            alt: mods.alt,
+            ctrl: LatchState::held(mods.ctrl),
+            alt: LatchState::held(mods.alt),
             shift: mods.shift,
         }
     }
@@ -55,29 +144,34 @@ pub fn single_unit(data: &[u8]) -> Option<u32> {
     Some(ch as u32)
 }
 
+/// The uppercased code when Ctrl can mask it, i.e. it lands in `0x40..=0x5f`.
+pub fn ctrl_target(unit: u32) -> Option<u32> {
+    let upper = if (0x61..=0x7a).contains(&unit) {
+        unit - 0x20
+    } else {
+        unit
+    };
+    (0x40..=0x5f).contains(&upper).then_some(upper)
+}
+
 /// Only a single-unit emission is transformed; a longer one passes and leaves the latch armed.
-/// Ctrl masks `& 0x1f` only when the uppercased code lands in `0x40..=0x5f`; Alt prefixes [`ESC`].
+/// Ctrl masks `& 0x1f` per [`ctrl_target`]; Alt prefixes [`ESC`].
 pub fn apply_latch(latch: ModifierLatch, data: &[u8]) -> Vec<u8> {
     let Some(unit) = single_unit(data) else {
         return data.to_vec();
     };
-    if !latch.ctrl && !latch.alt {
+    if !latch.ctrl.armed() && !latch.alt.armed() {
         return data.to_vec();
     }
     let mut out = Vec::with_capacity(data.len() + 1);
-    if latch.alt {
+    if latch.alt.armed() {
         out.extend_from_slice(ESC);
     }
-    if latch.ctrl {
-        let upper = if (0x61..=0x7a).contains(&unit) {
-            unit - 0x20
-        } else {
-            unit
-        };
-        if (0x40..=0x5f).contains(&upper) {
-            out.push((upper & 0x1f) as u8);
-            return out;
-        }
+    if latch.ctrl.armed()
+        && let Some(upper) = ctrl_target(unit)
+    {
+        out.push((upper & 0x1f) as u8);
+        return out;
     }
     out.extend_from_slice(data);
     out
@@ -88,34 +182,17 @@ mod tests {
     use frust::authoring::{Key, NamedKey};
 
     use super::super::bytes::{ARROW_UP, BarKey};
-    use super::super::harness::{hex, type_text};
+    use super::super::harness::{hex, locked, type_text};
     use super::super::source::KeystrokeSource;
     use super::*;
 
     #[test]
     fn the_latch_table_matches_the_incumbent_verbatim() {
-        let ctrl = ModifierLatch {
-            ctrl: true,
-            ..ModifierLatch::NONE
-        };
-        let alt = ModifierLatch {
-            alt: true,
-            ..ModifierLatch::NONE
-        };
-        let both = ModifierLatch {
-            ctrl: true,
-            alt: true,
-            ..ModifierLatch::NONE
-        };
-        let shift = ModifierLatch {
-            shift: true,
-            ..ModifierLatch::NONE
-        };
-        let ctrl_shift = ModifierLatch {
-            ctrl: true,
-            shift: true,
-            ..ModifierLatch::NONE
-        };
+        let ctrl = ModifierLatch::CTRL;
+        let alt = ModifierLatch::ALT;
+        let both = ModifierLatch::CTRL.union(ModifierLatch::ALT);
+        let shift = ModifierLatch::SHIFT;
+        let ctrl_shift = ModifierLatch::CTRL.union(ModifierLatch::SHIFT);
         let cases: [(ModifierLatch, &[u8], &str, &str); 12] = [
             (ctrl, b"c", "03", "Ctrl+c is ETX"),
             (
@@ -158,6 +235,11 @@ mod tests {
         for (latch, data, expected, why) in cases {
             assert_eq!(hex(&apply_latch(latch, data)), expected, "{why}");
         }
+        let locked = ModifierLatch {
+            ctrl: LatchState::Locked,
+            ..ModifierLatch::NONE
+        };
+        assert_eq!(hex(&apply_latch(locked, b"w")), "17");
     }
 
     #[test]
@@ -167,11 +249,7 @@ mod tests {
         source.on_bar_key(BarKey::Alt);
         assert_eq!(
             source.latch(),
-            ModifierLatch {
-                ctrl: true,
-                alt: true,
-                shift: false
-            }
+            ModifierLatch::CTRL.union(ModifierLatch::ALT)
         );
 
         // An arrow is three units: it passes through and leaves the latch armed.
@@ -258,15 +336,73 @@ mod tests {
         );
         assert_eq!(
             source.latch(),
-            ModifierLatch {
-                ctrl: true,
-                alt: false,
-                shift: false
-            },
+            ModifierLatch::CTRL,
             "Shift spent, Ctrl still armed"
         );
 
         assert_eq!(hex(&type_text(&mut source, "c")), "03", "Ctrl+c");
         assert_eq!(source.latch(), ModifierLatch::NONE);
+    }
+
+    #[test]
+    fn ctrl_and_alt_cycle_through_three_states_and_shift_through_two() {
+        let mut source = KeystrokeSource::new();
+        let states: Vec<LatchState> = (0..3)
+            .map(|_| {
+                source.on_latch(Modifier::Ctrl);
+                source.latch().ctrl
+            })
+            .collect();
+        assert_eq!(
+            states,
+            [LatchState::Once, LatchState::Locked, LatchState::Off]
+        );
+        source.on_latch(Modifier::Alt);
+        source.on_latch(Modifier::Alt);
+        assert_eq!(source.latch().alt, LatchState::Locked);
+        source.on_latch(Modifier::Shift);
+        assert!(source.latch().shift);
+        source.on_latch(Modifier::Shift);
+        assert!(!source.latch().shift);
+    }
+
+    #[test]
+    fn a_bar_tap_releases_a_lock_and_never_sets_one() {
+        let mut source = locked(Modifier::Ctrl);
+        source.on_bar_key(BarKey::Ctrl);
+        assert_eq!(source.latch().ctrl, LatchState::Off);
+        source.on_bar_key(BarKey::Ctrl);
+        source.on_bar_key(BarKey::Ctrl);
+        assert_eq!(source.latch().ctrl, LatchState::Off, "two-state toggle");
+    }
+
+    #[test]
+    fn a_lock_survives_characters_sequences_and_f_keys() {
+        let mut source = locked(Modifier::Ctrl);
+        assert_eq!(hex(&type_text(&mut source, "www")), "171717");
+        source.on_bar_key(BarKey::Up);
+        source.on_bar_key(BarKey::Tab);
+        assert_eq!(
+            hex(&source.on_bar_key(BarKey::F(5)).bytes),
+            "1b5b31353b357e"
+        );
+        assert_eq!(source.latch().ctrl, LatchState::Locked);
+    }
+
+    #[test]
+    fn a_hardware_modifier_neither_sets_nor_clears_a_lock() {
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let mut source = KeystrokeSource::new();
+        source.on_key(&Key::Character("c".to_string()), ctrl);
+        assert_eq!(source.latch(), ModifierLatch::NONE);
+
+        let mut source = locked(Modifier::Alt);
+        let typed = source.on_key(&Key::Character("c".to_string()), ctrl);
+        assert_eq!(hex(&typed.bytes), "1b03");
+        assert_eq!(source.latch().alt, LatchState::Locked);
+        assert_eq!(source.latch().ctrl, LatchState::Off);
     }
 }

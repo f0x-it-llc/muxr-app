@@ -1,5 +1,6 @@
 use frust::authoring::EditingState;
 
+use super::latch::Modifier;
 use super::source::KeystrokeSource;
 use super::utf16::len_utf16;
 
@@ -27,4 +28,11 @@ pub(super) fn type_text(source: &mut KeystrokeSource, text: &str) -> Vec<u8> {
         out.extend(source.on_snapshot(&snapshot(&buffer)).bytes);
     }
     out
+}
+
+pub(super) fn locked(modifier: Modifier) -> KeystrokeSource {
+    let mut source = KeystrokeSource::new();
+    source.on_latch(modifier);
+    source.on_latch(modifier);
+    source
 }

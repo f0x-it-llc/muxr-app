@@ -3,7 +3,7 @@
 
 use frust::authoring::NamedKey;
 
-use super::latch::ModifierLatch;
+use super::latch::{LatchState, Modifier, ModifierLatch};
 
 /// DEL (`^?`), not BS: what xterm and the `stty erase` default send.
 pub const BACKSPACE_BYTE: u8 = 0x7f;
@@ -24,6 +24,8 @@ pub const FORWARD_DELETE: &[u8] = b"\x1b[3~";
 pub const HOME: &[u8] = b"\x1b[H";
 pub const END: &[u8] = b"\x1b[F";
 pub const INSERT: &[u8] = b"\x1b[2~";
+pub const TILDE: &[u8] = b"~";
+pub const PIPE: &[u8] = b"|";
 
 /// `CBT`, what Shift+Tab sends.
 pub const BACK_TAB: &[u8] = b"\x1b[Z";
@@ -98,28 +100,21 @@ pub fn shifted_sequence(sequence: &[u8]) -> Option<&'static [u8]> {
 pub fn modified_sequence(
     sequence: &[u8],
     latch: ModifierLatch,
-) -> Option<(&'static [u8], ModifierLatch)> {
-    const NONE: ModifierLatch = ModifierLatch::NONE;
+) -> Option<(&'static [u8], Modifier)> {
     if latch.shift
         && let Some(variant) = shifted_sequence(sequence)
     {
-        return Some((
-            variant,
-            ModifierLatch {
-                shift: true,
-                ..NONE
-            },
-        ));
+        return Some((variant, Modifier::Shift));
     }
-    if latch.ctrl
+    if latch.ctrl.armed()
         && let Some(variant) = f_key_form(sequence, CTRL)
     {
-        return Some((variant, ModifierLatch { ctrl: true, ..NONE }));
+        return Some((variant, Modifier::Ctrl));
     }
-    if latch.alt
+    if latch.alt.armed()
         && let Some(variant) = f_key_form(sequence, ALT)
     {
-        return Some((variant, ModifierLatch { alt: true, ..NONE }));
+        return Some((variant, Modifier::Alt));
     }
     None
 }
@@ -318,13 +313,73 @@ impl BarKey {
         matches!(self, BarKey::Tab | BarKey::Fn)
     }
 
+    /// Once or Locked alike.
     pub fn armed(self, latch: ModifierLatch) -> bool {
         match self {
-            BarKey::Ctrl => latch.ctrl,
-            BarKey::Alt => latch.alt,
+            BarKey::Ctrl => latch.ctrl.armed(),
+            BarKey::Alt => latch.alt.armed(),
             BarKey::Shift => latch.shift,
             _ => false,
         }
+    }
+}
+
+/// The rail's keys that no [`BarKey`] sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailKey {
+    /// Typed literally, so an armed latch applies.
+    Tilde,
+    Pipe,
+    /// [`BACK_TAB`] whatever the latch holds, consuming none of it.
+    BackTab,
+    /// Ctrl plus a character Ctrl can mask; any other character sends nothing.
+    Chord(char),
+}
+
+impl RailKey {
+    pub fn sequence(self) -> Option<&'static [u8]> {
+        match self {
+            RailKey::Tilde => Some(TILDE),
+            RailKey::Pipe => Some(PIPE),
+            RailKey::BackTab => Some(BACK_TAB),
+            RailKey::Chord(_) => None,
+        }
+    }
+}
+
+/// What a key-bar or rail press did, for [`echo_label`]. Typing never yields one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Echo {
+    Bar(BarKey),
+    Rail(RailKey),
+    /// The modifier's state after the press.
+    Latch(Modifier, LatchState),
+}
+
+pub fn echo_label(echo: Echo) -> String {
+    let sent = |name: &str| format!("sent {name}");
+    match echo {
+        Echo::Bar(BarKey::Esc) => sent("esc"),
+        Echo::Bar(BarKey::Tab) => sent("tab"),
+        Echo::Bar(key) => sent(key.label()),
+        Echo::Rail(RailKey::Tilde) => sent("~"),
+        Echo::Rail(RailKey::Pipe) => sent("|"),
+        Echo::Rail(RailKey::BackTab) => sent("\u{21e7}\u{21e5}"),
+        Echo::Rail(RailKey::Chord(ch)) => format!("sent ^{}", ch.to_ascii_uppercase()),
+        Echo::Latch(modifier, state) => latch_label(modifier, state).to_string(),
+    }
+}
+
+fn latch_label(modifier: Modifier, state: LatchState) -> &'static str {
+    match (modifier, state) {
+        (Modifier::Ctrl, LatchState::Off) => "ctrl off",
+        (Modifier::Ctrl, LatchState::Once) => "ctrl \u{b7} pick a chord or type any key",
+        (Modifier::Ctrl, LatchState::Locked) => "ctrl locked \u{b7} tap to release",
+        (Modifier::Alt, LatchState::Off) => "alt off",
+        (Modifier::Alt, LatchState::Once) => "alt one-shot",
+        (Modifier::Alt, LatchState::Locked) => "alt locked \u{b7} tap to release",
+        (Modifier::Shift, LatchState::Off) => "shift off",
+        (Modifier::Shift, _) => "shift one-shot",
     }
 }
 
@@ -559,14 +614,67 @@ mod tests {
     fn one_parameter_per_f_key_shift_first_and_the_rest_stays_armed() {
         let (bytes, left) = tap_with(&[BarKey::Ctrl, BarKey::Shift], BarKey::F(5));
         assert_eq!(bytes, b"\x1b[15;2~", "Shift's form, no Ctrl folded in");
-        assert!(left.ctrl && !left.shift);
+        assert!(left.ctrl.armed() && !left.shift);
         let (bytes, left) = tap_with(&[BarKey::Alt, BarKey::Ctrl], BarKey::F(5));
         assert_eq!(bytes, b"\x1b[15;5~", "Ctrl before Alt");
-        assert!(left.alt && !left.ctrl);
+        assert!(left.alt.armed() && !left.ctrl.armed());
         // Ctrl/Alt forms exist on the F-keys alone: an arrow keeps both armed.
         let (bytes, left) = tap_with(&[BarKey::Ctrl, BarKey::Alt], BarKey::Up);
         assert_eq!(bytes, ARROW_UP);
-        assert!(left.ctrl && left.alt);
+        assert!(left.ctrl.armed() && left.alt.armed());
+    }
+
+    #[test]
+    fn every_echo_reads_its_exact_label() {
+        let latch = |m, s| Echo::Latch(m, s);
+        let cases: [(Echo, &str); 26] = [
+            (Echo::Rail(RailKey::Chord('c')), "sent ^C"),
+            (Echo::Bar(BarKey::Esc), "sent esc"),
+            (Echo::Bar(BarKey::Tab), "sent tab"),
+            (Echo::Rail(RailKey::BackTab), "sent \u{21e7}\u{21e5}"),
+            (Echo::Rail(RailKey::Tilde), "sent ~"),
+            (Echo::Rail(RailKey::Pipe), "sent |"),
+            (Echo::Bar(BarKey::Up), "sent \u{2191}"),
+            (Echo::Bar(BarKey::Down), "sent \u{2193}"),
+            (Echo::Bar(BarKey::Left), "sent \u{2190}"),
+            (Echo::Bar(BarKey::Right), "sent \u{2192}"),
+            (Echo::Bar(BarKey::PageUp), "sent PgUp"),
+            (Echo::Bar(BarKey::PageDown), "sent PgDn"),
+            (Echo::Bar(BarKey::Home), "sent Home"),
+            (Echo::Bar(BarKey::End), "sent End"),
+            (Echo::Bar(BarKey::Del), "sent Del"),
+            (Echo::Bar(BarKey::F(5)), "sent F5"),
+            (
+                latch(Modifier::Ctrl, LatchState::Once),
+                "ctrl \u{b7} pick a chord or type any key",
+            ),
+            (
+                latch(Modifier::Ctrl, LatchState::Locked),
+                "ctrl locked \u{b7} tap to release",
+            ),
+            (latch(Modifier::Ctrl, LatchState::Off), "ctrl off"),
+            (latch(Modifier::Alt, LatchState::Once), "alt one-shot"),
+            (
+                latch(Modifier::Alt, LatchState::Locked),
+                "alt locked \u{b7} tap to release",
+            ),
+            (latch(Modifier::Alt, LatchState::Off), "alt off"),
+            (latch(Modifier::Shift, LatchState::Once), "shift one-shot"),
+            (latch(Modifier::Shift, LatchState::Off), "shift off"),
+            (Echo::Rail(RailKey::Chord('w')), "sent ^W"),
+            (Echo::Rail(RailKey::Chord('[')), "sent ^["),
+        ];
+        for (echo, label) in cases {
+            assert_eq!(echo_label(echo), label, "{echo:?}");
+        }
+    }
+
+    #[test]
+    fn the_rail_literals_send_their_own_bytes() {
+        assert_eq!(hex(RailKey::Tilde.sequence().unwrap_or_default()), "7e");
+        assert_eq!(hex(RailKey::Pipe.sequence().unwrap_or_default()), "7c");
+        assert_eq!(RailKey::BackTab.sequence(), Some(BACK_TAB));
+        assert_eq!(RailKey::Chord('c').sequence(), None);
     }
 
     #[test]
