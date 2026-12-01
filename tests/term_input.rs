@@ -14,10 +14,10 @@ use frust::{
     AnyView, Axis, Component, Either, FlexView, Get, GetUntracked, RwSignal, Set, View, any,
     component, flexible, inflexible, provide_context,
 };
-use frust_core::accesskit::Toggled;
+use frust_core::accesskit::{Action, Toggled};
 use frust_core::{PointerPhase, RenderRoot};
 use frust_text::TextContext;
-use kurbo::{Point, Rect, Size};
+use kurbo::{Point, Rect, Size, Vec2};
 
 use muxr::features::terminal::data::feeds::demo_feed::DemoFeed;
 use muxr::features::terminal::domain::feed::TerminalFeed;
@@ -25,8 +25,8 @@ use muxr::features::terminal::presentation::keybar::{
     ARROW_CAP_HEIGHT, TABLET_CAP_HEIGHT, tablet_key_bar,
 };
 use muxr::features::terminal::presentation::keyrail::{
-    GROUP_HEIGHT, KEY_SIZE, KeyRail, NUB_SLOT, POP_HEIGHT, POP_WIDTH, RAIL_HEIGHT, RailSlot,
-    SWIPE_THRESHOLD, key_rail,
+    DEAD_ZONE, FAR_REACH, FIRST_REPEAT, GROUP_HEIGHT, KEY_SIZE, KeyRail, NUB_HINT, NUB_SLOT,
+    POP_HEIGHT, POP_WIDTH, RAIL_HEIGHT, RailSlot, SWIPE_THRESHOLD, key_rail,
 };
 use muxr::features::terminal::presentation::term::{
     BarKey, Emission, InputSeam, LatchState, Modifier, ModifierLatch, RailKey, SharedEmulator,
@@ -1107,9 +1107,12 @@ fn the_three_groups_fit_a_narrow_phone_and_every_key_is_44_px_square() {
         assert!(pair[0].x1 <= pair[1].x0 + EPSILON, "{pair:?} overlap");
     }
 
+    // The nub is the one 50 px circle in the same fill; the capsules are wider.
     let mut capsules: Vec<(Point, Size)> = rounded_in(&scene, palette().raised)
         .into_iter()
-        .filter(|(_, s, _)| (s.height - GROUP_HEIGHT).abs() < EPSILON)
+        .filter(|(_, s, _)| {
+            (s.height - GROUP_HEIGHT).abs() < EPSILON && s.width > NUB_SLOT + EPSILON
+        })
         .map(|(o, s, _)| (o, s))
         .collect();
     capsules.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
@@ -1127,6 +1130,11 @@ fn the_three_groups_fit_a_narrow_phone_and_every_key_is_44_px_square() {
         "room for the nub slot between them"
     );
     assert!(keys[3].x1 <= keys_at.x + keys_size.width && keys[4].x0 >= smart_at.x);
+    let nub = mounted.bounds(NUB_GROUP);
+    assert!(
+        nub.x0 >= keys_at.x + keys_size.width && nub.x1 <= smart_at.x,
+        "the nub fills the slot between the capsules: {nub:?}"
+    );
 }
 
 #[test]
@@ -1823,4 +1831,445 @@ fn input_and_output_share_one_feed_without_interleaving() {
         .drain_output(&mut |bytes| writes.push(bytes.to_vec()));
     assert_eq!(writes.first().map(Vec::as_slice), Some(b"x".as_slice()));
     assert!(writes.len() > 1, "the replay kept flowing too");
+}
+
+const NUB_GROUP: &str = "Arrow and paging keys";
+
+const NUB_KEYS: [(&str, &str); 9] = [
+    ("Up arrow", "1b5b41"),
+    ("Down arrow", "1b5b42"),
+    ("Left arrow", "1b5b44"),
+    ("Right arrow", "1b5b43"),
+    ("Home", "1b5b48"),
+    ("Page up", "1b5b357e"),
+    ("Page down", "1b5b367e"),
+    ("End", "1b5b46"),
+    ("Delete", "1b5b337e"),
+];
+
+const RIGHT: &str = "1b5b43";
+
+const ARROW_BYTES: usize = 3;
+
+/// The paint-clock step the repeat tests drive frames at.
+const STEP_MS: usize = 5;
+
+impl Mounted {
+    fn nub(&self) -> Point {
+        self.bounds(NUB_GROUP).center()
+    }
+
+    fn paint_at(&mut self, at_ms: usize) -> RecScene {
+        frame_at_sized(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            self.surface,
+            ms(at_ms as f64),
+        )
+    }
+
+    /// Frames every [`STEP_MS`] over `[from, to]`, as a live display would paint them.
+    fn run_clock(&mut self, from: usize, to: usize) {
+        for at in (from..=to).step_by(STEP_MS) {
+            self.paint_at(at);
+        }
+    }
+
+    fn release(&mut self, phase: PointerPhase, at: Point) {
+        self.root.event(&mut self.state, &pointer(phase, at));
+    }
+
+    /// Down on the nub and hold still past the hold time: the strip's cells, left to right.
+    fn hold_nub(&mut self) -> Vec<Rect> {
+        let nub = self.nub();
+        self.root
+            .event(&mut self.state, &pointer(PointerPhase::Down, nub));
+        self.paint_at(0);
+        let scene = self.paint_at(600);
+        assert!(self.rail.paging_open(), "a 600 ms hold opens the strip");
+        strip_cells(&scene)
+    }
+
+    fn echo_label(&self) -> Option<String> {
+        self.rail.echo.get_untracked().map(|note| note.label)
+    }
+
+    fn click_node(&mut self, label: &str) {
+        let id = self
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("no node labelled {label:?}"));
+        self.root
+            .perform_accessibility_action(&mut self.state, id, Action::Click);
+    }
+}
+
+fn strip_cells(scene: &RecScene) -> Vec<Rect> {
+    let mut cells: Vec<Rect> = scene
+        .rounded
+        .iter()
+        .filter(|(_, s)| (s.width - 46.0).abs() < EPSILON && (s.height - 44.0).abs() < EPSILON)
+        .map(|(o, s)| Rect::from_origin_size(*o, *s))
+        .collect();
+    cells.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    cells
+}
+
+fn rail_up() -> Mounted {
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.set_bar(true);
+    mounted.drain();
+    mounted
+}
+
+/// Repeats a drag held `offset` from the nub's centre sends over `span_ms` of paint clock.
+fn repeats_while_held(mounted: &mut Mounted, offset: Vec2, span_ms: usize) -> usize {
+    let from = mounted.nub();
+    drag(
+        &mut mounted.root,
+        &mut mounted.state,
+        from,
+        &[from + offset],
+    );
+    assert_eq!(
+        mounted.drain_hex(),
+        RIGHT,
+        "sent once on entering the direction"
+    );
+    mounted.run_clock(0, span_ms);
+    let repeats = mounted.drain_hex();
+    assert_eq!(repeats.len() % RIGHT.len(), 0);
+    assert_eq!(
+        repeats.replace(RIGHT, ""),
+        "",
+        "only right arrows: {repeats}"
+    );
+    mounted.release(PointerPhase::Up, from + offset);
+    mounted.run_clock(span_ms, span_ms + 500);
+    assert!(mounted.drain().is_empty(), "Up sends nothing more");
+    repeats.len() / RIGHT.len()
+}
+
+#[test]
+fn a_nub_drag_sends_an_arrow_at_once_then_repeats_faster_the_farther_it_goes() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+
+    let from = mounted.nub();
+    let right = from + Vec2::new(DEAD_ZONE + 10.0, 0.0);
+    drag(&mut mounted.root, &mut mounted.state, from, &[right]);
+    assert_eq!(mounted.drain_hex(), RIGHT, "1b 5b 43 once, immediately");
+    mounted.run_clock(0, FIRST_REPEAT.as_millis() as usize - 2 * STEP_MS);
+    assert!(
+        mounted.drain().is_empty(),
+        "nothing before the first repeat"
+    );
+    mounted.run_clock(FIRST_REPEAT.as_millis() as usize, 1000);
+    assert!(
+        mounted.drain().len() >= 3 * ARROW_BYTES,
+        "repeats past the first delay"
+    );
+    mounted.release(PointerPhase::Up, right);
+    mounted.frame();
+
+    let near = repeats_while_held(&mut mounted, Vec2::new(DEAD_ZONE + 2.0, 0.0), 1000);
+    let far = repeats_while_held(&mut mounted, Vec2::new(FAR_REACH + 10.0, 0.0), 1000);
+    assert!(near >= 3, "a near drag still repeats: {near}");
+    assert!(far > 2 * near, "farther is faster: {far} vs {near}");
+}
+
+#[test]
+fn a_nub_drag_turning_from_up_to_left_sends_one_up_then_lefts() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+
+    let from = mounted.nub();
+    let up = from + Vec2::new(0.0, -25.0);
+    let left = from + Vec2::new(-30.0, -15.0);
+    drag(&mut mounted.root, &mut mounted.state, from, &[up]);
+    mounted.paint_at(0);
+    mounted.paint_at(100);
+    drag_on(&mut mounted, left);
+    assert_eq!(
+        mounted.drain_hex(),
+        "1b5b411b5b44",
+        "one up, then left at once"
+    );
+    mounted.run_clock(100, 1000);
+    let lefts = mounted.drain_hex();
+    assert!(!lefts.is_empty(), "the left arrow repeats");
+    assert_eq!(lefts.replace("1b5b44", ""), "", "only lefts: {lefts}");
+    mounted.release(PointerPhase::Up, left);
+}
+
+#[test]
+fn the_dead_zone_up_and_cancel_each_stop_the_repeat() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    let from = mounted.nub();
+    let right = from + Vec2::new(30.0, 0.0);
+
+    drag(&mut mounted.root, &mut mounted.state, from, &[right]);
+    mounted.run_clock(0, 600);
+    assert!(mounted.drain().len() > ARROW_BYTES, "repeating");
+    drag_on(&mut mounted, from + Vec2::new(3.0, 2.0));
+    mounted.run_clock(600, 1600);
+    assert!(mounted.drain().is_empty(), "back in the dead zone: quiet");
+    assert!(
+        !mounted.rail.paging_open(),
+        "a drag that left the zone never holds"
+    );
+    mounted.release(PointerPhase::Up, from);
+    mounted.run_clock(1600, 2000);
+    assert!(mounted.drain().is_empty());
+
+    drag(&mut mounted.root, &mut mounted.state, from, &[right]);
+    assert_eq!(mounted.drain_hex(), RIGHT);
+    mounted.run_clock(0, 500);
+    mounted.drain();
+    mounted.release(PointerPhase::Cancel, right);
+    mounted.run_clock(500, 1500);
+    assert!(mounted.drain().is_empty(), "a cancel sends nothing further");
+}
+
+#[test]
+fn a_nub_tap_sends_nothing_and_notes_the_hint() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    assert_eq!(mounted.rail.echo.get_untracked(), None);
+
+    let nub = mounted.nub();
+    mounted.tap(nub);
+    assert!(mounted.drain().is_empty(), "a tap sends no bytes");
+    let first = mounted
+        .rail
+        .echo
+        .get_untracked()
+        .expect("the hint is noted");
+    assert_eq!(first.label, NUB_HINT);
+    mounted.tap(nub);
+    let second = mounted.rail.echo.get_untracked().expect("noted again");
+    assert_eq!(second.label, NUB_HINT);
+    assert!(
+        second.seq > first.seq,
+        "a repeat of the same label is a new note"
+    );
+}
+
+#[test]
+fn a_band_press_notes_its_echo_label() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    mounted.tap_cap("Escape");
+    assert_eq!(mounted.echo_label().as_deref(), Some("sent esc"));
+    mounted.tap_cap("Control");
+    assert_eq!(
+        mounted.echo_label().as_deref(),
+        Some("ctrl \u{b7} pick a chord or type any key")
+    );
+}
+
+#[test]
+fn a_nub_hold_floats_the_paging_strip_and_a_release_on_a_cell_sends_it() {
+    let _serial = serial();
+    let _owner = setup();
+    provide_context(ime_bottom_inset(300.0));
+    let mut mounted = rail_up();
+    let _ = mounted.emulator.borrow_mut().take_pending_resize();
+    let grid = mounted.bounds(LABEL);
+    let nub = mounted.bounds(NUB_GROUP);
+
+    let cells = mounted.hold_nub();
+    assert_eq!(cells.len(), 5, "Home PgUp PgDn End Del: {cells:?}");
+    for pair in cells.windows(2) {
+        assert!((pair[1].x0 - pair[0].x1 - 4.0).abs() < EPSILON, "{pair:?}");
+    }
+    let band_top = nub.y0 - (RAIL_HEIGHT - GROUP_HEIGHT) / 2.0;
+    let corner = Point::new(cells[0].x0 - 8.0, cells[0].y0 - 8.0);
+    let panel = mounted
+        .paint_at(600)
+        .rounded
+        .iter()
+        .map(|(o, s)| Rect::from_origin_size(*o, *s))
+        .find(|r| (r.origin() - corner).hypot() < EPSILON && r.x1 > cells[4].x1)
+        .expect("the strip's panel");
+    assert!(
+        (panel.y1 - (band_top - 10.0)).abs() < EPSILON,
+        "10 px above the band: {panel:?} over {band_top}"
+    );
+    assert!(
+        (panel.center().x - nub.center().x).abs() < EPSILON,
+        "centred on the nub: {panel:?} over {nub:?}"
+    );
+    assert!(panel.x0 >= 8.0 - EPSILON && panel.x1 <= PHONE.width - 8.0 + EPSILON);
+    assert_eq!(
+        mounted.bounds(LABEL),
+        grid,
+        "the strip takes no layout space"
+    );
+    assert_eq!(
+        mounted.emulator.borrow_mut().take_pending_resize(),
+        None,
+        "the grid keeps its size while the strip is open"
+    );
+    assert!(
+        mounted.drain().is_empty(),
+        "opening the strip sends nothing"
+    );
+
+    drag_on(&mut mounted, cells[1].center());
+    let lit = mounted.paint_at(620);
+    assert!(
+        rounded_in(&lit, palette().amber)
+            .iter()
+            .any(|(o, s, _)| Rect::from_origin_size(*o, *s) == cells[1]),
+        "the cell under the finger turns amber"
+    );
+    mounted.release(PointerPhase::Up, cells[1].center());
+    assert_eq!(mounted.drain_hex(), "1b5b357e", "PgUp");
+    assert!(!mounted.rail.paging_open(), "the release closes the strip");
+    assert!(strip_cells(&mounted.paint_at(700)).is_empty());
+
+    let cells = mounted.hold_nub();
+    drag_on(&mut mounted, cells[0].center());
+    mounted.release(PointerPhase::Up, cells[0].center());
+    assert_eq!(mounted.drain_hex(), "1b5b48", "Home");
+
+    let cells = mounted.hold_nub();
+    drag_on(&mut mounted, cells[4].center());
+    let off = Point::new(cells[4].center().x, cells[4].y0 - 30.0);
+    drag_on(&mut mounted, off);
+    mounted.release(PointerPhase::Up, off);
+    assert!(
+        mounted.drain().is_empty(),
+        "released off the strip: nothing"
+    );
+    assert!(!mounted.rail.paging_open());
+
+    let cells = mounted.hold_nub();
+    drag_on(&mut mounted, cells[2].center());
+    mounted.release(PointerPhase::Cancel, cells[2].center());
+    assert!(mounted.drain().is_empty(), "a cancel sends nothing");
+    assert!(!mounted.rail.paging_open());
+    assert_eq!(mounted.emulator.borrow_mut().take_pending_resize(), None);
+}
+
+#[test]
+fn a_ctrl_one_shot_survives_a_nub_drag() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    mounted.tap_cap("Control");
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Once);
+
+    let from = mounted.nub();
+    let right = from + Vec2::new(30.0, 0.0);
+    drag(&mut mounted.root, &mut mounted.state, from, &[right]);
+    mounted.release(PointerPhase::Up, right);
+    mounted.frame();
+    assert_eq!(mounted.drain_hex(), RIGHT);
+    assert_eq!(
+        mounted.seam.latch().ctrl,
+        LatchState::Once,
+        "an arrow leaves the one shot armed"
+    );
+    mounted.type_text("a");
+    assert_eq!(mounted.drain_hex(), "01", "Ctrl+a");
+}
+
+#[test]
+fn a_read_only_seam_sends_nothing_from_any_nub_gesture() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::read_only_with_bar();
+    mounted.set_bar(true);
+    mounted.drain();
+    let from = mounted.nub();
+
+    let right = from + Vec2::new(40.0, 0.0);
+    drag(&mut mounted.root, &mut mounted.state, from, &[right]);
+    mounted.run_clock(0, 1000);
+    mounted.release(PointerPhase::Up, right);
+
+    let cells = mounted.hold_nub();
+    drag_on(&mut mounted, cells[1].center());
+    mounted.release(PointerPhase::Up, cells[1].center());
+
+    mounted.tap(from);
+    for (label, _) in NUB_KEYS {
+        mounted.click_node(label);
+    }
+    mounted.frame();
+    assert!(mounted.drain().is_empty(), "the read-only gate holds");
+}
+
+#[test]
+fn typed_text_still_reaches_the_feed_after_a_nub_gesture() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    let from = mounted.nub();
+    let down = from + Vec2::new(0.0, 20.0);
+
+    drag(&mut mounted.root, &mut mounted.state, from, &[down]);
+    mounted.release(PointerPhase::Up, down);
+    mounted.frame();
+    assert_eq!(mounted.drain_hex(), "1b5b42");
+    let ime = mounted
+        .root
+        .ime_state()
+        .expect("a nub gesture never dismisses the keyboard");
+    assert!(ime.active);
+    mounted.type_text("q");
+    assert_eq!(mounted.drain_hex(), "71");
+
+    mounted.tap(from);
+    mounted.type_text("z");
+    assert_eq!(mounted.drain_hex(), "7a");
+}
+
+#[test]
+fn the_nub_answers_an_accessibility_click_on_each_of_its_nine_keys() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    let labels = node_labels(&mounted.root);
+    for (label, _) in NUB_KEYS {
+        assert!(
+            labels.iter().any(|l| l == label),
+            "{label} missing from {labels:?}"
+        );
+    }
+    let nub = mounted.bounds(NUB_GROUP);
+
+    for (label, hex) in NUB_KEYS {
+        assert_eq!(mounted.bounds(label), nub, "{label} sits on the nub");
+        mounted.click_node(label);
+        mounted.frame();
+        assert_eq!(mounted.drain_hex(), hex, "{label} sent exactly once");
+        assert_ne!(
+            mounted.echo_label().as_deref(),
+            Some(NUB_HINT),
+            "{label}: an accessibility click is no tap"
+        );
+    }
+
+    mounted.tap(nub.center());
+    assert!(
+        mounted.drain().is_empty(),
+        "a real tap at the same point sends nothing"
+    );
+    assert_eq!(mounted.echo_label().as_deref(), Some(NUB_HINT));
 }

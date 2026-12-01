@@ -4,17 +4,22 @@
 mod band;
 mod icons;
 mod key;
+mod nub;
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use frust::{Either, Get, RwSignal, SizedBox, View};
+use frust::{Either, Get, GetUntracked, RwSignal, Set, SizedBox, View};
 
 use crate::ui::spacing;
 
-use super::term::InputSeam;
+use super::term::{Emission, InputSeam, echo_label};
 
 pub use icons::{BACK_TAB_MARK, MUX_PANES, SHIFT_MARK};
+pub use nub::{
+    DEAD_ZONE, FAR_REACH, FAST_REPEAT, FIRST_REPEAT, HOLD, NUB_HINT, PAGING_KEYS, SLOW_REPEAT,
+    STRIP_HINT, repeat_interval,
+};
 
 pub const KEY_SIZE: f64 = 44.0;
 const CAPSULE_PAD: f64 = 3.0;
@@ -60,25 +65,55 @@ pub enum RailSlot {
     Tab,
 }
 
-/// Kept by the host across builds. `lifted` is a cell, not a signal: the pop follows the finger
-/// on paint alone, so a swipe never rebuilds the screen around the grid.
+/// The latest echo a rail press left; `seq` tells two identical labels in a row apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EchoNote {
+    pub label: String,
+    pub seq: u64,
+}
+
+/// Kept by the host across builds. `lifted` and `paging` are cells, not signals: the pop and the
+/// paging strip follow the finger on paint alone, so a gesture never rebuilds the screen.
 #[derive(Clone)]
 pub struct KeyRail {
     pub mux_open: RwSignal<bool>,
+    pub echo: RwSignal<Option<EchoNote>>,
     lifted: Rc<Cell<Option<RailSlot>>>,
+    paging: Rc<nub::Paging>,
 }
 
 impl KeyRail {
     pub fn new() -> Self {
         Self {
             mux_open: RwSignal::new(false),
+            echo: RwSignal::new(None),
             lifted: Rc::new(Cell::new(None)),
+            paging: Rc::new(nub::Paging::default()),
         }
     }
 
     /// The key whose swipe-up pop is showing.
     pub fn lifted(&self) -> Option<RailSlot> {
         self.lifted.get()
+    }
+
+    /// Whether the nub's paging strip is up.
+    pub fn paging_open(&self) -> bool {
+        self.paging.is_open()
+    }
+
+    pub fn note_echo(&self, label: impl Into<String>) {
+        let seq = self.echo.get_untracked().map_or(0, |note| note.seq) + 1;
+        self.echo.set(Some(EchoNote {
+            label: label.into(),
+            seq,
+        }));
+    }
+
+    fn note_sent(&self, emission: Option<&Emission>) {
+        if let Some(echo) = emission.and_then(|emission| emission.echo) {
+            self.note_echo(echo_label(echo));
+        }
     }
 }
 

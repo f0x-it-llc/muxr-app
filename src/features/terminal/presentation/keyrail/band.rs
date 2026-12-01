@@ -20,14 +20,18 @@ use super::super::term::{BarKey, InputSeam, LatchState, Modifier, RailKey};
 use super::super::widgets::card::CardInk;
 use super::icons::{BACK_TAB_MARK, MUX_PANES, SHIFT_MARK};
 use super::key::{KeyView, Lift, PopView, Press};
+use super::nub::{NubInk, NubView, PAGING_KEYS, STRIP_HINT, STRIP_LIFT, StripInk, StripView};
 use super::{
     CAPSULE_PAD, CAPSULE_RADIUS, CONTEXT_GLYPH, CONTEXT_LABEL, CORNER_ALPHA, CORNER_RIGHT,
     CORNER_SIZE, CORNER_TOP, KEY_GAP, KEY_RADIUS, KEY_SIZE, KeyRail, LABEL_SIZE, LATCH_BORDER,
-    MUX_ICON, NUB_SLOT, PAD_X, PAD_Y, POP_GLYPH, POP_NAME, POP_SHADOW_ALPHA, RailSlot, UNDERLINE_H,
+    MUX_ICON, PAD_X, PAD_Y, POP_GLYPH, POP_NAME, POP_SHADOW_ALPHA, RailSlot, UNDERLINE_H,
     UNDERLINE_LIFT, UNDERLINE_W,
 };
 
 const ABOVE: Alignment = Alignment { x: 0.0, y: 1.0 };
+const STRIP_LABEL: f32 = 11.0;
+const STRIP_HINT_SIZE: f32 = 9.5;
+const DANGER_BORDER_ALPHA: f32 = 0.35;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
@@ -99,23 +103,23 @@ impl RailSlot {
     }
 
     /// Every press goes through the seam, which holds the read-only gate.
-    fn tap(self, seam: &InputSeam) -> Press {
-        let seam = seam.clone();
+    fn tap(self, seam: &InputSeam, rail: &KeyRail) -> Press {
+        let (seam, rail) = (seam.clone(), rail.clone());
         match (self, self.modifier()) {
             (_, Some(modifier)) => Rc::new(move || {
-                seam.cycle_latch(modifier);
+                rail.note_sent(seam.cycle_latch(modifier).as_ref());
             }),
             (RailSlot::Esc, None) => Rc::new(move || {
-                seam.press_bar_key(BarKey::Esc);
+                rail.note_sent(seam.press_bar_key(BarKey::Esc).as_ref());
             }),
             _ => Rc::new(move || {
-                seam.press_bar_key(BarKey::Tab);
+                rail.note_sent(seam.press_bar_key(BarKey::Tab).as_ref());
             }),
         }
     }
 
-    fn send_alternate(self, seam: &InputSeam) -> Press {
-        let seam = seam.clone();
+    fn send_alternate(self, seam: &InputSeam, rail: &KeyRail) -> Press {
+        let (seam, rail) = (seam.clone(), rail.clone());
         let rail_key = match self {
             RailSlot::Esc => RailKey::Tilde,
             RailSlot::Ctrl => RailKey::Pipe,
@@ -124,13 +128,13 @@ impl RailSlot {
             RailSlot::Alt => {
                 return Rc::new(move || {
                     if !seam.latch().shift {
-                        seam.cycle_latch(Modifier::Shift);
+                        rail.note_sent(seam.cycle_latch(Modifier::Shift).as_ref());
                     }
                 });
             }
         };
         Rc::new(move || {
-            seam.press_rail_key(rail_key);
+            rail.note_sent(seam.press_rail_key(rail_key).as_ref());
         })
     }
 }
@@ -163,7 +167,7 @@ pub(super) fn band<State: 'static>(
         vec![
             inflexible(kit.capsule(keys.into())),
             flexible(1, SizedBox::<State>(None, None)),
-            inflexible(SizedBox::<State>(Some(NUB_SLOT), Some(NUB_SLOT))),
+            inflexible(kit.nub()),
             flexible(1, SizedBox::<State>(None, None)),
             inflexible(kit.capsule(vec![kit.context_key(), kit.mux_key(mux_open)])),
         ],
@@ -281,11 +285,11 @@ impl Kit<'_> {
             toggled: slot.modifier().map(|_| look.toggled()),
             face: self.face(look, any(content)),
             seam: self.seam.clone(),
-            tap: slot.tap(self.seam),
+            tap: slot.tap(self.seam, self.rail),
             lift: Some(Lift {
                 slot,
                 lifted: Rc::clone(&self.rail.lifted),
-                send: slot.send_alternate(self.seam),
+                send: slot.send_alternate(self.seam, self.rail),
             }),
         };
         let pop_content = column()
@@ -312,6 +316,59 @@ impl Kit<'_> {
             .preserve_focus(true))
     }
 
+    fn nub<State: 'static>(&self) -> AnyView<State> {
+        let colors = &self.colors;
+        let nub = NubView {
+            seam: self.seam.clone(),
+            rail: self.rail.clone(),
+            ink: NubInk {
+                raised: colors.raised,
+                outline: colors.outline,
+                muted: colors.fg_muted,
+                amber: colors.amber,
+            },
+        };
+        let rest = PAGING_KEYS.map(|key| {
+            let ink = if key == BarKey::Del {
+                colors.error
+            } else {
+                colors.fg
+            };
+            any(text(key.label()).style(self.style(STRIP_LABEL, FontWeight::MEDIUM, ink)))
+        });
+        let lit = PAGING_KEYS.map(|key| {
+            any(text(key.label()).style(self.style(STRIP_LABEL, FontWeight::BOLD, self.on_amber)))
+        });
+        let strip = StripView {
+            paging: Rc::clone(&self.rail.paging),
+            ink: StripInk {
+                panel: colors.raised,
+                outline: colors.outline,
+                shadow: Color::BLACK.with_alpha(POP_SHADOW_ALPHA),
+                cell: colors.base,
+                danger_border: colors.error.with_alpha(DANGER_BORDER_ALPHA),
+                lit: colors.amber,
+            },
+            labels: rest.into_iter().chain(lit).collect(),
+            hint: any(text(STRIP_HINT).style(self.style(
+                STRIP_HINT_SIZE,
+                FontWeight::REGULAR,
+                colors.fg_muted,
+            ))),
+        };
+        // Floats above the band's top edge, centred on the nub and kept inside the screen.
+        any(overlay_portal(nub)
+            .overlay(Some(strip))
+            .placement(
+                OverlayPlacement::on(OverlaySide::Top)
+                    .offset(PAD_Y + STRIP_LIFT)
+                    .flip(false),
+            )
+            .band(OverlayBand::Floating)
+            .input(OverlayInput::Transparent)
+            .preserve_focus(true))
+    }
+
     fn context_key<State: 'static>(&self) -> AnyView<State> {
         let editor = self.seam.alternate_screen();
         let (glyph, label, lane, name) = if editor {
@@ -327,14 +384,14 @@ impl Kit<'_> {
                 self.colors.fg_muted,
             )))
             .cross_axis(CrossAxisAlignment::Center);
-        let seam = self.seam.clone();
+        let (seam, rail) = (self.seam.clone(), self.rail.clone());
         let tap: Press = if editor {
             Rc::new(move || {
                 seam.absorb(&typed(":"));
             })
         } else {
             Rc::new(move || {
-                seam.press_rail_key(RailKey::Chord('r'));
+                rail.note_sent(seam.press_rail_key(RailKey::Chord('r')).as_ref());
             })
         };
         any(KeyView {
