@@ -275,7 +275,7 @@ impl Component for TerminalScreen {
         TerminalState {
             actions,
             live: None,
-            rail: KeyRail::new(),
+            rail: KeyRail::new().covered_by(self.overlays.clone()),
         }
     }
 

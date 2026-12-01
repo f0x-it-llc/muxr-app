@@ -25,8 +25,9 @@ use muxr::features::terminal::presentation::keybar::{
     ARROW_CAP_HEIGHT, TABLET_CAP_HEIGHT, tablet_key_bar,
 };
 use muxr::features::terminal::presentation::keyrail::{
-    DEAD_ZONE, FAR_REACH, FIRST_REPEAT, GROUP_HEIGHT, KEY_SIZE, KeyRail, NUB_HINT, NUB_SLOT,
-    POP_HEIGHT, POP_WIDTH, RAIL_HEIGHT, RailSlot, SWIPE_THRESHOLD, key_rail,
+    CHIP_HEIGHT, CHORD_CHIP_MIN_WIDTH, DEAD_ZONE, ECHO_TIMEOUT, EDITOR_CHIP_MIN_WIDTH, FAR_REACH,
+    FIRST_REPEAT, GROUP_HEIGHT, KEY_SIZE, KeyRail, NUB_HINT, NUB_SLOT, PILL_HEIGHT, PILL_LIFT,
+    POP_HEIGHT, POP_WIDTH, RAIL_HEIGHT, ROW_LIFT, RailSlot, SWIPE_THRESHOLD, key_rail,
 };
 use muxr::features::terminal::presentation::term::{
     BarKey, Emission, InputSeam, LatchState, Modifier, ModifierLatch, RailKey, SharedEmulator,
@@ -2272,4 +2273,411 @@ fn the_nub_answers_an_accessibility_click_on_each_of_its_nine_keys() {
         "a real tap at the same point sends nothing"
     );
     assert_eq!(mounted.echo_label().as_deref(), Some(NUB_HINT));
+}
+
+const CHORD_CHIPS: [&str; 8] = [
+    "Control C, stop",
+    "Control D, exit",
+    "Control R, find",
+    "Control L, clear",
+    "Control Z, background",
+    "Control A, home",
+    "Control E, end",
+    "Control W, word",
+];
+
+/// The editor row's seventh chip is `End`, a label the nub's paging keys publish too.
+const EDITOR_CHIPS: [&str; 6] = [
+    "Save",
+    "Find",
+    "Undo",
+    "Half page down",
+    "Half page up",
+    "Top",
+];
+
+/// The rows' side padding (`spacing::SM`), transcribed.
+const ROW_PAD: f64 = 8.0;
+
+impl Mounted {
+    fn showing(&self, labels: &[&str]) -> usize {
+        labels.iter().filter(|label| shows(self, label)).count()
+    }
+
+    fn alternate_screen(&mut self, on: bool) {
+        let mode: &[u8] = if on { b"\x1b[?1049h" } else { b"\x1b[?1049l" };
+        self.emulator.borrow_mut().feed(mode);
+        self.generation.set(self.generation.get_untracked() + 1);
+        self.frame();
+    }
+
+    fn grid_size(&self) -> (u16, u16) {
+        self.emulator.borrow().size()
+    }
+
+    fn pending_resize(&self) -> Option<(u16, u16)> {
+        self.emulator.borrow_mut().take_pending_resize()
+    }
+}
+
+fn chips(scene: &RecScene) -> Vec<(Point, Size)> {
+    rounded_in(scene, palette().raised)
+        .into_iter()
+        .filter(|(_, s, _)| (s.height - CHIP_HEIGHT).abs() < EPSILON)
+        .map(|(o, s, _)| (o, s))
+        .collect()
+}
+
+fn pills(scene: &RecScene) -> Vec<Rect> {
+    rounded_in(scene, palette().base)
+        .into_iter()
+        .filter(|(_, s, _)| (s.height - PILL_HEIGHT).abs() < EPSILON)
+        .map(|(o, s, _)| Rect::from_origin_size(o, s))
+        .collect()
+}
+
+#[test]
+fn arming_ctrl_floats_eight_chord_chips_over_the_grid_without_resizing_it() {
+    let _serial = serial();
+    let _owner = setup();
+    provide_context(ime_bottom_inset(300.0));
+    let mut mounted = rail_up();
+    let _ = mounted.pending_resize();
+    let size = mounted.grid_size();
+    let grid = mounted.bounds(LABEL);
+    assert_eq!(mounted.showing(&CHORD_CHIPS), 0, "no chips at rest");
+    assert!(chips(&mounted.scene()).is_empty());
+
+    mounted.tap_cap("Control");
+    let scene = mounted.scene();
+    assert_eq!(
+        mounted.showing(&CHORD_CHIPS),
+        8,
+        "{:?}",
+        node_labels(&mounted.root)
+    );
+    let painted = chips(&scene);
+    assert!(!painted.is_empty(), "the row is painted");
+    for (_, chip) in &painted {
+        assert!(chip.width >= CHORD_CHIP_MIN_WIDTH - EPSILON, "{chip:?}");
+    }
+    let first = mounted.bounds(CHORD_CHIPS[0]);
+    assert!(
+        (first.y1 - (grid.y1 - ROW_LIFT)).abs() < EPSILON,
+        "8 px above the band: {first:?} over {grid:?}"
+    );
+    assert!((first.x0 - ROW_PAD).abs() < EPSILON, "{first:?}");
+    assert_eq!(mounted.bounds(LABEL), grid, "the grid kept its box");
+    assert_eq!(
+        mounted.pending_resize(),
+        None,
+        "showing the row resized nothing"
+    );
+    assert_eq!(mounted.grid_size(), size);
+
+    mounted.tap_cap(CHORD_CHIPS[0]);
+    assert_eq!(mounted.drain_hex(), "03");
+    mounted.frame();
+    assert_eq!(
+        mounted.showing(&CHORD_CHIPS),
+        0,
+        "the chord spent the one-shot"
+    );
+    assert!(chips(&mounted.scene()).is_empty());
+    assert!(
+        mounted.root.ime_state().is_some_and(|ime| ime.active),
+        "a chip never takes the keyboard down"
+    );
+    mounted.type_text("q");
+    assert_eq!(
+        mounted.drain_hex(),
+        "71",
+        "typed text still reaches the feed"
+    );
+    assert_eq!(mounted.pending_resize(), None);
+    assert_eq!(mounted.grid_size(), size);
+}
+
+#[test]
+fn a_typed_key_spends_the_one_shot_and_locking_ctrl_hides_the_chips() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    mounted.tap_cap("Control");
+    assert_eq!(mounted.showing(&CHORD_CHIPS), 8);
+
+    mounted.type_text("c");
+    assert_eq!(mounted.drain_hex(), "03");
+    mounted.frame();
+    assert_eq!(mounted.showing(&CHORD_CHIPS), 0, "the typed key spent it");
+
+    mounted.tap_cap("Control");
+    assert_eq!(mounted.showing(&CHORD_CHIPS), 8);
+    mounted.tap_cap("Control");
+    assert_eq!(mounted.toggled("Control"), Some(Toggled::Mixed));
+    assert_eq!(
+        mounted.showing(&CHORD_CHIPS),
+        0,
+        "locked ctrl floats no chips"
+    );
+}
+
+#[test]
+fn a_chip_answers_an_accessibility_click_exactly_once() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    mounted.tap_cap("Control");
+    mounted.click_node(CHORD_CHIPS[3]);
+    mounted.frame();
+    assert_eq!(mounted.drain_hex(), "0c", "Control L");
+    assert_eq!(mounted.showing(&CHORD_CHIPS), 0);
+}
+
+#[test]
+fn the_chord_row_scrolls_sideways_and_a_drag_across_it_sends_nothing() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    mounted.tap_cap("Control");
+    let before = mounted.bounds(CHORD_CHIPS[0]);
+    let from = before.center();
+    let to = from - Vec2::new(100.0, 0.0);
+    drag(&mut mounted.root, &mut mounted.state, from, &[to]);
+    mounted.frame();
+    mounted.release(PointerPhase::Up, to);
+    mounted.frame();
+
+    assert!(mounted.drain().is_empty(), "a scroll is no tap");
+    let after = mounted.bounds(CHORD_CHIPS[0]);
+    assert!(after.x0 < before.x0 - 50.0, "{before:?} -> {after:?}");
+    assert_eq!(mounted.showing(&CHORD_CHIPS), 8, "ctrl is still a one-shot");
+}
+
+#[test]
+fn the_pill_echoes_a_chip_then_leaves_after_its_timeout() {
+    let _serial = serial();
+    let _owner = setup();
+    provide_context(ime_bottom_inset(300.0));
+    let mut mounted = rail_up();
+    let _ = mounted.pending_resize();
+    let grid = mounted.bounds(LABEL);
+    assert!(pills(&mounted.scene()).is_empty(), "no pill at rest");
+
+    mounted.tap_cap("Control");
+    let lifted = pills(&mounted.paint_at(0));
+    assert_eq!(lifted.len(), 1, "the sticky one-shot label");
+    assert!(
+        (lifted[0].y1 - (grid.y1 - ROW_LIFT - CHIP_HEIGHT - PILL_LIFT)).abs() < EPSILON,
+        "6 px above the chip row: {:?}",
+        lifted[0]
+    );
+
+    mounted.tap_cap(CHORD_CHIPS[0]);
+    assert_eq!(mounted.drain_hex(), "03");
+    assert_eq!(mounted.echo_label().as_deref(), Some("sent ^C"));
+    let shown = pills(&mounted.paint_at(0));
+    assert_eq!(shown.len(), 1, "the echo is up at once");
+    let pill = shown[0];
+    assert!(
+        (pill.y1 - (grid.y1 - PILL_LIFT)).abs() < EPSILON,
+        "6 px above the band: {pill:?}"
+    );
+    assert!(
+        (pill.center().x - PHONE.width / 2.0).abs() < EPSILON,
+        "centred: {pill:?}"
+    );
+
+    let timeout = ECHO_TIMEOUT.as_millis() as usize;
+    assert_eq!(pills(&mounted.paint_at(timeout - 100)).len(), 1);
+    assert!(
+        pills(&mounted.paint_at(timeout + 100)).is_empty(),
+        "gone once its time is up"
+    );
+    assert_eq!(mounted.pending_resize(), None);
+}
+
+#[test]
+fn the_pill_keeps_a_sticky_label_while_ctrl_is_armed() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    let late = 3 * ECHO_TIMEOUT.as_millis() as usize;
+
+    mounted.tap_cap("Control");
+    assert_eq!(
+        pills(&mounted.paint_at(late)).len(),
+        1,
+        "while ctrl is Once"
+    );
+    mounted.tap_cap("Control");
+    assert_eq!(
+        mounted.echo_label().as_deref(),
+        Some("ctrl locked \u{b7} tap to release")
+    );
+    assert_eq!(
+        pills(&mounted.paint_at(late)).len(),
+        1,
+        "while ctrl is Locked"
+    );
+    mounted.tap_cap("Control");
+    assert!(
+        pills(&mounted.paint_at(late)).is_empty(),
+        "ctrl off: no sticky label"
+    );
+}
+
+#[test]
+fn a_tap_on_the_pill_falls_through_to_the_grid() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    mounted.tap_cap("Control");
+    mounted.tap_cap("Control");
+    let pill = pills(&mounted.scene())[0];
+
+    mounted.tap_outside_everything();
+    assert!(mounted.root.ime_state().is_none(), "blurred");
+    mounted.tap(pill.center());
+    assert!(
+        mounted.root.ime_state().is_some_and(|ime| ime.active),
+        "the grid took the tap through the pill"
+    );
+    assert!(mounted.drain().is_empty());
+}
+
+#[test]
+fn the_editor_row_waits_for_a_swipe_on_the_alternate_screen() {
+    let _serial = serial();
+    let _owner = setup();
+    provide_context(ime_bottom_inset(300.0));
+    let mut mounted = rail_up();
+    let _ = mounted.pending_resize();
+    let size = mounted.grid_size();
+
+    let from = mounted.bounds("History search").center();
+    let high = Point::new(from.x, from.y - RISE);
+    drag(&mut mounted.root, &mut mounted.state, from, &[high]);
+    mounted.frame();
+    assert_eq!(
+        mounted.rail.lifted(),
+        None,
+        "the shell lane has no swipe up"
+    );
+    mounted.release(PointerPhase::Up, high);
+    mounted.frame();
+    assert!(mounted.drain().is_empty());
+    assert_eq!(
+        mounted.showing(&EDITOR_CHIPS),
+        0,
+        "absent off the alternate screen"
+    );
+
+    mounted.alternate_screen(true);
+    assert!(shows(&mounted, "Command"));
+    assert_eq!(mounted.showing(&EDITOR_CHIPS), 0, "hidden by default");
+
+    let from = mounted.bounds("Command").center();
+    let high = Point::new(from.x, from.y - RISE);
+    drag(&mut mounted.root, &mut mounted.state, from, &[high]);
+    mounted.frame();
+    assert_eq!(
+        mounted.rail.lifted(),
+        Some(RailSlot::Context),
+        "the keys pop is up"
+    );
+    mounted.release(PointerPhase::Up, high);
+    let scene = mounted.scene();
+    assert!(
+        mounted.drain().is_empty(),
+        "the swipe toggles, it sends nothing"
+    );
+    assert_eq!(
+        mounted.showing(&EDITOR_CHIPS),
+        6,
+        "{:?}",
+        node_labels(&mounted.root)
+    );
+    assert_eq!(
+        node_labels(&mounted.root)
+            .iter()
+            .filter(|label| *label == "End")
+            .count(),
+        2,
+        "the seventh chip beside the nub's own End"
+    );
+    for (_, chip) in chips(&scene) {
+        assert!(chip.width >= EDITOR_CHIP_MIN_WIDTH - EPSILON, "{chip:?}");
+    }
+    assert_eq!(mounted.pending_resize(), None, "the row floats");
+    assert_eq!(mounted.grid_size(), size);
+
+    mounted.tap_cap("Undo");
+    assert_eq!(mounted.drain_hex(), "75");
+    mounted.tap_cap("Save");
+    assert_eq!(mounted.drain_hex(), "3a770d");
+    mounted.tap_cap("Half page down");
+    assert_eq!(mounted.drain_hex(), "04");
+    assert_eq!(mounted.showing(&EDITOR_CHIPS), 6, "the row stays up");
+
+    mounted.alternate_screen(false);
+    assert_eq!(
+        mounted.showing(&EDITOR_CHIPS),
+        0,
+        "leaving the alternate screen hides it"
+    );
+    mounted.alternate_screen(true);
+    assert_eq!(
+        mounted.showing(&EDITOR_CHIPS),
+        0,
+        "and re-entering starts hidden"
+    );
+}
+
+#[test]
+fn arming_ctrl_swaps_the_editor_row_for_the_chord_chips_and_back() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    mounted.alternate_screen(true);
+    mounted.swipe("Command", RISE, PointerPhase::Up);
+    assert_eq!(mounted.showing(&EDITOR_CHIPS), 6);
+
+    mounted.tap_cap("Control");
+    assert_eq!(mounted.showing(&CHORD_CHIPS), 8);
+    assert_eq!(
+        mounted.showing(&EDITOR_CHIPS),
+        0,
+        "the chord chips replace it"
+    );
+
+    mounted.click_node("Control Z, background");
+    mounted.frame();
+    assert_eq!(mounted.drain_hex(), "1a");
+    assert_eq!(mounted.showing(&CHORD_CHIPS), 0);
+    assert_eq!(mounted.showing(&EDITOR_CHIPS), 6, "ctrl off brings it back");
+    mounted.click_node("Top");
+    mounted.frame();
+    assert_eq!(mounted.drain_hex(), "6767");
+}
+
+#[test]
+fn a_read_only_rail_floats_nothing() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::read_only_with_bar();
+    mounted.set_bar(true);
+    mounted.drain();
+
+    mounted.tap_cap("Control");
+    mounted.rail.note_echo("sent esc");
+    let scene = mounted.paint_at(0);
+    assert_eq!(mounted.showing(&CHORD_CHIPS), 0);
+    assert!(pills(&scene).is_empty(), "no pill");
+    assert!(chips(&scene).is_empty(), "no row");
+
+    mounted.alternate_screen(true);
+    mounted.swipe("Command", RISE, PointerPhase::Up);
+    assert_eq!(mounted.showing(&EDITOR_CHIPS), 0);
+    assert!(mounted.drain().is_empty());
 }

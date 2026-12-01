@@ -1,7 +1,9 @@
 //! The phone's key rail: esc / ctrl / alt / tab with swipe-up alternates, a slot for the arrow
-//! nub, and the context and mux keys. Like the tablet bar, its slot is always mounted.
+//! nub, the context and mux keys, and the rows floating over the terminal above them. Like the
+//! tablet bar, its slot is always mounted.
 
 mod band;
+mod floats;
 mod icons;
 mod key;
 mod nub;
@@ -9,12 +11,16 @@ mod nub;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use frust::{Either, Get, GetUntracked, RwSignal, Set, SizedBox, View};
+use frust::{Either, Get, GetUntracked, NavigatorController, RwSignal, Set, SizedBox, View};
 
 use crate::ui::spacing;
 
 use super::term::{Emission, InputSeam, echo_label};
 
+pub use floats::{
+    CHIP_HEIGHT, CHORD_CHIP_MIN_WIDTH, ECHO_TIMEOUT, EDITOR_CHIP_MIN_WIDTH, PILL_HEIGHT, PILL_LIFT,
+    ROW_LIFT,
+};
 pub use icons::{BACK_TAB_MARK, MUX_PANES, SHIFT_MARK};
 pub use nub::{
     DEAD_ZONE, FAR_REACH, FAST_REPEAT, FIRST_REPEAT, HOLD, NUB_HINT, PAGING_KEYS, SLOW_REPEAT,
@@ -56,13 +62,14 @@ const POP_SHADOW_ALPHA: f32 = 0.4;
 
 const _: () = assert!(RAIL_HEIGHT == 64.0 && GROUP_HEIGHT == 50.0);
 
-/// The capsule keys a swipe up can lift.
+/// The keys a swipe up can lift; the context key only on the alternate screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RailSlot {
     Esc,
     Ctrl,
     Alt,
     Tab,
+    Context,
 }
 
 /// The latest echo a rail press left; `seq` tells two identical labels in a row apart.
@@ -72,6 +79,8 @@ pub struct EchoNote {
     pub seq: u64,
 }
 
+type Covered = Rc<dyn Fn() -> bool>;
+
 /// Kept by the host across builds. `lifted` and `paging` are cells, not signals: the pop and the
 /// paging strip follow the finger on paint alone, so a gesture never rebuilds the screen.
 #[derive(Clone)]
@@ -80,6 +89,11 @@ pub struct KeyRail {
     pub echo: RwSignal<Option<EchoNote>>,
     lifted: Rc<Cell<Option<RailSlot>>>,
     paging: Rc<nub::Paging>,
+    /// The editor row's toggle, cleared off the alternate screen; a toggle bumps `editor_turns`.
+    editor: Rc<Cell<bool>>,
+    editor_turns: RwSignal<u64>,
+    covered: Covered,
+    floats: Rc<floats::Shared>,
 }
 
 impl KeyRail {
@@ -89,7 +103,23 @@ impl KeyRail {
             echo: RwSignal::new(None),
             lifted: Rc::new(Cell::new(None)),
             paging: Rc::new(nub::Paging::default()),
+            editor: Rc::new(Cell::new(false)),
+            editor_turns: RwSignal::new(0),
+            covered: Rc::new(|| false),
+            floats: Rc::default(),
         }
+    }
+
+    /// Overlays paint above every navigator page, so the floats hide while `overlays` holds a
+    /// sheet or dialog over its root page.
+    pub fn covered_by<S: 'static>(mut self, overlays: NavigatorController<S>) -> Self {
+        self.covered = Rc::new(move || overlays.can_pop());
+        self
+    }
+
+    fn toggle_editor_row(&self) {
+        self.editor.set(!self.editor.get());
+        self.editor_turns.set(self.editor_turns.get_untracked() + 1);
     }
 
     /// The key whose swipe-up pop is showing.
@@ -132,6 +162,7 @@ pub fn key_rail<State: 'static>(
 ) -> impl View<State> + use<State> {
     // Read before the early-out, so the subscriptions exist while the rail is hidden.
     let _revision = seam.revision.get();
+    let _editor_turns = rail.editor_turns.get();
     let mux_open = rail.mux_open.get();
     if !active {
         return Either::Left(SizedBox::<State>(None, Some(0.0)));

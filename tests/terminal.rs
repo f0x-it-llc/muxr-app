@@ -2863,6 +2863,49 @@ fn a_live_phone_mounts_the_key_rail_only_with_the_keyboard_up() {
     assert!(!h.labelled(FN_CAP), "the phone's rail: no tablet tier");
 }
 
+const CHORD_C: &str = "Control C, stop";
+const CHIP_HEIGHT: f64 = 44.0;
+
+fn chord_chips(scene: &RecScene) -> usize {
+    let raised = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline()).raised;
+    rounded_in(scene, raised)
+        .iter()
+        .filter(|(_, size, _)| (size.height - CHIP_HEIGHT).abs() < EPSILON)
+        .count()
+}
+
+#[test]
+fn a_sheet_over_the_terminal_hides_the_chord_chips_until_it_closes() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.enter_live();
+    provide_context(support::ime_bottom_inset(300.0));
+    h.frame();
+    h.tap_label("Control");
+    let armed = h.frame();
+    assert!(h.labelled(CHORD_C), "ctrl is a one-shot: the chips are up");
+    assert!(chord_chips(&armed) > 0);
+    let chip = h.label_point(CHORD_C);
+
+    let (_, covered) = h.open_sheet();
+    assert_eq!(h.depth(), REST_DEPTH + 1, "the sheet is up");
+    assert!(h.labelled(CLOSE), "the sheet's own controls are published");
+    assert!(!h.labelled(CHORD_C), "no chip button over the sheet");
+    assert_eq!(chord_chips(&covered), 0, "no chip painted over the sheet");
+
+    // A chip still hit-tested here would send ^C and spend the one-shot; the scrim closes the sheet.
+    h.tap(chip);
+    h.flush();
+    assert_eq!(h.depth(), REST_DEPTH, "the tap reached the sheet's scrim");
+    let back = h.frame();
+    assert!(
+        h.labelled(CHORD_C),
+        "the chips are back and ctrl is still a one-shot"
+    );
+    assert!(chord_chips(&back) > 0);
+}
+
 #[test]
 fn a_mini_rail_tab_cell_is_a_named_button_and_taps_by_its_label() {
     let _g = serial();
