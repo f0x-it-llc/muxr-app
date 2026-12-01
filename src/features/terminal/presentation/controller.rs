@@ -1052,14 +1052,23 @@ impl TerminalController {
         if self.refuse_without_pane() {
             return false;
         }
-        let Some(target) = self.pane_in_front() else {
+        let Some(tab) = self.active_tab_snapshot() else {
             return false;
         };
-        if !self.refresh_layout(Report::Toast).await {
+        let Some(target) = front_pane(&tab).cloned() else {
             return false;
-        }
+        };
+        let Some(answered) = self.refresh_layout(Report::Toast).await else {
+            return false;
+        };
         let same = |pane: &PaneEntry| pane.id == target.id && pane.is_plugin == target.is_plugin;
-        if !self.pane_in_front().is_some_and(|fresh| same(&fresh)) {
+        let confirmed = self.active_tab.try_get_untracked().as_ref() == Some(&tab.key)
+            && answered
+                .iter()
+                .find(|fresh| fresh.key == tab.key)
+                .and_then(front_pane)
+                .is_some_and(same);
+        if !confirmed {
             app_toasts().show(FOCUS_MOVED_TOAST);
             return false;
         }
@@ -1109,9 +1118,7 @@ impl TerminalController {
 
     /// The pane this client has in front in the active tab: the target of close, float and rename.
     pub fn pane_in_front(&self) -> Option<PaneEntry> {
-        let mut tab = self.active_tab_snapshot()?;
-        let index = front_index(&tab)?;
-        Some(tab.panes.swap_remove(index))
+        front_pane(&self.active_tab_snapshot()?).cloned()
     }
 
     fn active_tab_snapshot(&self) -> Option<TabEntry> {
@@ -1245,22 +1252,20 @@ impl TerminalController {
         self.refresh_layout(Report::Quiet).await;
     }
 
-    /// `true` when the layout read answered, whether or not a newer fetch superseded its publish.
-    async fn refresh_layout(&self, report: Report) -> bool {
+    /// This read's own answer, even when a newer fetch superseded its publish.
+    async fn refresh_layout(&self, report: Report) -> Option<Vec<TabEntry>> {
         let generation = self.begin_layout_fetch();
         let listed = if FAIL_NEXT_TAB_LIST.swap(false, Ordering::SeqCst) {
             Err(AppFailure::Network(
                 "list_tabs failed (test seam)".to_string(),
             ))
         } else if self.is_pane_gone() && self.is_herdr_session() {
-            let Some(space_id) = self.detached_space() else {
-                return false;
-            };
+            let space_id = self.detached_space()?;
             self.terminal.list_tabs_in_space(&space_id).await
         } else {
             self.terminal.list_tabs().await
         };
-        let answered = listed.is_ok();
+        let answered = listed.as_ref().ok().cloned();
         match listed {
             Ok(tabs) => {
                 if self.publish_if_newest(generation, tabs, Seed::Heal) {
@@ -2187,19 +2192,20 @@ fn merge_relist(
     rows
 }
 
-/// Fullscreen, then the visible floating layer's focus, then the tiled focus.
+/// Fullscreen, then the visible floating layer's focus, then the tiled focus; a floating pane
+/// qualifies only while its layer is visible.
 fn front_index(tab: &TabEntry) -> Option<usize> {
-    let position = |pick: fn(&PaneEntry) -> bool| tab.panes.iter().position(pick);
-    let fullscreen = position(|pane| pane.is_fullscreen && pane.focused)
-        .or_else(|| position(|pane| pane.is_fullscreen));
-    let floating = if tab.floating_panes_visible {
-        position(|pane| pane.focused && pane.floating)
-    } else {
-        None
-    };
-    fullscreen
-        .or(floating)
+    let shown = |pane: &PaneEntry| !pane.floating || tab.floating_panes_visible;
+    let position =
+        |pick: fn(&PaneEntry) -> bool| tab.panes.iter().position(|pane| shown(pane) && pick(pane));
+    position(|pane| pane.is_fullscreen && pane.focused)
+        .or_else(|| position(|pane| pane.is_fullscreen))
+        .or_else(|| position(|pane| pane.focused && pane.floating))
         .or_else(|| position(|pane| pane.focused && !pane.floating))
+}
+
+fn front_pane(tab: &TabEntry) -> Option<&PaneEntry> {
+    front_index(tab).map(|index| &tab.panes[index])
 }
 
 /// The pinch's target with no focal cell: the focused tiled pane, or the fullscreen tiled one
@@ -4512,6 +4518,70 @@ mod tests {
 
         assert!(repository.actions().is_empty());
         assert_eq!(*failures.lock().unwrap_or_else(PoisonError::into_inner), 1);
+    }
+
+    fn close_under_a_superseding_reload(c: &TerminalController) -> (bool, Option<u32>) {
+        let (closed, cached, ()) = block_on(async {
+            tokio::join!(
+                c.close_focused_pane(),
+                async {
+                    clean_signals::time::sleep(Duration::from_millis(90)).await;
+                    focused_pane(c, "alpha")
+                },
+                async {
+                    clean_signals::time::sleep(Duration::from_millis(20)).await;
+                    c.reload_tabs().await;
+                },
+            )
+        });
+        (closed, cached)
+    }
+
+    #[test]
+    fn a_superseded_re_read_decides_close_from_its_own_answer_not_the_stale_tree() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        app_toasts().clear();
+        repository.report_focus((11, false));
+        repository.delay_calls([Duration::from_millis(60), Duration::from_millis(300)]);
+
+        let (closed, cached) = close_under_a_superseding_reload(&c);
+
+        assert_eq!(cached, Some(10), "close's own answer was never published");
+        assert!(!closed);
+        assert!(
+            !repository
+                .actions()
+                .iter()
+                .any(|call| call.starts_with("close_pane")),
+            "{:?}",
+            repository.actions()
+        );
+        assert_eq!(app_toasts().pending_untracked(), [FOCUS_MOVED_TOAST]);
+        assert_eq!(focused_pane(&c, "alpha"), Some(11));
+        app_toasts().clear();
+    }
+
+    #[test]
+    fn a_superseded_re_read_that_confirms_the_target_still_closes_it() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        repository.delay_calls([Duration::from_millis(60), Duration::from_millis(300)]);
+
+        let (closed, _) = close_under_a_superseding_reload(&c);
+
+        assert!(closed);
+        assert_eq!(repository.actions(), ["close_pane(10,false)"]);
+    }
+
+    #[test]
+    fn a_fullscreen_floating_pane_behind_a_hidden_layer_is_never_in_front() {
+        let mut tab = layered_tab(true, false);
+        tab.panes[2].is_fullscreen = true;
+        tab.fullscreen_active = true;
+        let (c, repository) = answering(tab);
+
+        assert_eq!(front_id(&c), Some(10));
+        assert!(block_on(c.close_focused_pane()));
+        assert_eq!(repository.actions(), ["close_pane(10,false)"]);
     }
 
     fn server_with(capabilities: &[&str]) -> ServerInfo {
