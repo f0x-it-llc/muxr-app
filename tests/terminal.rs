@@ -2860,7 +2860,7 @@ fn a_live_phone_mounts_the_key_rail_only_with_the_keyboard_up() {
         h.labelled("History search") && h.labelled("Panes and tabs"),
         "the rail's smart keys"
     );
-    assert!(!h.labelled(HOME_CAP), "the phone's rail: no Home cap");
+    assert!(!h.labelled(FN_CAP), "the phone's rail: no tablet tier");
 }
 
 #[test]
