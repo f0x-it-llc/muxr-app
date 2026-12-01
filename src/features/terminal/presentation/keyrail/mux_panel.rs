@@ -240,15 +240,10 @@ pub(super) fn fire(rail: &KeyRail, target: &Target) {
         Act::Close => spawn_local(async move {
             controller.close_focused_pane().await;
         }),
-        Act::Rename => {
-            let focused = controller
-                .active_tab_entry()
-                .and_then(|tab| tab.panes.into_iter().find(|pane| pane.focused));
-            match focused {
-                Some(pane) => actions.open_rename_pane_dialog(pane.id, pane.is_plugin, &pane.title),
-                None => app_toasts().show(NO_PANE_TOAST),
-            }
-        }
+        Act::Rename => match controller.pane_in_front() {
+            Some(pane) => actions.open_rename_pane_dialog(pane.id, pane.is_plugin, &pane.title),
+            None => app_toasts().show(NO_PANE_TOAST),
+        },
         Act::Detach => actions.detach(),
     }
 }

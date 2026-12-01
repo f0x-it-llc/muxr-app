@@ -24,8 +24,9 @@ use muxr::connection::{
 use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_DEV_ID;
 use muxr::features::sessions::di::expect_sessions_repository;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
-    clear_test_agents, clear_verb_log_for_tests, delay_next_list_agents_for_tests,
-    fail_next_list_agents_for_tests, seed_agents, verb_log_for_tests,
+    TEST_FLOATING_PANE_ID, TEST_FLOATING_PANE_TITLE, clear_test_agents, clear_test_tabs,
+    clear_verb_log_for_tests, delay_next_list_agents_for_tests, fail_next_list_agents_for_tests,
+    seed_agents, seed_test_floating_overlay, seed_test_union_focus, verb_log_for_tests,
 };
 use muxr::features::terminal::di::expect_terminal_repository;
 use muxr::features::terminal::domain::entities::{AgentEntry, AgentStatus};
@@ -3733,8 +3734,8 @@ fn next_pane_keeps_the_panel_open_and_zoom_float_and_close_record_their_verbs() 
     h.pump_for(Duration::from_millis(100));
 
     for (cell, verb) in [
-        ("Zoom pane", "toggle_pane_fullscreen:41:false"),
         ("Float pane", "toggle_pane_floating:41"),
+        ("Zoom pane", "toggle_pane_fullscreen:41:false"),
         ("Close pane", "close_pane:41"),
     ] {
         if !h.panel_up() {
@@ -3746,6 +3747,88 @@ fn next_pane_keeps_the_panel_open_and_zoom_float_and_close_record_their_verbs() 
         h.await_verb(verb);
         h.pump_for(Duration::from_millis(100));
     }
+}
+
+struct ClearSeededTabs;
+
+impl Drop for ClearSeededTabs {
+    fn drop(&mut self) {
+        clear_test_tabs();
+    }
+}
+
+/// The devbox tab with tiled 40 and the overlay's floating pane both focused.
+fn mount_with_two_focused_layers(floating_visible: bool) -> (Harness, ClearSeededTabs) {
+    let seeded = ClearSeededTabs;
+    seed_test_floating_overlay(Some(floating_visible));
+    seed_test_union_focus(&[TEST_FLOATING_PANE_ID]);
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(false);
+    (h, seeded)
+}
+
+impl Harness {
+    fn rename_dialog_values(&mut self) -> Vec<String> {
+        self.open_panel();
+        self.tap_cell("Rename pane");
+        self.settle();
+        let values = self.values();
+        self.nav.pop();
+        self.flush();
+        values
+    }
+
+    fn panel_verbs(&mut self, cells: &[(&str, String)]) {
+        for (cell, verb) in cells {
+            if !self.panel_up() {
+                self.open_panel();
+            }
+            clear_verb_log_for_tests();
+            self.tap_cell(cell);
+            self.await_verb(verb);
+            self.pump_for(Duration::from_millis(100));
+        }
+    }
+}
+
+#[test]
+fn with_the_floating_layer_visible_the_panel_acts_on_its_focused_pane_and_zooms_the_tiled_one() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, _seeded) = mount_with_two_focused_layers(true);
+
+    let values = h.rename_dialog_values();
+    assert!(
+        values.iter().any(|v| v == TEST_FLOATING_PANE_TITLE),
+        "rename offers the floating pane's title: {values:?}"
+    );
+    h.panel_verbs(&[
+        (
+            "Float pane",
+            format!("toggle_pane_floating:{TEST_FLOATING_PANE_ID}"),
+        ),
+        ("Close pane", format!("close_pane:{TEST_FLOATING_PANE_ID}")),
+        ("Zoom pane", "toggle_pane_fullscreen:40:false".to_string()),
+    ]);
+}
+
+#[test]
+fn with_the_floating_layer_hidden_the_panel_acts_on_the_focused_tiled_pane() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, _seeded) = mount_with_two_focused_layers(false);
+
+    let values = h.rename_dialog_values();
+    assert!(
+        values.iter().any(|v| v == "ed@devbox")
+            && !values.iter().any(|v| v == TEST_FLOATING_PANE_TITLE),
+        "rename offers the tiled pane's title: {values:?}"
+    );
+    h.panel_verbs(&[
+        ("Float pane", "toggle_pane_floating:40".to_string()),
+        ("Zoom pane", "toggle_pane_fullscreen:40:false".to_string()),
+        ("Close pane", "close_pane:40".to_string()),
+    ]);
 }
 
 #[test]

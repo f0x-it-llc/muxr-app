@@ -28,6 +28,7 @@ pub fn add_test_tab(key: &str) {
 }
 
 pub const TEST_FLOATING_PANE_ID: u32 = 99;
+pub const TEST_FLOATING_PANE_TITLE: &str = "ed@devbox float";
 
 static TEST_FLOATING_OVERLAY: Mutex<Option<bool>> = Mutex::new(None);
 
@@ -46,10 +47,20 @@ pub fn seed_test_union_fullscreen(pane_ids: &[u32]) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = pane_ids.to_vec();
 }
 
+static TEST_UNION_FOCUS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// A relay that does not know this client's focus passes every layer's and client's focus through.
+pub fn seed_test_union_focus(pane_ids: &[u32]) {
+    *TEST_UNION_FOCUS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = pane_ids.to_vec();
+}
+
 pub fn clear_test_tabs() {
     lock_test_tabs().clear();
     seed_test_floating_overlay(None);
     seed_test_union_fullscreen(&[]);
+    seed_test_union_focus(&[]);
 }
 
 fn lock_test_tabs() -> std::sync::MutexGuard<'static, Vec<TabEntry>> {
@@ -335,7 +346,7 @@ impl MockTerminalRepository {
             tab.panes.push(PaneEntry {
                 agent: None,
                 id: TEST_FLOATING_PANE_ID,
-                title: String::new(),
+                title: TEST_FLOATING_PANE_TITLE.to_string(),
                 cwd: String::new(),
                 focused: false,
                 floating: true,
@@ -356,6 +367,13 @@ impl MockTerminalRepository {
             for pane in &mut tab.panes {
                 pane.is_fullscreen |= union.contains(&pane.id);
             }
+        }
+        let focus = TEST_UNION_FOCUS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        for pane in tabs.iter_mut().flat_map(|tab| tab.panes.iter_mut()) {
+            pane.focused |= focus.contains(&pane.id);
         }
         mark_agents(tabs)
     }
