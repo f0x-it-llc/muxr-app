@@ -1062,12 +1062,14 @@ impl TerminalController {
             return false;
         };
         let same = |pane: &PaneEntry| pane.id == target.id && pane.is_plugin == target.is_plugin;
+        // A later read may have published first, so the published tree must agree with this answer.
         let confirmed = self.active_tab.try_get_untracked().as_ref() == Some(&tab.key)
             && answered
                 .iter()
                 .find(|fresh| fresh.key == tab.key)
                 .and_then(front_pane)
-                .is_some_and(same);
+                .is_some_and(same)
+            && self.pane_in_front().as_ref().is_some_and(same);
         if !confirmed {
             app_toasts().show(FOCUS_MOVED_TOAST);
             return false;
@@ -2192,16 +2194,16 @@ fn merge_relist(
     rows
 }
 
-/// Fullscreen, then the visible floating layer's focus, then the tiled focus; a floating pane
-/// qualifies only while its layer is visible.
+/// Focused and fullscreen, the visible floating focus, the tiled focus, and only with no shown pane
+/// focused the flagged fullscreen pane: both flags can be unions over clients, so focus leads.
 fn front_index(tab: &TabEntry) -> Option<usize> {
     let shown = |pane: &PaneEntry| !pane.floating || tab.floating_panes_visible;
     let position =
         |pick: fn(&PaneEntry) -> bool| tab.panes.iter().position(|pane| shown(pane) && pick(pane));
     position(|pane| pane.is_fullscreen && pane.focused)
-        .or_else(|| position(|pane| pane.is_fullscreen))
         .or_else(|| position(|pane| pane.focused && pane.floating))
         .or_else(|| position(|pane| pane.focused && !pane.floating))
+        .or_else(|| position(|pane| pane.is_fullscreen))
 }
 
 fn front_pane(tab: &TabEntry) -> Option<&PaneEntry> {
@@ -2978,6 +2980,13 @@ mod tests {
         create_outcome: Mutex<Option<Created>>,
         /// Replaces the two recorded tabs in every later `list_tabs` answer when set.
         tabs_answer: Mutex<Option<Vec<TabEntry>>>,
+        held: Mutex<Option<HeldList>>,
+    }
+
+    /// The next `list_tabs` answers with the focus it started under, once the test releases it.
+    struct HeldList {
+        started: tokio::sync::oneshot::Sender<()>,
+        release: tokio::sync::oneshot::Receiver<()>,
     }
 
     const SEEDED_SPACE: &str = "ws-1";
@@ -3068,6 +3077,21 @@ mod tests {
                 .tabs_answer
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(tabs);
+        }
+
+        fn hold_next_list(
+            &self,
+        ) -> (
+            tokio::sync::oneshot::Receiver<()>,
+            tokio::sync::oneshot::Sender<()>,
+        ) {
+            let (started, on_start) = tokio::sync::oneshot::channel();
+            let (release, on_release) = tokio::sync::oneshot::channel();
+            *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Some(HeldList {
+                started,
+                release: on_release,
+            });
+            (on_start, release)
         }
 
         fn report_active(&self, key: &str) {
@@ -3175,6 +3199,17 @@ mod tests {
             self.record("list_tabs".to_string())?;
             // Taken before the park, so the answer carries the round trip that started first.
             let call = self.lists.fetch_add(1, Ordering::SeqCst) + 1;
+            let held = self
+                .held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            let focused_at_start = *self.focused.lock().unwrap_or_else(PoisonError::into_inner);
+            let was_held = held.is_some();
+            if let Some(held) = held {
+                let _ = held.started.send(());
+                let _ = held.release.await;
+            }
             self.park().await;
             let mut tabs = self
                 .tabs_answer
@@ -3190,7 +3225,11 @@ mod tests {
             if self.created.load(Ordering::SeqCst) {
                 tabs.push(recorded_tab(3, "gamma", false));
             }
-            let focused = *self.focused.lock().unwrap_or_else(PoisonError::into_inner);
+            let focused = if was_held {
+                focused_at_start
+            } else {
+                *self.focused.lock().unwrap_or_else(PoisonError::into_inner)
+            };
             if let Some((pane_id, is_plugin)) = focused {
                 let addressed =
                     |pane: &PaneEntry| pane.id == pane_id && pane.is_plugin == is_plugin;
@@ -4430,8 +4469,26 @@ mod tests {
     }
 
     #[test]
-    fn a_fullscreen_pane_is_in_front_for_close_over_both_focused_layers() {
-        let mut tab = layered_tab(true, true);
+    fn an_unfocused_fullscreen_pane_yields_to_the_focused_pane_of_the_shown_layers() {
+        for (floating_visible, expected) in [(true, 12), (false, 10)] {
+            let mut tab = layered_tab(true, floating_visible);
+            tab.panes[1].is_fullscreen = true;
+            tab.fullscreen_active = true;
+            let (c, repository) = answering(tab);
+
+            assert_eq!(front_id(&c), Some(expected));
+            assert!(block_on(c.close_focused_pane()));
+            assert_eq!(
+                repository.actions(),
+                [format!("close_pane({expected},false)")]
+            );
+        }
+    }
+
+    #[test]
+    fn the_fullscreen_pane_is_in_front_only_when_no_shown_pane_is_focused() {
+        let mut tab = layered_tab(true, false);
+        tab.panes[0].focused = false;
         tab.panes[1].is_fullscreen = true;
         tab.fullscreen_active = true;
         let (c, repository) = answering(tab);
@@ -4439,6 +4496,53 @@ mod tests {
         assert_eq!(front_id(&c), Some(11));
         assert!(block_on(c.close_focused_pane()));
         assert_eq!(repository.actions(), ["close_pane(11,false)"]);
+    }
+
+    #[test]
+    fn a_focused_fullscreen_pane_wins_over_another_focused_pane_in_either_wire_order() {
+        for floating_last in [true, false] {
+            let mut tab = layered_tab(floating_last, true);
+            let tiled = tab.panes.iter().position(|pane| pane.id == 10);
+            tab.panes[tiled.expect("tiled pane 10")].is_fullscreen = true;
+            tab.fullscreen_active = true;
+            let (c, repository) = answering(tab);
+
+            assert_eq!(front_id(&c), Some(10));
+            assert!(block_on(c.close_focused_pane()));
+            assert_eq!(repository.actions(), ["close_pane(10,false)"]);
+        }
+    }
+
+    #[test]
+    fn close_sends_nothing_when_a_later_read_published_first_with_focus_moved() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        app_toasts().clear();
+        let (started, release) = repository.hold_next_list();
+
+        let (closed, published) = block_on(async {
+            tokio::join!(c.close_focused_pane(), async {
+                started.await.expect("close's read started");
+                repository.report_focus((11, false));
+                c.reload_tabs().await;
+                let published = focused_pane(&c, "alpha");
+                release.send(()).expect("close's read is waiting");
+                published
+            })
+        });
+
+        assert_eq!(published, Some(11), "the later read published first");
+        assert!(!closed);
+        assert!(
+            !repository
+                .actions()
+                .iter()
+                .any(|call| call.starts_with("close_pane")),
+            "{:?}",
+            repository.actions()
+        );
+        assert_eq!(app_toasts().pending_untracked(), [FOCUS_MOVED_TOAST]);
+        assert_eq!(focused_pane(&c, "alpha"), Some(11));
+        app_toasts().clear();
     }
 
     #[test]
