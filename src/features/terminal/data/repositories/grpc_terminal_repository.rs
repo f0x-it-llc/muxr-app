@@ -15,7 +15,8 @@ use crate::connection::ConnectionController;
 use crate::failure::AppFailure;
 use crate::features::terminal::data::feeds::grpc_feed::RECONNECT_BACKOFF;
 use crate::features::terminal::domain::entities::{
-    AgentEntry, AgentEventEntry, AgentMark, PaneEntry, ScrollStep, Space, TabEntry, TermLine,
+    AgentEntry, AgentEventEntry, AgentMark, PaneEntry, ScrollStep, Space, SplitDirection, TabEntry,
+    TermLine,
 };
 use crate::features::terminal::domain::repositories::{
     AgentSink, Created, TerminalRepository, WatchEnd, WatchHandle,
@@ -26,8 +27,8 @@ use crate::net::agent_layouts::{
 use crate::net::proto::{
     ActionAck, AgentEvent, AgentList, AgentMark as WireAgentMark, AgentMsg, CreateSpaceReq, Layout,
     NewPaneReq, NewTabReq, PaneMsg, PaneTarget, RenamePaneReq, RenameSpaceReq, RenameTabReq,
-    ScrollDirection, ScrollReq, SessionRef, SpaceList, SwitchSpaceReq, TabTarget,
-    ToggleFullscreenReq, agent_event,
+    ScrollDirection, ScrollReq, SessionRef, SpaceList, SplitDirection as WireSplitDirection,
+    SwitchSpaceReq, TabTarget, ToggleFullscreenReq, agent_event,
 };
 use crate::net::pump::{Nap, Stop, Winner, race};
 use crate::net::{MuxrClient, error};
@@ -104,6 +105,17 @@ impl GrpcTerminalRepository {
             self.connection.on_session_expired_for(client);
         }
         failure
+    }
+
+    async fn send_new_pane(&self, request: NewPaneReq) -> Result<Created, AppFailure> {
+        let client = self.client()?;
+        let ack = client
+            .authed()
+            .new_pane(request)
+            .await
+            .map_err(|status| self.map_status(&client, status))?
+            .into_inner();
+        created(ack)
     }
 
     fn agent_watch(
@@ -577,15 +589,40 @@ impl TerminalRepository for GrpcTerminalRepository {
 
     async fn new_pane(&self, floating: bool) -> Result<Created, AppFailure> {
         let (session, connection_id) = self.addressed()?;
+        self.send_new_pane(new_pane_request(session, connection_id, floating))
+            .await
+    }
+
+    async fn split_pane(&self, direction: SplitDirection) -> Result<Created, AppFailure> {
+        let (session, connection_id) = self.addressed()?;
+        self.send_new_pane(split_pane_request(session, connection_id, direction))
+            .await
+    }
+
+    async fn close_pane(&self, pane_id: u32, is_plugin: bool) -> Result<(), AppFailure> {
+        let (session, connection_id) = self.addressed()?;
         let client = self.client()?;
-        let request = new_pane_request(session, connection_id, floating);
+        let request = pane_target(session, connection_id, pane_id, is_plugin);
         let ack = client
             .authed()
-            .new_pane(request)
+            .close_pane(request)
             .await
             .map_err(|status| self.map_status(&client, status))?
             .into_inner();
-        created(ack)
+        error::ack_result(&ack)
+    }
+
+    async fn toggle_pane_floating(&self, pane_id: u32, is_plugin: bool) -> Result<(), AppFailure> {
+        let (session, connection_id) = self.addressed()?;
+        let client = self.client()?;
+        let request = pane_target(session, connection_id, pane_id, is_plugin);
+        let ack = client
+            .authed()
+            .toggle_pane_floating(request)
+            .await
+            .map_err(|status| self.map_status(&client, status))?
+            .into_inner();
+        error::ack_result(&ack)
     }
 
     async fn rename_pane(
@@ -871,6 +908,26 @@ fn new_pane_request(session: String, connection_id: String, floating: bool) -> N
         floating,
         pane_name: String::new(),
         connection_id,
+        direction: WireSplitDirection::Unspecified as i32,
+    }
+}
+
+/// Always tiled: the server refuses a floating request that carries a direction.
+fn split_pane_request(
+    session: String,
+    connection_id: String,
+    direction: SplitDirection,
+) -> NewPaneReq {
+    NewPaneReq {
+        direction: map_split_direction(direction) as i32,
+        ..new_pane_request(session, connection_id, false)
+    }
+}
+
+fn map_split_direction(direction: SplitDirection) -> WireSplitDirection {
+    match direction {
+        SplitDirection::Right => WireSplitDirection::Right,
+        SplitDirection::Down => WireSplitDirection::Down,
     }
 }
 
@@ -2042,6 +2099,116 @@ mod tests {
         let tiled = new_pane_request("zellij:dev".to_string(), String::new(), false);
         assert!(!tiled.floating);
         assert_eq!(tiled.connection_id, "", "no bound connection sends empty");
+        for request in [floating, tiled] {
+            assert_eq!(
+                request.direction(),
+                WireSplitDirection::Unspecified,
+                "a plain create leaves placement to the backend"
+            );
+        }
+    }
+
+    #[test]
+    fn a_split_request_is_a_tiled_new_pane_request_with_a_direction() {
+        let right = split_pane_request(
+            "zellij:dev".to_string(),
+            "conn-1".to_string(),
+            SplitDirection::Right,
+        );
+        assert_eq!(
+            right,
+            NewPaneReq {
+                direction: WireSplitDirection::Right as i32,
+                ..new_pane_request("zellij:dev".to_string(), "conn-1".to_string(), false)
+            }
+        );
+        let down = split_pane_request(
+            "zellij:dev".to_string(),
+            String::new(),
+            SplitDirection::Down,
+        );
+        assert!(!down.floating);
+        assert_eq!(down.direction(), WireSplitDirection::Down);
+    }
+
+    #[tokio::test]
+    async fn split_pane_sends_a_tiled_new_pane_carrying_each_direction() {
+        let fixture = MuxrdFixture::start().await;
+        let repo = fixture_repo(&fixture).await;
+        repo.bind(
+            Some(testing::SESSION_NAMES[0].to_string()),
+            Some("conn-9".to_string()),
+        );
+
+        let created = repo
+            .split_pane(SplitDirection::Right)
+            .await
+            .expect("the fixture acks");
+        assert_eq!(created, Created::Followed(String::new()));
+        repo.split_pane(SplitDirection::Down)
+            .await
+            .expect("the fixture acks");
+        repo.new_pane(false).await.expect("the fixture acks");
+
+        let actions = fixture.actions();
+        assert_eq!(
+            actions.new_pane_directions(),
+            [
+                WireSplitDirection::Right,
+                WireSplitDirection::Down,
+                WireSplitDirection::Unspecified,
+            ]
+        );
+        for call in actions.new_pane_calls() {
+            assert!(!call.floating);
+            assert_eq!(call.session, testing::SESSION_NAMES[0]);
+            assert_eq!(call.connection_id, "conn-9");
+        }
+    }
+
+    #[tokio::test]
+    async fn close_and_toggle_floating_send_the_bound_pane_target() {
+        let fixture = MuxrdFixture::start().await;
+        let repo = fixture_repo(&fixture).await;
+        repo.bind(
+            Some(testing::SESSION_NAMES[0].to_string()),
+            Some("conn-9".to_string()),
+        );
+
+        repo.close_pane(7, false).await.expect("the fixture acks");
+        repo.toggle_pane_floating(8, true)
+            .await
+            .expect("the fixture acks");
+
+        let actions = fixture.actions();
+        let expected = |pane_id, is_plugin| PaneTarget {
+            session: testing::SESSION_NAMES[0].to_string(),
+            pane_id,
+            is_plugin,
+            connection_id: "conn-9".to_string(),
+        };
+        assert_eq!(actions.close_pane_calls(), [expected(7, false)]);
+        assert_eq!(actions.toggle_pane_floating_calls(), [expected(8, true)]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_close_or_toggle_floating_fails_like_every_other_pane_verb() {
+        let fixture = MuxrdFixture::start().await;
+        let repo = fixture_repo(&fixture).await;
+        fixture.actions().refuse_close_pane("read-only session");
+        fixture
+            .actions()
+            .refuse_toggle_pane_floating("no such pane");
+
+        let closed = repo.close_pane(1, false).await.expect_err("refused");
+        assert!(matches!(closed, AppFailure::Network(_)));
+        assert!(closed.to_string().contains("read-only session"));
+        let floated = repo
+            .toggle_pane_floating(1, false)
+            .await
+            .expect_err("refused");
+        assert!(matches!(floated, AppFailure::Network(_)));
+        assert!(floated.to_string().contains("no such pane"));
     }
 
     #[test]

@@ -29,6 +29,9 @@ pub const CAP_AGENTS_STREAM: &str = "agents-stream";
 /// Gates `WatchVitals`, `GetVitalsHistory`, `WatchProcesses` and `SignalProcess`.
 pub const CAP_HOST_VITALS: &str = "host-vitals";
 
+/// `NewPaneReq.direction` places a tiled pane right of or below the focused one.
+pub const CAP_SPLIT_DIRECTION: &str = "split-direction";
+
 const UNKNOWN_VERSION: &str = "unknown";
 
 const MISSING_PIN: &str = "a pinned connection needs a certificate fingerprint";

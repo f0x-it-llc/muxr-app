@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::failure::AppFailure;
 use crate::features::terminal::domain::entities::{
-    AgentEntry, AgentEventEntry, ScrollStep, Space, TabEntry, TermLine,
+    AgentEntry, AgentEventEntry, ScrollStep, Space, SplitDirection, TabEntry, TermLine,
 };
 
 /// What a create verb's ack says happened to the object it asked for.
@@ -167,6 +167,26 @@ pub trait TerminalRepository {
         Err(unsupported("new_pane"))
     }
 
+    /// A tiled `NewPane` with a direction; honoured only where the server advertises
+    /// `split-direction`. Answers like [`new_pane`](Self::new_pane).
+    async fn split_pane(&self, _direction: SplitDirection) -> Result<Created, AppFailure> {
+        Err(unsupported("split_pane"))
+    }
+
+    /// Mutating, refused for a read-only credential.
+    async fn close_pane(&self, _pane_id: u32, _is_plugin: bool) -> Result<(), AppFailure> {
+        Err(unsupported("close_pane"))
+    }
+
+    /// Mutating, refused for a read-only credential.
+    async fn toggle_pane_floating(
+        &self,
+        _pane_id: u32,
+        _is_plugin: bool,
+    ) -> Result<(), AppFailure> {
+        Err(unsupported("toggle_pane_floating"))
+    }
+
     /// `is_plugin` picks the wire's id namespace for `pane_id`. Mutating.
     async fn rename_pane(
         &self,
@@ -266,6 +286,18 @@ mod tests {
         ));
         assert!(matches!(
             block_on(repo.new_pane(false)),
+            Err(AppFailure::Internal(_))
+        ));
+        assert!(matches!(
+            block_on(repo.split_pane(SplitDirection::Right)),
+            Err(AppFailure::Internal(_))
+        ));
+        assert!(matches!(
+            block_on(repo.close_pane(1, false)),
+            Err(AppFailure::Internal(_))
+        ));
+        assert!(matches!(
+            block_on(repo.toggle_pane_floating(1, false)),
             Err(AppFailure::Internal(_))
         ));
         assert!(matches!(

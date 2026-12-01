@@ -16,13 +16,13 @@ use frust::authoring::text::FontFamily;
 use frust::{Get, GetUntracked, RwSignal, Set, With, WithUntracked, on_cleanup, spawn_local};
 
 use crate::agents::{AgentStatus, agent_sort_key};
-use crate::connection::{CAP_AGENTS_STREAM, ConnectionController};
+use crate::connection::{CAP_AGENTS_STREAM, CAP_SPLIT_DIRECTION, ConnectionController, ServerInfo};
 use crate::failure::AppFailure;
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::data::feeds::grpc_feed::{GrpcTerminalFeed, ResumeSlot};
 use crate::features::terminal::domain::entities::{
     AgentEntry, AgentEventEntry, PaneEntry, RenameRequest, ScrollStep, SettingsCursorStyle, Space,
-    TabEntry, TermLine, Workspace,
+    SplitDirection, TabEntry, TermLine, Workspace,
 };
 use crate::features::terminal::domain::feed::{LinkStatus, TerminalFeed};
 use crate::features::terminal::domain::repositories::{
@@ -1009,27 +1009,112 @@ impl TerminalController {
 
     /// A backend that ignores the flag (herdr) still receives it.
     pub async fn new_pane(&self, floating: bool) {
+        self.create_pane(self.terminal.new_pane(floating)).await;
+    }
+
+    /// A create like [`new_pane`](Self::new_pane), sharing its slot; a server without
+    /// [`can_split`](Self::can_split) places the pane itself.
+    pub async fn split(&self, direction: SplitDirection) -> bool {
+        self.create_pane(self.terminal.split_pane(direction)).await
+    }
+
+    /// Gating is by capability alone, never by a version compare.
+    pub fn can_split(&self, server: Option<&ServerInfo>) -> bool {
+        server.is_some_and(|info| info.supports(CAP_SPLIT_DIRECTION))
+    }
+
+    async fn create_pane(&self, work: impl Future<Output = Result<Created, AppFailure>>) -> bool {
         if self.refuse_without_pane() {
-            return;
+            return false;
         }
         let Some(_claim) = self.claim_create() else {
-            return;
+            return false;
         };
-        if let Some(info) = self
-            .tell_created(true, self.terminal.new_pane(floating))
-            .await
+        let Some(info) = self.tell_created(true, work).await else {
+            return false;
+        };
+        self.settle_create().await;
+        self.load().await;
+        let pane_id = info
+            .strip_prefix("terminal_")
+            .and_then(|id| id.parse::<u32>().ok());
+        if self.is_herdr_session()
+            && let Some(pane_id) = pane_id
         {
-            self.settle_create().await;
-            self.load().await;
-            let pane_id = info
-                .strip_prefix("terminal_")
-                .and_then(|id| id.parse::<u32>().ok());
-            if self.is_herdr_session()
-                && let Some(pane_id) = pane_id
-            {
-                self.follow_created_pane(pane_id);
-            }
+            self.follow_created_pane(pane_id);
         }
+        true
+    }
+
+    pub async fn close_focused_pane(&self) -> bool {
+        if self.refuse_without_pane() {
+            return false;
+        }
+        let Some(pane) = self.focused_pane() else {
+            return false;
+        };
+        self.tell_and_reload(self.terminal.close_pane(pane.id, pane.is_plugin))
+            .await
+    }
+
+    pub async fn toggle_focused_pane_floating(&self) -> bool {
+        if self.refuse_without_pane() {
+            return false;
+        }
+        let Some(pane) = self.focused_pane() else {
+            return false;
+        };
+        self.tell_and_reload(self.terminal.toggle_pane_floating(pane.id, pane.is_plugin))
+            .await
+    }
+
+    /// The pinch's verb on the focused pane, herdr refusal and single-flight slot included.
+    pub async fn zoom_focused_pane(&self) -> bool {
+        if self.is_herdr_session() || self.refuse_without_pane() {
+            return false;
+        }
+        let Some(pane) = self.focused_pane() else {
+            return false;
+        };
+        self.toggle_pane_fullscreen_from_pinch(pane.id, pane.is_plugin)
+            .await
+    }
+
+    /// The next terminal pane in the active tab's wire order, wrapping; `false` with nothing to move to.
+    pub async fn focus_next_pane(&self) -> bool {
+        if self.refuse_without_pane() {
+            return false;
+        }
+        let Some(tab) = self.active_tab_snapshot() else {
+            return false;
+        };
+        let Some(next) = next_pane(&tab.panes) else {
+            return false;
+        };
+        self.focus_pane_from_tap(next.id, next.is_plugin).await
+    }
+
+    fn active_tab_snapshot(&self) -> Option<TabEntry> {
+        let key = self.active_tab.try_get_untracked()?;
+        self.tabs
+            .try_get_untracked()?
+            .into_iter()
+            .find(|tab| tab.key == key)
+    }
+
+    fn focused_pane(&self) -> Option<PaneEntry> {
+        self.active_tab_snapshot()?
+            .panes
+            .into_iter()
+            .find(|pane| pane.focused)
+    }
+
+    async fn tell_and_reload(&self, work: impl Future<Output = Result<(), AppFailure>>) -> bool {
+        let landed = self.tell(work).await;
+        if landed {
+            self.reload_tabs().await;
+        }
+        landed
     }
 
     /// The relay already moved server-side, so only the local selection and the resume slot follow.
@@ -2084,6 +2169,19 @@ fn merge_relist(
     }
     rows.sort_by_key(|agent| agent_sort_key(agent.status, agent.change_seq));
     rows
+}
+
+/// Plugin panes are skipped; with no focused pane the first terminal pane is next.
+fn next_pane(panes: &[PaneEntry]) -> Option<&PaneEntry> {
+    let Some(focused) = panes.iter().position(|pane| pane.focused) else {
+        return panes.iter().find(|pane| !pane.is_plugin);
+    };
+    panes
+        .iter()
+        .cycle()
+        .skip(focused + 1)
+        .take(panes.len() - 1)
+        .find(|pane| !pane.is_plugin)
 }
 
 /// The pane a create left this connection on: the tab's focused one, else its first terminal.
@@ -3145,6 +3243,23 @@ mod tests {
         ) -> Result<(), AppFailure> {
             self.record(format!("toggle_pane_fullscreen({pane_id},{is_plugin})"))
         }
+
+        async fn split_pane(&self, direction: SplitDirection) -> Result<Created, AppFailure> {
+            self.record(format!("split_pane({direction:?})"))?;
+            Ok(self.created_outcome())
+        }
+
+        async fn close_pane(&self, pane_id: u32, is_plugin: bool) -> Result<(), AppFailure> {
+            self.record(format!("close_pane({pane_id},{is_plugin})"))
+        }
+
+        async fn toggle_pane_floating(
+            &self,
+            pane_id: u32,
+            is_plugin: bool,
+        ) -> Result<(), AppFailure> {
+            self.record(format!("toggle_pane_floating({pane_id},{is_plugin})"))
+        }
     }
 
     fn recorded(session_id: &str) -> (Arc<TerminalController>, Arc<RecordingRepository>) {
@@ -3956,6 +4071,215 @@ mod tests {
         let calls = repository.calls();
         assert_eq!(&calls[after_load..], ["toggle_pane_fullscreen(11,false)"]);
         assert_eq!(*failures.lock().unwrap_or_else(PoisonError::into_inner), 1);
+    }
+
+    fn count_failures(c: &TerminalController) -> Arc<Mutex<u32>> {
+        let failures = Arc::new(Mutex::new(0u32));
+        let counted = Arc::clone(&failures);
+        c.core()
+            .failures()
+            .subscribe(move |_: &AppFailure| {
+                *counted.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+            })
+            .forget();
+        failures
+    }
+
+    fn reloaded_after(calls: &[String], verb: &str) -> bool {
+        calls
+            .iter()
+            .skip_while(|call| *call != verb)
+            .any(|call| call == "list_tabs")
+    }
+
+    #[test]
+    fn split_sends_each_direction_as_a_create_and_reloads_behind_it() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+
+        assert!(block_on(c.split(SplitDirection::Right)));
+        assert!(block_on(c.split(SplitDirection::Down)));
+
+        assert_eq!(
+            repository.actions(),
+            ["split_pane(Right)", "split_pane(Down)"]
+        );
+        assert!(reloaded_after(&repository.calls(), "split_pane(Down)"));
+    }
+
+    #[test]
+    fn a_herdr_split_follows_the_pane_the_ack_names() {
+        let (c, repository) = recorded("herdr:work");
+        c.attach_live();
+        repository.answer_creates_with("terminal_21");
+
+        assert!(block_on(c.split(SplitDirection::Down)));
+
+        assert_eq!(repository.actions(), ["split_pane(Down)"]);
+        assert_eq!(focused_pane(&c, "beta"), Some(21));
+    }
+
+    #[test]
+    fn a_refused_split_surfaces_once_and_reloads_nothing() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        repository.refuse("split_pane");
+        let failures = count_failures(&c);
+        let tabs = c.tabs.get_untracked();
+
+        assert!(!block_on(c.split(SplitDirection::Right)));
+
+        assert_eq!(repository.actions(), ["split_pane(Right)"]);
+        assert_eq!(c.tabs.get_untracked(), tabs);
+        assert_eq!(*failures.lock().unwrap_or_else(PoisonError::into_inner), 1);
+    }
+
+    #[test]
+    fn close_toggle_floating_and_zoom_target_the_active_tabs_focused_pane() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        repository.report_focus((11, false));
+        block_on(c.reload_tabs());
+
+        assert!(block_on(c.close_focused_pane()));
+        assert!(block_on(c.toggle_focused_pane_floating()));
+        assert!(block_on(c.zoom_focused_pane()));
+
+        assert_eq!(
+            repository.actions(),
+            [
+                "close_pane(11,false)",
+                "toggle_pane_floating(11,false)",
+                "toggle_pane_fullscreen(11,false)",
+            ]
+        );
+        let calls = repository.calls();
+        for verb in [
+            "close_pane(11,false)",
+            "toggle_pane_floating(11,false)",
+            "toggle_pane_fullscreen(11,false)",
+        ] {
+            assert!(reloaded_after(&calls, verb), "{verb} reloads the tree");
+        }
+    }
+
+    #[test]
+    fn a_refused_pane_verb_surfaces_on_the_failure_sink_without_a_reload() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        let failures = count_failures(&c);
+        repository.refuse("close_pane");
+        let after_load = repository.calls().len();
+
+        assert!(!block_on(c.close_focused_pane()));
+        assert_eq!(&repository.calls()[after_load..], ["close_pane(10,false)"]);
+
+        repository.refuse("toggle_pane_floating");
+        assert!(!block_on(c.toggle_focused_pane_floating()));
+        assert_eq!(*failures.lock().unwrap_or_else(PoisonError::into_inner), 2);
+    }
+
+    #[test]
+    fn zoom_keeps_the_pinch_refusal_on_herdr() {
+        let (c, repository) = recorded("herdr:work");
+        let after_load = repository.calls().len();
+
+        assert!(!block_on(c.zoom_focused_pane()));
+
+        assert_eq!(repository.calls().len(), after_load);
+    }
+
+    #[test]
+    fn focus_next_pane_moves_to_the_following_pane_and_wraps() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+
+        assert!(block_on(c.focus_next_pane()));
+        assert_eq!(focused_pane(&c, "alpha"), Some(11));
+        assert!(block_on(c.focus_next_pane()));
+        assert_eq!(focused_pane(&c, "alpha"), Some(10));
+
+        assert_eq!(
+            repository.actions(),
+            ["focus_pane(11,false)", "focus_pane(10,false)"]
+        );
+    }
+
+    fn wire_pane(id: u32, focused: bool, is_plugin: bool) -> PaneEntry {
+        PaneEntry {
+            id,
+            is_plugin,
+            focused,
+            ..recorded_tab(1, "alpha", true).panes[0].clone()
+        }
+    }
+
+    #[test]
+    fn next_pane_skips_plugins_wraps_and_stays_put_alone() {
+        let next = |panes: &[PaneEntry]| next_pane(panes).map(|pane| pane.id);
+        let panes = [
+            wire_pane(1, false, false),
+            wire_pane(2, false, true),
+            wire_pane(3, true, false),
+            wire_pane(4, false, true),
+        ];
+        assert_eq!(
+            next(&panes),
+            Some(1),
+            "past a plugin, wrapping to the front"
+        );
+        assert_eq!(next(&panes[..3]), Some(1));
+        assert_eq!(
+            next(&[wire_pane(1, true, false), wire_pane(2, false, false)]),
+            Some(2)
+        );
+        assert_eq!(
+            next(&[wire_pane(1, true, false)]),
+            None,
+            "one pane is a no-op"
+        );
+        assert_eq!(
+            next(&[wire_pane(1, true, false), wire_pane(2, false, true)]),
+            None,
+            "only plugins besides the focused pane"
+        );
+        assert_eq!(next(&[]), None);
+        assert_eq!(
+            next(&[wire_pane(2, false, true), wire_pane(5, false, false)]),
+            Some(5),
+            "no focused pane starts at the first terminal"
+        );
+    }
+
+    #[test]
+    fn a_lone_pane_has_no_next_and_sends_nothing() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        c.tabs.set(vec![TabEntry {
+            panes: vec![wire_pane(10, true, false)],
+            ..recorded_tab(1, "alpha", true)
+        }]);
+
+        assert!(!block_on(c.focus_next_pane()));
+        assert!(repository.actions().is_empty());
+    }
+
+    fn server_with(capabilities: &[&str]) -> ServerInfo {
+        ServerInfo {
+            endpoint: "rig:7777".to_string(),
+            trust_mode: crate::connection::TrustMode::Pinned,
+            tls_label: String::new(),
+            version: String::new(),
+            latency_ms: 0,
+            backend_versions: Vec::new(),
+            available_backends: Vec::new(),
+            capabilities: capabilities.iter().map(|cap| cap.to_string()).collect(),
+            is_read_only: false,
+            server_version: String::new(),
+            latest_version: None,
+        }
+    }
+
+    #[test]
+    fn can_split_follows_the_split_direction_capability_alone() {
+        let c = controller(Some(SEEDED_DEV_ID));
+        assert!(!c.can_split(None));
+        assert!(!c.can_split(Some(&server_with(&[CAP_AGENTS_STREAM]))));
+        assert!(c.can_split(Some(&server_with(&[CAP_SPLIT_DIRECTION]))));
     }
 
     #[test]
