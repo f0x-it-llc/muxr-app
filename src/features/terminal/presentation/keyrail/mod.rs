@@ -1,11 +1,12 @@
 //! The phone's key rail: esc / ctrl / alt / tab with swipe-up alternates, a slot for the arrow
-//! nub, the context and mux keys, and the rows floating over the terminal above them. Like the
-//! tablet bar, its slot is always mounted.
+//! nub, the context and mux keys, and the rows and mux panel floating over the terminal above
+//! them. Like the tablet bar, its slot is always mounted.
 
 mod band;
 mod floats;
 mod icons;
 mod key;
+mod mux_panel;
 mod nub;
 
 use std::cell::Cell;
@@ -15,13 +16,17 @@ use frust::{Either, Get, GetUntracked, NavigatorController, RwSignal, Set, Sized
 
 use crate::ui::spacing;
 
+use super::pages::Actions;
 use super::term::{Emission, InputSeam, echo_label};
 
 pub use floats::{
     CHIP_HEIGHT, CHORD_CHIP_MIN_WIDTH, ECHO_TIMEOUT, EDITOR_CHIP_MIN_WIDTH, PILL_HEIGHT, PILL_LIFT,
     ROW_LIFT,
 };
-pub use icons::{BACK_TAB_MARK, MUX_PANES, SHIFT_MARK};
+pub use icons::{
+    BACK_TAB_MARK, FLOAT_PANE, MUX_PANES, NEXT_PANE, SHIFT_MARK, SPLIT_DOWN, SPLIT_RIGHT,
+};
+pub use mux_panel::{CELL_HEIGHT, PANEL_COLUMNS, PANEL_MARGIN, TAB_CHIP_HEIGHT};
 pub use nub::{
     DEAD_ZONE, FAR_REACH, FAST_REPEAT, FIRST_REPEAT, HOLD, NUB_HINT, PAGING_KEYS, SLOW_REPEAT,
     STRIP_HINT, repeat_interval,
@@ -94,6 +99,9 @@ pub struct KeyRail {
     editor_turns: RwSignal<u64>,
     covered: Covered,
     floats: Rc<floats::Shared>,
+    /// The attached session's verbs; without them the mux key opens no panel.
+    mux: Option<Actions>,
+    panel: Rc<mux_panel::PanelShared>,
 }
 
 impl KeyRail {
@@ -107,6 +115,19 @@ impl KeyRail {
             editor_turns: RwSignal::new(0),
             covered: Rc::new(|| false),
             floats: Rc::default(),
+            mux: None,
+            panel: Rc::default(),
+        }
+    }
+
+    pub fn with_mux(mut self, actions: Actions) -> Self {
+        self.mux = Some(actions);
+        self
+    }
+
+    fn close_mux(&self) {
+        if self.mux_open.get_untracked() {
+            self.mux_open.set(false);
         }
     }
 
@@ -165,6 +186,7 @@ pub fn key_rail<State: 'static>(
     let _editor_turns = rail.editor_turns.get();
     let mux_open = rail.mux_open.get();
     if !active {
+        rail.close_mux();
         return Either::Left(SizedBox::<State>(None, Some(0.0)));
     }
     Either::Right(band::band(seam, rail, mux_open))

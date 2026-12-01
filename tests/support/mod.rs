@@ -277,6 +277,14 @@ pub fn node_centers_by_label<S: 'static, V: View<S>>(
         .collect()
 }
 
+pub fn node_by_label<S: 'static, V: View<S>>(root: &RenderRoot<S, V>, label: &str) -> Option<Node> {
+    root.semantics()
+        .nodes
+        .into_iter()
+        .find(|(_, node)| node.label() == Some(label))
+        .map(|(_, node)| node)
+}
+
 pub fn node_roles<S: 'static, V: View<S>>(root: &RenderRoot<S, V>) -> Vec<Role> {
     root.semantics()
         .nodes

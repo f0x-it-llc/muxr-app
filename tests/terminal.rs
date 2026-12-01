@@ -18,17 +18,23 @@ use frust_text::TextContext;
 use kurbo::{Point, Size};
 use peniko::Color;
 
-use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::connection::{
+    CAP_SPLIT_DIRECTION, ConnectTarget, TrustMode, expect_connection_controller,
+};
 use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_DEV_ID;
 use muxr::features::sessions::di::expect_sessions_repository;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_test_agents, clear_verb_log_for_tests, delay_next_list_agents_for_tests,
     fail_next_list_agents_for_tests, seed_agents, verb_log_for_tests,
 };
+use muxr::features::terminal::di::expect_terminal_repository;
 use muxr::features::terminal::domain::entities::{AgentEntry, AgentStatus};
 use muxr::features::terminal::presentation::controller::fail_next_tab_list_for_tests;
+use muxr::features::terminal::presentation::keyrail::{
+    CELL_HEIGHT, PANEL_MARGIN, RAIL_HEIGHT, TAB_CHIP_HEIGHT,
+};
 use muxr::features::terminal::presentation::pages::{
-    debug_controller, open_terminal_menu, terminal_page,
+    debug_controller, debug_live_probe, open_terminal_menu, terminal_page,
 };
 use muxr::routes::{BarAction, app_nav, install_app_router, route_meta};
 use muxr::ui::toasts::app_toasts;
@@ -36,9 +42,9 @@ use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    EPSILON, RecScene, added, by_width, center, char_key, frame, frame_at_sized, largest, ms,
-    named_key, node_centers_by_label, node_centers_by_value, node_labels, node_values, pointer,
-    pump_frames, rounded_in, same, serial, setup, tap,
+    EPSILON, RecScene, added, by_width, center, char_key, drag, frame, frame_at_sized, largest, ms,
+    named_key, node_by_label, node_centers_by_label, node_centers_by_value, node_labels,
+    node_values, pointer, pump_frames, rounded_in, same, serial, setup, tap,
 };
 
 /// Taller than the default 800×600 so the sheet's own rows never fall below the fold.
@@ -3509,4 +3515,432 @@ fn a_failed_tab_reload_on_attach_settle_raises_no_toast_but_a_user_reload_does()
     rt.block_on(c.reload_tabs());
     h.await_toast("Connection problem \u{2014} please try again.");
     app_toasts().clear();
+}
+
+const MUX_KEY: &str = "Panes and tabs";
+const DEVBOX_CHIP: &str = "Tab 4, devbox";
+const BTOP_CHIP: &str = "Tab 1, btop";
+const ADD_CHIP: &str = "New tab";
+const CELLS: [&str; 8] = [
+    "Split right",
+    "Split down",
+    "Zoom pane",
+    "Float pane",
+    "Next pane",
+    "Rename pane",
+    "Detach session",
+    "Close pane",
+];
+const MUX_SWIPE: f64 = 30.0;
+
+impl Harness {
+    fn raise_rail(&mut self, split: bool) {
+        self.enter_live();
+        if split {
+            let cc = expect_connection_controller();
+            let mut info = cc.server_info.get_untracked().expect("connected");
+            info.capabilities.insert(CAP_SPLIT_DIRECTION.to_string());
+            cc.server_info.set(Some(info));
+        }
+        provide_context(support::ime_bottom_inset(300.0));
+        self.frame();
+    }
+
+    fn open_panel(&mut self) {
+        self.tap_label(MUX_KEY);
+        self.frame();
+        assert!(
+            self.panel_up(),
+            "the panel is up: {:?}",
+            node_labels(&self.root)
+        );
+    }
+
+    fn panel_up(&self) -> bool {
+        self.labelled(DEVBOX_CHIP)
+    }
+
+    fn panel_cells(&self) -> Vec<String> {
+        node_labels(&self.root)
+            .into_iter()
+            .filter(|label| CELLS.contains(&label.as_str()))
+            .collect()
+    }
+
+    fn mux_expanded(&self) -> Option<bool> {
+        node_by_label(&self.root, MUX_KEY).and_then(|node| node.is_expanded())
+    }
+
+    fn selected(&self, label: &str) -> Option<bool> {
+        node_by_label(&self.root, label).and_then(|node| node.is_selected())
+    }
+
+    fn tap_cell(&mut self, label: &str) {
+        self.tap_label(label);
+        self.frame();
+    }
+
+    fn await_verb(&mut self, verb: &str) {
+        self.pump_until(&format!("the {verb:?} verb"), |_| {
+            verb_log_for_tests().iter().any(|logged| logged == verb)
+        });
+    }
+
+    fn swipe_mux(&mut self, across: f64) {
+        let from = self.label_point(MUX_KEY);
+        let to = Point::new(from.x + across, from.y);
+        drag(&mut self.root, &mut self.state, from, &[to]);
+        self.frame();
+        self.root
+            .event(&mut self.state, &pointer(PointerPhase::Up, to));
+        self.frame();
+    }
+}
+
+fn live_grid(scene: &RecScene) -> (Point, Size) {
+    let ink = frust_glyph::baseline()
+        .extension::<frust_glyph::GlyphInk>()
+        .copied()
+        .expect("the Glyph baseline carries GlyphInk");
+    scene
+        .fills
+        .iter()
+        .copied()
+        .find(|(_, _, color)| *color == ink.terminal_bg)
+        .map(|(origin, size, _)| (origin, size))
+        .expect("the live grid paints its own background")
+}
+
+#[test]
+fn the_mux_key_floats_the_active_spaces_tabs_over_the_grid_without_resizing_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(false);
+    h.frame();
+    let probe = debug_live_probe().expect("live");
+    let rows = probe.emulator.borrow().screen().size();
+    assert_eq!(h.mux_expanded(), Some(false));
+
+    h.open_panel();
+    h.frame();
+    assert_eq!(probe.emulator.borrow_mut().take_pending_resize(), None);
+    assert_eq!(probe.emulator.borrow().screen().size(), rows);
+    let chips: Vec<String> = node_labels(&h.root)
+        .into_iter()
+        .filter(|label| label.starts_with("Tab "))
+        .collect();
+    assert_eq!(
+        chips,
+        [BTOP_CHIP, "Tab 2, lumen-api", "Tab 3, harbor", DEVBOX_CHIP]
+    );
+    assert!(h.labelled(ADD_CHIP));
+    assert_eq!(h.selected(DEVBOX_CHIP), Some(true));
+    assert_eq!(h.selected(BTOP_CHIP), Some(false));
+    assert_eq!(h.mux_expanded(), Some(true));
+
+    h.tap_label(MUX_KEY);
+    h.frame();
+    assert!(!h.panel_up(), "the key toggles it shut");
+}
+
+#[test]
+fn the_panel_card_sits_inside_the_screens_sides_and_just_above_the_band() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(false);
+    h.open_panel();
+    let scene = h.frame();
+    let raised = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline()).raised;
+    let cards: Vec<_> = rounded_in(&scene, raised)
+        .into_iter()
+        .filter(|(_, _, radius)| (radius - 16.0).abs() < EPSILON)
+        .collect();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    let (at, size, _) = cards[0];
+    assert!((at.x - PANEL_MARGIN).abs() < EPSILON);
+    assert!((size.width - (SURFACE.width - 2.0 * PANEL_MARGIN)).abs() < EPSILON);
+    let band_top = h.label_point("Escape").y - RAIL_HEIGHT / 2.0;
+    assert!((at.y + size.height + PANEL_MARGIN - band_top).abs() < EPSILON);
+    let lines = 2.0;
+    let expected = 2.0 * 12.0 + TAB_CHIP_HEIGHT + 10.0 + lines * CELL_HEIGHT + 6.0;
+    assert!((size.height - expected).abs() < EPSILON, "{size:?}");
+}
+
+#[test]
+fn with_split_direction_eight_cells_show_and_each_split_closes_the_panel() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(true);
+    h.open_panel();
+    assert_eq!(h.panel_cells(), CELLS);
+
+    clear_verb_log_for_tests();
+    h.tap_cell("Split right");
+    assert!(!h.panel_up(), "an action closes the panel");
+    h.await_verb("split_pane:right");
+    h.pump_for(Duration::from_millis(600));
+
+    h.open_panel();
+    clear_verb_log_for_tests();
+    h.tap_cell("Split down");
+    h.await_verb("split_pane:down");
+    h.pump_for(Duration::from_millis(600));
+}
+
+#[test]
+fn without_split_direction_no_split_cell_is_offered() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(false);
+    h.open_panel();
+    assert_eq!(h.panel_cells(), CELLS[2..]);
+}
+
+#[test]
+fn a_herdr_session_offers_neither_zoom_nor_float() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(HERDR_SESSION_ID);
+    h.raise_rail(true);
+    h.tap_label(MUX_KEY);
+    h.frame();
+    let cells = h.panel_cells();
+    assert!(cells.iter().any(|cell| cell == "Split right"), "{cells:?}");
+    assert!(
+        !cells
+            .iter()
+            .any(|cell| cell == "Zoom pane" || cell == "Float pane"),
+        "{cells:?}"
+    );
+}
+
+#[test]
+fn next_pane_keeps_the_panel_open_and_zoom_float_and_close_record_their_verbs() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(false);
+    h.open_panel();
+
+    clear_verb_log_for_tests();
+    h.tap_cell("Next pane");
+    h.await_verb("focus_pane:41");
+    assert!(h.panel_up(), "next pane can be tapped again");
+    h.pump_for(Duration::from_millis(100));
+
+    for (cell, verb) in [
+        ("Zoom pane", "toggle_pane_fullscreen:41:false"),
+        ("Float pane", "toggle_pane_floating:41"),
+        ("Close pane", "close_pane:41"),
+    ] {
+        if !h.panel_up() {
+            h.open_panel();
+        }
+        clear_verb_log_for_tests();
+        h.tap_cell(cell);
+        assert!(!h.panel_up(), "{cell} closes the panel");
+        h.await_verb(verb);
+        h.pump_for(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_tab_chip_switches_tab_in_place_and_the_add_chip_opens_the_new_tab_dialog() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(false);
+    h.open_panel();
+
+    clear_verb_log_for_tests();
+    h.tap_cell(BTOP_CHIP);
+    h.await_verb("go_to_tab:1");
+    let controller = debug_controller().expect("mounted");
+    h.pump_until("the switch to land", |_| {
+        controller.active_tab.get_untracked() == "btop"
+    });
+    h.frame();
+    assert!(h.panel_up(), "a tab chip keeps the panel open");
+    assert_eq!(h.selected(BTOP_CHIP), Some(true));
+    assert_eq!(h.selected(DEVBOX_CHIP), Some(false));
+
+    h.tap_cell(ADD_CHIP);
+    h.settle();
+    assert_eq!(h.depth(), REST_DEPTH + 1, "the new-tab dialog is up");
+    assert!(h.labelled(NEW_TAB_SUBMIT_LABEL));
+    assert!(!h.panel_up());
+    assert_eq!(h.mux_expanded(), Some(false));
+}
+
+#[test]
+fn a_screen_reader_click_on_a_panel_button_is_answered_by_its_owner() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(false);
+    h.open_panel();
+    let id = h
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Next pane"))
+        .map(|(id, node)| {
+            assert_eq!(node.role(), Role::Button);
+            *id
+        })
+        .expect("the owner publishes the cell");
+
+    clear_verb_log_for_tests();
+    let outcome =
+        h.root
+            .perform_accessibility_action(&mut h.state, id, frust_core::accesskit::Action::Click);
+    assert!(outcome.handled, "answered as a routed action");
+    h.await_verb("focus_pane:41");
+    h.frame();
+    assert!(h.panel_up());
+}
+
+#[test]
+fn a_refused_verb_toasts_and_leaves_the_panel_as_it_was() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(false);
+    h.open_panel();
+    let cells = h.panel_cells();
+    current_thread()
+        .block_on(expect_terminal_repository().close_pane(41, false))
+        .expect("the store drops the pane behind the controller");
+    app_toasts().clear();
+
+    h.tap_cell("Next pane");
+    h.await_toast(INTERNAL_FAILURE_TOAST);
+    h.frame();
+    assert!(h.panel_up());
+    assert_eq!(h.mux_expanded(), Some(true));
+    assert_eq!(h.panel_cells(), cells);
+    app_toasts().clear();
+}
+
+#[test]
+fn a_tap_outside_the_panel_closes_it_and_reaches_nothing_beneath() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(false);
+    let (origin, size) = live_grid(&h.frame());
+    let unfocused = Point::new(origin.x + size.width * 0.6, origin.y + 6.0);
+    h.open_panel();
+    assert!(
+        unfocused.y < h.label_point(DEVBOX_CHIP).y - 30.0,
+        "above the card"
+    );
+    let ime = h.root.ime_state();
+
+    clear_verb_log_for_tests();
+    h.tap(unfocused);
+    h.frame();
+    assert!(!h.panel_up());
+    assert_eq!(h.mux_expanded(), Some(false));
+    h.pump_for(Duration::from_millis(100));
+    assert!(
+        verb_log_for_tests().is_empty(),
+        "{:?}",
+        verb_log_for_tests()
+    );
+    assert_eq!(h.root.ime_state(), ime, "no focus change");
+
+    h.tap(unfocused);
+    h.await_verb("focus_pane:41");
+}
+
+#[test]
+fn a_sideways_swipe_on_the_mux_key_switches_tab_and_wraps_without_opening_the_panel() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(false);
+    let controller = debug_controller().expect("mounted");
+
+    clear_verb_log_for_tests();
+    h.swipe_mux(-MUX_SWIPE);
+    assert!(!h.panel_up());
+    h.await_verb("go_to_tab:1");
+    h.pump_until("the wrap onto the first tab", |_| {
+        controller.active_tab.get_untracked() == "btop"
+    });
+
+    clear_verb_log_for_tests();
+    h.swipe_mux(MUX_SWIPE);
+    h.await_verb("go_to_tab:4");
+    h.pump_until("the wrap back onto the last tab", |_| {
+        controller.active_tab.get_untracked() == "devbox"
+    });
+    assert!(!h.panel_up());
+
+    h.tap_label(MUX_KEY);
+    h.frame();
+    assert!(h.panel_up(), "a tap still toggles the panel");
+}
+
+#[test]
+fn typing_reaches_the_terminal_after_a_panel_action() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(false);
+    let (origin, size) = live_grid(&h.frame());
+    h.tap(Point::new(origin.x + size.width * 0.2, origin.y + 6.0));
+    h.frame();
+    assert!(h.root.ime_state().is_some_and(|ime| ime.active));
+
+    h.open_panel();
+    clear_verb_log_for_tests();
+    h.tap_cell("Zoom pane");
+    h.await_verb("toggle_pane_fullscreen:40:false");
+    assert!(h.root.ime_state().is_some_and(|ime| ime.active));
+
+    let probe = debug_live_probe().expect("live");
+    let (row, col) = probe.emulator.borrow().screen().cursor_position();
+    h.root.event(&mut h.state, &char_key("q"));
+    h.pump_until("the echoed character", |_| {
+        probe
+            .emulator
+            .borrow()
+            .screen()
+            .cell(row, col)
+            .is_some_and(|cell| cell.contents() == "q")
+    });
+}
+
+#[test]
+fn opening_the_side_sheet_closes_the_panel_and_leaves_none_of_it_over_the_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(false);
+    h.open_panel();
+    let close = h.label_point("Close pane");
+
+    h.open_sheet();
+    h.frame();
+    assert_eq!(h.depth(), REST_DEPTH + 1, "the sheet is up");
+    assert!(!h.panel_up(), "no panel button over the sheet");
+    assert_eq!(h.mux_expanded(), Some(false), "closed, not hidden");
+
+    clear_verb_log_for_tests();
+    h.tap(close);
+    h.flush();
+    h.pump_for(Duration::from_millis(100));
+    let log = verb_log_for_tests();
+    assert!(!log.iter().any(|v| v.starts_with("close_pane")), "{log:?}");
+    h.nav.pop();
+    h.flush();
+    h.frame();
+    assert!(!h.panel_up(), "the panel stays closed once the sheet goes");
 }

@@ -19,6 +19,8 @@ use super::{
 };
 
 pub(super) type Press = Rc<dyn Fn()>;
+/// A sideways swipe; `true` when it went left.
+pub(super) type Swipe = Rc<dyn Fn(bool)>;
 
 /// What a swipe up on this key sends, and the cell its pop reads.
 pub(super) struct Lift {
@@ -31,22 +33,27 @@ pub(super) struct KeyView<State: 'static> {
     /// A word, never the glyph the key draws.
     pub name: &'static str,
     pub toggled: Option<Toggled>,
+    pub expanded: Option<bool>,
     pub face: AnyView<State>,
     pub seam: InputSeam,
     pub tap: Press,
     pub lift: Option<Lift>,
+    pub swipe: Option<Swipe>,
 }
 
 pub(super) struct KeyWidget {
     name: &'static str,
     toggled: Option<Toggled>,
+    expanded: Option<bool>,
     face: ChildPod,
     seam: InputSeam,
     tap: Press,
     lift: Option<Lift>,
+    swipe: Option<Swipe>,
     pressed: bool,
     captured: bool,
     lifting: bool,
+    swiped: Option<bool>,
     start: Point,
 }
 
@@ -67,6 +74,7 @@ impl KeyWidget {
 
     fn release(&mut self, ctx: &mut EventCtx) {
         self.set_lifting(false);
+        self.swiped = None;
         self.pressed = false;
         self.captured = false;
         ctx.request_redraw();
@@ -80,13 +88,16 @@ impl<State: 'static> View<State> for KeyView<State> {
         KeyWidget {
             name: self.name,
             toggled: self.toggled,
+            expanded: self.expanded,
             face: build_child(&self.face, ctx),
             seam: self.seam.clone(),
             tap: Rc::clone(&self.tap),
             lift: self.lift.as_ref().map(Lift::share),
+            swipe: self.swipe.clone(),
             pressed: false,
             captured: false,
             lifting: false,
+            swiped: None,
             start: Point::ZERO,
         }
     }
@@ -96,10 +107,13 @@ impl<State: 'static> View<State> for KeyView<State> {
         element.seam = self.seam.clone();
         element.tap = Rc::clone(&self.tap);
         element.lift = self.lift.as_ref().map(Lift::share);
+        element.swipe = self.swipe.clone();
         let mut flags = rebuild_child(&prev.face, &self.face, &mut element.face, ctx);
-        if prev.name != self.name || prev.toggled != self.toggled {
+        if prev.name != self.name || prev.toggled != self.toggled || prev.expanded != self.expanded
+        {
             element.name = self.name;
             element.toggled = self.toggled;
+            element.expanded = self.expanded;
             flags |= ChangeFlags::PAINT;
         }
         flags
@@ -176,9 +190,18 @@ impl Widget for KeyWidget {
                 if !self.captured {
                     return EventResult::Ignored;
                 }
-                let risen = self.start.y - pointer.position.y >= SWIPE_THRESHOLD;
-                self.set_lifting(risen && self.lift.is_some());
-                self.pressed = self.lifting || inside(pointer.position, ctx.size());
+                let risen = self.start.y - pointer.position.y;
+                let across = pointer.position.x - self.start.x;
+                if self.swipe.is_some()
+                    && self.swiped.is_none()
+                    && across.abs() >= SWIPE_THRESHOLD
+                    && across.abs() > risen.abs()
+                {
+                    self.swiped = Some(across < 0.0);
+                }
+                self.set_lifting(risen >= SWIPE_THRESHOLD && self.lift.is_some());
+                self.pressed =
+                    self.lifting || self.swiped.is_some() || inside(pointer.position, ctx.size());
                 ctx.request_redraw();
                 EventResult::Handled
             }
@@ -186,8 +209,12 @@ impl Widget for KeyWidget {
                 if !self.captured {
                     return EventResult::Ignored;
                 }
-                let action = match &self.lift {
-                    Some(lift) if self.lifting => Some(Rc::clone(&lift.send)),
+                let action: Option<Press> = match (&self.lift, &self.swipe, self.swiped) {
+                    (Some(lift), _, _) if self.lifting => Some(Rc::clone(&lift.send)),
+                    (_, Some(swipe), Some(left)) => {
+                        let swipe = Rc::clone(swipe);
+                        Some(Rc::new(move || swipe(left)))
+                    }
                     _ => inside(pointer.position, ctx.size()).then(|| Rc::clone(&self.tap)),
                 };
                 self.release(ctx);
@@ -211,6 +238,9 @@ impl Widget for KeyWidget {
             node.add_action(Action::Click);
             if let Some(toggled) = self.toggled {
                 node.set_toggled(toggled);
+            }
+            if let Some(expanded) = self.expanded {
+                node.set_expanded(expanded);
             }
         });
     }

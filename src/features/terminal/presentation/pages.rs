@@ -272,10 +272,13 @@ impl Component for TerminalScreen {
             });
         });
 
+        let rail = KeyRail::new()
+            .covered_by(self.overlays.clone())
+            .with_mux(actions.clone());
         TerminalState {
             actions,
             live: None,
-            rail: KeyRail::new().covered_by(self.overlays.clone()),
+            rail,
         }
     }
 

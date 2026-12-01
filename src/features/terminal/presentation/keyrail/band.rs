@@ -1,5 +1,6 @@
 //! The rail's layout: the key capsule, the nub slot and the smart capsule spread across the band
-//! the tablet bar also stands on, each key's face for its state, and the band's floating rows.
+//! the tablet bar also stands on, each key's face for its state, and the band's floating rows
+//! and mux panel.
 
 use std::rc::Rc;
 
@@ -25,6 +26,7 @@ use super::floats::{
 };
 use super::icons::{BACK_TAB_MARK, MUX_PANES, SHIFT_MARK};
 use super::key::{KeyView, Lift, PopView, Press};
+use super::mux_panel::{mux_panel, swipe_tab};
 use super::nub::{NubInk, NubView, PAGING_KEYS, STRIP_HINT, STRIP_LIFT, StripInk, StripView};
 use super::{
     CAPSULE_PAD, CAPSULE_RADIUS, CONTEXT_GLYPH, CONTEXT_LABEL, CORNER_ALPHA, CORNER_RIGHT,
@@ -117,6 +119,9 @@ impl RailSlot {
         match (self, self.modifier()) {
             (_, Some(modifier)) => Rc::new(move || {
                 rail.note_sent(seam.cycle_latch(modifier).as_ref());
+                if modifier == Modifier::Ctrl && seam.latch().ctrl != LatchState::Off {
+                    rail.close_mux();
+                }
             }),
             (RailSlot::Esc, None) => Rc::new(move || {
                 rail.note_sent(seam.press_bar_key(BarKey::Esc).as_ref());
@@ -190,11 +195,17 @@ pub(super) fn band<State: 'static>(
         rail.editor.set(false);
     }
     let row = kit.row(latch, mux_open, alternate);
+    let panel = if mux_open {
+        mux_panel(rail, &kit.theme)
+    } else {
+        None
+    };
     floats(
         band_backdrop(&ink, PAD_X, PAD_Y, groups),
         seam,
         rail,
         row,
+        panel,
         kit.pill_look(),
     )
 }
@@ -306,6 +317,7 @@ impl Kit<'_> {
         let key = KeyView {
             name: slot.name(),
             toggled: slot.modifier().map(|_| look.toggled()),
+            expanded: None,
             face: self.face(look, any(content)),
             seam: self.seam.clone(),
             tap: slot.tap(self.seam, self.rail),
@@ -314,6 +326,7 @@ impl Kit<'_> {
                 lifted: Rc::clone(&self.rail.lifted),
                 send: slot.send_alternate(self.seam, self.rail),
             }),
+            swipe: None,
         };
         let pop_content = column()
             .child(self.mark(&alternate, POP_GLYPH, FontWeight::BOLD, self.on_amber))
@@ -498,10 +511,12 @@ impl Kit<'_> {
         let key = KeyView {
             name,
             toggled: None,
+            expanded: None,
             face: self.face(Look::Rest, any(Align(Alignment::CENTER, content))),
             seam: self.seam.clone(),
             tap,
             lift,
+            swipe: None,
         };
         let pop = editor.then(|| {
             let word =
@@ -516,13 +531,16 @@ impl Kit<'_> {
         let (_, _, ink) = self.inks(look);
         let content = Align(Alignment::CENTER, icon(MUX_PANES).size(MUX_ICON).color(ink));
         let mux_open = self.rail.mux_open;
+        let rail = self.rail.clone();
         any(KeyView {
             name: "Panes and tabs",
-            toggled: Some(look.toggled()),
+            toggled: None,
+            expanded: Some(open),
             face: self.face(look, any(content)),
             seam: self.seam.clone(),
             tap: Rc::new(move || mux_open.set(!mux_open.get_untracked())),
             lift: None,
+            swipe: Some(Rc::new(move |left| swipe_tab(&rail, left))),
         })
     }
 }

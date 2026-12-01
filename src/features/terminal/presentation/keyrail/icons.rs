@@ -21,3 +21,26 @@ pub const MUX_PANES: IconSource = IconSource {
         M 5 6 V 18 H 11 V 6 Z M 13 6 V 11 H 19 V 6 Z M 13 13 V 18 H 19 V 13 Z",
     design: 24.0,
 };
+
+pub const SPLIT_RIGHT: IconSource = IconSource {
+    d: "M 5 4 H 19 Q 21 4 21 6 V 18 Q 21 20 19 20 H 5 Q 3 20 3 18 V 6 Q 3 4 5 4 Z \
+        M 5 6 V 18 H 11 V 6 Z M 13 6 V 18 H 19 V 6 Z",
+    design: 24.0,
+};
+
+pub const SPLIT_DOWN: IconSource = IconSource {
+    d: "M 5 4 H 19 Q 21 4 21 6 V 18 Q 21 20 19 20 H 5 Q 3 20 3 18 V 6 Q 3 4 5 4 Z \
+        M 5 6 V 11 H 19 V 6 Z M 5 13 V 18 H 19 V 13 Z",
+    design: 24.0,
+};
+
+pub const FLOAT_PANE: IconSource = IconSource {
+    d: "M 5 4 H 19 Q 21 4 21 6 V 18 Q 21 20 19 20 H 5 Q 3 20 3 18 V 6 Q 3 4 5 4 Z \
+        M 5 6 V 18 H 19 V 6 Z M 10 9 H 17 V 15 H 10 Z",
+    design: 24.0,
+};
+
+pub const NEXT_PANE: IconSource = IconSource {
+    d: "M 4 7 H 16 V 4 L 20 8 L 16 12 V 9 H 4 Z M 20 15 H 8 V 12 L 4 16 L 8 20 V 17 H 20 Z",
+    design: 24.0,
+};
