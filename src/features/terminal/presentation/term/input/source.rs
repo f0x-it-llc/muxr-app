@@ -9,8 +9,8 @@ use frust::authoring::{EditingState, Key, Modifiers, NamedKey};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::bytes::{
-    BACKSPACE_BYTE, BarKey, ENTER_BYTE, Echo, RailKey, modified_sequence, named_key_bytes,
-    paste_bytes, text_bytes,
+    BACKSPACE_BYTE, BarKey, ENTER_BYTE, Echo, RailKey, held_sequence, modified_sequence,
+    named_key_bytes, paste_bytes, text_bytes,
 };
 use super::latch::{LatchState, Modifier, ModifierLatch, apply_latch, ctrl_target, single_unit};
 use super::utf16::{clamp_front, clamp_index, diff, len_utf16, utf16_prefix, utf16_suffix};
@@ -360,6 +360,13 @@ impl KeystrokeSource {
         out
     }
 
+    /// A held-modifier form: the rail and bar latch is neither read nor spent.
+    fn emit_held(&mut self, bytes: Vec<u8>) -> Vec<u8> {
+        self.emitted += bytes.len();
+        self.revision += 1;
+        bytes
+    }
+
     /// Rewrites both buffers in place and stores only the clamped suffix, so no plaintext
     /// escapes a scrub. History is clamped before the push so `head` cannot underflow.
     fn set_mirror(&mut self, next: &str) {
@@ -531,7 +538,8 @@ impl KeystrokeSource {
     }
 
     /// `Key::Named(Backspace)` arms the dedupe that swallows the platform's echo; Android's Return
-    /// (`IME_ACTION_DONE`) drops the baseline as iOS's literal `"\n"` does.
+    /// (`IME_ACTION_DONE`) drops the baseline as iOS's literal `"\n"` does. A Meta character is
+    /// inert, reported as an empty one is.
     pub fn on_key(&mut self, key: &Key, mods: Modifiers) -> Emission {
         let transient = ModifierLatch::from_modifiers(mods);
         match key {
@@ -545,8 +553,11 @@ impl KeystrokeSource {
                     NamedKey::Backspace => InputClass::Backspace,
                     _ => InputClass::Sequence,
                 };
-                // Through the sequence path so a hardware Shift+Tab picks the bar's variant.
-                let bytes = self.emit_sequence(named_key_bytes(*named), transient);
+                let plain = named_key_bytes(*named);
+                let bytes = match held_sequence(plain, mods) {
+                    Some(held) => self.emit_held(held),
+                    None => self.emit_sequence(plain, transient),
+                };
                 let reconciled = *named == NamedKey::Enter && self.submit_line();
                 Emission {
                     bytes,
@@ -556,7 +567,7 @@ impl KeystrokeSource {
                 }
             }
             Key::Character(text) => {
-                if text.is_empty() {
+                if text.is_empty() || mods.meta {
                     return Emission::inert(InputClass::None);
                 }
                 let class = if text == "\n" || text == "\r" {
@@ -640,7 +651,7 @@ impl KeystrokeSource {
 
 #[cfg(test)]
 mod tests {
-    use super::super::harness::{hex, locked, snapshot, type_text};
+    use super::super::harness::{held, hex, locked, press, snapshot, type_text};
     use super::*;
 
     #[test]
@@ -1656,6 +1667,78 @@ mod tests {
         assert_eq!(
             source.on_key(&f1, mods(false, false, true)).bytes,
             b"\x1b[1;5P".to_vec()
+        );
+    }
+
+    #[test]
+    fn a_held_modifier_never_reads_or_spends_the_rail_latch() {
+        let mut source = KeystrokeSource::new();
+        source.on_latch(Modifier::Ctrl);
+        let left = press(&mut source, NamedKey::ArrowLeft, Modifiers::default());
+        assert_eq!(left, "1b5b44");
+        assert_eq!(
+            source.latch(),
+            ModifierLatch::CTRL,
+            "as before: still armed"
+        );
+
+        let mut source = locked(Modifier::Ctrl);
+        let up = press(&mut source, NamedKey::ArrowUp, held(true, false, false));
+        assert_eq!(up, "1b5b313b3241", "the held Shift alone");
+        assert_eq!(source.latch().ctrl, LatchState::Locked);
+
+        let mut source = KeystrokeSource::new();
+        source.on_latch(Modifier::Shift);
+        source.on_latch(Modifier::Alt);
+        let home = press(&mut source, NamedKey::Home, held(false, false, true));
+        assert_eq!(home, "1b5b313b3548");
+        assert_eq!(
+            source.latch(),
+            ModifierLatch::ALT.union(ModifierLatch::SHIFT)
+        );
+
+        let mut source = KeystrokeSource::new();
+        press(&mut source, NamedKey::ArrowDown, held(false, true, true));
+        assert_eq!(source.latch(), ModifierLatch::NONE);
+    }
+
+    #[test]
+    fn a_hardware_ctrl_space_sends_nul_and_ctrl_letters_keep_their_bytes() {
+        let mut source = KeystrokeSource::new();
+        let typed = |source: &mut KeystrokeSource, text: &str, mods| {
+            hex(&source.on_key(&Key::Character(text.to_string()), mods).bytes)
+        };
+        assert_eq!(typed(&mut source, " ", held(false, false, true)), "00");
+        assert_eq!(typed(&mut source, " ", held(false, true, true)), "1b00");
+        assert_eq!(typed(&mut source, "c", held(false, false, true)), "03");
+        assert_eq!(typed(&mut source, "b", held(false, true, false)), "1b62");
+        assert_eq!(source.latch(), ModifierLatch::NONE);
+    }
+
+    #[test]
+    fn a_meta_character_is_inert_and_a_meta_named_key_ignores_meta() {
+        let meta = Modifiers {
+            meta: true,
+            ..Modifiers::default()
+        };
+        let mut source = KeystrokeSource::new();
+        source.on_latch(Modifier::Ctrl);
+        let revision = source.revision();
+        let emission = source.on_key(&Key::Character("k".to_string()), meta);
+        assert!(emission.is_empty() && emission.echo.is_none());
+        assert_eq!(emission, Emission::inert(InputClass::None));
+        assert_eq!(source.latch(), ModifierLatch::CTRL, "still armed");
+        assert_eq!(source.revision(), revision);
+        assert_eq!(source.mirror(), "");
+
+        assert_eq!(press(&mut source, NamedKey::ArrowLeft, meta), "1b5b44");
+        let shifted = Modifiers {
+            shift: true,
+            ..meta
+        };
+        assert_eq!(
+            press(&mut source, NamedKey::ArrowUp, shifted),
+            "1b5b313b3241"
         );
     }
 

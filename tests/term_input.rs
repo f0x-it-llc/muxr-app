@@ -1636,6 +1636,211 @@ fn a_hardware_modifier_leaves_no_state_and_a_rail_lock_survives_hardware_keys() 
     assert_eq!(mounted.seam.latch().ctrl, LatchState::Locked);
 }
 
+fn held(shift: bool, alt: bool, ctrl: bool) -> Modifiers {
+    Modifiers {
+        shift,
+        alt,
+        ctrl,
+        ..Modifiers::default()
+    }
+}
+
+const META: Modifiers = Modifiers {
+    meta: true,
+    ..Modifiers::NONE
+};
+
+fn key_event(key: &Key, modifiers: Modifiers) -> InputEvent {
+    InputEvent::Key(KeyEvent {
+        key: key.clone(),
+        modifiers,
+        repeat: false,
+    })
+}
+
+/// Whether the focus path answered the press `Handled`.
+fn press_with(mounted: &mut Mounted, key: &Key, modifiers: Modifiers) -> bool {
+    let event = key_event(key, modifiers);
+    mounted.root.event(&mut mounted.state, &event).handled
+}
+
+fn release(mounted: &mut Mounted, key: &Key) -> bool {
+    let event = InputEvent::KeyUp(KeyEvent {
+        key: key.clone(),
+        modifiers: Modifiers::default(),
+        repeat: false,
+    });
+    mounted.root.event(&mut mounted.state, &event).handled
+}
+
+fn hardware_cases() -> Vec<(Key, Modifiers, &'static str)> {
+    let named = Key::Named;
+    let (shift, alt, ctrl) = (
+        held(true, false, false),
+        held(false, true, false),
+        held(false, false, true),
+    );
+    vec![
+        (named(NamedKey::PageUp), Modifiers::default(), "1b5b357e"),
+        (named(NamedKey::PageDown), Modifiers::default(), "1b5b367e"),
+        (named(NamedKey::ArrowLeft), ctrl, "1b5b313b3544"),
+        (named(NamedKey::ArrowRight), alt, "1b5b313b3343"),
+        (named(NamedKey::ArrowUp), shift, "1b5b313b3241"),
+        (
+            named(NamedKey::ArrowUp),
+            held(true, false, true),
+            "1b5b313b3641",
+        ),
+        (
+            named(NamedKey::ArrowDown),
+            held(false, true, true),
+            "1b5b313b3742",
+        ),
+        (named(NamedKey::Home), ctrl, "1b5b313b3548"),
+        (named(NamedKey::End), shift, "1b5b313b3246"),
+        (named(NamedKey::PageUp), ctrl, "1b5b353b357e"),
+        (named(NamedKey::Insert), shift, "1b5b323b327e"),
+        (named(NamedKey::Delete), ctrl, "1b5b333b357e"),
+        (named(NamedKey::F1), held(true, false, true), "1b5b313b3650"),
+        (named(NamedKey::F5), alt, "1b5b31353b337e"),
+        (named(NamedKey::Tab), shift, "1b5b5a"),
+        (named(NamedKey::Tab), ctrl, "09"),
+        (named(NamedKey::Tab), alt, "1b09"),
+        (Key::Character(" ".to_string()), ctrl, "00"),
+        (
+            Key::Character(" ".to_string()),
+            held(false, true, true),
+            "1b00",
+        ),
+        (Key::Character("c".to_string()), ctrl, "03"),
+        (Key::Character("b".to_string()), alt, "1b62"),
+        (named(NamedKey::ArrowLeft), META, "1b5b44"),
+    ]
+}
+
+#[test]
+fn a_hardware_key_sends_paging_bytes_and_the_xterm_form_of_its_held_modifiers() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.drain();
+
+    for (key, modifiers, expected) in hardware_cases() {
+        assert!(press_with(&mut mounted, &key, modifiers), "{key:?}");
+        assert_eq!(mounted.drain_hex(), expected, "{key:?} {modifiers:?}");
+        assert_eq!(mounted.seam.latch(), ModifierLatch::NONE, "{key:?}");
+    }
+}
+
+#[test]
+fn a_rail_latch_keeps_its_own_rules_beside_held_hardware_modifiers() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.drain();
+
+    mounted.seam.cycle_latch(Modifier::Ctrl);
+    press_with(
+        &mut mounted,
+        &Key::Named(NamedKey::ArrowLeft),
+        Modifiers::default(),
+    );
+    assert_eq!(mounted.drain_hex(), "1b5b44");
+    assert_eq!(mounted.seam.latch(), ModifierLatch::CTRL, "still armed");
+    mounted.seam.cycle_latch(Modifier::Ctrl);
+
+    press_with(
+        &mut mounted,
+        &Key::Named(NamedKey::ArrowUp),
+        held(true, false, false),
+    );
+    assert_eq!(mounted.drain_hex(), "1b5b313b3241");
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Locked);
+}
+
+#[test]
+fn ctrl_space_sends_nul_from_a_hardware_key_and_from_the_rail_latch() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.drain();
+
+    mounted.seam.cycle_latch(Modifier::Ctrl);
+    mounted.type_text(" ");
+    assert_eq!(mounted.drain_hex(), "00");
+    assert_eq!(
+        mounted.seam.latch(),
+        ModifierLatch::NONE,
+        "the one shot is spent"
+    );
+
+    lock(&mounted, Modifier::Ctrl);
+    mounted.type_text(" ");
+    mounted.type_text("c");
+    assert_eq!(mounted.drain_hex(), "0003");
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Locked);
+}
+
+#[test]
+fn a_meta_character_sends_nothing_and_the_focused_grid_ignores_it() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.drain();
+    mounted.seam.cycle_latch(Modifier::Ctrl);
+
+    let handled = press_with(&mut mounted, &Key::Character("k".to_string()), META);
+    assert!(!handled, "the grid answers Ignored");
+    assert!(mounted.drain().is_empty());
+    assert_eq!(mounted.seam.latch(), ModifierLatch::CTRL, "still armed");
+    assert!(
+        mounted
+            .seam
+            .absorb(&key_event(&Key::Character("k".to_string()), META))
+            .is_none()
+    );
+}
+
+#[test]
+fn a_key_release_is_ignored_and_only_its_press_sends_bytes() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.drain();
+
+    for (key, bytes) in [
+        (Key::Named(NamedKey::ArrowUp), "1b5b41"),
+        (Key::Character("a".to_string()), "61"),
+    ] {
+        assert!(press_with(&mut mounted, &key, Modifiers::default()));
+        assert_eq!(mounted.drain_hex(), bytes, "{key:?}");
+        assert!(!release(&mut mounted, &key), "{key:?} release is Ignored");
+        assert!(mounted.drain().is_empty(), "{key:?}");
+    }
+}
+
+#[test]
+fn a_read_only_session_sends_no_hardware_form() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::with_read_only(true);
+    mounted.tap(IN_GRID);
+    mounted.drain();
+
+    for (key, modifiers, _) in hardware_cases() {
+        press_with(&mut mounted, &key, modifiers);
+        assert!(mounted.seam.absorb(&key_event(&key, modifiers)).is_none());
+    }
+    mounted.seam.cycle_latch(Modifier::Ctrl);
+    mounted.type_text(" ");
+    assert!(mounted.drain().is_empty());
+}
+
 #[test]
 fn a_rail_chord_sends_its_control_byte_from_off_once_and_locked() {
     let _serial = serial();

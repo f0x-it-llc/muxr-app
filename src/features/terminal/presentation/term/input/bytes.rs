@@ -1,7 +1,7 @@
 //! What each key and paste sends, and the key bar's keys. Typed text is rewritten only `\n` to
 //! CR; a paste goes through `paste_bytes`' sanitising instead.
 
-use frust::authoring::NamedKey;
+use frust::authoring::{Modifiers, NamedKey};
 
 use super::latch::{LatchState, Modifier, ModifierLatch};
 
@@ -117,6 +117,37 @@ pub fn modified_sequence(
         return Some((variant, Modifier::Alt));
     }
     None
+}
+
+/// The xterm form for modifiers physically held on a hardware key, code `1 + Shift + 2·Alt +
+/// 4·Ctrl` folded into the plain form; `None` with none held or no form (Esc, Enter, Backspace).
+pub fn held_sequence(sequence: &[u8], held: Modifiers) -> Option<Vec<u8>> {
+    let code = 1 + u8::from(held.shift) + 2 * u8::from(held.alt) + 4 * u8::from(held.ctrl);
+    if code == 1 {
+        return None;
+    }
+    if sequence == TAB {
+        return Some(match (held.shift, held.alt) {
+            (true, _) => BACK_TAB.to_vec(),
+            (false, true) => [ESC, TAB].concat(),
+            (false, false) => TAB.to_vec(),
+        });
+    }
+    let (params, last): (&[u8], u8) = match sequence {
+        [0x1b, b'[', last @ (b'A'..=b'D' | b'H' | b'F')] | [0x1b, b'O', last @ (b'P'..=b'S')] => {
+            (b"1", *last)
+        }
+        [0x1b, b'[', params @ .., b'~']
+            if !params.is_empty() && params.iter().all(u8::is_ascii_digit) =>
+        {
+            (params, b'~')
+        }
+        _ => return None,
+    };
+    let mut out = b"\x1b[".to_vec();
+    out.extend_from_slice(params);
+    out.extend_from_slice(&[b';', b'0' + code, last]);
+    Some(out)
 }
 
 /// A pasted `"\r\n"` therefore sends two CRs.
@@ -399,6 +430,8 @@ pub fn named_key_bytes(key: NamedKey) -> &'static [u8] {
         NamedKey::Escape => ESC,
         NamedKey::Tab => TAB,
         NamedKey::Insert => INSERT,
+        NamedKey::PageUp => PAGE_UP,
+        NamedKey::PageDown => PAGE_DOWN,
         NamedKey::Copy | NamedKey::Cut | NamedKey::Paste => &[],
         NamedKey::F1 => F_KEYS[0][PLAIN],
         NamedKey::F2 => F_KEYS[1][PLAIN],
@@ -418,7 +451,7 @@ pub fn named_key_bytes(key: NamedKey) -> &'static [u8] {
 
 #[cfg(test)]
 mod tests {
-    use super::super::harness::hex;
+    use super::super::harness::{held, hex, press};
     use super::super::source::KeystrokeSource;
     use super::*;
 
@@ -760,6 +793,93 @@ mod tests {
     fn insert_sends_the_conventional_csi_sequence() {
         assert_eq!(named_key_bytes(NamedKey::Insert), INSERT);
         assert_eq!(hex(INSERT), "1b5b327e");
+    }
+
+    #[test]
+    fn hardware_page_up_and_page_down_send_the_bars_paging_bytes() {
+        assert_eq!(hex(named_key_bytes(NamedKey::PageUp)), "1b5b357e");
+        assert_eq!(hex(named_key_bytes(NamedKey::PageDown)), "1b5b367e");
+    }
+
+    #[test]
+    fn every_named_key_sends_its_plain_bytes_with_no_modifier_held() {
+        let cases: [(NamedKey, &str); 24] = [
+            (NamedKey::ArrowUp, "1b5b41"),
+            (NamedKey::ArrowDown, "1b5b42"),
+            (NamedKey::ArrowRight, "1b5b43"),
+            (NamedKey::ArrowLeft, "1b5b44"),
+            (NamedKey::Home, "1b5b48"),
+            (NamedKey::End, "1b5b46"),
+            (NamedKey::Insert, "1b5b327e"),
+            (NamedKey::Delete, "1b5b337e"),
+            (NamedKey::PageUp, "1b5b357e"),
+            (NamedKey::PageDown, "1b5b367e"),
+            (NamedKey::Tab, "09"),
+            (NamedKey::Escape, "1b"),
+            (NamedKey::F1, "1b4f50"),
+            (NamedKey::F2, "1b4f51"),
+            (NamedKey::F3, "1b4f52"),
+            (NamedKey::F4, "1b4f53"),
+            (NamedKey::F5, "1b5b31357e"),
+            (NamedKey::F6, "1b5b31377e"),
+            (NamedKey::F7, "1b5b31387e"),
+            (NamedKey::F8, "1b5b31397e"),
+            (NamedKey::F9, "1b5b32307e"),
+            (NamedKey::F10, "1b5b32317e"),
+            (NamedKey::F11, "1b5b32337e"),
+            (NamedKey::F12, "1b5b32347e"),
+        ];
+        let mut source = KeystrokeSource::new();
+        for (key, expected) in cases {
+            assert_eq!(press(&mut source, key, Modifiers::default()), expected);
+        }
+    }
+
+    #[test]
+    fn a_held_modifier_folds_its_xterm_code_into_the_keys_plain_form() {
+        let (shift, alt, ctrl) = (
+            held(true, false, false),
+            held(false, true, false),
+            held(false, false, true),
+        );
+        let cases: [(NamedKey, Modifiers, &str); 18] = [
+            (NamedKey::ArrowLeft, ctrl, "1b5b313b3544"),
+            (NamedKey::ArrowRight, alt, "1b5b313b3343"),
+            (NamedKey::ArrowUp, shift, "1b5b313b3241"),
+            (NamedKey::ArrowUp, held(true, false, true), "1b5b313b3641"),
+            (NamedKey::ArrowDown, held(false, true, true), "1b5b313b3742"),
+            (NamedKey::Home, ctrl, "1b5b313b3548"),
+            (NamedKey::End, shift, "1b5b313b3246"),
+            (NamedKey::PageUp, ctrl, "1b5b353b357e"),
+            (NamedKey::PageDown, held(true, true, true), "1b5b363b387e"),
+            (NamedKey::Insert, shift, "1b5b323b327e"),
+            (NamedKey::Delete, ctrl, "1b5b333b357e"),
+            (NamedKey::F1, held(true, false, true), "1b5b313b3650"),
+            (NamedKey::F4, alt, "1b5b313b3353"),
+            (NamedKey::F5, alt, "1b5b31353b337e"),
+            (NamedKey::F12, held(true, true, false), "1b5b32343b347e"),
+            (NamedKey::Tab, shift, "1b5b5a"),
+            (NamedKey::Tab, ctrl, "09"),
+            (NamedKey::Tab, alt, "1b09"),
+        ];
+        let mut source = KeystrokeSource::new();
+        for (key, mods, expected) in cases {
+            assert_eq!(press(&mut source, key, mods), expected, "{key:?} {mods:?}");
+        }
+    }
+
+    #[test]
+    fn escape_enter_and_backspace_have_no_held_form() {
+        let all = held(true, true, true);
+        for sequence in [ESC, &[ENTER_BYTE][..], &[BACKSPACE_BYTE][..], b""] {
+            assert_eq!(held_sequence(sequence, all), None, "{sequence:?}");
+        }
+        let meta = Modifiers {
+            meta: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(held_sequence(ARROW_LEFT, meta), None, "Meta has no code");
+        assert_eq!(held_sequence(ARROW_LEFT, Modifiers::default()), None);
     }
 
     #[test]

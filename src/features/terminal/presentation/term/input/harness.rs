@@ -1,4 +1,4 @@
-use frust::authoring::EditingState;
+use frust::authoring::{EditingState, Key, Modifiers, NamedKey};
 
 use super::latch::Modifier;
 use super::source::KeystrokeSource;
@@ -28,6 +28,19 @@ pub(super) fn type_text(source: &mut KeystrokeSource, text: &str) -> Vec<u8> {
         out.extend(source.on_snapshot(&snapshot(&buffer)).bytes);
     }
     out
+}
+
+pub(super) fn held(shift: bool, alt: bool, ctrl: bool) -> Modifiers {
+    Modifiers {
+        shift,
+        alt,
+        ctrl,
+        ..Modifiers::default()
+    }
+}
+
+pub(super) fn press(source: &mut KeystrokeSource, key: NamedKey, mods: Modifiers) -> String {
+    hex(&source.on_key(&Key::Named(key), mods).bytes)
 }
 
 pub(super) fn locked(modifier: Modifier) -> KeystrokeSource {
