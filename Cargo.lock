@@ -879,7 +879,7 @@ dependencies = [
 [[package]]
 name = "clean-signals-frust"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "clean-signals",
  "frust-ui",
@@ -1394,7 +1394,7 @@ dependencies = [
 [[package]]
 name = "frust-camera"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -1415,7 +1415,7 @@ dependencies = [
 [[package]]
 name = "frust-charts"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "frust-ui",
 ]
@@ -1423,7 +1423,7 @@ dependencies = [
 [[package]]
 name = "frust-clipboard"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "arboard",
  "frust-plugin",
@@ -1437,7 +1437,7 @@ dependencies = [
 [[package]]
 name = "frust-connectivity"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -1449,7 +1449,7 @@ dependencies = [
 [[package]]
 name = "frust-core"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "accesskit",
  "frust-scene",
@@ -1463,7 +1463,7 @@ dependencies = [
 [[package]]
 name = "frust-engine"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "bytemuck",
  "frust-gpu",
@@ -1484,7 +1484,7 @@ dependencies = [
 [[package]]
 name = "frust-glyph"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "frust-ui",
  "kurbo",
@@ -1494,7 +1494,7 @@ dependencies = [
 [[package]]
 name = "frust-gpu"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "android_system_properties",
  "anyhow",
@@ -1515,7 +1515,7 @@ dependencies = [
 [[package]]
 name = "frust-haptics"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "dispatch2",
  "frust-plugin",
@@ -1528,7 +1528,7 @@ dependencies = [
 [[package]]
 name = "frust-iap"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "block2 0.6.2",
  "frust-plugin",
@@ -1544,7 +1544,7 @@ dependencies = [
 [[package]]
 name = "frust-paths"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "log",
 ]
@@ -1552,7 +1552,7 @@ dependencies = [
 [[package]]
 name = "frust-plugin"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "jni 0.22.4",
  "ndk-context",
@@ -1562,7 +1562,7 @@ dependencies = [
 [[package]]
 name = "frust-reactive"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "any_spawner",
  "futures",
@@ -1578,7 +1578,7 @@ dependencies = [
 [[package]]
 name = "frust-render"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "android_system_properties",
  "anyhow",
@@ -1595,7 +1595,7 @@ dependencies = [
 [[package]]
 name = "frust-scene"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "kurbo",
  "peniko",
@@ -1604,7 +1604,7 @@ dependencies = [
 [[package]]
 name = "frust-secure-storage"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "frust-paths",
  "frust-plugin",
@@ -1625,7 +1625,7 @@ dependencies = [
 [[package]]
 name = "frust-shared-preferences"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "frust-paths",
  "frust-plugin",
@@ -1639,7 +1639,7 @@ dependencies = [
 [[package]]
 name = "frust-shell-android"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "accesskit_android",
  "android_logger",
@@ -1666,7 +1666,7 @@ dependencies = [
 [[package]]
 name = "frust-shell-common"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "frust-core",
  "frust-scene",
@@ -1680,7 +1680,7 @@ dependencies = [
 [[package]]
 name = "frust-shell-desktop"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "accesskit_winit",
  "anyhow",
@@ -1703,7 +1703,7 @@ dependencies = [
 [[package]]
 name = "frust-shell-ios"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "accesskit",
  "accesskit_ios",
@@ -1726,7 +1726,7 @@ dependencies = [
 [[package]]
 name = "frust-shell-linux"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "frust-shell-desktop",
  "log",
@@ -1736,7 +1736,7 @@ dependencies = [
 [[package]]
 name = "frust-shell-macos"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -1756,7 +1756,7 @@ dependencies = [
 [[package]]
 name = "frust-shell-web"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "console_error_panic_hook",
  "console_log",
@@ -1781,7 +1781,7 @@ dependencies = [
 [[package]]
 name = "frust-shell-windows"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "frust-reactive",
  "frust-shell-desktop",
@@ -1795,7 +1795,7 @@ dependencies = [
 [[package]]
 name = "frust-text"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "fontique",
  "frust-paths",
@@ -1821,7 +1821,7 @@ dependencies = [
 [[package]]
 name = "frust-theme"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "frust-core",
  "frust-text",
@@ -1831,7 +1831,7 @@ dependencies = [
 [[package]]
 name = "frust-ui"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "any_spawner",
  "anyhow",
@@ -1863,7 +1863,7 @@ dependencies = [
 [[package]]
 name = "frust-url-launcher"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "dispatch2",
  "frust-plugin",
@@ -1878,7 +1878,7 @@ dependencies = [
 [[package]]
 name = "frust-widgets"
 version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=ae017cc83601970d5e832098d89fd4d8a65c82b5#ae017cc83601970d5e832098d89fd4d8a65c82b5"
+source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
 dependencies = [
  "frust-core",
  "frust-scene",

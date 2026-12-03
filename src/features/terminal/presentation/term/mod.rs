@@ -225,6 +225,7 @@ impl InputSeam {
             caret,
             content_type: ImeContentType::Terminal,
             suppress_soft_keyboard: self.read_only(),
+            keyboard_type: frust::KeyboardType::Text,
         }
     }
 
