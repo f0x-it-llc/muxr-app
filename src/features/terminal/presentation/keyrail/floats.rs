@@ -1,6 +1,6 @@
-//! The surfaces floating over the terminal's bottom edge: the echo pill, the ctrl chord chips, the
-//! alternate screen's editor row and the mux panel. Each is an overlay slot the band owns, so none
-//! takes layout height; a floated pod publishes no semantics, so the owner publishes the buttons.
+//! The echo pill, the ctrl chord chips, the editor row and the mux panel: overlay slots the band
+//! owns, so none takes layout height. A non-modal float gets a screen reader's Click only as a tap,
+//! so the owner publishes and answers the buttons.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,7 +16,7 @@ use frust::authoring::{
     mark_pending_result_flush, rebuild_child, route_event_single, teardown_child,
 };
 use frust::input::TOUCH_SLOP;
-use frust::{AnyView, FrameTime, GetUntracked, any};
+use frust::{AnyView, FrameTime, GetUntracked, PageReach, any};
 
 use crate::ui::paint::{HAIRLINE, RADIUS_FULL};
 use crate::ui::spacing;
@@ -24,9 +24,9 @@ use crate::ui::spacing;
 use super::super::term::{
     Echo, InputSeam, LatchState, Modifier, ModifierLatch, RailKey, echo_label,
 };
+use super::KeyRail;
 use super::band::typed;
 use super::mux_panel::{PANEL_MARGIN, fire};
-use super::{Covered, KeyRail};
 
 /// How long a note stays up after the last one.
 pub const ECHO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -229,8 +229,8 @@ pub(super) struct PillLook {
     pub text: TextStyle,
 }
 
-/// Wraps the band. Every float is drawn only from paint, so a note, a timeout or a sheet opening
-/// over the page needs no rebuild.
+/// Wraps the band. Every float is shown or withheld from paint, so a note, a timeout or a sheet
+/// opening over the page needs no rebuild.
 pub(super) struct FloatsView<State: 'static> {
     child: AnyView<State>,
     keys: &'static [FloatKey],
@@ -294,8 +294,8 @@ pub(super) struct FloatsWidget<State: 'static> {
     shaped: Vec<(String, Rc<TextLayout>)>,
     seen: u64,
     until: Option<FrameTime>,
-    row_up: bool,
-    panel_up: bool,
+    /// The page the band was built on; covered, it withholds every float.
+    reach: Option<PageReach>,
     /// A sheet or dialog covered the open panel: the next housekeeping pass closes it.
     close_owed: bool,
     seam: InputSeam,
@@ -377,6 +377,12 @@ impl<State: 'static> FloatsWidget<State> {
         ctx.request_redraw();
         Some(EventResult::Handled)
     }
+
+    fn gate(&mut self) {
+        for slot in [&mut self.row, &mut self.panel, &mut self.pill] {
+            slot.set_page_reach(self.reach.clone());
+        }
+    }
 }
 
 impl<State: 'static> View<State> for FloatsView<State> {
@@ -393,7 +399,7 @@ impl<State: 'static> View<State> for FloatsView<State> {
         pill.set_input(OverlayInput::Transparent);
         pill.set_placement(above(OverlayAlign::Center, PILL_LIFT));
         pill.rebuild(None, Some(&self.pill), ctx);
-        FloatsWidget {
+        let mut element = FloatsWidget {
             child: build_child(&self.child, ctx),
             row,
             panel,
@@ -405,12 +411,13 @@ impl<State: 'static> View<State> for FloatsView<State> {
             // A note left before this mount is not the pill's to show.
             seen: self.rail.echo.get_untracked().map_or(0, |note| note.seq),
             until: None,
-            row_up: false,
-            panel_up: false,
+            reach: PageReach::capture(),
             close_owed: false,
             seam: self.seam.clone(),
             rail: self.rail.clone(),
-        }
+        };
+        element.gate();
+        element
     }
 
     fn rebuild(
@@ -422,6 +429,10 @@ impl<State: 'static> View<State> for FloatsView<State> {
         element.seam = self.seam.clone();
         element.rail = self.rail.clone();
         element.keys = self.keys;
+        if let Some(reach) = PageReach::capture() {
+            element.reach = Some(reach);
+        }
+        element.gate();
         let mut flags = element
             .row
             .rebuild(prev.row.as_ref(), self.row.as_ref(), ctx)
@@ -462,8 +473,8 @@ impl<State: 'static> Widget for FloatsWidget<State> {
         bc.constrain(size)
     }
 
-    /// Registers nothing while the page is covered or read-only: unregistered, a float is neither
-    /// painted nor hit-tested.
+    /// Withholds every float while the page is covered or read-only: unregistered, a float is
+    /// neither painted nor hit-tested.
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         self.child.paint_child(ctx, scene);
         let now = ctx.frame_time();
@@ -473,40 +484,31 @@ impl<State: 'static> Widget for FloatsWidget<State> {
         {
             ctx.request_frame_paced_at(until.saturating_sub(now));
         }
-        self.row_up = false;
-        self.panel_up = false;
-        if (self.rail.covered)() || self.seam.read_only() {
-            if self.panel.is_open() && !self.close_owed {
-                self.close_owed = true;
-                mark_pending_result_flush();
-            }
-            return;
+        let shown = !self.seam.read_only();
+        let reachable = self.reach.as_ref().is_none_or(PageReach::is_reachable);
+        if !(shown && reachable) && self.panel.is_open() && !self.close_owed {
+            self.close_owed = true;
+            mark_pending_result_flush();
         }
         let size = ctx.size();
-        if self.row.is_open() {
-            self.row.paint(ctx, size);
-            self.row_up = true;
+        self.row.set_visible(shown);
+        self.row.paint(ctx, size);
+        self.panel.set_visible(shown);
+        self.panel.paint(ctx, size);
+        let layout = text.and_then(|text| {
+            let layout = self.shaped.iter().find(|(held, _)| *held == text);
+            if layout.is_none() {
+                ctx.request_layout();
+            }
+            layout.map(|(_, layout)| Rc::clone(layout))
+        });
+        self.pill.set_visible(shown && layout.is_some());
+        if let Some(layout) = layout {
+            *self.rail.floats.pill.borrow_mut() = Some(layout);
         }
-        if self.panel.is_open() {
-            self.panel.paint(ctx, size);
-            self.panel_up = true;
-        }
-        let Some(text) = text else {
-            return;
-        };
-        let Some(layout) = self
-            .shaped
-            .iter()
-            .find(|(held, _)| *held == text)
-            .map(|(_, layout)| Rc::clone(layout))
-        else {
-            ctx.request_layout();
-            return;
-        };
-        *self.rail.floats.pill.borrow_mut() = Some(layout);
-        let lift = if self.panel_up {
+        let lift = if self.panel.is_shown() {
             PILL_LIFT + self.rail.panel.height.get() + PANEL_MARGIN
-        } else if self.row_up {
+        } else if self.row.is_shown() {
             PILL_LIFT + CHIP_HEIGHT + ROW_LIFT
         } else {
             PILL_LIFT
@@ -536,7 +538,7 @@ impl<State: 'static> Widget for FloatsWidget<State> {
         self.child.semantics_child(ctx);
         let mut published = self.published.borrow_mut();
         published.clear();
-        if self.panel_up {
+        if self.panel.is_shown() {
             for (index, (target, rect)) in self.rail.panel.hits.borrow().iter().enumerate() {
                 ctx.push_node(Role::Button, |node| {
                     node.set_label(target.label());
@@ -549,7 +551,7 @@ impl<State: 'static> Widget for FloatsWidget<State> {
                 published.push(Published::Panel(index));
             }
         }
-        if !self.row_up {
+        if !self.row.is_shown() {
             return;
         }
         let rects = self.rail.floats.chips.borrow();
@@ -841,64 +843,4 @@ impl Widget for RowWidget {
     }
 
     fn semantics(&self, _ctx: &mut SemanticsCtx) {}
-}
-
-/// Paints its overlay only while the page is uncovered: the pop and the paging strip.
-pub(super) struct Uncovered<V> {
-    pub child: V,
-    pub covered: Covered,
-}
-
-pub(super) struct UncoveredWidget {
-    child: ChildPod,
-    covered: Covered,
-}
-
-impl<State: 'static, V: View<State>> View<State> for Uncovered<V> {
-    type Element = UncoveredWidget;
-
-    fn build(&self, ctx: &mut BuildCtx<'_>) -> UncoveredWidget {
-        UncoveredWidget {
-            child: build_child(&self.child, ctx),
-            covered: Rc::clone(&self.covered),
-        }
-    }
-
-    fn rebuild(
-        &self,
-        prev: &Self,
-        element: &mut UncoveredWidget,
-        ctx: &mut BuildCtx<'_>,
-    ) -> ChangeFlags {
-        element.covered = Rc::clone(&self.covered);
-        rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
-    }
-
-    fn teardown(&self, element: &mut UncoveredWidget, ctx: &mut BuildCtx<'_>) {
-        teardown_child(&self.child, &mut element.child, ctx);
-    }
-}
-
-impl Widget for UncoveredWidget {
-    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let size = self.child.layout_child(ctx, bc);
-        self.child.set_origin(Point::ZERO);
-        size
-    }
-
-    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
-        if !(self.covered)() {
-            self.child.paint_child(ctx, scene);
-        }
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        route_event_single(&mut self.child, ctx, event)
-    }
-
-    fn semantics(&self, ctx: &mut SemanticsCtx) {
-        self.child.semantics_child(ctx);
-    }
-
-    frust::authoring::visit_children!(child);
 }

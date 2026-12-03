@@ -22,7 +22,7 @@ use super::super::widgets::card::CardInk;
 use super::floats::{
     CHIP_WORD, CHORD_CHIP_MIN_WIDTH, CHORD_KEYS, CHORD_LETTER, EDITOR_BORDER,
     EDITOR_CHIP_MIN_WIDTH, EDITOR_KEYS, EDITOR_LETTER, EDITOR_WASH, FloatKey, PILL_TEXT,
-    PRESS_WASH, PillLook, RowLook, Uncovered, floats,
+    PRESS_WASH, PillLook, RowLook, floats,
 };
 use super::icons::{BACK_TAB_MARK, MUX_PANES, SHIFT_MARK};
 use super::key::{KeyView, Lift, PopView, Press};
@@ -339,20 +339,13 @@ impl Kit<'_> {
         self.lifting(key, Some(self.pop(slot, any(pop_content))))
     }
 
-    fn pop<State: 'static>(
-        &self,
-        slot: RailSlot,
-        content: AnyView<State>,
-    ) -> Uncovered<PopView<State>> {
-        Uncovered {
-            child: PopView {
-                slot,
-                lifted: Rc::clone(&self.rail.lifted),
-                fill: self.colors.amber,
-                shadow: Color::BLACK.with_alpha(POP_SHADOW_ALPHA),
-                content: any(Align(Alignment::CENTER, content)),
-            },
-            covered: Rc::clone(&self.rail.covered),
+    fn pop<State: 'static>(&self, slot: RailSlot, content: AnyView<State>) -> PopView<State> {
+        PopView {
+            slot,
+            lifted: Rc::clone(&self.rail.lifted),
+            fill: self.colors.amber,
+            shadow: Color::BLACK.with_alpha(POP_SHADOW_ALPHA),
+            content: any(Align(Alignment::CENTER, content)),
         }
     }
 
@@ -360,7 +353,7 @@ impl Kit<'_> {
     fn lifting<State: 'static>(
         &self,
         key: KeyView<State>,
-        pop: Option<Uncovered<PopView<State>>>,
+        pop: Option<PopView<State>>,
     ) -> AnyView<State> {
         any(overlay_portal(key)
             .overlay(pop)
@@ -444,25 +437,22 @@ impl Kit<'_> {
         let lit = PAGING_KEYS.map(|key| {
             any(text(key.label()).style(self.style(STRIP_LABEL, FontWeight::BOLD, self.on_amber)))
         });
-        let strip = Uncovered {
-            child: StripView {
-                paging: Rc::clone(&self.rail.paging),
-                ink: StripInk {
-                    panel: colors.raised,
-                    outline: colors.outline,
-                    shadow: Color::BLACK.with_alpha(POP_SHADOW_ALPHA),
-                    cell: colors.base,
-                    danger_border: colors.error.with_alpha(DANGER_BORDER_ALPHA),
-                    lit: colors.amber,
-                },
-                labels: rest.into_iter().chain(lit).collect(),
-                hint: any(text(STRIP_HINT).style(self.style(
-                    STRIP_HINT_SIZE,
-                    FontWeight::REGULAR,
-                    colors.fg_muted,
-                ))),
+        let strip = StripView {
+            paging: Rc::clone(&self.rail.paging),
+            ink: StripInk {
+                panel: colors.raised,
+                outline: colors.outline,
+                shadow: Color::BLACK.with_alpha(POP_SHADOW_ALPHA),
+                cell: colors.base,
+                danger_border: colors.error.with_alpha(DANGER_BORDER_ALPHA),
+                lit: colors.amber,
             },
-            covered: Rc::clone(&self.rail.covered),
+            labels: rest.into_iter().chain(lit).collect(),
+            hint: any(text(STRIP_HINT).style(self.style(
+                STRIP_HINT_SIZE,
+                FontWeight::REGULAR,
+                colors.fg_muted,
+            ))),
         };
         // Floats above the band's top edge, centred on the nub and kept inside the screen.
         any(overlay_portal(nub)
