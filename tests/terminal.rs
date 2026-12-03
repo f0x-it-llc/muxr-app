@@ -193,6 +193,27 @@ impl Harness {
         harness
     }
 
+    /// The whole app: the screen sits under the shell's navigators on the overlay host's root page,
+    /// so a sheet or dialog covers the page the rail was built on.
+    fn in_app(session: &str) -> Self {
+        let state = MuxrApp.init();
+        expect_connection_controller().connect(mock_target());
+        app_nav().push(&format!("/terminal?session={session}"));
+        let mut root = RenderRoot::new();
+        root.set_theme(Box::new(frust_glyph::baseline()));
+        let mut harness = Harness {
+            nav: state.overlays.clone(),
+            root,
+            logic: Box::new(|state: &mut AppState| any(MuxrApp.build(state))),
+            state,
+            tcx: TextContext::new(),
+            mounted: Rc::new(Cell::new(true)),
+        };
+        harness.settle();
+        harness.await_load();
+        harness
+    }
+
     fn frame(&mut self) -> RecScene {
         self.frame_at(0.0)
     }
@@ -2885,7 +2906,7 @@ fn chord_chips(scene: &RecScene) -> usize {
 fn a_sheet_over_the_terminal_hides_the_chord_chips_until_it_closes() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(SESSION_ID);
+    let mut h = Harness::in_app(SESSION_ID);
     h.enter_live();
     provide_context(support::ime_bottom_inset(300.0));
     h.frame();
@@ -4005,16 +4026,17 @@ fn typing_reaches_the_terminal_after_a_panel_action() {
 fn opening_the_side_sheet_closes_the_panel_and_leaves_none_of_it_over_the_sheet() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(SESSION_ID);
+    let mut h = Harness::in_app(SESSION_ID);
     h.raise_rail(false);
     h.open_panel();
     let close = h.label_point("Close pane");
 
-    h.open_sheet();
-    h.frame();
+    let (shown, _) = h.open_sheet();
+    assert_eq!(panel_cards(&shown), 1, "the panel was painted");
+    let covered = h.frame();
     assert_eq!(h.depth(), REST_DEPTH + 1, "the sheet is up");
     assert!(!h.panel_up(), "no panel button over the sheet");
-    assert_eq!(h.mux_expanded(), Some(false), "closed, not hidden");
+    assert_eq!(panel_cards(&covered), 0, "no panel painted over the sheet");
 
     clear_verb_log_for_tests();
     h.tap(close);
@@ -4026,4 +4048,57 @@ fn opening_the_side_sheet_closes_the_panel_and_leaves_none_of_it_over_the_sheet(
     h.flush();
     h.frame();
     assert!(!h.panel_up(), "the panel stays closed once the sheet goes");
+    assert_eq!(h.mux_expanded(), Some(false), "closed, not hidden");
+}
+
+/// The mux panel's card: the window's width less its margins, at the card's radius.
+fn panel_cards(scene: &RecScene) -> usize {
+    let raised = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline()).raised;
+    rounded_in(scene, raised)
+        .iter()
+        .filter(|(_, size, radius)| {
+            (radius - 16.0).abs() < EPSILON
+                && (size.width - (SURFACE.width - 2.0 * PANEL_MARGIN)).abs() < EPSILON
+        })
+        .count()
+}
+
+#[test]
+fn a_dialog_over_the_terminal_hides_the_chord_chips_and_the_panel_stays_closed() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::in_app(SESSION_ID);
+    h.raise_rail(false);
+    h.tap_label("Control");
+    h.frame();
+    assert!(h.labelled(CHORD_C), "ctrl is a one-shot: the chips are up");
+    let chip = h.label_point(CHORD_C);
+    h.open_panel();
+    assert_eq!(panel_cards(&h.frame()), 1, "the panel is painted");
+
+    h.tap_cell("New tab");
+    let covered = h.settle();
+    assert_eq!(h.depth(), REST_DEPTH + 1, "the new-tab dialog is up");
+    assert!(h.labelled(NEW_TAB_SUBMIT_LABEL), "the dialog is published");
+    assert!(!h.labelled(CHORD_C), "no chip button over the dialog");
+    assert_eq!(chord_chips(&covered), 0, "no chip painted over the dialog");
+    assert!(!h.panel_up(), "no panel button over the dialog");
+    assert_eq!(panel_cards(&covered), 0, "no panel painted over the dialog");
+
+    // A chip still hit-tested here would spend the one-shot.
+    h.tap(chip);
+    h.flush();
+    if h.depth() > REST_DEPTH {
+        h.nav.pop();
+        h.flush();
+    }
+    assert_eq!(h.depth(), REST_DEPTH);
+    let back = h.frame();
+    assert!(
+        h.labelled(CHORD_C),
+        "the chips are back and ctrl is still a one-shot"
+    );
+    assert!(chord_chips(&back) > 0);
+    assert!(!h.panel_up(), "the panel stays closed once the dialog goes");
+    assert_eq!(h.mux_expanded(), Some(false), "closed, not hidden");
 }

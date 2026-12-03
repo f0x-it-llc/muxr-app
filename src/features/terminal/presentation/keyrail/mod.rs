@@ -12,7 +12,7 @@ mod nub;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use frust::{Either, Get, GetUntracked, NavigatorController, RwSignal, Set, SizedBox, View};
+use frust::{Either, Get, GetUntracked, RwSignal, Set, SizedBox, View};
 
 use crate::ui::spacing;
 
@@ -84,8 +84,6 @@ pub struct EchoNote {
     pub seq: u64,
 }
 
-type Covered = Rc<dyn Fn() -> bool>;
-
 /// Kept by the host across builds. `lifted` and `paging` are cells, not signals: the pop and the
 /// paging strip follow the finger on paint alone, so a gesture never rebuilds the screen.
 #[derive(Clone)]
@@ -97,7 +95,6 @@ pub struct KeyRail {
     /// The editor row's toggle, cleared off the alternate screen; a toggle bumps `editor_turns`.
     editor: Rc<Cell<bool>>,
     editor_turns: RwSignal<u64>,
-    covered: Covered,
     floats: Rc<floats::Shared>,
     /// The attached session's verbs; without them the mux key opens no panel.
     mux: Option<Actions>,
@@ -113,7 +110,6 @@ impl KeyRail {
             paging: Rc::new(nub::Paging::default()),
             editor: Rc::new(Cell::new(false)),
             editor_turns: RwSignal::new(0),
-            covered: Rc::new(|| false),
             floats: Rc::default(),
             mux: None,
             panel: Rc::default(),
@@ -129,13 +125,6 @@ impl KeyRail {
         if self.mux_open.get_untracked() {
             self.mux_open.set(false);
         }
-    }
-
-    /// Overlays paint above every navigator page, so the floats hide while `overlays` holds a
-    /// sheet or dialog over its root page.
-    pub fn covered_by<S: 'static>(mut self, overlays: NavigatorController<S>) -> Self {
-        self.covered = Rc::new(move || overlays.can_pop());
-        self
     }
 
     fn toggle_editor_row(&self) {
