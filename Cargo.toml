@@ -135,37 +135,37 @@ opt-level = 2
 [profile.dev.package."*"]
 opt-level = 1
 
-# TEMPORARY: frust main ahead of the 0.6.8 release (routed accessibility Click, custom actions).
+# TEMPORARY: frust main ahead of the 0.6.8 release (routed accessibility Click, focus-on-appear fix, page reach).
 # Remove this whole section and bump the versions above once 0.6.8 is on crates.io.
 [patch.crates-io]
-frust-ui = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-core = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-engine = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-gpu = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-render = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-scene = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-text = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-theme = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-reactive = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-widgets = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-glyph = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-charts = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-plugin = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-paths = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-shell-common = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-shell-desktop = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-shell-linux = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-shell-macos = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-shell-windows = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-shell-web = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-shell-android = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-shell-ios = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-clean-signals-frust = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-clipboard = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-haptics = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-shared-preferences = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-secure-storage = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-camera = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-iap = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-connectivity = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
-frust-url-launcher = { git = "https://github.com/frust-rs/frust", rev = "ae017cc83601970d5e832098d89fd4d8a65c82b5" }
+frust-ui = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-core = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-engine = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-gpu = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-render = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-scene = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-text = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-theme = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-reactive = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-widgets = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-glyph = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-charts = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-plugin = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-paths = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-shell-common = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-shell-desktop = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-shell-linux = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-shell-macos = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-shell-windows = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-shell-web = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-shell-android = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-shell-ios = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+clean-signals-frust = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-clipboard = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-haptics = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-shared-preferences = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-secure-storage = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-camera = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-iap = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-connectivity = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
+frust-url-launcher = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
