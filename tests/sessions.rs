@@ -3057,6 +3057,70 @@ fn a_saved_session_shows_the_sentence_instead_of_chips_and_map() {
     assert!(has_value(&h, "none while the session is saved"));
 }
 
+const SHORT_LANDSCAPE: Size = Size::new(800.0, 360.0);
+
+fn attach_on_screen(h: &Harness) -> Option<Point> {
+    node_centers_by_label(&h.root, ATTACH)
+        .first()
+        .copied()
+        .filter(|p| p.y > 0.0 && p.y < SHORT_LANDSCAPE.height)
+}
+
+#[test]
+fn a_short_window_scrolls_the_info_sheet_until_its_attach_button_is_reachable() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(SHORT_LANDSCAPE, None);
+    h.await_sessions();
+    open_info_sheet(&mut h, SEEDED[0]);
+    assert!(has_value(&h, "LAYOUT"), "{:?}", node_values(&h.root));
+
+    let x = SHORT_LANDSCAPE.width / 2.0;
+    for _ in 0..4 {
+        if attach_on_screen(&h).is_some() {
+            break;
+        }
+        let path: Vec<Point> = (1..=12)
+            .map(|step| Point::new(x, 300.0 - f64::from(step) * 20.0))
+            .collect();
+        support::drag(&mut h.root, &mut h.state, Point::new(x, 300.0), &path);
+        h.root.event(
+            &mut h.state,
+            &pointer(PointerPhase::Up, path[path.len() - 1]),
+        );
+        h.settle();
+    }
+    let attach = attach_on_screen(&h).unwrap_or_else(|| {
+        panic!(
+            "Attach never came on screen: {:?}",
+            node_centers_by_label(&h.root, ATTACH)
+        )
+    });
+    h.tap(attach);
+    h.flush();
+    h.settle();
+    assert_eq!(h.depth(), 2, "the reachable Attach pushed the terminal");
+}
+
+#[test]
+fn a_tall_phone_keeps_the_whole_info_sheet_in_view_without_scrolling() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(PHONE, None);
+    h.await_sessions();
+    open_info_sheet(&mut h, SEEDED[0]);
+    let kill = node_centers_by_label(&h.root, KILL)[0];
+    assert!(kill.y < PHONE.height, "{kill:?}");
+    let sheet_top = node_centers_by_label(&h.root, "D")
+        .last()
+        .expect("the sheet's avatar")
+        .y;
+    assert!(
+        sheet_top > PHONE.height / 3.0,
+        "the panel still fits its content: {sheet_top}"
+    );
+}
+
 #[test]
 fn a_herdr_sheet_has_no_rename_or_kill_and_shows_the_agents_line() {
     let _g = serial();

@@ -7,8 +7,9 @@ use frust::authoring::{Color, DashPattern};
 use frust::icons::CHEVRON_RIGHT;
 use frust::{
     Align, Alignment, BorderStyle, ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, Either,
-    GestureDetector, Padding, SizedBox, TextAlign, View, WindowMetrics, button, colored_box,
-    column, component, container, divider, icon, row, semantics, text, use_context, wrap,
+    EitherOf3, GestureDetector, Padding, SizedBox, TextAlign, View, WindowMetrics, button,
+    colored_box, column, component, container, divider, icon, row, scroll_view, semantics, text,
+    use_context, wrap,
 };
 use frust_glyph::{BadgeVariant, avatar, badge};
 
@@ -25,7 +26,7 @@ use crate::ui::spacing;
 
 use super::super::pages::Actions;
 use super::backend_group::most_urgent;
-use super::pane_map::{CHIP_HEIGHT, pane_map, tab_chip};
+use super::pane_map::{CHIP_HEIGHT, chip_rows, pane_map, tab_chip};
 
 /// Design constants (Penpot 12 · Cockpit `infoSheet`, `stats`, `tabChips`).
 const AVATAR_SIZE: f64 = 36.0;
@@ -61,6 +62,12 @@ const SHEET_GUTTER: f64 = spacing::XXL;
 /// The phone frame's content width, for a mount with no published window metrics.
 const FALLBACK_WIDTH: f64 = 362.0;
 const CENTER_LEFT: Alignment = Alignment { x: -1.0, y: 0.0 };
+/// The sheet's height around the body: Glyph's 44 px handle strip and `ui::sheet`'s 20 px foot padding.
+const SHEET_CHROME: f64 = 64.0;
+/// Measured line heights, rounded up: a small label, the agents pill line and a button.
+const LABEL_LINE: f64 = 14.0;
+const FOOT_LINE: f64 = 24.0;
+const BUTTON_HEIGHT: f64 = 36.0;
 
 const LAYOUT_LABEL: &str = "LAYOUT";
 const CLIENTS_LABEL: &str = "CLIENTS";
@@ -124,12 +131,21 @@ impl Component for InfoSheet {
                 self.sheet.close();
             }
         }
-        let width = use_context::<WindowMetrics>().map_or(FALLBACK_WIDTH, |metrics| {
+        let metrics = use_context::<WindowMetrics>();
+        let width = metrics.map_or(FALLBACK_WIDTH, |metrics| {
             (metrics.size.width - 2.0 * SHEET_GUTTER).max(0.0)
         });
-        match state.last.clone() {
-            Some(session) => Either::Left(self.body(&session, state.chosen, width)),
-            None => Either::Right(SizedBox::<InfoSheetState>(None, None)),
+        let Some(session) = state.last.clone() else {
+            return EitherOf3::C(SizedBox::<InfoSheetState>(None, None));
+        };
+        let mutable = mutable(&session, self.read_only);
+        let room = metrics.map(body_room);
+        let body = self.body(&session, state.chosen, width);
+        match room.filter(|room| body_height(&session, mutable, width) > *room) {
+            Some(room) => {
+                EitherOf3::A(SizedBox::<InfoSheetState>(None, Some(room)).child(scroll_view(body)))
+            }
+            None => EitherOf3::B(body),
         }
     }
 }
@@ -199,6 +215,37 @@ impl InfoSheet {
         })
         .style(style)
     }
+}
+
+/// The height the sheet can give its body below the window's system bars.
+fn body_room(metrics: WindowMetrics) -> f64 {
+    let bars = metrics.insets.view_padding.top + metrics.insets.view_padding.bottom;
+    (metrics.size.height - bars - SHEET_CHROME).max(0.0)
+}
+
+/// The body's natural height, estimated a little high from its constants; past the room it scrolls.
+fn body_height(session: &Session, mutable: bool, width: f64) -> f64 {
+    let layout = if session.status.is_live() {
+        let rows = chip_rows(&session.layout.tabs_detail, width, CHIP_GAP).max(1) as f64;
+        let chips = rows * CHIP_HEIGHT + (rows - 1.0) * CHIP_GAP;
+        chips + MAP_GAP + MAP_HEIGHT + spacing::XS + LABEL_LINE
+    } else {
+        NOT_RUNNING_HEIGHT
+    };
+    let actions = if mutable {
+        2.0 * BUTTON_HEIGHT + BUTTON_GAP
+    } else {
+        BUTTON_HEIGHT
+    };
+    AVATAR_SIZE
+        + HEAD_TO_STATS
+        + STAT_HEIGHT
+        + 4.0 * BLOCK_GAP
+        + 2.0 * (LABEL_LINE + SECTION_GAP)
+        + layout
+        + FOOT_LINE
+        + HAIRLINE
+        + actions
 }
 
 /// The server refuses rename and kill for herdr, and a read-only token may not change anything.

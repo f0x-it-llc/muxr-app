@@ -47,6 +47,8 @@ const INDEX_RADIUS: f64 = 4.0;
 const INDEX_GAP: f64 = spacing::SM;
 const INDEX_TEXT_SIZE: f32 = 10.0;
 const CHIP_TEXT_SIZE: f32 = 11.0;
+/// A chip name's width per character, a little over the measured 11 px label average.
+const CHIP_CHAR_WIDTH: f64 = 7.5;
 
 /// A tile tap, handed the pane's wire id.
 pub(super) type PaneTap<S> = Rc<dyn Fn(&mut S, u32)>;
@@ -333,6 +335,29 @@ fn one_line<S: 'static>(content: String, style: TextStyle) -> impl View<S> + use
         .overflow(TextOverflow::Ellipsis)
 }
 
+/// How many rows the tab chips wrap into across `width`, estimated from the names' lengths.
+pub(super) fn chip_rows(tabs: &[TabSummary], width: f64, gap: f64) -> usize {
+    let chip = |tab: &TabSummary| {
+        CHIP_PAD_LEFT
+            + INDEX_SIZE
+            + INDEX_GAP
+            + tab.name.chars().count() as f64 * CHIP_CHAR_WIDTH
+            + CHIP_PAD_RIGHT
+    };
+    let mut rows = usize::from(!tabs.is_empty());
+    let mut used = 0.0;
+    for tab in tabs {
+        let w = chip(tab);
+        if used > 0.0 && used + gap + w > width {
+            rows += 1;
+            used = w;
+        } else {
+            used += if used > 0.0 { gap + w } else { w };
+        }
+    }
+    rows
+}
+
 /// One tab as a chip: its 1-based position badge and its name, amber while `on`; a tap runs `choose`.
 pub(super) fn tab_chip<S: 'static, F: Fn(&mut S) + 'static>(
     tab: &TabSummary,
@@ -503,6 +528,22 @@ mod tests {
         let frames = tile_frames(&old, 100.0, 50.0);
         assert_eq!(frames.iter().map(|f| f.pane).collect::<Vec<_>>(), [0]);
         assert_eq!(hidden_caption(&old).as_deref(), Some("+1 floating"));
+    }
+
+    #[test]
+    fn chip_rows_wrap_when_the_names_outgrow_the_width() {
+        let tab = |name: &str| TabSummary {
+            index: 0,
+            name: name.to_string(),
+            focused: false,
+            has_bell: false,
+            panes: Vec::new(),
+        };
+        assert_eq!(chip_rows(&[], 300.0, 4.0), 0);
+        let four = [tab("main"), tab("build"), tab("edit"), tab("logs")];
+        assert_eq!(chip_rows(&four, 760.0, 4.0), 1);
+        assert_eq!(chip_rows(&four, 200.0, 4.0), 2);
+        assert_eq!(chip_rows(&four, 90.0, 4.0), 4);
     }
 
     #[test]
