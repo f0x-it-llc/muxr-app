@@ -779,6 +779,7 @@ impl Actions {
         };
         let controller = Arc::clone(&self.controller);
         let after = after.clone();
+        let stamp = after.stamp();
         let space_id = space_id.clone();
         let tab_key = path.tab_key.clone();
         spawn_local(async move {
@@ -788,7 +789,7 @@ impl Actions {
             {
                 return;
             }
-            after.land(&controller).await;
+            after.land(&controller, stamp).await;
         });
     }
 
@@ -807,10 +808,11 @@ impl Actions {
     fn commit_agent(&self, after: &AfterCommit, agent: &AgentEntry) {
         let controller = Arc::clone(&self.controller);
         let after = after.clone();
+        let stamp = after.stamp();
         let agent = agent.clone();
         spawn_local(async move {
             if controller.commit_agent(&agent).await {
-                after.land(&controller).await;
+                after.land(&controller, stamp).await;
             }
         });
     }
@@ -818,13 +820,14 @@ impl Actions {
     fn commit_pane_then(&self, after: &AfterCommit, tab_key: &str, pane_id: u32, is_plugin: bool) {
         let controller = Arc::clone(&self.controller);
         let after = after.clone();
+        let stamp = after.stamp();
         let tab_key = tab_key.to_string();
         spawn_local(async move {
             if !controller.commit_pane(tab_key, pane_id, is_plugin).await {
                 // A refused verb toasts on its own; a dropped tap leaves the close to the first.
                 return;
             }
-            after.land(&controller).await;
+            after.land(&controller, stamp).await;
         });
     }
 
@@ -941,17 +944,24 @@ impl Actions {
     }
 
     /// A row under a browsed space switches to it first, so the tab lands where the user pointed;
-    /// this is also the only way into an empty space.
-    pub fn open_new_tab_dialog_in(&self, space_id: Option<&str>) {
+    /// this is also the only way into an empty space. `admit` is asked at the moment the dialog
+    /// would open, after the switch: the tree that was tapped may be a sheet on its way out.
+    pub fn open_new_tab_dialog_in(
+        &self,
+        space_id: Option<&str>,
+        admit: impl Fn() -> bool + 'static,
+    ) {
         let Some(space_id) = space_id.map(str::to_string) else {
-            self.open_new_tab_dialog();
+            if admit() {
+                self.open_new_tab_dialog();
+            }
             return;
         };
         let controller = Arc::clone(&self.controller);
         let actions = self.clone();
         spawn_local(async move {
             // Opening behind a refused or dropped switch would create in the wrong space.
-            if controller.adopt_space(space_id).await {
+            if controller.adopt_space(space_id).await && admit() {
                 actions.open_new_tab_dialog();
             }
         });
@@ -1125,24 +1135,42 @@ fn tree_actions<S: 'static>(actions: &Actions, after: AfterCommit, docked: bool)
         let new_tab_actions = actions.clone();
         let new_pane_actions = actions.clone();
         let menu_actions = actions.clone();
+        // Every dialog this tree opens asks first: one pushed over a sheet that is closing is
+        // popped in the sheet's place and strands the sheet's page (see `SheetHandle::admit_overlay`).
+        let (space_gate, tab_gate, pane_gate, new_space_gate, new_tab_gate) = (
+            after.clone(),
+            after.clone(),
+            after.clone(),
+            after.clone(),
+            after.clone(),
+        );
         TreeMutations {
             on_rename_space: Rc::new(move |_app: &mut S, id: &str, label: &str| {
-                rename_space_actions.open_rename_space_dialog(id, label);
+                if space_gate.admits_overlay() {
+                    rename_space_actions.open_rename_space_dialog(id, label);
+                }
             }),
             on_rename_tab: Rc::new(move |_app: &mut S, tab_id: u64, label: &str| {
-                rename_tab_actions.open_rename_tab_dialog(tab_id, label);
+                if tab_gate.admits_overlay() {
+                    rename_tab_actions.open_rename_tab_dialog(tab_id, label);
+                }
             }),
             on_rename_pane: Rc::new(
                 move |_app: &mut S, pane_id: u32, is_plugin: bool, title: &str| {
-                    rename_pane_actions.open_rename_pane_dialog(pane_id, is_plugin, title);
+                    if pane_gate.admits_overlay() {
+                        rename_pane_actions.open_rename_pane_dialog(pane_id, is_plugin, title);
+                    }
                 },
             ),
             on_new_space: Rc::new(move |_app: &mut S| {
-                new_space_actions.open_create_space_dialog();
+                if new_space_gate.admits_overlay() {
+                    new_space_actions.open_create_space_dialog();
+                }
             }),
             // A create lands where the connection is, so targeting is a switch, not a flag.
             on_new_tab: Rc::new(move |_app: &mut S, space: Option<&str>| {
-                new_tab_actions.open_new_tab_dialog_in(space);
+                let gate = new_tab_gate.clone();
+                new_tab_actions.open_new_tab_dialog_in(space, move || gate.admits_overlay());
             }),
             on_new_pane: Rc::new(move |_app: &mut S, path: &TabPath| {
                 new_pane_actions.new_tree_pane(path);

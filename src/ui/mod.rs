@@ -27,6 +27,10 @@ pub struct SheetHandle {
 struct SheetGuard {
     closed: Cell<bool>,
     pending: Cell<u64>,
+    /// A timed close is counting down: the sheet is leaving though still on screen.
+    armed: Cell<bool>,
+    /// Pages opened on top of the sheet so far; a timed close compares it with its own stamp.
+    overlays: Cell<u64>,
     close: Box<dyn Fn()>,
     then: RefCell<Option<Box<dyn FnOnce()>>>,
 }
@@ -37,6 +41,8 @@ impl SheetHandle {
             inner: Rc::new(SheetGuard {
                 closed: Cell::new(false),
                 pending: Cell::new(0),
+                armed: Cell::new(false),
+                overlays: Cell::new(0),
                 close: Box::new(close),
                 then: RefCell::new(None),
             }),
@@ -66,17 +72,53 @@ impl SheetHandle {
         }
     }
 
-    pub async fn close_after(&self, delay: Duration) {
+    /// Asks to put a page (a dialog) on top of the sheet. Refused once the sheet is closed or a
+    /// timed close is counting down: the sheet's exit pops the navigator's top page, so a page
+    /// pushed over a leaving sheet is popped in its place and the sheet's own page is stranded,
+    /// invisible and modal, swallowing every tap and back press.
+    pub fn admit_overlay(&self) -> bool {
+        if self.inner.closed.get() || self.inner.armed.get() {
+            return false;
+        }
+        self.inner.overlays.set(self.inner.overlays.get() + 1);
+        true
+    }
+
+    /// Taken when a commit starts, handed back to [`close_after`](Self::close_after) when it lands.
+    pub fn overlay_stamp(&self) -> u64 {
+        self.inner.overlays.get()
+    }
+
+    /// Closes a beat later, unless a page went up over the sheet since `stamp` was taken: that
+    /// page is now the top one, and the close would pop it instead of the sheet.
+    pub async fn close_after(&self, delay: Duration, stamp: u64) {
+        if self.inner.overlays.get() != stamp {
+            return;
+        }
         let ticket = self.inner.pending.get() + 1;
         self.inner.pending.set(ticket);
+        self.inner.armed.set(true);
+        // Dropped with the future: a cancelled beat must not leave the sheet refusing dialogs.
+        let _disarm = Disarm(&self.inner, ticket);
         clean_signals::time::sleep(delay).await;
-        if self.inner.pending.get() == ticket {
+        if self.inner.pending.get() == ticket && self.inner.overlays.get() == stamp {
             self.close();
         }
     }
 
     pub(crate) fn mark_closed(&self) {
         self.inner.closed.set(true);
+    }
+}
+
+/// Disarms the beat it belongs to, and only that one: a later tap's beat owns the flag by then.
+struct Disarm<'a>(&'a SheetGuard, u64);
+
+impl Drop for Disarm<'_> {
+    fn drop(&mut self) {
+        if self.0.pending.get() == self.1 {
+            self.0.armed.set(false);
+        }
     }
 }
 

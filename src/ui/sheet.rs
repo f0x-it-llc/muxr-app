@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use frust::{
     CrossAxisAlignment, EdgeInsets, NavigatorController, Padding, PopResult, View, column,
-    safe_area,
+    request_repaint, safe_area,
 };
 use frust_glyph::{GlyphSheetHandle, glyph_sheet, show_glyph_sheet};
 
@@ -21,6 +21,9 @@ pub fn show_sheet<State: 'static, V: View<State>>(
     let sheet = SheetHandle::new(move || {
         if let Some(handle) = close_cell.borrow().as_ref() {
             handle.close();
+            // The handle only bumps a cell the sheet reads in paint: on a still screen no frame
+            // comes, the close goes unseen and the sheet stays up behind an already-closed guard.
+            request_repaint();
         }
     });
     let body_sheet = sheet.clone();
