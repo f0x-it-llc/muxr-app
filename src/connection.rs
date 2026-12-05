@@ -1041,6 +1041,22 @@ mod tests {
     }
 
     #[test]
+    fn every_wire_backend_maps_to_its_server_backend_and_label() {
+        let known = [
+            (Backend::Zellij, ServerBackend::Zellij, "zellij"),
+            (Backend::Herdr, ServerBackend::Herdr, "herdr"),
+            (Backend::Tmux, ServerBackend::Tmux, "tmux"),
+            (Backend::Rex, ServerBackend::Rex, "rex"),
+        ];
+        for (wire, backend, label) in known {
+            assert_eq!(ServerBackend::from_wire(wire as i32), Some(backend));
+            assert_eq!(backend.label(), label);
+        }
+        assert_eq!(ServerBackend::from_wire(Backend::Unspecified as i32), None);
+        assert_eq!(ServerBackend::from_wire(999), None, "an unknown value");
+    }
+
+    #[test]
     fn the_mock_publishes_one_read_write_zellij_backend_with_mouse_input() {
         let controller = controller();
         controller.connect(target(false));
