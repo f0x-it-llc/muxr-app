@@ -114,12 +114,12 @@ impl Act {
         }
     }
 
-    /// Splits need the server's capability; zoom and float have no herdr verb; a lone pane has
-    /// no next one.
-    fn available(self, can_split: bool, herdr: bool, panes: usize) -> bool {
+    /// Splits need the server's capability; a pane-attached backend shows one pane, so zoom and
+    /// float mean nothing there; a lone pane has no next one.
+    fn available(self, can_split: bool, pane_attached: bool, panes: usize) -> bool {
         match self {
             Act::SplitRight | Act::SplitDown => can_split,
-            Act::Zoom | Act::Float => !herdr,
+            Act::Zoom | Act::Float => !pane_attached,
             Act::NextPane => panes > 1,
             Act::Rename | Act::Detach | Act::Close => true,
         }
@@ -173,7 +173,7 @@ fn targets(actions: &Actions) -> Vec<Target> {
     let active = controller.active_tab.get();
     let server = actions.connection.server_info.get();
     let can_split = controller.can_split(server.as_ref());
-    let herdr = controller.is_herdr_session();
+    let pane_attached = controller.is_pane_attached();
     let panes = tabs.iter().find(|tab| tab.key == active).map_or(0, |tab| {
         tab.panes.iter().filter(|pane| !pane.is_plugin).count()
     });
@@ -185,7 +185,7 @@ fn targets(actions: &Actions) -> Vec<Target> {
     });
     let acts = Act::ALL
         .into_iter()
-        .filter(|act| act.available(can_split, herdr, panes))
+        .filter(|act| act.available(can_split, pane_attached, panes))
         .map(Target::Act);
     chips
         .chain(std::iter::once(Target::Add))
@@ -704,4 +704,40 @@ impl Widget for PanelWidget {
     }
 
     fn semantics(&self, _ctx: &mut SemanticsCtx) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offered(can_split: bool, pane_attached: bool) -> Vec<Act> {
+        Act::ALL
+            .into_iter()
+            .filter(|act| act.available(can_split, pane_attached, 2))
+            .collect()
+    }
+
+    #[test]
+    fn zoom_and_float_are_offered_only_off_a_pane_attached_backend() {
+        for can_split in [true, false] {
+            let free = offered(can_split, false);
+            assert!(free.contains(&Act::Zoom) && free.contains(&Act::Float));
+            let attached = offered(can_split, true);
+            assert!(!attached.contains(&Act::Zoom) && !attached.contains(&Act::Float));
+        }
+    }
+
+    #[test]
+    fn split_keys_follow_the_capability_whatever_the_backend() {
+        for pane_attached in [true, false] {
+            let splits = |can_split| {
+                offered(can_split, pane_attached)
+                    .into_iter()
+                    .filter(|act| matches!(act, Act::SplitRight | Act::SplitDown))
+                    .count()
+            };
+            assert_eq!(splits(true), 2);
+            assert_eq!(splits(false), 0);
+        }
+    }
 }

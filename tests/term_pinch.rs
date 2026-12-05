@@ -4,13 +4,23 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use frust::authoring::{InputEvent, PaintScene, PointerPhase};
-use frust::{AnyView, GetUntracked, RwSignal, ScaleEvent, ScalePhase, any};
+use frust::{AnyView, Component, GetUntracked, RwSignal, ScaleEvent, ScalePhase, any};
 use frust_core::RenderRoot;
 use frust_text::TextContext;
 use kurbo::{Point, Size};
 
+use muxr::MuxrApp;
+use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_DEV_ID;
+use muxr::features::sessions::di::expect_sessions_repository;
+use muxr::features::settings::di::expect_preferences_repository;
+use muxr::features::terminal::data::repositories::mock_terminal_repository::{
+    clear_verb_log_for_tests, verb_log_for_tests,
+};
+use muxr::features::terminal::di::expect_terminal_repository;
+use muxr::features::terminal::presentation::controller::TerminalController;
 use muxr::features::terminal::presentation::term::chip::copy_chip;
 use muxr::features::terminal::presentation::term::selection::GridPoint;
 use muxr::features::terminal::presentation::term::{
@@ -330,4 +340,46 @@ fn a_spread_then_lifting_the_second_finger_keeps_long_press_off_until_the_first_
     hold(&mut m, 2_000.0);
     assert!(m.seam.range().is_some());
     assert_eq!(m.seam.haptic_count(), 1);
+}
+
+const REX_SESSION_ID: &str = "rex:6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b";
+
+fn fullscreen_verbs_after_a_pinch_and_a_zoom(session: &str) -> Vec<String> {
+    let c = Arc::new(TerminalController::new(
+        expect_terminal_repository(),
+        expect_sessions_repository(),
+        expect_preferences_repository(),
+        Some(session.to_string()),
+    ));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a current-thread runtime");
+    rt.block_on(c.load());
+    clear_verb_log_for_tests();
+    rt.block_on(async {
+        c.toggle_pane_fullscreen_from_pinch(40, false).await;
+        c.zoom_focused_pane().await;
+    });
+    verb_log_for_tests()
+        .into_iter()
+        .filter(|verb| verb.starts_with("toggle_pane_fullscreen"))
+        .collect()
+}
+
+#[test]
+fn a_pinch_on_a_rex_session_issues_no_fullscreen_rpc() {
+    let _guard = serial();
+    let _owner = setup();
+    let _state = MuxrApp.init();
+    assert_eq!(
+        fullscreen_verbs_after_a_pinch_and_a_zoom(REX_SESSION_ID),
+        Vec::<String>::new(),
+        "rex shows one pane per attach, so there is nothing to fullscreen"
+    );
+    assert_eq!(
+        fullscreen_verbs_after_a_pinch_and_a_zoom(SEEDED_DEV_ID).len(),
+        2,
+        "zellij still reaches the RPC on both paths"
+    );
 }

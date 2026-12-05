@@ -141,10 +141,10 @@ pub fn debug_live_probe() -> Option<LiveProbe> {
 
 #[derive(Clone, Default)]
 pub struct GridHooks {
-    /// `None` on herdr, whose single-pane stream has nothing a tap could focus.
+    /// `None` on a pane-attached backend, whose single-pane stream has nothing a tap could focus.
     pub on_content_tap: Option<term::ContentTapSink>,
     pub on_wheel: Option<term::WheelSink>,
-    /// `None` on herdr and on a read-only credential; see [`resolve_pinch_target`].
+    /// `None` on a pane-attached backend or a read-only credential; see [`resolve_pinch_target`].
     pub on_pinch: Option<term::PinchSink>,
 }
 
@@ -293,7 +293,7 @@ impl Component for TerminalScreen {
                 feed: session.feed.demo().map(Rc::clone),
             });
 
-            let on_content_tap: Option<term::ContentTapSink> = if controller.is_herdr_session() {
+            let on_content_tap: Option<term::ContentTapSink> = if controller.is_pane_attached() {
                 None
             } else {
                 let controller = Arc::clone(&controller);
@@ -351,7 +351,7 @@ impl Component for TerminalScreen {
                 })
             };
             // Read-only is fixed for the mount, so this untracked read is the whole gate.
-            let on_pinch: Option<term::PinchSink> = if controller.is_herdr_session()
+            let on_pinch: Option<term::PinchSink> = if controller.is_pane_attached()
                 || state.actions.connection.is_read_only.get_untracked()
             {
                 None
