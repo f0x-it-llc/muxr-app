@@ -10,14 +10,14 @@ use crate::agents::{AgentStatus, AgentSummary, agent_sort_key};
 use crate::connection::ConnectionController;
 use crate::failure::AppFailure;
 use crate::features::sessions::domain::entities::{
-    CreateSessionParams, LayoutSummary, PaneSummary, RenameRequest, Session, SessionAgent,
-    SessionBackend, SessionStatus, TabSummary, ThirdMetric,
+    CreateSessionParams, LayoutSummary, PaneRect, PaneSummary, RenameRequest, Session,
+    SessionAgent, SessionBackend, SessionStatus, TabSummary, ThirdMetric,
 };
 use crate::features::sessions::domain::repositories::SessionsRepository;
 use crate::net::agent_layouts::{AgentLayouts, agent_spaces, fetch_agent_layouts};
 use crate::net::proto::{
-    AgentList, AgentMsg, Backend, CreateSessionReq, Empty, Layout, RenameSessionReq, SessionInfo,
-    SessionRef,
+    AgentList, AgentMsg, Backend, CreateSessionReq, Empty, Layout, PaneMsg, RenameSessionReq,
+    SessionInfo, SessionRef,
 };
 use crate::net::{MuxrClient, error};
 
@@ -323,24 +323,29 @@ fn layout_derived_from(layout: Layout) -> LayoutDerived {
     let tabs_detail = layout
         .tabs
         .iter()
-        .map(|tab| TabSummary {
-            index: tab.position,
-            name: tab.name.clone(),
-            focused: tab.active,
-            has_bell: tab.has_bell,
-            panes: tab
-                .panes
-                .iter()
-                .filter(|pane| !pane.is_plugin)
-                .map(|pane| PaneSummary {
-                    id: pane.id,
-                    title: pane.title.clone(),
-                    cwd: Some(pane.cwd.clone()).filter(|cwd| !cwd.is_empty()),
-                    focused: pane.is_focused,
-                    floating: pane.is_floating,
-                    exited: pane.exited,
-                })
-                .collect(),
+        .map(|tab| {
+            let rects = pane_rects(&tab.panes);
+            TabSummary {
+                index: tab.position,
+                name: tab.name.clone(),
+                focused: tab.active,
+                has_bell: tab.has_bell,
+                panes: tab
+                    .panes
+                    .iter()
+                    .zip(rects)
+                    .filter(|(pane, _)| !pane.is_plugin)
+                    .map(|(pane, rect)| PaneSummary {
+                        id: pane.id,
+                        title: pane.title.clone(),
+                        cwd: Some(pane.cwd.clone()).filter(|cwd| !cwd.is_empty()),
+                        focused: pane.is_focused,
+                        floating: pane.is_floating,
+                        exited: pane.exited,
+                        rect,
+                    })
+                    .collect(),
+            }
         })
         .collect();
     LayoutDerived {
@@ -349,6 +354,70 @@ fn layout_derived_from(layout: Layout) -> LayoutDerived {
         preview,
         tabs_detail,
     }
+}
+
+/// One entry per input pane. Tiled, non-plugin panes with a size whose end fits in `u32` are
+/// normalised against their bounding box (so a tab bar or status line offset still lands on 0..1);
+/// every other pane, and every pane of a tab with an empty box, is `None`.
+fn pane_rects(panes: &[PaneMsg]) -> Vec<Option<PaneRect>> {
+    let tiled = |pane: &PaneMsg| {
+        let fits = |start: u32, len: u32| u64::from(start) + u64::from(len) <= u64::from(u32::MAX);
+        !pane.is_floating
+            && !pane.is_plugin
+            && pane.rows > 0
+            && pane.cols > 0
+            && fits(pane.x, pane.cols)
+            && fits(pane.y, pane.rows)
+    };
+    let mut bounds: Option<(u64, u64, u64, u64)> = None;
+    for pane in panes.iter().filter(|pane| tiled(pane)) {
+        let (x0, y0) = (u64::from(pane.x), u64::from(pane.y));
+        let (x1, y1) = (x0 + u64::from(pane.cols), y0 + u64::from(pane.rows));
+        bounds = Some(match bounds {
+            None => (x0, y0, x1, y1),
+            Some((bx0, by0, bx1, by1)) => (bx0.min(x0), by0.min(y0), bx1.max(x1), by1.max(y1)),
+        });
+    }
+    let Some((x0, y0, x1, y1)) = bounds else {
+        return vec![None; panes.len()];
+    };
+    if x1 <= x0 || y1 <= y0 {
+        return vec![None; panes.len()];
+    }
+    let (width, height) = ((x1 - x0) as f64, (y1 - y0) as f64);
+    let fullscreen = panes.iter().any(|pane| tiled(pane) && pane.is_fullscreen);
+    panes
+        .iter()
+        .map(|pane| {
+            if !tiled(pane) || (fullscreen && !pane.is_fullscreen) {
+                return None;
+            }
+            if fullscreen {
+                return unit_rect(0.0, 0.0, 1.0, 1.0);
+            }
+            let x = (u64::from(pane.x) - x0) as f64 / width;
+            let y = (u64::from(pane.y) - y0) as f64 / height;
+            unit_rect(
+                x,
+                y,
+                f64::from(pane.cols) / width,
+                f64::from(pane.rows) / height,
+            )
+        })
+        .collect()
+}
+
+fn unit_rect(x: f64, y: f64, w: f64, h: f64) -> Option<PaneRect> {
+    const SLACK: f64 = 1e-6;
+    let fraction = |v: f64| {
+        (v.is_finite() && (-SLACK..=1.0 + SLACK).contains(&v)).then(|| v.clamp(0.0, 1.0) as f32)
+    };
+    Some(PaneRect {
+        x: fraction(x)?,
+        y: fraction(y)?,
+        w: fraction(w)?,
+        h: fraction(h)?,
+    })
 }
 
 fn backend_prefix(id: &str) -> Option<(&str, &str)> {
@@ -424,7 +493,7 @@ fn optimistic_session(id: String, name: String, backend: SessionBackend) -> Sess
 mod tests {
     use frust::GetUntracked;
 
-    use crate::net::proto::{ActionAck, PaneMsg, TabMsg};
+    use crate::net::proto::{ActionAck, TabMsg};
     use crate::net::testing::MuxrdFixture;
 
     use super::*;
@@ -566,6 +635,97 @@ mod tests {
             is_plugin: false,
             is_fullscreen: false,
         }
+    }
+
+    fn placed(x: u32, y: u32, cols: u32, rows: u32) -> PaneMsg {
+        PaneMsg {
+            x,
+            y,
+            cols,
+            rows,
+            ..pane("p")
+        }
+    }
+
+    fn near(rect: Option<PaneRect>, x: f32, y: f32, w: f32, h: f32) {
+        let r = rect.expect("a rect");
+        for (got, want) in [(r.x, x), (r.y, y), (r.w, w), (r.h, h)] {
+            assert!((got - want).abs() < 1e-3, "{r:?} vs {x} {y} {w} {h}");
+        }
+    }
+
+    #[test]
+    fn a_60_40_split_with_a_stacked_right_half_yields_fractions() {
+        let rects = pane_rects(&[
+            placed(0, 0, 60, 40),
+            placed(60, 0, 40, 20),
+            placed(60, 20, 40, 20),
+        ]);
+        near(rects[0], 0.0, 0.0, 0.6, 1.0);
+        near(rects[1], 0.6, 0.0, 0.4, 0.5);
+        near(rects[2], 0.6, 0.5, 0.4, 0.5);
+    }
+
+    #[test]
+    fn an_offset_origin_still_normalises_to_the_unit_square() {
+        let rects = pane_rects(&[placed(0, 1, 50, 20), placed(50, 1, 50, 20)]);
+        near(rects[0], 0.0, 0.0, 0.5, 1.0);
+        near(rects[1], 0.5, 0.0, 0.5, 1.0);
+        let rects = pane_rects(&[placed(10, 3, 30, 10)]);
+        near(rects[0], 0.0, 0.0, 1.0, 1.0);
+    }
+
+    #[test]
+    fn floating_plugin_and_zero_sized_panes_get_none_and_do_not_widen_the_box() {
+        let mut floating = placed(5, 5, 200, 200);
+        floating.is_floating = true;
+        let mut plugin = placed(0, 0, 300, 1);
+        plugin.is_plugin = true;
+        let rects = pane_rects(&[placed(0, 0, 80, 24), floating, plugin, placed(0, 0, 0, 0)]);
+        near(rects[0], 0.0, 0.0, 1.0, 1.0);
+        assert!(rects[1..].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_fullscreen_pane_takes_the_whole_map_and_hides_its_neighbours() {
+        let mut zoomed = placed(0, 0, 100, 40);
+        zoomed.is_fullscreen = true;
+        let rects = pane_rects(&[placed(0, 0, 50, 36), zoomed, placed(50, 0, 50, 36)]);
+        near(rects[1], 0.0, 0.0, 1.0, 1.0);
+        assert_eq!((rects[0], rects[2]), (None, None));
+    }
+
+    #[test]
+    fn a_tab_with_an_empty_box_has_no_rects() {
+        let rects = pane_rects(&[placed(0, 0, 0, 0), placed(3, 3, 0, 5)]);
+        assert_eq!(rects, vec![None, None]);
+    }
+
+    #[test]
+    fn a_pane_whose_end_overflows_u32_gets_no_rect_and_leaves_the_others_intact() {
+        let rects = pane_rects(&[placed(0, 0, 80, 24), placed(u32::MAX, 0, 1, 24)]);
+        near(rects[0], 0.0, 0.0, 1.0, 1.0);
+        assert_eq!(rects[1], None);
+        let rects = pane_rects(&[placed(0, u32::MAX, 10, 1)]);
+        assert_eq!(rects, vec![None]);
+    }
+
+    #[test]
+    fn panes_whose_wrapped_ends_would_make_a_zero_box_get_no_rects() {
+        let rects = pane_rects(&[
+            placed(u32::MAX, 0, 1, 1),
+            placed(u32::MAX - 1, u32::MAX - 1, 2, 2),
+        ]);
+        assert_eq!(rects, vec![None, None]);
+    }
+
+    #[test]
+    fn unit_rect_rejects_non_finite_and_out_of_range_fractions_and_clamps_float_slack() {
+        assert_eq!(unit_rect(f64::NAN, 0.0, 1.0, 1.0), None);
+        assert_eq!(unit_rect(0.0, 0.0, f64::INFINITY, 1.0), None);
+        assert_eq!(unit_rect(0.0, 0.0, 1.5, 1.0), None);
+        let rect = unit_rect(-1e-9, 0.0, 1.0 + 1e-9, 1.0).expect("within slack");
+        assert_eq!((rect.x, rect.w), (0.0, 1.0));
     }
 
     fn tab(panes: Vec<PaneMsg>) -> TabMsg {

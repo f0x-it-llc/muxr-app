@@ -1,6 +1,6 @@
 use crate::failure::AppFailure;
 use crate::features::sessions::domain::entities::{
-    CreateSessionParams, RenameRequest, Session, SessionAgent,
+    CreateSessionParams, RenameRequest, Session, SessionAgent, SessionBackend,
 };
 
 #[cfg_attr(not(target_arch = "wasm32"), clean_signals::async_trait)]
@@ -20,4 +20,13 @@ pub trait SessionsRepository {
     async fn list_agents(&self, _session_id: String) -> Result<Vec<SessionAgent>, AppFailure> {
         Ok(Vec::new())
     }
+}
+
+/// Which backend groups the user collapsed, remembered per server (`endpoint` is the `host:port` string).
+pub trait GroupCollapseRepository: Send + Sync {
+    /// The collapsed backends for that server; empty on any error.
+    fn load(&self, endpoint: &str) -> Vec<SessionBackend>;
+
+    /// Replaces that server's collapsed set; other servers' entries are kept.
+    fn save(&self, endpoint: &str, collapsed: &[SessionBackend]);
 }

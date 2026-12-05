@@ -19,6 +19,7 @@ use frust_scene::GlyphRun;
 use kurbo::{Rect, Size};
 use peniko::Color;
 
+use muxr::agents::AgentSummary;
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::features::sessions::di::{expect_mock_sessions_repository, expect_sessions_repository};
 use muxr::features::sessions::domain::entities::{CreateSessionParams, SessionBackend};
@@ -31,7 +32,8 @@ use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    char_key, node_centers_by_value, node_values, pointer, pump_frames, serial, setup, surface, tap,
+    char_key, node_centers_by_value, node_labels, node_values, pointer, pump_frames, serial, setup,
+    surface, tap,
 };
 
 const SURFACE: Size = Size::new(340.0, 650.0);
@@ -632,10 +634,12 @@ const BAND_PIECES: usize = SEEDED.len() + 1;
 const BAND_LANDED_MS: f64 =
     MIN_DENSE_MS + ASSEMBLY_OFFSET_MS + PIECE_DELAYS_MS[BAND_PIECES - 1] + PIECE_IN_MS;
 const FOURTH_NAME: &str = "late-arrival";
-const CHURNED_PANES: &str = "\u{25a3} 10 panes";
+/// A churned session's roll-up: a field the overlay is not keyed on, visible on a phone row.
+const CHURNED_AGENTS: &str = "1 agent, working";
+const CHURNED_ID: &str = "tmux:ops";
 
-/// The glyph ids a card's name paints — `session_card` inks the theme's
-/// `label_large` slot, and inking replaces only the color.
+/// The glyph ids a session row's name paints: colour and size change no id, so the theme's
+/// `label_large` face stands in for the row's name style.
 fn name_ids(name: &str) -> Vec<u32> {
     glyph_ids(name, &frust_glyph::baseline().type_scale.label_large)
 }
@@ -701,8 +705,14 @@ fn seed_extra_session(name: &str) {
     }
 }
 
-fn churn_session(name: &str) {
-    expect_mock_sessions_repository().churn(name);
+fn churn_session(id: &str) {
+    let agents = AgentSummary {
+        total: 1,
+        working: 1,
+        kinds: vec!["claude".to_string()],
+        ..AgentSummary::default()
+    };
+    expect_mock_sessions_repository().seed_agents_for_tests(id, Some(agents));
 }
 
 struct Band {
@@ -820,7 +830,9 @@ impl Band {
             self.root.rebuild(&mut self.logic, &mut self.state);
             let text_any: &mut dyn Any = &mut self.tcx;
             self.root.layout_with_text(surface(), text_any);
-            if node_values(&self.root).iter().any(|v| v == name) {
+            let mut printed = node_values(&self.root);
+            printed.extend(node_labels(&self.root));
+            if printed.iter().any(|v| v == name) {
                 return;
             }
             assert!(Instant::now() < deadline, "timed out waiting for {name:?}");
@@ -967,10 +979,13 @@ fn reduced_motion_leaves_the_band_live_from_its_first_frame() {
         "no rain plays under reduced motion: {} runs",
         scene.glyph_runs
     );
-    assert_eq!(
-        firing.fills, scene.fills,
-        "the overlay's one frame filled a box of its own over a band already \
-         live beneath it; both frames owe the strip's hairline and nothing else"
+    let hairlines_only = |fills: &[(Point, Size)]| fills.iter().all(|(_, size)| size.height <= 1.0);
+    assert!(
+        hairlines_only(&firing.fills) && hairlines_only(&scene.fills),
+        "the overlay's one frame filled a box of its own over a band already live beneath it; \
+         both frames owe the strip's and the groups' hairlines and nothing else: {:?} / {:?}",
+        firing.fills,
+        scene.fills
     );
 
     let before = band.depth();
@@ -1015,8 +1030,8 @@ fn a_churn_only_poll_inside_the_tail_still_hands_the_tap_over() {
     band.settle_first_load();
     band.drive_to(BAND_LANDED_MS + 100.0);
 
-    churn_session(SEEDED[0]);
-    band.wait_for_poll(CHURNED_PANES);
+    churn_session(CHURNED_ID);
+    band.wait_for_poll(CHURNED_AGENTS);
 
     let mid_tail = band.step();
     for (name, copies) in SEEDED.iter().zip(BAND_COPIES) {

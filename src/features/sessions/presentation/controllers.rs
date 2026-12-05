@@ -87,10 +87,15 @@ pub struct SessionsController {
     /// The Tablet detail's selection, keyed by [`Session::id`]; cleared by a load whose set lacks that id.
     pub selected: RwSignal<Option<String>>,
     pub agents: RwSignal<Vec<SessionAgent>>,
+    /// The session [`Self::agents`] belongs to, written with it; `None` while the list is empty.
+    pub agents_of: RwSignal<Option<String>>,
     repository: Arc<dyn SessionsRepository + Send + Sync>,
     glimpse_sink: Option<(LastSeenHandle, Arc<ConnectionController>)>,
     detail_visible: AtomicBool,
     agents_for: Mutex<Option<String>>,
+    /// A surface-chosen target (a dialog): wins over the selection while its session is listed and live,
+    /// publishing an empty list while that session reports no agents; cleared once it is gone.
+    agents_override: Mutex<Option<String>>,
     /// Bumped by every agents fetch and retarget: only the newest fetch for the current target publishes.
     agents_generation: AtomicU64,
     /// The poll tick's own single-flight claim on the agents fetch: a hung agents read never stalls the list.
@@ -103,6 +108,14 @@ pub struct SessionsController {
     generation: AtomicU64,
     failure_streak: AtomicU32,
     trouble: Mutex<Option<ConnectionTrouble>>,
+}
+
+/// How an agents target's session stands in the current list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Watched {
+    Reporting,
+    Quiet,
+    Gone,
 }
 
 impl SessionsController {
@@ -118,10 +131,12 @@ impl SessionsController {
             first_load_settled: RwSignal::new(false),
             selected: RwSignal::new(None),
             agents: RwSignal::new(Vec::new()),
+            agents_of: RwSignal::new(None),
             repository,
             glimpse_sink: use_last_seen().zip(frust::use_context::<Arc<ConnectionController>>()),
             detail_visible: AtomicBool::new(false),
             agents_for: Mutex::new(None),
+            agents_override: Mutex::new(None),
             agents_generation: AtomicU64::new(0),
             agents_in_flight: AtomicBool::new(false),
             offline: AtomicBool::new(false),
@@ -331,23 +346,65 @@ impl SessionsController {
         }
     }
 
-    fn agents_target(&self) -> Option<String> {
+    /// `Some(id)` makes that session the agents target regardless of selection and detail visibility
+    /// and starts a fetch; `None` drops the override and restores the selection rule.
+    pub fn watch_agents_for(self: &Arc<Self>, session_id: Option<String>) {
+        if self.set_agents_override(session_id).is_some() {
+            let controller = Arc::clone(self);
+            frust::spawn_local(async move { controller.refresh_agents().await });
+        }
+    }
+
+    fn set_agents_override(&self, session_id: Option<String>) -> Option<String> {
+        *self
+            .agents_override
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = session_id;
+        self.retarget_agents()
+    }
+
+    fn watched(&self, id: &str) -> Option<Watched> {
+        self.sessions.try_with_untracked(|sessions| {
+            match sessions.iter().find(|session| session.id == id) {
+                Some(session) if session.status.is_live() => {
+                    if session.agents.as_ref().is_some_and(|a| !a.is_empty()) {
+                        Watched::Reporting
+                    } else {
+                        Watched::Quiet
+                    }
+                }
+                _ => Watched::Gone,
+            }
+        })
+    }
+
+    fn selection_target(&self) -> Option<String> {
         if !self.detail_visible.load(Ordering::Relaxed) {
             return None;
         }
         let selected = self.selected.try_get_untracked().flatten()?;
-        let wanted = self.sessions.try_with_untracked(|sessions| {
-            sessions.iter().any(|session| {
-                session.id == selected
-                    && session.status.is_live()
-                    && session.agents.as_ref().is_some_and(|a| !a.is_empty())
-            })
-        })?;
-        wanted.then_some(selected)
+        (self.watched(&selected)? == Watched::Reporting).then_some(selected)
     }
 
+    /// The override wins while its session is listed and live, a quiet one holding the target empty;
+    /// a gone one is dropped here and the selection rule takes over.
     fn retarget_agents(&self) -> Option<String> {
-        let target = self.agents_target();
+        let target = {
+            let mut watched = self
+                .agents_override
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let standing = watched.as_deref().map(|id| self.watched(id));
+            match standing {
+                Some(Some(Watched::Reporting)) => watched.clone(),
+                Some(Some(Watched::Quiet) | None) => None,
+                Some(Some(Watched::Gone)) | None => {
+                    *watched = None;
+                    drop(watched);
+                    self.selection_target()
+                }
+            }
+        };
         let mut current = self
             .agents_for
             .lock()
@@ -356,7 +413,7 @@ impl SessionsController {
             *current = target.clone();
             drop(current);
             self.agents_generation.fetch_add(1, Ordering::SeqCst);
-            self.publish_agents(Vec::new());
+            self.publish_agents(None, Vec::new());
         }
         target
     }
@@ -368,14 +425,14 @@ impl SessionsController {
             return;
         };
         let generation = self.agents_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let answer = self.repository.list_agents(target).await;
+        let answer = self.repository.list_agents(target.clone()).await;
         if self.agents_generation.load(Ordering::SeqCst) != generation || !self.alive() {
             return;
         }
         match answer {
             Ok(mut agents) => {
                 agents.sort_by_key(|agent| agent_sort_key(agent.status, agent.change_seq));
-                self.publish_agents(agents);
+                self.publish_agents(Some(target), agents);
             }
             Err(failure) => {
                 log::debug!("sessions: list_agents failed, keeping the rows: {failure}")
@@ -388,7 +445,11 @@ impl SessionsController {
     }
 
     /// Read-compare-then-write, so an unchanged list never rebuilds.
-    fn publish_agents(&self, agents: Vec<SessionAgent>) {
+    fn publish_agents(&self, of: Option<String>, agents: Vec<SessionAgent>) {
+        let of = of.filter(|_| !agents.is_empty());
+        if self.agents_of.try_with_untracked(|current| *current != of) == Some(true) {
+            self.agents_of.set(of);
+        }
         if self.agents.try_with_untracked(|current| *current != agents) == Some(true) {
             self.agents.set(agents);
         }
@@ -1375,5 +1436,199 @@ mod tests {
         });
 
         assert!(c.first_load_settled.get_untracked());
+    }
+
+    struct AgentsProbe {
+        sessions: Vec<Session>,
+        calls: Mutex<Vec<String>>,
+        gates: Mutex<std::collections::HashMap<String, Arc<tokio::sync::Notify>>>,
+    }
+
+    fn probe_session(id: &str, agents: bool) -> Session {
+        let mut session = gated_session(0);
+        session.id = id.to_string();
+        session.agents = agents.then(|| crate::agents::AgentSummary {
+            total: 1,
+            blocked: 0,
+            done: 0,
+            working: 1,
+            idle: 0,
+            unknown: 0,
+            kinds: vec!["claude".to_string()],
+        });
+        session
+    }
+
+    fn probe_agent(name: &str) -> SessionAgent {
+        SessionAgent {
+            pane_id: 1,
+            tab_position: Some(0),
+            space_id: None,
+            space_name: None,
+            tab_name: "work".to_string(),
+            kind: "claude".to_string(),
+            name: Some(name.to_string()),
+            display_kind: None,
+            status: crate::agents::AgentStatus::Working,
+            title: None,
+            summary: None,
+            change_seq: 1,
+        }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), clean_signals::async_trait)]
+    #[cfg_attr(target_arch = "wasm32", clean_signals::async_trait(?Send))]
+    impl SessionsRepository for AgentsProbe {
+        async fn list_sessions(&self) -> Result<Vec<Session>, AppFailure> {
+            Ok(self.sessions.clone())
+        }
+        async fn list_agents(&self, session_id: String) -> Result<Vec<SessionAgent>, AppFailure> {
+            self.calls.lock().expect("ok").push(session_id.clone());
+            let gate = self.gates.lock().expect("ok").get(&session_id).cloned();
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            Ok(vec![probe_agent(&session_id)])
+        }
+        async fn create_session(
+            &self,
+            _params: CreateSessionParams,
+        ) -> Result<Session, AppFailure> {
+            Err(AppFailure::Internal("not implemented".to_string()))
+        }
+        async fn rename_session(&self, _request: RenameRequest) -> Result<Session, AppFailure> {
+            Err(AppFailure::Internal("not implemented".to_string()))
+        }
+        async fn kill_session(&self, _id: String) -> Result<(), AppFailure> {
+            Err(AppFailure::Internal("not implemented".to_string()))
+        }
+    }
+
+    fn probe_controller(sessions: Vec<Session>) -> (Arc<AgentsProbe>, SessionsController) {
+        let repo = Arc::new(AgentsProbe {
+            sessions,
+            calls: Mutex::new(Vec::new()),
+            gates: Mutex::new(Default::default()),
+        });
+        let c =
+            SessionsController::new(Arc::clone(&repo) as Arc<dyn SessionsRepository + Send + Sync>);
+        block_on(c.refresh());
+        (repo, c)
+    }
+
+    fn agent_names(c: &SessionsController) -> Vec<String> {
+        c.agents
+            .get_untracked()
+            .into_iter()
+            .filter_map(|a| a.name)
+            .collect()
+    }
+
+    #[test]
+    fn an_override_publishes_agents_with_no_selection_and_the_detail_hidden() {
+        let (_repo, c) = probe_controller(vec![probe_session("a", true)]);
+        assert!(c.set_agents_override(Some("a".into())).is_some());
+        block_on(c.refresh_agents());
+        assert_eq!(agent_names(&c), vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn switching_the_override_never_shows_the_previous_sessions_rows() {
+        let (repo, c) = probe_controller(vec![probe_session("a", true), probe_session("b", true)]);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        repo.gates
+            .lock()
+            .expect("ok")
+            .insert("a".into(), Arc::clone(&gate));
+        block_on(async {
+            c.set_agents_override(Some("a".into()));
+            let first = c.refresh_agents();
+            let rest = async {
+                tokio::task::yield_now().await;
+                c.set_agents_override(Some("b".into()));
+                c.refresh_agents().await;
+                assert_eq!(agent_names(&c), vec!["b".to_string()]);
+                gate.notify_one();
+            };
+            tokio::join!(first, rest);
+        });
+        assert_eq!(agent_names(&c), vec!["b".to_string()]);
+    }
+
+    #[test]
+    fn dropping_the_override_restores_the_selection_rule() {
+        let (_repo, c) = probe_controller(vec![probe_session("a", true), probe_session("b", true)]);
+        c.select("b");
+        c.set_agents_override(Some("a".into()));
+        block_on(c.refresh_agents());
+        assert_eq!(agent_names(&c), vec!["a".to_string()]);
+        assert!(
+            c.set_agents_override(None).is_none(),
+            "hidden detail: no target"
+        );
+        assert!(c.agents.get_untracked().is_empty());
+        c.detail_visible.store(true, Ordering::Relaxed);
+        assert_eq!(c.set_agents_override(None).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn the_override_clears_when_the_session_vanishes_or_stops() {
+        for replacement in [
+            vec![],
+            vec![{
+                let mut s = probe_session("a", true);
+                s.status = SessionStatus::Resurrectible;
+                s
+            }],
+        ] {
+            let (_repo, c) = probe_controller(vec![probe_session("a", true)]);
+            c.set_agents_override(Some("a".into()));
+            block_on(c.refresh_agents());
+            assert_eq!(agent_names(&c), vec!["a".to_string()]);
+            c.sessions.set(replacement);
+            assert!(c.retarget_agents().is_none());
+            assert!(c.agents.get_untracked().is_empty());
+            assert!(c.agents_override.lock().expect("ok").is_none());
+        }
+    }
+
+    #[test]
+    fn a_transient_agentless_snapshot_empties_the_list_but_keeps_the_override() {
+        let (repo, c) = probe_controller(vec![probe_session("a", true), probe_session("b", true)]);
+        c.detail_visible.store(true, Ordering::Relaxed);
+        c.select("b");
+        c.set_agents_override(Some("a".into()));
+        block_on(c.refresh_agents());
+        assert_eq!(agent_names(&c), vec!["a".to_string()]);
+
+        c.sessions
+            .set(vec![probe_session("a", false), probe_session("b", true)]);
+        assert!(
+            c.retarget_agents().is_none(),
+            "a quiet override holds the target, never the selection"
+        );
+        assert!(c.agents.get_untracked().is_empty());
+        assert_eq!(c.agents_override.lock().expect("ok").as_deref(), Some("a"));
+        let calls = repo.calls.lock().expect("ok").len();
+        block_on(c.refresh_agents());
+        assert_eq!(
+            repo.calls.lock().expect("ok").len(),
+            calls,
+            "no fetch while quiet"
+        );
+
+        c.sessions
+            .set(vec![probe_session("a", true), probe_session("b", true)]);
+        block_on(c.refresh_agents());
+        assert_eq!(agent_names(&c), vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn a_session_without_agents_as_the_override_issues_no_call() {
+        let (repo, c) = probe_controller(vec![probe_session("z", false)]);
+        assert!(c.set_agents_override(Some("z".into())).is_none());
+        block_on(c.refresh_agents());
+        assert!(c.agents.get_untracked().is_empty());
+        assert!(repo.calls.lock().expect("ok").is_empty());
     }
 }

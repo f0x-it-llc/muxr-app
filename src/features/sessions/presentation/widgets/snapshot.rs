@@ -10,13 +10,15 @@ use frust::authoring::{
     PaintCtx, PaintScene, SemanticsCtx, Size, Widget, build_child, rebuild_child, teardown_child,
 };
 use frust::{
-    Align, Alignment, AnyView, Axis, CrossAxisAlignment, EdgeInsets, Either, FlexView, Padding,
-    SizedBox, View, any, flexible, icons, inflexible, safe_area, scroll_view,
+    Align, Alignment, Axis, CrossAxisAlignment, EdgeInsets, Either, FlexView, Padding, SizedBox,
+    View, flexible, icons, inflexible, safe_area, scroll_view, use_context,
 };
 use frust_glyph::{TitleDirection, TitlePosition, app_bar};
 
 use crate::connection::ServerInfo;
 use crate::features::servers::domain::entities::PageSnapshot;
+use crate::features::sessions::di::SharedGroupCollapseRepository;
+use crate::features::sessions::domain::entities::SessionBackend;
 use crate::responsive::Responsive;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::spacing;
@@ -25,8 +27,8 @@ use crate::ui::topbar::{bar_icon, brand_leading};
 use super::super::heartbeat::HeartbeatVisual;
 use super::super::pages::SessionsState;
 use super::{
-    CardMode, LoadPhase, detail_pane, gapped_column, host_of, master_detail, new_session_row,
-    page_tone, server_strip, session_card, tablet_list, tablet_list_pieces,
+    LoadPhase, available_backends, compact_list_pieces, detail_pane, gapped_column, host_of,
+    master_detail, page_tone, server_strip, tablet_list, tablet_list_pieces,
 };
 
 const FALLBACK_TITLE: &str = "muxrd";
@@ -62,7 +64,8 @@ pub fn sessions_snapshot<S: 'static>(page: &PageSnapshot, rule: Responsive) -> i
             SETTINGS_LABEL,
             |_: &mut SessionsState| {},
         )]);
-    let body = body(page, rule, &colors);
+    let collapsed = collapsed_for(page.info.as_ref());
+    let body = body(page, rule, &collapsed, &colors);
     let screen = FlexView::new(Axis::Vertical, vec![inflexible(bar), flexible(1, body)])
         .cross_axis(CrossAxisAlignment::Stretch);
     Inert {
@@ -71,9 +74,19 @@ pub fn sessions_snapshot<S: 'static>(page: &PageSnapshot, rule: Responsive) -> i
     }
 }
 
+/// The groups that server's live page collapses; none where no store is provided.
+fn collapsed_for(info: Option<&ServerInfo>) -> Vec<SessionBackend> {
+    let repository = use_context::<SharedGroupCollapseRepository>();
+    match (repository, info) {
+        (Some(repository), Some(info)) => repository.load(&info.endpoint),
+        _ => Vec::new(),
+    }
+}
+
 fn body<'a>(
     page: &'a PageSnapshot,
     rule: Responsive,
+    collapsed: &[SessionBackend],
     colors: &'a Palette,
 ) -> impl View<SessionsState> + use<'a> {
     let strip = server_strip(
@@ -82,36 +95,39 @@ fn body<'a>(
         page.read_only,
         colors,
     );
+    let available = available_backends(page.info.as_ref());
     if rule.is_tablet() {
         let full = rule.is_full();
         let pieces = tablet_list_pieces(
             &page.sessions,
+            &available,
             LoadPhase::Loaded,
             page.read_only,
+            collapsed,
             None,
-            full,
             colors,
         );
         let list = scroll_view(tablet_list(pieces));
-        let footer = Some(new_session_row(colors, page.read_only));
         let detail = detail_pane(
             &page.sessions,
-            &[],
-            None,
+            (None, &[]),
+            (None, None),
             LoadPhase::Loaded,
             page.read_only,
             full,
             colors,
         );
-        let body = master_detail(strip, list, footer, detail, full, colors);
+        let body = master_detail(strip, list, detail, full, colors);
         return Either::Left(page_tone(body, colors));
     }
-    let mut pieces: Vec<AnyView<SessionsState>> = page
-        .sessions
-        .iter()
-        .map(|session| any(session_card(session, colors, CardMode::Compact)))
-        .collect();
-    pieces.push(any(new_session_row(colors, page.read_only)));
+    let pieces = compact_list_pieces(
+        &page.sessions,
+        &available,
+        LoadPhase::Loaded,
+        page.read_only,
+        collapsed,
+        colors,
+    );
     let list = Padding(
         EdgeInsets::symmetric(LIST_PAD_X, LIST_PAD_Y),
         gapped_column(pieces, LIST_GAP),
@@ -195,6 +211,7 @@ mod tests {
     use crate::features::sessions::domain::entities::{
         LayoutSummary, Session, SessionBackend, SessionStatus, ThirdMetric,
     };
+    use frust::AnyView;
     use frust_core::{
         InputEvent, PointerButton, PointerEvent, PointerPhase, RenderRoot, WindowInsets,
         WindowMetrics,
@@ -257,27 +274,29 @@ mod tests {
     }
 
     #[test]
-    fn a_compact_snapshot_prints_the_sessions_names_and_the_create_row() {
+    fn a_compact_snapshot_prints_the_sessions_names_in_their_backend_group() {
         let root = mounted(
             &page(&["alpha", "beta"]),
             rule_at(390.0, 844.0),
             Size::new(390.0, 844.0),
         );
         let values = values(&root);
-        for wanted in ["alpha", "beta", "new session"] {
+        for wanted in ["alpha", "beta", "zellij", "MULTIPLEXERS", "2 sessions"] {
             assert!(values.iter().any(|v| v == wanted), "{wanted}: {values:?}");
         }
     }
 
     #[test]
-    fn a_tablet_snapshot_prints_the_list_column_beside_the_unselected_detail() {
+    fn a_tablet_snapshot_prints_the_grouped_master_column_beside_the_unselected_detail() {
         let root = mounted(
             &page(&["alpha"]),
             rule_at(1024.0, 720.0),
             Size::new(1024.0, 720.0),
         );
         let values = values(&root);
-        assert!(values.iter().any(|v| v == "alpha"), "{values:?}");
+        for wanted in ["alpha", "zellij", "MULTIPLEXERS", "1 session"] {
+            assert!(values.iter().any(|v| v == wanted), "{wanted}: {values:?}");
+        }
     }
 
     #[test]
