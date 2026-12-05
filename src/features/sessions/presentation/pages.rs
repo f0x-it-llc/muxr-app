@@ -1,4 +1,4 @@
-//! The `/sessions` route: the session list and every action a card or its management sheet can take.
+//! The `/sessions` route: the session list and every action a row, a card or its info sheet can take.
 //! Every push goes through [`Actions`], which pauses the controller's mock poll first; both cadence
 //! loops re-resolve `layout_refresh_secs` before every sleep.
 
@@ -47,7 +47,6 @@ use crate::routes::{
 };
 use crate::ui::dialogs::{confirm_dialog, name_input_dialog};
 use crate::ui::palette::Palette;
-use crate::ui::sheet::show_sheet;
 use crate::ui::spacing;
 use crate::ui::splash::loading::loading_sequence;
 use crate::ui::toasts::app_toasts;
@@ -1171,22 +1170,12 @@ impl Actions {
         );
     }
 
-    /// Open the per-session management sheet (long-press on a card). `read_only` disables the
-    /// Rename/Kill rows, never Attach.
-    pub fn open_manage_sheet(&self, id: &str, read_only: bool) {
-        if self.controller.is_offline() {
+    /// No poll pause: the sheet follows the polled session it shows.
+    pub fn open_info_sheet(&self, id: &str, read_only: bool) {
+        if self.controller.is_offline() || self.controller.session(id).is_none() {
             return;
         }
-        let Some(session) = self.controller.session(id) else {
-            return;
-        };
-        self.pause_for_push();
-        let actions = self.clone();
-        let name = session.name;
-        let id = id.to_string();
-        show_sheet(&self.overlays, move |sheet| {
-            widgets::sheet_body(&actions, sheet, &id, name.clone(), read_only)
-        });
+        widgets::open_info_sheet(self, id, read_only);
     }
 }
 
@@ -1248,10 +1237,10 @@ pub(super) fn toggle_group(state: &mut SessionsState, backend: SessionBackend) {
     state.collapse.toggle(backend);
 }
 
-/// Open the management sheet for `id`. Reads the read-only state untracked: a one-shot decision at open time.
-pub(super) fn open_manage_sheet(state: &mut SessionsState, id: &str) {
+/// Open the info sheet for `id`. Reads the read-only state untracked: a one-shot decision at open time.
+pub(super) fn open_info_sheet(state: &mut SessionsState, id: &str) {
     let read_only = state.connection.is_read_only.get_untracked();
-    state.actions.open_manage_sheet(id, read_only);
+    state.actions.open_info_sheet(id, read_only);
 }
 
 /// The `/terminal` location for `id`, optionally aimed at one `(tab index, pane id)`; the session

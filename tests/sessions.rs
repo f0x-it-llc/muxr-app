@@ -38,9 +38,9 @@ use muxr::features::servers::di::{
 };
 use muxr::features::servers::presentation::controller::{SwitchGate, peer_endpoints};
 use muxr::features::sessions::data::repositories::mock_sessions_repository::{
-    MockSessionsRepository, SEEDED_DEV_ID, SEEDED_HERDR_ID,
+    MockSessionsRepository, SEEDED_DEV_ID, SEEDED_HERDR_ID, SEEDED_TMUX_ID,
 };
-use muxr::features::sessions::di::SharedSessionsRepository;
+use muxr::features::sessions::di::{SharedSessionsRepository, expect_mock_sessions_repository};
 use muxr::features::sessions::domain::entities::{
     CreateSessionParams, LayoutSummary, RenameRequest, Session, SessionAgent, SessionBackend,
     SessionStatus, ThirdMetric,
@@ -71,7 +71,6 @@ use support::{
 const SCRIM_POINT: Point = Point::new(4.0, 4.0);
 const PANEL_PADDING: f64 = 20.0;
 const LIST_PAD_X: f64 = 16.0;
-const ROW_BORDER_INSET: f64 = 1.0;
 /// How long a pumped wait may run before the test fails rather than hangs.
 const PUMP_DEADLINE: Duration = Duration::from_secs(5);
 const SESSIONS_CLAMP_WIDTH: f64 = 640.0;
@@ -86,6 +85,10 @@ const TALL_HEIGHT: f64 = 900.0;
 /// The seed's groups: zellij, herdr, tmux, rex.
 const SEEDED_GROUPS: usize = 4;
 const INFO: &str = "Info";
+const ATTACH: &str = "Attach";
+const RENAME: &str = "Rename\u{2026}";
+const KILL: &str = "Kill\u{2026}";
+const NOT_RUNNING: &str = "Not running. The layout comes back when you attach.";
 const MOCK_ENDPOINT: &str = "mock.example:7777";
 
 fn mock_target(offer_credential: bool) -> ConnectTarget {
@@ -389,7 +392,7 @@ fn open_dialog_by_value(h: &mut Harness, value: &str) -> Chrome {
     Chrome::diff(&before, &after)
 }
 
-fn open_manage_sheet(h: &mut Harness, name: &str) -> Chrome {
+fn open_info_sheet(h: &mut Harness, name: &str) -> Chrome {
     let before = h.frame();
     h.long_press_card(name);
     let after = h.settle();
@@ -422,42 +425,16 @@ impl Chrome {
         by_width(&self.rounded, content_w)
             .unwrap_or_else(|| panic!("no full-width child in {:?}", self.rounded))
     }
+}
 
-    fn content_rows(&self) -> Vec<(Point, Size)> {
-        let content_w = self.panel().1.width - 2.0 * PANEL_PADDING;
-        let mut rows: Vec<(Point, Size)> = self
-            .rounded
-            .iter()
-            .copied()
-            .filter(|(_, size)| (size.width - content_w).abs() < EPSILON)
-            .collect();
-        rows.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
-        rows
-    }
-
-    fn destructive_row(&self) -> (Point, Size) {
-        let content_w = self.panel().1.width - 2.0 * PANEL_PADDING;
-        let mut borders: Vec<(Point, Size)> = self
-            .strokes
-            .iter()
-            .copied()
-            .filter(|(_, size)| (size.width - (content_w - ROW_BORDER_INSET)).abs() < EPSILON)
-            .collect();
-        borders.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
-        let row = *borders
-            .last()
-            .unwrap_or_else(|| panic!("no bordered row in {:?}", self.strokes));
-        let lowest_fill = self
-            .content_rows()
-            .last()
-            .map(|(origin, _)| origin.y)
-            .unwrap_or_default();
-        assert!(
-            row.0.y > lowest_fill,
-            "the destructive row is the sheet's last: {row:?} vs fills ending at {lowest_fill}"
-        );
-        row
-    }
+/// An info-sheet stat tile's value, read off its merged semantics node.
+fn info_stat(h: &Harness, label: &str) -> Option<String> {
+    h.root
+        .semantics()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some(label) && node.value().is_some())
+        .and_then(|(_, node)| node.value().map(str::to_string))
 }
 
 #[test]
@@ -777,12 +754,12 @@ fn a_card_tap_pushes_the_terminal_route_and_the_guard_still_applies() {
 }
 
 #[test]
-fn a_long_press_opens_the_management_sheet_without_attaching() {
+fn a_long_press_opens_the_info_sheet_without_attaching() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
 
-    let sheet = open_manage_sheet(&mut h, SEEDED[0]);
+    let sheet = open_info_sheet(&mut h, SEEDED[0]);
     assert_eq!(h.depth(), 2, "the sheet is pushed as its own page");
 
     let (origin, size) = sheet.panel();
@@ -790,13 +767,10 @@ fn a_long_press_opens_the_management_sheet_without_attaching() {
         (origin.y + size.height - support::H).abs() < EPSILON,
         "a sheet, not a dialog: {origin:?}/{size:?}"
     );
-    assert_eq!(
-        sheet.content_rows().len(),
-        2,
-        "Attach and Rename… : {:?}",
-        sheet.content_rows()
-    );
-    sheet.destructive_row();
+    let labels = node_labels(&h.root);
+    for action in [ATTACH, RENAME, KILL] {
+        assert!(labels.iter().any(|l| l == action), "{action}: {labels:?}");
+    }
 
     h.tap(SCRIM_POINT);
     h.flush();
@@ -808,17 +782,13 @@ fn a_long_press_opens_the_management_sheet_without_attaching() {
 }
 
 #[test]
-fn the_sheets_rename_row_round_trips() {
+fn the_sheets_rename_action_round_trips() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
 
-    let sheet = open_manage_sheet(&mut h, SEEDED[0]);
-    let rename = sheet.content_rows()[1];
-    let before = h.frame();
-    h.tap(center(rename));
-    let after = h.settle();
-    let dialog = Chrome::diff(&before, &after);
+    open_info_sheet(&mut h, SEEDED[0]);
+    let dialog = open_dialog_by_label(&mut h, RENAME);
     assert_eq!(
         h.depth(),
         2,
@@ -850,16 +820,15 @@ fn the_sheets_rename_row_round_trips() {
 }
 
 #[test]
-fn the_rename_row_leaves_the_sheet_mounted_until_its_exit_completes_before_the_dialog_lands() {
+fn the_rename_action_leaves_the_sheet_mounted_until_its_exit_completes_before_the_dialog_lands() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
 
-    let sheet = open_manage_sheet(&mut h, SEEDED[0]);
+    open_info_sheet(&mut h, SEEDED[0]);
     let sheet_depth = h.depth();
-    let rename = sheet.content_rows()[1];
     let before = h.frame();
-    h.tap(center(rename));
+    h.tap_label(RENAME);
 
     h.frame();
     assert_eq!(
@@ -880,7 +849,7 @@ fn the_rename_row_leaves_the_sheet_mounted_until_its_exit_completes_before_the_d
 }
 
 #[test]
-fn the_sheets_kill_row_confirms_first_then_removes_the_card() {
+fn the_sheets_kill_action_confirms_first_then_removes_the_row() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
@@ -898,12 +867,8 @@ fn the_sheets_kill_row_confirms_first_then_removes_the_card() {
 }
 
 fn kill_through_the_sheet(h: &mut Harness, name: &str, confirm: bool) {
-    let sheet = open_manage_sheet(h, name);
-    let kill = sheet.destructive_row();
-    let before = h.frame();
-    h.tap(center(kill));
-    let after = h.settle();
-    let dialog = Chrome::diff(&before, &after);
+    open_info_sheet(h, name);
+    let dialog = open_dialog_by_label(h, KILL);
 
     if confirm {
         let action = smallest(&dialog.strokes).expect("the danger action strokes its border");
@@ -994,9 +959,19 @@ fn a_dead_space_down_blurs_the_focused_name_field_without_closing_the_dialog() {
     );
 }
 
+/// herdr's sheet offers no Kill, so its session goes through the repository and the next poll.
 fn kill_every_seeded_session(h: &mut Harness) {
     for name in SEEDED {
-        kill_through_the_sheet(h, name, true);
+        if name == "herdr" {
+            let repo = expect_mock_sessions_repository();
+            spawn_local(async move {
+                repo.kill_session(SEEDED_HERDR_ID.to_string())
+                    .await
+                    .expect("the seeded herdr session exists");
+            });
+        } else {
+            kill_through_the_sheet(h, name, true);
+        }
         h.pump_until_values("the killed row to disappear", move |values| {
             !values.iter().any(|v| v == name)
         });
@@ -1188,7 +1163,7 @@ fn narrow_metrics_leave_the_list_column_unclamped_like_no_metrics_at_all() {
 }
 
 #[test]
-fn read_only_disables_create_and_the_sheets_rename_and_kill_rows() {
+fn read_only_disables_create_and_drops_the_sheets_rename_and_kill() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
@@ -1214,29 +1189,25 @@ fn read_only_disables_create_and_the_sheets_rename_and_kill_rows() {
         "every group still renders: {labels:?}"
     );
 
-    open_manage_sheet(&mut h, SEEDED[0]);
+    open_info_sheet(&mut h, SEEDED[0]);
     let labels = node_labels(&h.root);
-    assert!(labels.iter().any(|l| l == "Attach"), "{labels:?}");
-    assert!(labels.iter().any(|l| l == "Rename\u{2026}"), "{labels:?}");
-    assert!(labels.iter().any(|l| l == "Kill\u{2026}"), "{labels:?}");
-
-    let before = h.frame();
-    h.tap_label("Rename\u{2026}");
-    let after = h.settle();
     assert!(
-        Chrome::diff(&before, &after).rounded.is_empty(),
-        "a read-only rename tap opens no dialog"
+        labels.iter().any(|l| l == "Attach (view only)"),
+        "{labels:?}"
     );
-    assert_eq!(h.depth(), 2, "…and the sheet is still the top page");
+    for gone in [ATTACH, RENAME, KILL] {
+        assert!(!labels.iter().any(|l| l == gone), "{gone}: {labels:?}");
+    }
+    assert_eq!(
+        info_stat(&h, "tabs").as_deref(),
+        Some("4"),
+        "still readable"
+    );
 
-    let before = h.frame();
-    h.tap_label("Kill\u{2026}");
-    let after = h.settle();
-    assert!(
-        Chrome::diff(&before, &after).rounded.is_empty(),
-        "a read-only kill tap opens no confirm dialog"
-    );
-    assert_eq!(h.depth(), 2);
+    h.tap_label("Attach (view only)");
+    h.settle();
+    assert_eq!(h.depth(), 2, "view-only attach still pushes the terminal");
+    assert!(!has_value(&h, "LAYOUT"), "…in the sheet's place");
 }
 
 #[test]
@@ -2232,6 +2203,21 @@ fn a_rex_session_with_a_spaced_label_shows_in_the_list_and_opens_its_detail() {
 }
 
 #[test]
+fn a_tablet_card_long_press_opens_the_info_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(FULL_TABLET, None);
+    h.await_sessions();
+
+    h.long_press_card("ops");
+    h.settle();
+    assert_eq!(h.depth(), 2, "the sheet is pushed as its own page");
+    assert!(has_value(&h, "tmux \u{b7} started 1 hour ago"));
+    assert!(has_label(&h, KILL), "{:?}", node_labels(&h.root));
+    assert_eq!(info_stat(&h, "clients").as_deref(), Some("1"));
+}
+
+#[test]
 fn the_tabs_to_panes_card_opens_the_focused_tab_on_its_pane_pills() {
     let _g = serial();
     let _ambient = setup();
@@ -2779,7 +2765,7 @@ fn a_collapsed_group_with_agents_keeps_the_roll_up_pill_on_its_header() {
 }
 
 #[test]
-fn the_info_button_opens_the_management_sheet_without_attaching() {
+fn the_info_button_opens_the_info_sheet_with_the_name_and_four_stats() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
@@ -2787,9 +2773,123 @@ fn the_info_button_opens_the_management_sheet_without_attaching() {
     h.tap_label(INFO);
     h.settle();
     assert_eq!(h.depth(), 2, "the sheet is pushed as its own page");
+    assert_eq!(count_values(&h, "dev"), 2, "the row and the sheet's header");
+    assert!(has_value(&h, "zellij \u{b7} started 3 hours ago"));
+    assert!(has_label(&h, "running"), "{:?}", node_labels(&h.root));
+    let stats: Vec<Option<String>> = ["tabs", "panes", "clients", "bell"]
+        .iter()
+        .map(|label| info_stat(&h, label))
+        .collect();
+    assert_eq!(
+        stats,
+        [
+            Some("4".to_string()),
+            Some("9".to_string()),
+            Some("0".to_string()),
+            Some("ringing".to_string()),
+        ]
+    );
+    for value in ["LAYOUT", "CLIENTS", "0 attached"] {
+        assert!(has_value(&h, value), "{value}: {:?}", node_values(&h.root));
+    }
+    assert_eq!(count_values(&h, "this device"), 2, "the row and the sheet");
+    assert!(!has_value(&h, "AGENTS"));
+}
+
+#[test]
+fn a_tab_chip_switches_the_pane_map_to_that_tabs_panes() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+
+    open_info_sheet(&mut h, SEEDED[0]);
+    for wanted in ["btop", "ed@workbench:~", "+1 floating"] {
+        assert!(has_value(&h, wanted), "the focused tab: {wanted}");
+    }
+    assert!(!has_value(&h, "hx"));
+
+    h.tap_label("Tab edit");
+    h.frame();
+    for wanted in ["hx", "shell", "tests"] {
+        assert!(has_value(&h, wanted), "the chosen tab: {wanted}");
+    }
+    assert!(!has_value(&h, "btop"), "{:?}", node_values(&h.root));
+    assert!(!has_value(&h, "+1 floating"), "edit has no floating pane");
+}
+
+#[test]
+fn a_saved_session_shows_the_sentence_instead_of_chips_and_map() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+
+    open_info_sheet(&mut h, "jumping-peach");
+    assert!(has_value(&h, NOT_RUNNING), "{:?}", node_values(&h.root));
+    assert!(has_value(&h, "zellij \u{b7} saved"));
+    assert!(
+        !node_labels(&h.root).iter().any(|l| l.starts_with("Tab ")),
+        "no tab chips"
+    );
+    assert_eq!(info_stat(&h, "tabs saved").as_deref(), Some("0"));
+    assert!(has_value(&h, "none while the session is saved"));
+}
+
+#[test]
+fn a_herdr_sheet_has_no_rename_or_kill_and_shows_the_agents_line() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+
+    open_info_sheet(&mut h, "herdr");
     let labels = node_labels(&h.root);
-    assert!(labels.iter().any(|l| l == "Attach"), "{labels:?}");
-    assert!(labels.iter().any(|l| l == "Rename\u{2026}"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == ATTACH), "{labels:?}");
+    for gone in [RENAME, KILL] {
+        assert!(!labels.iter().any(|l| l == gone), "{gone}: {labels:?}");
+    }
+    assert!(has_value(&h, "AGENTS"), "{:?}", node_values(&h.root));
+    assert!(!has_value(&h, "CLIENTS"));
+    assert_eq!(info_stat(&h, "spaces").as_deref(), Some("5"));
+}
+
+#[test]
+fn the_sheets_attach_closes_it_and_pushes_the_terminal() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+
+    open_info_sheet(&mut h, "ops");
+    h.tap_label(ATTACH);
+    h.settle();
+    assert_eq!(h.depth(), 2, "the sheet gave its place to the terminal");
+    assert!(!has_value(&h, "LAYOUT"), "{:?}", node_values(&h.root));
+}
+
+#[test]
+fn the_sheet_closes_when_its_session_leaves_the_list() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_with(
+        None,
+        Some(Arc::new(FastPollPreferences)),
+        support::surface(),
+    );
+    expect_connection_controller().connect(mock_target(false));
+    h.await_sessions();
+
+    open_info_sheet(&mut h, "ops");
+    assert_eq!(h.depth(), 2);
+    let repo = expect_mock_sessions_repository();
+    spawn_local(async move {
+        repo.kill_session(SEEDED_TMUX_ID.to_string())
+            .await
+            .expect("the seeded tmux session exists");
+    });
+    h.pump_until("the tmux group to leave the list", |h| {
+        !has_value(h, "tmux")
+    });
+    h.flush();
+    assert_eq!(h.depth(), 1, "the sheet closed itself");
+    assert!(!has_value(&h, "ops"), "{:?}", node_values(&h.root));
 }
 
 #[test]

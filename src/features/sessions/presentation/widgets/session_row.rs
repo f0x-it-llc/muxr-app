@@ -1,5 +1,5 @@
 //! A session as one 52 px row of a backend group: a tap attaches and a long-press opens the
-//! management sheet, both off everything left of the info button, which opens that sheet too.
+//! info sheet, both off everything left of the info button, which opens that sheet too.
 
 use frust::authoring::text::{FontWeight, TextOverflow};
 use frust::authoring::{Color, Size};
@@ -66,7 +66,7 @@ pub(in crate::features::sessions::presentation) fn session_row(
     }
 
     let tap_id = session.id.clone();
-    let manage_id = session.id.clone();
+    let press_id = session.id.clone();
     let info_id = session.id.clone();
     let body = GestureDetector(
         SizedBox::<SessionsState>(None, Some(ROW_HEIGHT)).child(Padding(
@@ -80,9 +80,9 @@ pub(in crate::features::sessions::presentation) fn session_row(
         )),
     )
     .on_tap(move |state: &mut SessionsState| pages::attach(state, &tap_id))
-    .on_long_press(move |state: &mut SessionsState| pages::open_manage_sheet(state, &manage_id));
+    .on_long_press(move |state: &mut SessionsState| pages::open_info_sheet(state, &press_id));
     let info = icon_button(INFO, INFO_LABEL, move |state: &mut SessionsState| {
-        pages::open_manage_sheet(state, &info_id)
+        pages::open_info_sheet(state, &info_id)
     })
     .ink(colors.fg_dim)
     .icon_size(INFO_ICON)
