@@ -1,13 +1,14 @@
 //! The session info sheet: what a session is (counts, tabs and a pane map) over its actions. It re-reads
 //! the session by id on every build, so it follows the poll and closes once the session is gone.
-//! Every action closes through [`SheetHandle::close_then`], so what it opens lands after the sheet's exit.
+//! Every action, the agents line too, closes through [`SheetHandle::close_then`]: what it opens lands after the exit.
 
 use frust::authoring::text::{FontWeight, TextOverflow, TextStyle};
 use frust::authoring::{Color, DashPattern};
+use frust::icons::CHEVRON_RIGHT;
 use frust::{
     Align, Alignment, BorderStyle, ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, Either,
     GestureDetector, Padding, SizedBox, TextAlign, View, WindowMetrics, button, colored_box,
-    column, component, container, divider, row, semantics, text, use_context, wrap,
+    column, component, container, divider, icon, row, semantics, text, use_context, wrap,
 };
 use frust_glyph::{BadgeVariant, avatar, badge};
 
@@ -59,6 +60,7 @@ const NOT_RUNNING_PAD: f64 = spacing::HERO;
 const NOT_RUNNING_RADIUS: f64 = 10.0;
 const FOOT_TEXT_SIZE: f32 = 11.0;
 const CLIENT_DOT: f64 = 6.0;
+const CHEVRON_SIZE: f64 = 14.0;
 const SECTION_GAP: f64 = spacing::SM;
 const BLOCK_GAP: f64 = spacing::XL;
 const HEAD_TO_STATS: f64 = spacing::SHEET;
@@ -72,6 +74,7 @@ const CENTER_LEFT: Alignment = Alignment { x: -1.0, y: 0.0 };
 const LAYOUT_LABEL: &str = "LAYOUT";
 const CLIENTS_LABEL: &str = "CLIENTS";
 const AGENTS_LABEL: &str = "AGENTS";
+const SHOW_AGENTS: &str = "Show agents";
 const NOT_RUNNING: &str = "Not running. The layout comes back when you attach.";
 const THIS_DEVICE: &str = "this device";
 const SAVED_FOOT: &str = "none while the session is saved";
@@ -155,7 +158,7 @@ impl InfoSheet {
             .child(SizedBox::<InfoSheetState>(None, Some(BLOCK_GAP)))
             .child(layout_block(session, chosen, width, &colors))
             .child(SizedBox::<InfoSheetState>(None, Some(BLOCK_GAP)))
-            .child(footer(session, &colors))
+            .child(footer(session, self.agents_tap(), &colors))
             .child(SizedBox::<InfoSheetState>(None, Some(BLOCK_GAP)))
             .child(divider(colors.rule))
             .child(SizedBox::<InfoSheetState>(None, Some(BLOCK_GAP)))
@@ -182,6 +185,14 @@ impl InfoSheet {
             block = block.child(row().flex(1, rename).flex(1, kill).gap(STAT_GAP));
         }
         block
+    }
+
+    fn agents_tap(&self) -> impl Fn(&mut InfoSheetState) + 'static {
+        let (actions, sheet, id) = (self.actions.clone(), self.sheet.clone(), self.id.clone());
+        move |_state: &mut InfoSheetState| {
+            let (actions, id) = (actions.clone(), id.clone());
+            sheet.close_then(move || actions.open_agents_dialog(&id));
+        }
     }
 
     fn closing_button(
@@ -504,7 +515,12 @@ fn tab_chip(tab: &TabSummary, on: bool, colors: &Palette) -> impl View<InfoSheet
         .label(format!("Tab {}", tab.name))
 }
 
-fn footer(session: &Session, colors: &Palette) -> impl View<InfoSheetState> + use<> {
+/// The agents line is one button, its chevron at the right: it hands over to the agents dialog.
+fn footer<F: Fn(&mut InfoSheetState) + 'static>(
+    session: &Session,
+    on_agents: F,
+    colors: &Palette,
+) -> impl View<InfoSheetState> + use<F> {
     let theme = active_theme();
     let live = session.status.is_live();
     let block = column::<InfoSheetState>()
@@ -517,11 +533,16 @@ fn footer(session: &Session, colors: &Palette) -> impl View<InfoSheetState> + us
         for pill in count_pills::<InfoSheetState>(agents) {
             pills = pills.child(pill);
         }
-        return Either::Left(
-            block
-                .child(section_label(AGENTS_LABEL, colors))
-                .child(pills),
-        );
+        let line = row::<InfoSheetState>()
+            .flex(1, pills)
+            .child(icon(CHEVRON_RIGHT).size(CHEVRON_SIZE).color(colors.fg_dim))
+            .gap(spacing::XS)
+            .cross_axis(CrossAxisAlignment::Center);
+        let line = semantics(GestureDetector(line).on_tap(on_agents))
+            .button()
+            .merged(false)
+            .label(SHOW_AGENTS);
+        return Either::Left(block.child(section_label(AGENTS_LABEL, colors)).child(line));
     }
     let style = |ink| {
         sized_style(

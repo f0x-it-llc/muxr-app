@@ -1177,6 +1177,14 @@ impl Actions {
         }
         widgets::open_info_sheet(self, id, read_only);
     }
+
+    /// No poll pause either: the rows follow the poll while the dialog is up.
+    pub fn open_agents_dialog(&self, id: &str) {
+        if self.controller.is_offline() || self.controller.session(id).is_none() {
+            return;
+        }
+        widgets::open_agents_dialog(self, id);
+    }
 }
 
 pub(super) fn attach(state: &mut SessionsState, id: &str) {
@@ -1235,6 +1243,10 @@ pub(super) fn open_create_dialog_for(state: &mut SessionsState, backend: Session
 
 pub(super) fn toggle_group(state: &mut SessionsState, backend: SessionBackend) {
     state.collapse.toggle(backend);
+}
+
+pub(super) fn open_agents(state: &mut SessionsState, id: &str) {
+    state.actions.open_agents_dialog(id);
 }
 
 /// Open the info sheet for `id`. Reads the read-only state untracked: a one-shot decision at open time.

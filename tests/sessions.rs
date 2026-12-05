@@ -658,10 +658,12 @@ fn position(labels: &[String], wanted: &str) -> usize {
         .unwrap_or_else(|| panic!("{wanted:?} missing: {labels:?}"))
 }
 
+const HERDR_PILL: &str = "4 agents, needs you";
+
 fn agent_pills(h: &Harness) -> Vec<String> {
     node_labels(&h.root)
         .into_iter()
-        .filter(|l| l.contains(" agent: ") || l.contains(" agents: "))
+        .filter(|l| l.contains(" agent, ") || l.contains(" agents, "))
         .collect()
 }
 
@@ -672,11 +674,7 @@ fn a_herdr_row_with_agents_shows_one_pill_with_the_roll_up() {
     let mut h = connected_with(|_| {});
     h.frame();
 
-    assert_eq!(
-        agent_pills(&h),
-        ["4 agents: 1 needs you, 1 done, 1 working, 1 idle"],
-        "only herdr reports agents"
-    );
+    assert_eq!(agent_pills(&h), [HERDR_PILL], "only herdr reports agents");
     assert!(
         !node_labels(&h.root).iter().any(|l| l == "needs you"),
         "the phone row carries no status chip"
@@ -692,7 +690,7 @@ fn a_working_only_roll_up_reads_as_working() {
     });
     h.frame();
 
-    assert_eq!(agent_pills(&h), ["2 agents: 2 working"]);
+    assert_eq!(agent_pills(&h), ["2 agents, working"]);
 }
 
 #[test]
@@ -2751,7 +2749,7 @@ fn a_collapsed_group_with_agents_keeps_the_roll_up_pill_on_its_header() {
     assert_eq!(h.row_count(), SEEDED.len() - 1, "the herdr row is gone");
     assert_eq!(
         agent_pills(&h),
-        ["4 agents: 1 needs you, 1 done, 1 working, 1 idle"],
+        [HERDR_PILL],
         "the header carries the group's roll-up"
     );
 
@@ -3935,3 +3933,390 @@ fn a_stale_stream_keeps_the_last_values(layout: VitalsLayout) {
 }
 
 vitals_layouts!(a_stale_stream_keeps_the_last_values);
+
+const TMUX_PILL: &str = "2 agents, working";
+const OPEN_SESSION: &str = "Open session";
+const CLOSE: &str = "Close";
+const SHOW_AGENTS: &str = "Show agents";
+const AGENTS_LOADING: &str = "loading agents\u{2026}";
+const HERDR_ROWS: [&str; 4] = [
+    "reviewer, needs you",
+    "planner, done",
+    "scout, working",
+    "notes, idle",
+];
+const SECOND_TMUX_ID: &str = "tmux:work";
+
+/// The seeded mock with ops (tmux) reporting two agents, one the layout cannot place, and every
+/// agents read recorded.
+struct DialogRepo {
+    inner: MockSessionsRepository,
+    second_tmux: bool,
+    reads: Mutex<Vec<String>>,
+    lists: AtomicU32,
+    hold: std::sync::atomic::AtomicBool,
+    release: tokio::sync::Notify,
+}
+
+impl DialogRepo {
+    fn new(second_tmux: bool) -> Arc<Self> {
+        let inner = MockSessionsRepository::seeded();
+        let pair = Some(summary(0, 0, 1, 1, &["codex", "claude"]));
+        inner.seed_agents_for_tests(SEEDED_TMUX_ID, pair);
+        Arc::new(Self {
+            inner,
+            second_tmux,
+            reads: Mutex::default(),
+            lists: AtomicU32::new(0),
+            hold: std::sync::atomic::AtomicBool::new(false),
+            release: tokio::sync::Notify::new(),
+        })
+    }
+
+    fn reads(&self) -> Vec<String> {
+        self.reads.lock().expect("reads").clone()
+    }
+
+    fn lists(&self) -> u32 {
+        self.lists.load(Ordering::SeqCst)
+    }
+}
+
+fn tmux_agent(pane_id: u32, name: &str, status: AgentStatus, tab: Option<u32>) -> SessionAgent {
+    SessionAgent {
+        pane_id,
+        tab_position: tab,
+        space_id: None,
+        space_name: None,
+        tab_name: "api".to_string(),
+        kind: "codex".to_string(),
+        name: Some(name.to_string()),
+        display_kind: None,
+        status,
+        title: None,
+        summary: Some("running cargo test".to_string()),
+        change_seq: u64::from(pane_id),
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), clean_signals::async_trait)]
+#[cfg_attr(target_arch = "wasm32", clean_signals::async_trait(?Send))]
+impl SessionsRepository for DialogRepo {
+    async fn list_sessions(&self) -> Result<Vec<Session>, AppFailure> {
+        self.lists.fetch_add(1, Ordering::SeqCst);
+        let mut sessions = self.inner.list_sessions().await?;
+        let ops = sessions.iter().find(|s| s.id == SEEDED_TMUX_ID).cloned();
+        if let Some(mut work) = ops.filter(|_| self.second_tmux) {
+            work.id = SECOND_TMUX_ID.to_string();
+            work.name = "work".to_string();
+            sessions.push(work);
+        }
+        Ok(sessions)
+    }
+
+    async fn list_agents(&self, session_id: String) -> Result<Vec<SessionAgent>, AppFailure> {
+        self.reads.lock().expect("reads").push(session_id.clone());
+        if self.hold.load(Ordering::SeqCst) {
+            self.release.notified().await;
+        }
+        if session_id == SEEDED_TMUX_ID {
+            return Ok(vec![
+                tmux_agent(3, "builder", AgentStatus::Working, Some(1)),
+                tmux_agent(5, "watcher", AgentStatus::Idle, None),
+            ]);
+        }
+        self.inner.list_agents(session_id).await
+    }
+
+    async fn create_session(&self, params: CreateSessionParams) -> Result<Session, AppFailure> {
+        self.inner.create_session(params).await
+    }
+
+    async fn rename_session(&self, request: RenameRequest) -> Result<Session, AppFailure> {
+        self.inner.rename_session(request).await
+    }
+
+    async fn kill_session(&self, id: String) -> Result<(), AppFailure> {
+        self.inner.kill_session(id).await
+    }
+}
+
+fn dialog_harness(repo: &Arc<DialogRepo>, fast_poll: bool) -> Harness {
+    let preferences: Option<SharedPreferencesRepository> =
+        fast_poll.then(|| Arc::new(FastPollPreferences) as SharedPreferencesRepository);
+    let repository = Some(Arc::clone(repo) as SharedSessionsRepository);
+    let mut h = Harness::mount_with(repository, preferences, support::surface());
+    expect_connection_controller().connect(mock_target(false));
+    h.await_sessions();
+    h
+}
+
+fn open_agents(h: &mut Harness, pill: &str, first_row: &str) {
+    h.tap_label(pill);
+    h.settle();
+    h.pump_until("the agent rows", |h| has_label(h, first_row));
+}
+
+fn terminal_param(key: &str) -> Option<String> {
+    app_nav().param(key)
+}
+
+#[test]
+fn the_agents_pill_opens_the_dialog_with_its_rows_most_urgent_first_and_never_attaches() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = dialog_harness(&repo, false);
+    assert_eq!(agent_pills(&h), [HERDR_PILL, TMUX_PILL], "zellij has none");
+
+    open_agents(&mut h, HERDR_PILL, HERDR_ROWS[0]);
+    assert_eq!(h.depth(), 2, "the dialog is its own page");
+    assert!(has_value(&h, "Agents") && has_label(&h, OPEN_SESSION));
+    let labels = node_labels(&h.root);
+    let order: Vec<usize> = HERDR_ROWS.iter().map(|r| position(&labels, r)).collect();
+    assert!(order.windows(2).all(|p| p[0] < p[1]), "{labels:?}");
+    for pill in ["1 needs you", "1 done", "1 working", "1 idle"] {
+        assert!(has_label(&h, pill), "{pill}: {labels:?}");
+    }
+    assert!(has_value(
+        &h,
+        "work \u{b7} Waiting for approval to run the migration"
+    ));
+
+    h.tap_label(CLOSE);
+    h.flush();
+    assert_eq!(h.depth(), 1, "closing attached nothing");
+    assert!(!has_label(&h, OPEN_SESSION));
+}
+
+#[test]
+fn tapping_an_agent_row_closes_the_dialog_and_attaches_to_its_tab_and_pane() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = dialog_harness(&repo, false);
+    open_agents(&mut h, HERDR_PILL, HERDR_ROWS[1]);
+
+    h.tap_label(HERDR_ROWS[1]);
+    h.flush();
+    h.settle();
+    assert_eq!(h.depth(), 2, "the terminal took the dialog's place");
+    assert!(!has_label(&h, OPEN_SESSION));
+    use muxr::routes::{
+        TERMINAL_PANE_QUERY_KEY, TERMINAL_SESSION_QUERY_KEY, TERMINAL_SPACE_QUERY_KEY,
+        TERMINAL_TAB_QUERY_KEY,
+    };
+    let session = terminal_param(TERMINAL_SESSION_QUERY_KEY);
+    assert_eq!(session.as_deref(), Some(SEEDED_HERDR_ID));
+    assert_eq!(terminal_param(TERMINAL_TAB_QUERY_KEY).as_deref(), Some("0"));
+    assert_eq!(
+        terminal_param(TERMINAL_PANE_QUERY_KEY).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        terminal_param(TERMINAL_SPACE_QUERY_KEY).as_deref(),
+        Some("home")
+    );
+}
+
+#[test]
+fn a_read_only_tokens_open_session_attaches_to_the_session_itself() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = dialog_harness(&repo, false);
+    expect_connection_controller().is_read_only.set(true);
+    h.frame();
+    open_agents(&mut h, TMUX_PILL, "builder, working");
+
+    h.tap_label(OPEN_SESSION);
+    h.flush();
+    h.settle();
+    assert_eq!(h.depth(), 2, "Open session pushed the terminal");
+    let session = terminal_param(muxr::routes::TERMINAL_SESSION_QUERY_KEY);
+    assert_eq!(session.as_deref(), Some(SEEDED_TMUX_ID));
+    assert_eq!(terminal_param(muxr::routes::TERMINAL_TAB_QUERY_KEY), None);
+}
+
+#[test]
+fn an_agent_the_layout_cannot_place_is_listed_but_its_tap_does_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = dialog_harness(&repo, false);
+    open_agents(&mut h, TMUX_PILL, "watcher, idle");
+    let labels = node_labels(&h.root);
+    assert!(position(&labels, "builder, working") < position(&labels, "watcher, idle"));
+
+    h.tap_label("watcher, idle");
+    h.flush();
+    assert_eq!(h.depth(), 2, "still the dialog");
+    assert!(has_label(&h, OPEN_SESSION));
+}
+
+#[test]
+fn closing_the_dialog_hands_the_target_back_so_a_later_poll_reads_no_agents() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = dialog_harness(&repo, true);
+    let before = repo.reads().len();
+    open_agents(&mut h, HERDR_PILL, HERDR_ROWS[0]);
+    assert!(
+        repo.reads()[before..]
+            .iter()
+            .all(|id| id == SEEDED_HERDR_ID)
+    );
+
+    h.tap_label(CLOSE);
+    h.flush();
+    assert_eq!(h.depth(), 1);
+    let (reads, lists) = (repo.reads().len(), repo.lists());
+    h.pump_until("two polls", |_| repo.lists() >= lists + 2);
+    assert_eq!(repo.reads().len(), reads, "no ListAgents on a phone");
+}
+
+#[test]
+fn opening_one_dialog_after_another_never_shows_the_first_sessions_rows() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = dialog_harness(&repo, false);
+    open_agents(&mut h, HERDR_PILL, HERDR_ROWS[0]);
+    h.tap_label(CLOSE);
+    h.flush();
+
+    h.tap_label(TMUX_PILL);
+    h.settle();
+    h.pump_until("the tmux rows", |h| {
+        assert!(!has_label(h, HERDR_ROWS[0]), "{:?}", node_labels(&h.root));
+        has_label(h, "builder, working")
+    });
+}
+
+#[test]
+fn the_pills_show_at_once_and_the_rows_read_as_loading_until_the_first_read_lands() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = dialog_harness(&repo, false);
+    repo.hold.store(true, Ordering::SeqCst);
+
+    h.tap_label(HERDR_PILL);
+    h.settle();
+    h.pump_until("the held read", |_| {
+        repo.reads().last().map(String::as_str) == Some(SEEDED_HERDR_ID)
+    });
+    h.frame();
+    assert!(has_value(&h, AGENTS_LOADING), "{:?}", node_values(&h.root));
+    assert!(has_label(&h, "1 needs you"));
+
+    repo.hold.store(false, Ordering::SeqCst);
+    repo.release.notify_one();
+    h.pump_until("the rows", |h| has_label(h, HERDR_ROWS[0]));
+    assert!(!has_value(&h, AGENTS_LOADING));
+}
+
+#[test]
+fn the_dialog_closes_when_its_session_leaves_the_list() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = dialog_harness(&repo, true);
+    open_agents(&mut h, TMUX_PILL, "builder, working");
+
+    let killing = Arc::clone(&repo);
+    spawn_local(async move {
+        killing
+            .kill_session(SEEDED_TMUX_ID.to_string())
+            .await
+            .expect("the seeded tmux session exists");
+    });
+    h.pump_until("the dialog to close", |h| !has_label(h, OPEN_SESSION));
+    h.flush();
+    assert_eq!(h.depth(), 1);
+}
+
+#[test]
+fn the_collapsed_herdr_headers_pill_opens_the_herdr_dialog_without_expanding() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = dialog_harness(&repo, false);
+    h.tap_label("Collapse herdr");
+    h.frame();
+
+    open_agents(&mut h, HERDR_PILL, HERDR_ROWS[0]);
+    assert!(has_label(&h, "Expand herdr"), "the header did not toggle");
+    assert_eq!(h.depth(), 2);
+}
+
+#[test]
+fn a_collapsed_group_with_two_agent_sessions_expands_from_its_pill() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(true);
+    let mut h = dialog_harness(&repo, false);
+    h.tap_label("Collapse tmux");
+    h.frame();
+    assert!(agent_pills(&h).iter().any(|l| l == "4 agents, working"));
+
+    h.tap_label("4 agents, working");
+    h.settle();
+    assert!(has_label(&h, "Collapse tmux"), "expanded once");
+    assert!(!has_label(&h, OPEN_SESSION));
+    assert_eq!(h.depth(), 1);
+}
+
+#[test]
+fn the_info_sheets_agents_line_closes_the_sheet_and_opens_the_dialog() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = dialog_harness(&repo, false);
+    open_info_sheet(&mut h, "herdr");
+    assert!(has_value(&h, "AGENTS"));
+
+    h.tap_label(SHOW_AGENTS);
+    h.settle();
+    h.pump_until("the agents dialog", |h| has_label(h, HERDR_ROWS[0]));
+    h.settle();
+    assert_eq!(h.depth(), 2, "the dialog replaced the sheet");
+    assert!(!has_value(&h, "LAYOUT"), "{:?}", node_values(&h.root));
+}
+
+#[test]
+fn the_tablet_detail_keeps_its_agents_after_a_dialog_opened_and_closed() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let metrics = support::metrics_at(FULL_TABLET.width, FULL_TABLET.height);
+    let repository = Some(Arc::clone(&repo) as SharedSessionsRepository);
+    let poll = Some(Arc::new(FastPollPreferences) as SharedPreferencesRepository);
+    let mut h = support::mount_with_metrics(Some(metrics), || {
+        Harness::mount_with(repository, poll, FULL_TABLET)
+    });
+    expect_connection_controller().connect(mock_target(false));
+    h.await_sessions();
+    h.tap_value(SEEDED[2]);
+    h.settle();
+    h.pump_until("the detail's agents", |h| {
+        has_value(h, "AI AGENTS \u{b7} 4")
+    });
+
+    h.long_press_card("ops");
+    h.settle();
+    h.tap_label(SHOW_AGENTS);
+    h.settle();
+    h.pump_until("the tmux dialog", |h| has_label(h, "builder, working"));
+    h.tap_label(CLOSE);
+    h.flush();
+    assert_eq!(h.depth(), 1);
+
+    let reads = repo.reads().len();
+    h.pump_until("the detail fed again", |h| {
+        repo.reads()[reads..].iter().any(|id| id == SEEDED_HERDR_ID)
+            && has_value(h, "AI AGENTS \u{b7} 4")
+    });
+    assert!(!has_label(&h, "builder, working"));
+}
