@@ -628,7 +628,7 @@ impl TerminalController {
     }
 
     pub fn seed_expansion(&self) {
-        if self.is_herdr_session() {
+        if self.has_spaces() {
             self.expanded_space.set(self.selected_space_id());
         }
         self.expanded_tab.set(Some(self.active_tab.get_untracked()));
@@ -648,7 +648,7 @@ impl TerminalController {
             return;
         };
         let key = rest_tab_key(&tabs).or_else(|| self.active_tab.try_get_untracked());
-        if self.is_herdr_session() {
+        if self.has_spaces() {
             self.expanded_space.set(self.selected_space_id());
         }
         self.expanded_tab.set(key);
@@ -722,7 +722,7 @@ impl TerminalController {
             return false;
         }
         self.focus_pane_locally(&tab_key, pane_id, is_plugin);
-        if self.is_herdr_session() {
+        if self.is_pane_attached() {
             self.remember_resume_pane(&tab_key, pane_id);
         }
         // No reload: one could land before the enqueue-ack applies and revert the badge.
@@ -781,7 +781,7 @@ impl TerminalController {
         {
             return false;
         }
-        if self.is_herdr_session() {
+        if self.has_spaces() {
             self.resume.remember_space(space_id.clone());
         }
         self.select_space_locally(&space_id);
@@ -912,7 +912,7 @@ impl TerminalController {
         if !self.tell_move(self.terminal.switch_space(id.clone())).await {
             return false;
         }
-        if self.is_herdr_session() {
+        if self.has_spaces() {
             self.resume.remember_space(id.clone());
         }
         self.select_space_locally(&id);
@@ -952,7 +952,7 @@ impl TerminalController {
             return;
         };
         self.settle_create().await;
-        if self.is_herdr_session() && !info.is_empty() {
+        if self.has_spaces() && !info.is_empty() {
             self.follow_created_space(info).await;
             return;
         }
@@ -966,8 +966,8 @@ impl TerminalController {
         }
     }
 
-    /// A full load, then on herdr the screen follows the tab the ack names: this connection's relay
-    /// already sits on it, so no focus verb is sent after the create.
+    /// A full load, then on a pane-attached backend the screen follows the tab the ack names: this
+    /// connection's relay already sits on it, so no focus verb is sent after the create.
     pub async fn new_tab(&self, name: String) {
         if self.refuse_without_pane() {
             return;
@@ -978,7 +978,7 @@ impl TerminalController {
         if let Some(info) = self.tell_created(true, self.terminal.new_tab(name)).await {
             self.settle_create().await;
             self.load().await;
-            if self.is_herdr_session()
+            if self.is_pane_attached()
                 && let Ok(tab_id) = info.trim().parse::<u64>()
             {
                 self.follow_created_tab(tab_id);
@@ -1040,7 +1040,7 @@ impl TerminalController {
         let pane_id = info
             .strip_prefix("terminal_")
             .and_then(|id| id.parse::<u32>().ok());
-        if self.is_herdr_session()
+        if self.is_pane_attached()
             && let Some(pane_id) = pane_id
         {
             self.follow_created_pane(pane_id);
@@ -1089,9 +1089,9 @@ impl TerminalController {
             .await
     }
 
-    /// The pinch's verb on the pinch's pane, herdr refusal and single-flight slot included.
+    /// The pinch's verb on the pinch's pane, pane-attached refusal and single-flight slot included.
     pub async fn zoom_focused_pane(&self) -> bool {
-        if self.is_herdr_session() || self.refuse_without_pane() {
+        if self.is_pane_attached() || self.refuse_without_pane() {
             return false;
         }
         let Some(tab) = self.active_tab_snapshot() else {
@@ -1229,9 +1229,9 @@ impl TerminalController {
     }
 
     /// [`tell`](Self::tell), not [`tell_move`](Self::tell_move): a fullscreen toggle leaves the
-    /// resume view's tab in place. Herdr never reaches the RPC.
+    /// resume view's tab in place. A pane-attached backend never reaches the RPC.
     pub async fn toggle_pane_fullscreen_from_pinch(&self, pane_id: u32, is_plugin: bool) -> bool {
-        if self.is_herdr_session() || self.refuse_without_pane() {
+        if self.is_pane_attached() || self.refuse_without_pane() {
             return false;
         }
         let Some(_claim) = self.claim_fullscreen_toggle() else {
@@ -1261,7 +1261,7 @@ impl TerminalController {
             Err(AppFailure::Network(
                 "list_tabs failed (test seam)".to_string(),
             ))
-        } else if self.is_pane_gone() && self.is_herdr_session() {
+        } else if self.is_pane_gone() && self.has_spaces() {
             let space_id = self.detached_space()?;
             self.terminal.list_tabs_in_space(&space_id).await
         } else {
@@ -1639,7 +1639,7 @@ impl TerminalController {
 
     /// Tab keys are unique only within one layout, so a same-keyed tab under a browsed space is not the resting one.
     fn expansion_on_selected_space(&self) -> bool {
-        !self.is_herdr_session() || self.expanded_space.get_untracked() == self.selected_space_id()
+        !self.has_spaces() || self.expanded_space.get_untracked() == self.selected_space_id()
     }
 
     /// Public: the tree sheet, a root overlay page, can outlive the screen. One owner answers for every signal.
@@ -1679,14 +1679,16 @@ impl TerminalController {
         self.layout_writes.load(Ordering::Relaxed)
     }
 
-    /// Only herdr has spaces; zellij's `GetSpaces` answers an empty list.
+    /// Only herdr has spaces; zellij's `GetSpaces` answers an empty list. Off the session id: the
+    /// backend is a fact about the session, not about an open stream.
     pub fn has_spaces(&self) -> bool {
-        self.is_herdr_session()
+        self.session_id.as_deref().is_some_and(has_spaces)
     }
 
-    /// Off the session id: the backend is a fact about the session, not about an open stream.
-    pub fn is_herdr_session(&self) -> bool {
-        self.session_id.as_deref().is_some_and(is_herdr)
+    /// One pane per attach, re-pointed server-side by a focus verb (herdr, rex): the phone never
+    /// shows a second pane, so zoom, fullscreen and float mean nothing there.
+    pub fn is_pane_attached(&self) -> bool {
+        self.session_id.as_deref().is_some_and(is_pane_attached)
     }
 
     fn tab_id_for(&self, key: &str) -> Option<u64> {
@@ -2023,7 +2025,7 @@ impl TerminalController {
         pane_id: u32,
         is_plugin: bool,
     ) -> bool {
-        if self.is_herdr_session() {
+        if self.is_pane_attached() {
             let tab_id = match tabs {
                 Some(tabs) => tabs
                     .iter()
@@ -2031,7 +2033,9 @@ impl TerminalController {
                     .map(|tab| tab.tab_id),
                 None => self.tab_id_for(tab_key),
             };
-            if let Some(space_id) = space_id.or_else(|| self.selected_space_id()) {
+            if self.has_spaces()
+                && let Some(space_id) = space_id.or_else(|| self.selected_space_id())
+            {
                 self.resume.remember_space(space_id);
             }
             self.resume.remember_pane(tab_id, pane_id);
@@ -2082,7 +2086,7 @@ impl TerminalController {
 
     /// herdr's no-space layout read answers, with no relay, for the daemon's focused workspace.
     fn detached_space(&self) -> Option<String> {
-        if self.is_pane_gone() && self.is_herdr_session() {
+        if self.is_pane_gone() && self.has_spaces() {
             self.selected_space_id()
         } else {
             None
@@ -2150,6 +2154,7 @@ enum SessionAnswer {
 }
 
 const HERDR_BACKEND: &str = "herdr:";
+const REX_BACKEND: &str = "rex:";
 
 /// Recovery only: unlike an in-place focus verb, a fresh attach's resume hint is best-effort,
 /// so herdr risks landing on the daemon's global focus.
@@ -2285,8 +2290,12 @@ fn resolve_attach_target<'a>(
 }
 
 /// Read off the id's `<backend>:<name>` convention (`SessionInfo.id`).
-fn is_herdr(session: &str) -> bool {
+fn has_spaces(session: &str) -> bool {
     session.starts_with(HERDR_BACKEND)
+}
+
+fn is_pane_attached(session: &str) -> bool {
+    has_spaces(session) || session.starts_with(REX_BACKEND)
 }
 
 /// A landed switch's own ask outranks a list answered before the relay applied it. A non-match
@@ -2879,19 +2888,36 @@ mod tests {
 
     #[test]
     fn the_backend_discriminator_reads_the_sessions_own_id_prefix() {
-        assert!(is_herdr("herdr:work"));
-        assert!(!is_herdr(SEEDED_DEV_ID));
-        assert!(!is_herdr("dev"));
+        assert!(has_spaces("herdr:work"));
+        assert!(!has_spaces(SEEDED_DEV_ID));
+        assert!(!has_spaces("dev"));
 
         let c = controller(Some("herdr:work"));
         assert!(
-            c.is_herdr_session(),
+            c.has_spaces() && c.is_pane_attached(),
             "which backend a session runs on is a fact about the session, not \
              about whether a stream is open onto it"
         );
-        assert!(c.has_spaces());
-        assert!(!controller(Some(SEEDED_DEV_ID)).is_herdr_session());
-        assert!(!controller(None).is_herdr_session());
+        assert!(!controller(Some(SEEDED_DEV_ID)).has_spaces());
+        assert!(!controller(None).has_spaces());
+    }
+
+    #[test]
+    fn spaces_are_herdr_only_and_a_pane_attach_is_herdr_or_rex() {
+        let rex = "rex:6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b";
+        for (session, spaces, pane_attached) in [
+            (Some("herdr:x"), true, true),
+            (Some(rex), false, true),
+            (Some("tmux:x"), false, false),
+            (Some("zellij:x"), false, false),
+            (Some("dev"), false, false),
+            (Some("rexx"), false, false),
+            (None, false, false),
+        ] {
+            let c = controller(session);
+            assert_eq!(c.has_spaces(), spaces, "{session:?}");
+            assert_eq!(c.is_pane_attached(), pane_attached, "{session:?}");
+        }
     }
 
     #[test]

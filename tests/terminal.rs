@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use frust::{
@@ -21,21 +22,30 @@ use peniko::Color;
 use muxr::connection::{
     CAP_SPLIT_DIRECTION, ConnectTarget, TrustMode, expect_connection_controller,
 };
+use muxr::failure::AppFailure;
 use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_DEV_ID;
 use muxr::features::sessions::di::expect_sessions_repository;
+use muxr::features::settings::di::expect_preferences_repository;
+use muxr::features::terminal::data::feeds::grpc_feed::ResumeTarget;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     TEST_FLOATING_PANE_ID, TEST_FLOATING_PANE_TITLE, clear_test_agents, clear_test_tabs,
     clear_verb_log_for_tests, delay_next_list_agents_for_tests, fail_next_list_agents_for_tests,
     seed_agents, seed_test_floating_overlay, seed_test_union_focus, verb_log_for_tests,
 };
-use muxr::features::terminal::di::expect_terminal_repository;
-use muxr::features::terminal::domain::entities::{AgentEntry, AgentStatus};
-use muxr::features::terminal::presentation::controller::fail_next_tab_list_for_tests;
+use muxr::features::terminal::di::{SharedTerminalRepository, expect_terminal_repository};
+use muxr::features::terminal::domain::entities::{
+    AgentEntry, AgentStatus, Space, TabEntry, TermLine,
+};
+use muxr::features::terminal::domain::feed::LinkStatus;
+use muxr::features::terminal::domain::repositories::{Created, TerminalRepository};
+use muxr::features::terminal::presentation::controller::{
+    TerminalController, fail_next_tab_list_for_tests, set_create_settle_for_tests,
+};
 use muxr::features::terminal::presentation::keyrail::{
     CELL_HEIGHT, PANEL_MARGIN, RAIL_HEIGHT, TAB_CHIP_HEIGHT,
 };
 use muxr::features::terminal::presentation::pages::{
-    debug_controller, debug_live_probe, open_terminal_menu, terminal_page,
+    debug_controller, debug_grid_hooks, debug_live_probe, open_terminal_menu, terminal_page,
 };
 use muxr::routes::{BarAction, app_nav, install_app_router, route_meta};
 use muxr::ui::toasts::app_toasts;
@@ -4101,4 +4111,239 @@ fn a_dialog_over_the_terminal_hides_the_chord_chips_and_the_panel_stays_closed()
     assert!(chord_chips(&back) > 0);
     assert!(!h.panel_up(), "the panel stays closed once the dialog goes");
     assert_eq!(h.mux_expanded(), Some(false), "closed, not hidden");
+}
+
+const REX_SESSION_ID: &str = "rex:6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b";
+
+const SPACE_CALLS: [&str; 3] = ["list_spaces", "switch_space", "list_tabs_in_space"];
+
+/// The mock answers every create unsupported; rex acks a pane as `terminal_<id>` and a tab by id.
+struct RexWire {
+    mock: SharedTerminalRepository,
+    calls: Mutex<Vec<String>>,
+    pane_info: String,
+    tab_info: String,
+}
+
+impl RexWire {
+    fn over_mock(pane_info: &str, tab_info: &str) -> Arc<Self> {
+        Arc::new(Self {
+            mock: expect_terminal_repository(),
+            calls: Mutex::new(Vec::new()),
+            pane_info: pane_info.to_string(),
+            tab_info: tab_info.to_string(),
+        })
+    }
+
+    fn record(&self, call: &str) {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call.to_string());
+    }
+
+    fn space_calls(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|call| SPACE_CALLS.contains(&call.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[clean_signals::async_trait]
+impl TerminalRepository for RexWire {
+    async fn list_spaces(&self) -> Result<Vec<Space>, AppFailure> {
+        self.record("list_spaces");
+        self.mock.list_spaces().await
+    }
+    async fn list_tabs(&self) -> Result<Vec<TabEntry>, AppFailure> {
+        self.record("list_tabs");
+        self.mock.list_tabs().await
+    }
+    async fn list_tabs_in_space(&self, space_id: &str) -> Result<Vec<TabEntry>, AppFailure> {
+        self.record("list_tabs_in_space");
+        self.mock.list_tabs_in_space(space_id).await
+    }
+    async fn tab_lines(&self, key: String) -> Result<Vec<TermLine>, AppFailure> {
+        self.mock.tab_lines(key).await
+    }
+    async fn switch_space(&self, space_id: String) -> Result<(), AppFailure> {
+        self.record("switch_space");
+        self.mock.switch_space(space_id).await
+    }
+    async fn go_to_tab(&self, tab_id: u64) -> Result<(), AppFailure> {
+        self.mock.go_to_tab(tab_id).await
+    }
+    async fn detach_session(&self, id: String) -> Result<(), AppFailure> {
+        self.mock.detach_session(id).await
+    }
+    async fn focus_pane(&self, pane_id: u32, is_plugin: bool) -> Result<(), AppFailure> {
+        self.mock.focus_pane(pane_id, is_plugin).await
+    }
+    async fn new_tab(&self, _name: String) -> Result<Created, AppFailure> {
+        self.record("new_tab");
+        Ok(Created::Followed(self.tab_info.clone()))
+    }
+    async fn new_pane(&self, _floating: bool) -> Result<Created, AppFailure> {
+        self.record("new_pane");
+        Ok(Created::Followed(self.pane_info.clone()))
+    }
+}
+
+struct InstantCreates;
+
+impl InstantCreates {
+    fn on() -> Self {
+        set_create_settle_for_tests(Some(Duration::ZERO));
+        Self
+    }
+}
+
+impl Drop for InstantCreates {
+    fn drop(&mut self) {
+        set_create_settle_for_tests(None);
+    }
+}
+
+fn rex_over(wire: &Arc<RexWire>) -> Arc<TerminalController> {
+    let repository: SharedTerminalRepository = wire.clone();
+    Arc::new(TerminalController::new(
+        repository,
+        expect_sessions_repository(),
+        expect_preferences_repository(),
+        Some(REX_SESSION_ID.to_string()),
+    ))
+}
+
+fn resume(tab_id: u64, pane_id: u32) -> ResumeTarget {
+    ResumeTarget {
+        space_id: None,
+        tab_id: Some(tab_id),
+        pane_id: Some(pane_id),
+    }
+}
+
+#[test]
+fn a_rex_pane_commit_remembers_the_resume_pane_and_tab_and_no_space() {
+    let _g = serial();
+    let _ambient = setup();
+    let _state = MuxrApp.init();
+    clear_verb_log_for_tests();
+    let wire = RexWire::over_mock("", "");
+    let c = rex_over(&wire);
+    let rt = current_thread();
+    rt.block_on(c.load());
+    assert!(c.spaces.get_untracked().is_empty());
+
+    assert!(rt.block_on(c.commit_pane("harbor".to_string(), 31, false)));
+
+    assert_eq!(verb_log_for_tests(), ["go_to_tab:3", "focus_pane:31"]);
+    assert_eq!(
+        c.resume_slot().target(),
+        resume(3, 31),
+        "the attach after a reconnect re-points at the pane the user picked"
+    );
+    assert!(wire.space_calls().is_empty(), "{:?}", wire.calls());
+}
+
+#[test]
+fn a_rex_create_follows_the_pane_or_tab_its_ack_names() {
+    let _g = serial();
+    let _ambient = setup();
+    let _state = MuxrApp.init();
+    let _instant = InstantCreates::on();
+    let wire = RexWire::over_mock("terminal_21", "1");
+    let c = rex_over(&wire);
+    let rt = current_thread();
+    rt.block_on(c.load());
+
+    rt.block_on(c.new_pane(false));
+    assert_eq!(c.active_tab.get_untracked(), "lumen");
+    assert_eq!(c.resume_slot().target(), resume(2, 21));
+
+    rt.block_on(c.new_tab(String::new()));
+    assert_eq!(c.active_tab.get_untracked(), "btop");
+    assert_eq!(c.resume_slot().target(), resume(1, 10));
+
+    assert!(wire.calls().contains(&"new_tab".to_string()));
+    assert!(wire.space_calls().is_empty(), "{:?}", wire.calls());
+}
+
+#[test]
+fn a_rex_session_with_its_pane_gone_reads_the_plain_layout_and_aims_the_reattach() {
+    let _g = serial();
+    let _ambient = setup();
+    let _state = MuxrApp.init();
+    clear_verb_log_for_tests();
+    let wire = RexWire::over_mock("", "");
+    let c = rex_over(&wire);
+    let rt = current_thread();
+    rt.block_on(c.load());
+    c.attach_live();
+    assert!(c.mirror_link(LinkStatus::Connected, Some("c-1".to_string())));
+    assert!(!c.mirror_link(LinkStatus::PaneGone, Some("c-1".to_string())));
+    assert!(c.is_pane_gone());
+
+    let before = wire.calls().len();
+    rt.block_on(c.reload_tabs());
+    assert_eq!(wire.calls()[before..], ["list_tabs"]);
+
+    assert!(rt.block_on(c.commit_pane("harbor".to_string(), 31, false)));
+    assert_eq!(c.resume_slot().target(), resume(3, 31));
+    assert_eq!(c.revive_requests.get_untracked(), 1);
+    assert!(verb_log_for_tests().is_empty(), "a pick moves no relay");
+    assert!(wire.space_calls().is_empty(), "{:?}", wire.calls());
+}
+
+#[test]
+fn a_rex_session_wires_neither_the_content_tap_nor_the_pinch() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(REX_SESSION_ID);
+    h.enter_live();
+    let hooks = debug_grid_hooks().expect("a live session is mounted");
+    assert!(hooks.on_content_tap.is_none());
+    assert!(hooks.on_pinch.is_none());
+    assert!(hooks.on_wheel.is_some());
+}
+
+#[test]
+fn zoom_and_float_are_offered_on_zellij_and_tmux_and_not_on_herdr_or_rex() {
+    let _g = serial();
+    let _ambient = setup();
+    for (session, zoom_and_float) in [
+        (SESSION_ID, true),
+        ("tmux:x", true),
+        (HERDR_SESSION_ID, false),
+        (REX_SESSION_ID, false),
+    ] {
+        let mut h = Harness::mount_session(session);
+        h.raise_rail(true);
+        h.tap_label(MUX_KEY);
+        h.frame();
+        let cells = h.panel_cells();
+        assert!(
+            cells.iter().any(|cell| cell == "Split right")
+                && cells.iter().any(|cell| cell == "Split down"),
+            "{session}: {cells:?}"
+        );
+        for act in ["Zoom pane", "Float pane"] {
+            assert_eq!(
+                cells.iter().any(|cell| cell == act),
+                zoom_and_float,
+                "{session}: {cells:?}"
+            );
+        }
+        h.unmount_screen();
+    }
 }
