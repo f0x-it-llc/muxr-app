@@ -1,7 +1,6 @@
 //! The [`GroupCollapseRepository`] over `frust-shared-preferences`, plus an in-memory double.
 //!
-//! One string-list key holds `<endpoint>|<backend label>` entries, oldest first. Unknown labels and malformed
-//! entries are ignored on load, and the list is capped so it cannot grow without bound.
+//! One capped string-list key holds `<endpoint>|<backend label>` entries, oldest first; bad entries are skipped.
 
 use std::sync::Mutex;
 
