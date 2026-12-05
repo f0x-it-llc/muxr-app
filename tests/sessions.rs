@@ -16,7 +16,9 @@ use kurbo::{Point, Size};
 
 use muxr::agents::{AgentStatus, AgentSummary};
 use muxr::connection::CAP_HOST_VITALS;
-use muxr::connection::{ConnectTarget, ServerBackend, TrustMode, expect_connection_controller};
+use muxr::connection::{
+    BackendVersion, ConnectTarget, ServerBackend, TrustMode, expect_connection_controller,
+};
 use muxr::failure::AppFailure;
 use muxr::features::connect::di::{expect_keyring, expect_saved_servers};
 use muxr::features::connect::domain::entities::{SavedServer, epoch_millis};
@@ -459,6 +461,48 @@ fn the_conn_row_prints_the_connections_facts() {
         labels.iter().any(|l| l == "insecure"),
         "…and the insecure warning chip: {labels:?}"
     );
+}
+
+#[test]
+fn four_reported_backends_show_four_chips_in_server_order_beside_the_read_only_badge() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    let connection = expect_connection_controller();
+    let mut info = connection
+        .server_info
+        .get_untracked()
+        .expect("the mock connect published server info");
+    info.backend_versions = [
+        (ServerBackend::Zellij, "0.46.0"),
+        (ServerBackend::Herdr, "herdr-0.9.5-wire-v3"),
+        (ServerBackend::Tmux, "tmux 3.5a"),
+        (ServerBackend::Rex, "unknown"),
+    ]
+    .into_iter()
+    .map(|(backend, version)| BackendVersion {
+        backend,
+        version: version.to_string(),
+    })
+    .collect();
+    connection.server_info.set(Some(info));
+    connection.is_read_only.set(true);
+    h.frame();
+
+    let chips: Vec<String> = node_values(&h.root)
+        .into_iter()
+        .filter(|v| {
+            ["zellij ", "herdr ", "tmux ", "rex "]
+                .iter()
+                .any(|p| v.starts_with(p))
+        })
+        .collect();
+    assert_eq!(
+        chips,
+        ["zellij 0.46.0", "herdr 0.9.5", "tmux 3.5a", "rex ?"],
+        "one chip per backend, in server order, versions cleaned"
+    );
+    assert!(has_label(&h, "read-only"), "the read-only badge stays");
 }
 
 #[test]
