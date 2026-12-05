@@ -878,8 +878,9 @@ dependencies = [
 
 [[package]]
 name = "clean-signals-frust"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "966a4870da22e6bf6a0b6cb49c3aa34dfdb13954ac3e0af69823261df7e1e3f4"
 dependencies = [
  "clean-signals",
  "frust-ui",
@@ -1393,8 +1394,9 @@ dependencies = [
 
 [[package]]
 name = "frust-camera"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0893efa7433b98365a4864ebf776d7cc53b421fbe8cc72c116272c86bc5bdae4"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -1414,16 +1416,18 @@ dependencies = [
 
 [[package]]
 name = "frust-charts"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "add877df0bca9707fa3a33574a006b3a736b35a1d66d88f36d49303ba90e0dd5"
 dependencies = [
  "frust-ui",
 ]
 
 [[package]]
 name = "frust-clipboard"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "219d05266b9501ec41c871de16e94ecb690e9d63f4348b047fe9d5764efa7658"
 dependencies = [
  "arboard",
  "frust-plugin",
@@ -1436,8 +1440,9 @@ dependencies = [
 
 [[package]]
 name = "frust-connectivity"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ac2f79dd618fe8b2054ca953542c97dff85cf6af4eb2ecb0c94bf5856dd3faf"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -1448,8 +1453,9 @@ dependencies = [
 
 [[package]]
 name = "frust-core"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67b4f77986743c38946d04dc0dd7197892aaecde4cf6559180f511ce4d1452d0"
 dependencies = [
  "accesskit",
  "frust-scene",
@@ -1462,8 +1468,9 @@ dependencies = [
 
 [[package]]
 name = "frust-engine"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2aef0602ef47b6c2e5e32db3bbffe28bda68a40ae0d2e3a44473c11ea6965750"
 dependencies = [
  "bytemuck",
  "frust-gpu",
@@ -1483,8 +1490,9 @@ dependencies = [
 
 [[package]]
 name = "frust-glyph"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce9697982b5cf4ccc8881fa873de9c4b0391df42d93143f50b00b0e30736bf70"
 dependencies = [
  "frust-ui",
  "kurbo",
@@ -1493,8 +1501,9 @@ dependencies = [
 
 [[package]]
 name = "frust-gpu"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ab8bc1fc7a9c394bb6244ff235171f505ca8ec49d813d51368aef095a6a6e72"
 dependencies = [
  "android_system_properties",
  "anyhow",
@@ -1514,8 +1523,9 @@ dependencies = [
 
 [[package]]
 name = "frust-haptics"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2885eddfecc78f6e2ba8e9e8d6140893030f12d5138b9502d818700e7cc226a5"
 dependencies = [
  "dispatch2",
  "frust-plugin",
@@ -1527,8 +1537,9 @@ dependencies = [
 
 [[package]]
 name = "frust-iap"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d23ef645ce3b8eb8be1763eef69e81416e1fe1a6b58a7546e2b1681e966e142"
 dependencies = [
  "block2 0.6.2",
  "frust-plugin",
@@ -1543,16 +1554,18 @@ dependencies = [
 
 [[package]]
 name = "frust-paths"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "941d9396c13a6d66e8d403358066080db7b0edd32315ec0ceef3f397b270733a"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "frust-plugin"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "24cb22312fed88c736a2d3a269599adac3d8cea2d12688865a47c8284dceac64"
 dependencies = [
  "jni 0.22.4",
  "ndk-context",
@@ -1561,8 +1574,9 @@ dependencies = [
 
 [[package]]
 name = "frust-reactive"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa3b94ee77d2aedcedd501d191b1600ddbb29f08679a58a005cf32f075e6cdcf"
 dependencies = [
  "any_spawner",
  "futures",
@@ -1577,8 +1591,9 @@ dependencies = [
 
 [[package]]
 name = "frust-render"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8aa283bcba9a6621e01581df72fa90381ae5d4de65785c9f113fbe28c8ccb1c"
 dependencies = [
  "android_system_properties",
  "anyhow",
@@ -1594,8 +1609,9 @@ dependencies = [
 
 [[package]]
 name = "frust-scene"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5a98e459804ee15afda317f792542c1fa89bb0360240ad07bd302e256d75eed"
 dependencies = [
  "kurbo",
  "peniko",
@@ -1603,8 +1619,9 @@ dependencies = [
 
 [[package]]
 name = "frust-secure-storage"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7646b24aac72a6809f4d6d0f3bc7d7c65753033462108a42a8ee68d4df86ade2"
 dependencies = [
  "frust-paths",
  "frust-plugin",
@@ -1624,8 +1641,9 @@ dependencies = [
 
 [[package]]
 name = "frust-shared-preferences"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "781fe8e86dfec89e5968c9e40396b098fad16e8bb3088d4aba3c2005f171c4be"
 dependencies = [
  "frust-paths",
  "frust-plugin",
@@ -1638,8 +1656,9 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-android"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "146a669143aff10452cf7951801d0d41a7e4642ca7d23962547bbfe88d0aba3e"
 dependencies = [
  "accesskit_android",
  "android_logger",
@@ -1665,8 +1684,9 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-common"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21649696d60794aced429d5d8ba9a89144f32a380bb911dba79b0dc94c726850"
 dependencies = [
  "frust-core",
  "frust-scene",
@@ -1679,8 +1699,9 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-desktop"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "589920897b80fbe1cfe46ec876d9e88ae7a1ff37a43a2d9ecb86e598075a7c9a"
 dependencies = [
  "accesskit_winit",
  "anyhow",
@@ -1702,8 +1723,9 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-ios"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95ffe9c369f80a1cecd9b9c008e1fc3d22b331085f5c4e579bafb164134d5500"
 dependencies = [
  "accesskit",
  "accesskit_ios",
@@ -1725,8 +1747,9 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-linux"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5c9db684177e208b6c693669cfe8843bf1406809fadb06408236177a2e80e0c"
 dependencies = [
  "frust-shell-desktop",
  "log",
@@ -1735,8 +1758,9 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-macos"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fe1a85a6b19163f9018e2cf4da02da94ecfb80bbb7fada7dbf2ef2bf41e0cb6"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -1755,8 +1779,9 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-web"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddacfca6d963fdf38494ba944c15605bedead0c081bad70682582bbe015c1038"
 dependencies = [
  "console_error_panic_hook",
  "console_log",
@@ -1780,8 +1805,9 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-windows"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ee571e98bcbee7ff98b681c4b8e9eefde47685430b01146a9d44d489c805280"
 dependencies = [
  "frust-reactive",
  "frust-shell-desktop",
@@ -1794,8 +1820,9 @@ dependencies = [
 
 [[package]]
 name = "frust-text"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47657ee6754ef202f27772bf81a95b08297bae911e7a0c9d2ac1b3e601ee6075"
 dependencies = [
  "fontique",
  "frust-paths",
@@ -1820,8 +1847,9 @@ dependencies = [
 
 [[package]]
 name = "frust-theme"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b266671b1fc46088bcb2d7ff8845ba21cad8da45b3d80eee57dd1a2bba3457cb"
 dependencies = [
  "frust-core",
  "frust-text",
@@ -1830,8 +1858,9 @@ dependencies = [
 
 [[package]]
 name = "frust-ui"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "929cf025e653137af9ad86ba65b40e342ee2429e8b98d91ccd3e428e984261da"
 dependencies = [
  "any_spawner",
  "anyhow",
@@ -1862,8 +1891,9 @@ dependencies = [
 
 [[package]]
 name = "frust-url-launcher"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "361ea4edf4b937a89b175214e09448f2bac7ff28c7403ddf7c26ca723761c75c"
 dependencies = [
  "dispatch2",
  "frust-plugin",
@@ -1877,8 +1907,9 @@ dependencies = [
 
 [[package]]
 name = "frust-widgets"
-version = "0.6.7"
-source = "git+https://github.com/frust-rs/frust?rev=fa91a7cd738fa180aed141d58fa6d0e6a83d3717#fa91a7cd738fa180aed141d58fa6d0e6a83d3717"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0edf6a37e320b3ac3216f7529bcb1ff24851e6496b76b40a9c7e74083133a10b"
 dependencies = [
  "frust-core",
  "frust-scene",
