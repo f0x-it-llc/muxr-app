@@ -13,12 +13,12 @@ license = "PolyForm-Shield-1.0.0"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-frust = { package = "frust-ui", version = "0.6.7", default-features = false }
-frust-glyph = "0.6.7"
-clean-signals-frust = "0.6.7"
-frust-clipboard = "0.6.7"
-frust-haptics = "0.6.7"
-frust-charts = "0.6.7"
+frust = { package = "frust-ui", version = "0.6.8", default-features = false }
+frust-glyph = "0.6.8"
+clean-signals-frust = "0.6.8"
+frust-clipboard = "0.6.8"
+frust-haptics = "0.6.8"
+frust-charts = "0.6.8"
 clean-signals = "0.1.0"
 
 log = "0.4"
@@ -41,20 +41,20 @@ uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 percent-encoding = "2"
 arc-swap = "1"
-frust-plugin = "0.6.7"
-frust-shared-preferences = "0.6.7"
-frust-secure-storage = "0.6.7"
-frust-camera = "0.6.7"
-frust-iap = "0.6.7"
-frust-connectivity = "0.6.7"
-frust-url-launcher = "0.6.7"
+frust-plugin = "0.6.8"
+frust-shared-preferences = "0.6.8"
+frust-secure-storage = "0.6.8"
+frust-camera = "0.6.8"
+frust-iap = "0.6.8"
+frust-connectivity = "0.6.8"
+frust-url-launcher = "0.6.8"
 # `frust-iap` models the per-platform `requestPurchase` payloads as raw
 # `serde_json::Value` by design, so a caller has to build them itself.
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = [
     "rustls-tls-webpki-roots-no-provider",
 ] }
-frust-paths = "0.6.7"
+frust-paths = "0.6.8"
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22"
 
@@ -64,11 +64,11 @@ protox = "0.9"
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
-frust-core = { version = "0.6.7", features = ["test-support"] }
-frust-reactive = "0.6.7"
-frust-scene = "0.6.7"
-frust-shell-common = "0.6.7"
-frust-text = "0.6.7"
+frust-core = { version = "0.6.8", features = ["test-support"] }
+frust-reactive = "0.6.8"
+frust-scene = "0.6.8"
+frust-shell-common = "0.6.8"
+frust-text = "0.6.8"
 kurbo = "0.13.1"
 peniko = "0.6.1"
 reactive_graph = "0.2"
@@ -134,38 +134,3 @@ opt-level = 2
 # takes precedence over `"*"`.
 [profile.dev.package."*"]
 opt-level = 1
-
-# TEMPORARY: frust main ahead of the 0.6.8 release (routed accessibility Click, focus-on-appear fix, page reach).
-# Remove this whole section and bump the versions above once 0.6.8 is on crates.io.
-[patch.crates-io]
-frust-ui = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-core = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-engine = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-gpu = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-render = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-scene = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-text = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-theme = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-reactive = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-widgets = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-glyph = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-charts = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-plugin = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-paths = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-shell-common = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-shell-desktop = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-shell-linux = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-shell-macos = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-shell-windows = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-shell-web = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-shell-android = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-shell-ios = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-clean-signals-frust = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-clipboard = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-haptics = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-shared-preferences = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-secure-storage = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-camera = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-iap = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-connectivity = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
-frust-url-launcher = { git = "https://github.com/frust-rs/frust", rev = "fa91a7cd738fa180aed141d58fa6d0e6a83d3717" }
