@@ -56,6 +56,21 @@ pub struct ServerInfo {
 }
 
 impl ServerInfo {
+    /// These facts with everything a later `GetVersion` reply states replaced by it.
+    fn refreshed(self, version: &VersionInfo, latency_ms: u32) -> Self {
+        let reported = ReportedFacts::of(version);
+        Self {
+            version: reported.version,
+            latency_ms,
+            backend_versions: reported.backend_versions,
+            available_backends: reported.available_backends,
+            capabilities: reported.capabilities,
+            server_version: reported.server_version,
+            latest_version: reported.latest_version,
+            ..self
+        }
+    }
+
     pub fn update_available(&self) -> Option<&str> {
         self.latest_version.as_deref()
     }
@@ -425,39 +440,62 @@ fn latest_version_of(version: &VersionInfo) -> Option<String> {
     dotted_number.then(|| latest.to_string())
 }
 
+/// What one `GetVersion` reply states: read at the handshake and again by every ping.
+struct ReportedFacts {
+    version: String,
+    backend_versions: Vec<BackendVersion>,
+    available_backends: Vec<ServerBackend>,
+    capabilities: BTreeSet<String>,
+    server_version: String,
+    latest_version: Option<String>,
+}
+
+impl ReportedFacts {
+    fn of(version: &VersionInfo) -> Self {
+        let backend_versions: Vec<BackendVersion> = version
+            .backends
+            .iter()
+            .filter_map(|entry| {
+                ServerBackend::from_wire(entry.backend).map(|backend| BackendVersion {
+                    backend,
+                    version: entry.version.clone(),
+                })
+            })
+            .collect();
+        Self {
+            version: multiplexer_version(version, &backend_versions),
+            available_backends: version
+                .available_backends
+                .iter()
+                .filter_map(|value| ServerBackend::from_wire(*value))
+                .collect(),
+            backend_versions,
+            capabilities: version.capabilities.iter().cloned().collect(),
+            server_version: version.server_version.clone(),
+            latest_version: latest_version_of(version),
+        }
+    }
+}
+
 fn server_info(
     target: &ConnectTarget,
     version: &VersionInfo,
     is_read_only: bool,
     latency_ms: u32,
 ) -> ServerInfo {
-    let backend_versions: Vec<BackendVersion> = version
-        .backends
-        .iter()
-        .filter_map(|entry| {
-            ServerBackend::from_wire(entry.backend).map(|backend| BackendVersion {
-                backend,
-                version: entry.version.clone(),
-            })
-        })
-        .collect();
-
+    let reported = ReportedFacts::of(version);
     ServerInfo {
         endpoint: endpoint_of(target),
         trust_mode: target.trust_mode,
         tls_label: target.trust_mode.label().to_string(),
-        version: multiplexer_version(version, &backend_versions),
+        version: reported.version,
         latency_ms,
-        available_backends: version
-            .available_backends
-            .iter()
-            .filter_map(|value| ServerBackend::from_wire(*value))
-            .collect(),
-        backend_versions,
-        capabilities: version.capabilities.iter().cloned().collect(),
+        backend_versions: reported.backend_versions,
+        available_backends: reported.available_backends,
+        capabilities: reported.capabilities,
         is_read_only,
-        server_version: version.server_version.clone(),
-        latest_version: latest_version_of(version),
+        server_version: reported.server_version,
+        latest_version: reported.latest_version,
     }
 }
 
@@ -743,14 +781,12 @@ impl ConnectionController {
         if self.connection_epoch.get_untracked() != epoch {
             return None;
         }
-        // The measurement and the release notice are this call's to replace; the rest is the
-        // handshake's.
+        // Everything the version reply states is this call's to replace: a server restarted or
+        // upgraded under a live session answers with its present backends, versions and
+        // capabilities. The endpoint, the trust and the credential's scope are the handshake's.
         let info = self.server_info.get_untracked()?;
-        self.server_info.set(Some(ServerInfo {
-            latency_ms,
-            latest_version: latest_version_of(&version),
-            ..info
-        }));
+        self.server_info
+            .set(Some(info.refreshed(&version, latency_ms)));
         Some(latency_ms)
     }
 
@@ -1310,7 +1346,65 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_ping_refreshes_the_release_notice_and_nothing_else_of_the_handshake() {
+    async fn a_ping_refreshes_what_the_server_reports_and_keeps_the_handshakes_own_facts() {
+        use crate::net::testing::MuxrdFixture;
+
+        // The server as it was at login: one backend, its version unreadable.
+        let fixture = MuxrdFixture::start().await;
+        fixture.report_backends(&[(Backend::Rex, "unknown")]);
+        let (controller, info) = dial_fixture(&fixture).await;
+        assert_eq!(info.version, "rex unknown");
+        assert_eq!(info.available_backends, [ServerBackend::Rex]);
+
+        // The server restarted under the live session: it now reads its version, serves a
+        // second backend and advertises a capability.
+        fixture.report_backends(&[(Backend::Rex, "1.0.1"), (Backend::Tmux, "tmux 3.5a")]);
+        fixture.report_capabilities(&["agents"]);
+        let measured = controller.ping().await.expect("a live connection is timed");
+        let after = controller
+            .server_info
+            .get_untracked()
+            .expect("the ping republished the facts");
+
+        assert_eq!(after.version, "rex 1.0.1");
+        assert_eq!(
+            after.backend_versions,
+            [
+                BackendVersion {
+                    backend: ServerBackend::Rex,
+                    version: "1.0.1".to_string()
+                },
+                BackendVersion {
+                    backend: ServerBackend::Tmux,
+                    version: "tmux 3.5a".to_string()
+                },
+            ]
+        );
+        assert_eq!(
+            after.available_backends,
+            [ServerBackend::Rex, ServerBackend::Tmux]
+        );
+        assert!(after.supports("agents"));
+        assert_eq!(after.latency_ms, measured);
+        // The handshake's own facts are untouched.
+        assert_eq!(
+            (
+                &after.endpoint,
+                after.trust_mode,
+                &after.tls_label,
+                after.is_read_only
+            ),
+            (
+                &info.endpoint,
+                info.trust_mode,
+                &info.tls_label,
+                info.is_read_only
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_ping_refreshes_the_release_notice_on_an_unchanged_server() {
         use crate::net::testing::MuxrdFixture;
 
         let fixture = MuxrdFixture::start().await;
@@ -1345,7 +1439,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_ping_over_a_live_connection_republishes_only_the_latency() {
+    async fn a_ping_over_an_unchanged_server_changes_only_the_latency() {
         use crate::net::testing::{self, MuxrdFixture};
 
         let fixture = MuxrdFixture::start().await;
@@ -1380,7 +1474,7 @@ mod tests {
                 latency_ms: measured,
                 ..info
             },
-            "only the measurement changes — the handshake's facts are the connect's"
+            "an unchanged server reports the same facts, so only the measurement moves"
         );
     }
 

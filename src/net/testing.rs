@@ -21,14 +21,14 @@ use crate::net::client::MuxrClient;
 use crate::net::control::{CONTROL_CONNECTION_ID, CONTROL_EXIT};
 use crate::net::proto::muxr_server::{Muxr, MuxrServer};
 use crate::net::proto::{
-    ActionAck, AgentEvent, AgentList, AttachReq, ClientFrame, CloseSpaceReq, ControlEvent,
-    CreateSessionReq, CreateSpaceReq, CreateTokenReq, Empty, Layout, ListPushTargetsReq,
-    ListPushTargetsResp, LoginRequest, LoginResponse, MouseInput, MouseKind, NewPaneReq, NewTabReq,
-    PaneTarget, RegisterPushTargetReq, RemovePushTargetReq, RenamePaneReq, RenameSessionReq,
-    RenameSpaceReq, RenameTabReq, ResizePaneReq, RevokeTokenReq, ScrollDirection, ScrollReq,
-    ServerFrame, SessionInfo, SessionList, SessionRef, SpaceList, SplitDirection, SwitchSpaceReq,
-    TabTarget, ToggleFullscreenReq, TokenInfo, TokenList, VersionInfo, WriteToPaneReq,
-    client_frame, server_frame,
+    ActionAck, AgentEvent, AgentList, AttachReq, Backend, BackendVersion, ClientFrame,
+    CloseSpaceReq, ControlEvent, CreateSessionReq, CreateSpaceReq, CreateTokenReq, Empty, Layout,
+    ListPushTargetsReq, ListPushTargetsResp, LoginRequest, LoginResponse, MouseInput, MouseKind,
+    NewPaneReq, NewTabReq, PaneTarget, RegisterPushTargetReq, RemovePushTargetReq, RenamePaneReq,
+    RenameSessionReq, RenameSpaceReq, RenameTabReq, ResizePaneReq, RevokeTokenReq, ScrollDirection,
+    ScrollReq, ServerFrame, SessionInfo, SessionList, SessionRef, SpaceList, SplitDirection,
+    SwitchSpaceReq, TabTarget, ToggleFullscreenReq, TokenInfo, TokenList, VersionInfo,
+    WriteToPaneReq, client_frame, server_frame,
 };
 use crate::net::tls::{TrustConfig, leaf_fingerprint_hex};
 
@@ -75,6 +75,8 @@ pub struct MuxrdFixture {
     agents: Arc<AgentScript>,
     connections: Arc<AtomicUsize>,
     latest_version: Arc<Mutex<String>>,
+    backends: Arc<Mutex<Vec<BackendVersion>>>,
+    capabilities: Arc<Mutex<Vec<String>>>,
     server: JoinHandle<()>,
 }
 
@@ -110,6 +112,8 @@ impl MuxrdFixture {
         let actions = Arc::new(ActionLog::default());
         let agents = Arc::new(AgentScript::default());
         let latest_version = Arc::new(Mutex::new(String::new()));
+        let backends = Arc::new(Mutex::new(Vec::new()));
+        let capabilities = Arc::new(Mutex::new(Vec::new()));
         let router = Server::builder()
             .tls_config(ServerTlsConfig::new().identity(identity))
             .expect("the fixture identity is a valid server TLS config")
@@ -118,6 +122,8 @@ impl MuxrdFixture {
                 actions: Arc::clone(&actions),
                 agents: Arc::clone(&agents),
                 latest_version: Arc::clone(&latest_version),
+                backends: Arc::clone(&backends),
+                capabilities: Arc::clone(&capabilities),
             }));
         let server = tokio::spawn(async move {
             // Torn down by abort, so a serve error at shutdown is expected.
@@ -133,8 +139,30 @@ impl MuxrdFixture {
             agents,
             connections,
             latest_version,
+            backends,
+            capabilities,
             server,
         }
+    }
+
+    /// What `GetVersion` reports as its served backends and their versions from now on.
+    pub fn report_backends(&self, backends: &[(Backend, &str)]) {
+        *self.backends.lock().unwrap_or_else(PoisonError::into_inner) = backends
+            .iter()
+            .map(|(backend, version)| BackendVersion {
+                backend: *backend as i32,
+                version: (*version).to_string(),
+            })
+            .collect();
+    }
+
+    /// What `GetVersion` reports as its capabilities from now on.
+    pub fn report_capabilities(&self, capabilities: &[&str]) {
+        *self
+            .capabilities
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            capabilities.iter().map(|c| (*c).to_string()).collect();
     }
 
     /// What `GetVersion` reports as `latest_version` from now on; empty reports none.
@@ -692,15 +720,29 @@ struct FixtureService {
     actions: Arc<ActionLog>,
     agents: Arc<AgentScript>,
     latest_version: Arc<Mutex<String>>,
+    backends: Arc<Mutex<Vec<BackendVersion>>>,
+    capabilities: Arc<Mutex<Vec<String>>>,
 }
 
 #[tonic::async_trait]
 impl Muxr for FixtureService {
     async fn get_version(&self, _request: Request<Empty>) -> Result<Response<VersionInfo>, Status> {
+        let backends = self
+            .backends
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         Ok(Response::new(VersionInfo {
             server_version: SERVER_VERSION.to_string(),
             latest_version: self
                 .latest_version
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+            available_backends: backends.iter().map(|entry| entry.backend).collect(),
+            backends,
+            capabilities: self
+                .capabilities
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone(),
