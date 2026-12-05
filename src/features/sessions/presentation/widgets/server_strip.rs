@@ -1,14 +1,16 @@
-//! `.conn-row`: the heartbeat dot and ring, the version meta, the live latency, the `insecure` chip
-//! for the one posture that skips certificate validation, and the `read-only` chip.
-//! The endpoint is left to the shell's bar; `None` renders a muted "not connected" line.
+//! `.conn-row`: the heartbeat dot, a sideways-scrolling row of backend chips, the live latency and
+//! the `insecure` / `read-only` badges. The endpoint is left to the shell's bar.
 
+use frust::authoring::text::FontWeight;
 use frust::{
-    CrossAxisAlignment, EdgeInsets, Padding, View, column, divider, flexible, inflexible, text,
+    Align, Alignment, CrossAxisAlignment, EdgeInsets, Padding, ScrollAxis, SizedBox, View, any,
+    colored_box, column, container, divider, flexible, inflexible, item_strip, semantics, text,
 };
 use frust_glyph::{BadgeVariant, badge};
 
 pub(crate) use crate::connection::host_of;
-use crate::connection::{ServerInfo, TrustMode};
+use crate::connection::{BackendVersion, ServerBackend, ServerInfo, TrustMode};
+use crate::ui::backend_mark::{MarkKind, backend_mark};
 use crate::ui::palette::{Palette, inked};
 use crate::ui::spacing;
 
@@ -23,7 +25,16 @@ const STRIP_GAP: f64 = spacing::MD;
 pub(in crate::features::sessions::presentation) const DOT: f64 = 7.0;
 const INSECURE_CHIP: &str = "insecure";
 const READ_ONLY_CHIP: &str = "read-only";
-const META_SEPARATOR: &str = " \u{b7} ";
+/// Design constants (Penpot 12 · Cockpit `chip`): pill radius, mark size, gap between chips.
+const CHIP_RADIUS: f64 = 14.0;
+const CHIP_MARK: f64 = 16.0;
+const CHIP_GAP: f64 = spacing::XS;
+const CHIP_PAD_X: f64 = spacing::SM;
+const CHIP_PAD_Y: f64 = 6.0;
+const FADE_STEPS: usize = 7;
+const FADE_STEP_W: f64 = 4.0;
+const FADE_HEIGHT: f64 = 28.0;
+const UNKNOWN_VERSION: &str = "?";
 
 pub(in crate::features::sessions::presentation) fn server_strip(
     info: Option<&ServerInfo>,
@@ -40,10 +51,7 @@ pub(in crate::features::sessions::presentation) fn server_strip(
             let mut children = vec![
                 inflexible(heartbeat::pinging_dot(beat.ring, colors.success)),
                 h_gap(STRIP_GAP),
-                flexible(
-                    1,
-                    text(meta_line(info)).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
-                ),
+                flexible(1, chips_region(info, colors)),
                 h_gap(STRIP_GAP),
                 // Amber while the reading rolls, dim once it settles: a transition cue, not a health one.
                 inflexible(text(format!("{}ms", beat.latency_ms)).style(inked(
@@ -75,17 +83,93 @@ pub(in crate::features::sessions::presentation) fn server_strip(
         .child(divider(colors.rule))
 }
 
-/// Every backend the handshake detected, as `"zellij 0.44.3 · herdr 0.3.1"`; a server that reported
-/// none falls back to [`ServerInfo::version`].
-fn meta_line(info: &ServerInfo) -> String {
+/// The scrolling chips, or the handshake's version as plain text for a server that reported no
+/// backends. The trailing fade paints over the region's right edge as a cue that more can scroll.
+fn chips_region(info: &ServerInfo, colors: &Palette) -> impl View<SessionsState> {
+    let theme = active_theme();
     if info.backend_versions.is_empty() {
-        return info.version.clone();
+        return any(
+            text(info.version.clone()).style(inked(&theme.type_scale.body_small, colors.fg_dim))
+        );
     }
-    info.backend_versions
+    let chips = info
+        .backend_versions
         .iter()
-        .map(|entry| format!("{} {}", entry.backend.label(), entry.version))
-        .collect::<Vec<String>>()
-        .join(META_SEPARATOR)
+        .enumerate()
+        .map(|(index, entry)| (index, backend_chip(entry, colors)));
+    let strip = item_strip(chips)
+        .axis(ScrollAxis::Horizontal)
+        .gap(CHIP_GAP)
+        .hug_cross(true);
+    any(frust::stack()
+        .child(strip)
+        .child(Align(Alignment::new(1.0, 0.0), trailing_fade(colors))))
+}
+
+/// A stepped ramp from clear to the page colour: the framework has no gradient fill.
+fn trailing_fade(colors: &Palette) -> impl View<SessionsState> {
+    let steps = (0..FADE_STEPS)
+        .map(|step| {
+            let alpha = (step + 1) as f32 / FADE_STEPS as f32;
+            inflexible(
+                colored_box::<SessionsState>()
+                    .size(FADE_STEP_W, FADE_HEIGHT)
+                    .fill(colors.page.with_alpha(alpha)),
+            )
+        })
+        .collect();
+    centered_row(steps)
+}
+
+/// One pill: the backend mark, its label, its cleaned version. Exposes `"<label> <version>"` as
+/// one semantics value.
+fn backend_chip(entry: &BackendVersion, colors: &Palette) -> impl View<SessionsState> {
+    let theme = active_theme();
+    let label = entry.backend.label();
+    let version = chip_version(entry.backend, &entry.version);
+    let mut label_style = inked(&theme.type_scale.body_small, colors.fg);
+    label_style.weight = FontWeight::MEDIUM;
+    let row = centered_row(vec![
+        inflexible(backend_mark::<SessionsState>(
+            MarkKind::from(entry.backend),
+            CHIP_MARK,
+        )),
+        h_gap(spacing::XS),
+        inflexible(text(label).style(label_style)),
+        h_gap(spacing::XS),
+        inflexible(text(version.clone()).style(inked(&theme.type_scale.body_small, colors.fg_dim))),
+    ]);
+    let pill = container(Padding(EdgeInsets::symmetric(CHIP_PAD_X, CHIP_PAD_Y), row))
+        .fill(colors.raised)
+        .border(colors.outline, 1.0)
+        .radius(CHIP_RADIUS);
+    semantics(SizedBox::<SessionsState>(None, None).child(pill))
+        .value(format!("{label} {version}"))
+        .merged(true)
+}
+
+/// The version a chip prints: trimmed, without a leading backend label (`tmux 3.5a`,
+/// `herdr-0.9.5`) or a trailing `-wire-v<digits>`; `?` when nothing usable is left.
+fn chip_version(backend: ServerBackend, raw: &str) -> String {
+    let mut version = raw.trim();
+    let label = backend.label();
+    if let Some(head) = version.get(..label.len())
+        && head.eq_ignore_ascii_case(label)
+        && let Some(rest) = version[label.len()..].strip_prefix([' ', '-'])
+    {
+        version = rest.trim_start();
+    }
+    if let Some(at) = version.rfind("-wire-v") {
+        let digits = &version[at + "-wire-v".len()..];
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            version = &version[..at];
+        }
+    }
+    if version.is_empty() || version.eq_ignore_ascii_case("unknown") {
+        UNKNOWN_VERSION.to_string()
+    } else {
+        version.to_string()
+    }
 }
 
 /// Some only for the posture that skips certificate validation. Branches on the [`TrustMode`]
@@ -126,60 +210,33 @@ mod tests {
     }
 
     #[test]
-    fn the_strips_meta_line_names_every_detected_backend() {
-        assert_eq!(
-            meta_line(&info(
-                TrustMode::NoVerification,
-                vec![
-                    backend(ServerBackend::Zellij, "0.44.3"),
-                    backend(ServerBackend::Herdr, "0.3.1"),
-                ]
-            )),
-            "zellij 0.44.3 \u{b7} herdr 0.3.1"
-        );
-        assert_eq!(
-            meta_line(&info(
-                TrustMode::NoVerification,
-                vec![backend(ServerBackend::Zellij, "0.44.3")]
-            )),
-            "zellij 0.44.3",
-            "one backend prints on its own, with no dangling separator"
-        );
+    fn chip_versions_are_cleaned_for_every_backends_real_format() {
+        let cases = [
+            (ServerBackend::Zellij, "0.46.0", "0.46.0"),
+            (ServerBackend::Herdr, "herdr-0.9.5-wire-v3", "0.9.5"),
+            (ServerBackend::Tmux, "tmux 3.5a", "3.5a"),
+            (ServerBackend::Tmux, "TMUX 3.8", "3.8"),
+            (ServerBackend::Rex, "1.0.1", "1.0.1"),
+            (ServerBackend::Rex, "unknown", "?"),
+            (ServerBackend::Rex, "", "?"),
+            (ServerBackend::Zellij, "  zellij 0.44.3  ", "0.44.3"),
+            (ServerBackend::Herdr, "0.9.5-wire-vx", "0.9.5-wire-vx"),
+        ];
+        for (backend, raw, want) in cases {
+            assert_eq!(chip_version(backend, raw), want, "{raw:?}");
+        }
     }
 
     #[test]
-    fn the_strips_meta_line_names_tmux() {
-        assert_eq!(
-            meta_line(&info(
-                TrustMode::NoVerification,
-                vec![
-                    backend(ServerBackend::Zellij, "0.44.3"),
-                    backend(ServerBackend::Tmux, "3.5"),
-                ]
-            )),
-            "zellij 0.44.3 \u{b7} tmux 3.5"
-        );
-    }
-
-    #[test]
-    fn the_strips_meta_line_names_rex() {
-        assert_eq!(
-            meta_line(&info(
-                TrustMode::NoVerification,
-                vec![
-                    backend(ServerBackend::Tmux, "3.5"),
-                    backend(ServerBackend::Rex, "1.0.1"),
-                ]
-            )),
-            "tmux 3.5 \u{b7} rex 1.0.1"
-        );
-    }
-
-    #[test]
-    fn a_server_that_reported_no_backends_falls_back_to_the_handshakes_version() {
-        assert_eq!(
-            meta_line(&info(TrustMode::NoVerification, Vec::new())),
-            "zellij 0.44.3"
+    fn a_server_that_reported_backends_builds_a_chip_region_and_none_a_text_fallback() {
+        let colors = Palette::from_theme(&active_theme());
+        let _ = chips_region(&info(TrustMode::System, Vec::new()), &colors);
+        let _ = chips_region(
+            &info(
+                TrustMode::System,
+                vec![backend(ServerBackend::Tmux, "tmux 3.5a")],
+            ),
+            &colors,
         );
     }
 
