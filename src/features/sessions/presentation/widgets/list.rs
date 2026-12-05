@@ -62,7 +62,8 @@ fn sessions_summary(count: usize) -> String {
 }
 
 /// The phone list's pieces in stagger order: one per section, then [`loading_view`] until the first
-/// load settles. A server with no backend and no session keeps the full-screen [`empty_view`].
+/// load settles. A server with no backend and no session keeps the full-screen [`empty_view`]; a failed
+/// first load is the Retry state instead.
 pub(in crate::features::sessions::presentation) fn compact_list_pieces(
     sessions: &[Session],
     available: &[SessionBackend],
@@ -83,8 +84,7 @@ pub(in crate::features::sessions::presentation) fn compact_list_pieces(
     )
 }
 
-/// The phone list's pieces with rows that select instead of attaching, `selected` marked; a failed
-/// first load is the Retry state instead.
+/// The phone list's pieces with rows that select instead of attaching, `selected` marked.
 pub(in crate::features::sessions::presentation) fn tablet_list_pieces(
     sessions: &[Session],
     available: &[SessionBackend],
@@ -95,9 +95,6 @@ pub(in crate::features::sessions::presentation) fn tablet_list_pieces(
     colors: &Palette,
 ) -> Vec<AnyView<SessionsState>> // erasure: keep accumulator into Vec<AnyView>
 {
-    if phase == LoadPhase::Failed {
-        return vec![any(failed_view())];
-    }
     grouped_pieces(
         sessions,
         available,
@@ -119,6 +116,9 @@ fn grouped_pieces(
     colors: &Palette,
 ) -> Vec<AnyView<SessionsState>> // erasure: keep accumulator into Vec<AnyView>
 {
+    if phase == LoadPhase::Failed {
+        return vec![any(failed_view())];
+    }
     if sessions.is_empty() {
         if phase == LoadPhase::Loading {
             return vec![any(loading_view(colors))];

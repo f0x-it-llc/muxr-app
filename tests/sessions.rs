@@ -2526,6 +2526,34 @@ fn a_failed_first_load_offers_a_retry_that_reruns_it() {
     assert!(!has_label(&h, "Couldn't load sessions"));
 }
 
+#[test]
+fn a_failed_first_load_on_the_phone_shows_the_retry_state_instead_of_empty_groups() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = Arc::new(FailFirstRepo {
+        calls: AtomicU32::new(0),
+    });
+    let mut h = sized(PHONE, Some(Arc::clone(&repo) as SharedSessionsRepository));
+    h.pump_until("the failed state", |h| {
+        has_label(h, "Couldn't load sessions")
+    });
+    assert!(has_label(&h, "Retry"));
+    assert!(
+        !node_values(&h.root)
+            .iter()
+            .any(|v| v.contains("no sessions")),
+        "no empty backend group stands in for the failure"
+    );
+    assert!(!has_value(&h, "MULTIPLEXERS"));
+
+    h.tap_label("Retry");
+    h.pump_until_values("the retried load", |values| {
+        values.iter().any(|v| v == "alpha")
+    });
+    assert_eq!(repo.calls.load(Ordering::SeqCst), 2);
+    assert!(!has_label(&h, "Couldn't load sessions"));
+}
+
 /// Every fill of `color` sized `width` by `height`, square or rounded.
 fn fills_sized(scene: &RecScene, color: Color, width: Option<f64>, height: f64) -> usize {
     let square = scene.fills.iter().map(|(_, size, c)| (size, c));
