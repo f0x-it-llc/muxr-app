@@ -27,6 +27,7 @@ use super::session_row::{ListMode, session_row};
 use super::{active_theme, centered_row, h_gap};
 
 /// Design constants (Penpot 12 · Cockpit `group`).
+const CENTER_LEFT: Alignment = Alignment { x: -1.0, y: 0.0 };
 const GROUP_RADIUS: f64 = 12.0;
 const HEADER_HEIGHT: f64 = 48.0;
 const HEADER_PAD_LEFT: f64 = spacing::MD;
@@ -196,7 +197,7 @@ fn header(
                 right: 0.0,
                 bottom: 0.0,
             },
-            centered_row(lead),
+            Align(CENTER_LEFT, centered_row(lead)),
         ),
     ))
     .on_tap(move |state: &mut SessionsState| pages::toggle_group(state, backend));
@@ -325,8 +326,10 @@ pub(super) fn agents_button(
         inflexible(text(summary.total.to_string()).style(count_style)),
     ]);
     let pill = container(
-        SizedBox::<SessionsState>(None, Some(PILL_HEIGHT))
-            .child(Padding(EdgeInsets::symmetric(PILL_PAD_X, 0.0), row)),
+        SizedBox::<SessionsState>(None, Some(PILL_HEIGHT)).child(Padding(
+            EdgeInsets::symmetric(PILL_PAD_X, 0.0),
+            Align(Alignment::CENTER, row),
+        )),
     )
     .fill(tone.with_alpha(PILL_FILL_ALPHA))
     .border(tone.with_alpha(PILL_BORDER_ALPHA), HAIRLINE)

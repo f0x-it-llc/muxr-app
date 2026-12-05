@@ -6,8 +6,8 @@ use frust::authoring::text::{FontWeight, TextOverflow};
 use frust::authoring::{Color, Size};
 use frust::icons::{INFO, NOTIFICATIONS};
 use frust::{
-    ConstrainedBox, EdgeInsets, Either, FlexChild, FlexView, GestureDetector, Padding, SizedBox,
-    View, colored_box, container, flexible, icon, inflexible, text,
+    Align, Alignment, ConstrainedBox, EdgeInsets, Either, FlexChild, FlexView, GestureDetector,
+    Padding, SizedBox, View, colored_box, container, flexible, icon, inflexible, text,
 };
 use frust_glyph::{BadgeVariant, avatar};
 
@@ -21,6 +21,7 @@ use super::backend_group::{BUTTON_BOX, BUTTON_PAD_RIGHT, BUTTON_RADIUS, agents_b
 use super::{active_theme, centered_row, h_gap};
 
 /// Design constants (Penpot 12 · Cockpit `group` rows and `infoBtn`).
+const CENTER_LEFT: Alignment = Alignment { x: -1.0, y: 0.0 };
 const ROW_HEIGHT: f64 = 52.0;
 const ROW_PAD_LEFT: f64 = spacing::LG;
 const AVATAR_SIZE: f64 = 26.0;
@@ -105,7 +106,7 @@ pub(in crate::features::sessions::presentation) fn session_row(
                 right: 0.0,
                 bottom: 0.0,
             },
-            centered_row(lead),
+            Align(CENTER_LEFT, centered_row(lead)),
         )),
     )
     .on_tap(move |state: &mut SessionsState| tap_row(state, mode, &tap_id))
