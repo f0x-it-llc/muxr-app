@@ -33,8 +33,11 @@ use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_she
 use crate::features::servers::di::{stage_settled, use_servers_controller};
 use crate::features::servers::domain::entities::PageSnapshot;
 use crate::features::servers::presentation::controller::ServersSwitcherController;
-use crate::features::sessions::di::expect_sessions_repository;
+use crate::features::sessions::di::{
+    SharedGroupCollapseRepository, expect_group_collapse_repository, expect_sessions_repository,
+};
 use crate::features::sessions::domain::entities::{Session, SessionAgent, SessionBackend};
+use crate::features::sessions::domain::groups::group_by_backend;
 use crate::features::settings::di::{SharedPreferencesRepository, expect_preferences_repository};
 use crate::net::wake::WakeReason;
 use crate::responsive::Responsive;
@@ -51,7 +54,7 @@ use crate::ui::toasts::app_toasts;
 
 use super::controllers::{ConnectionTrouble, POLL_PERIOD_SECS, SessionsController, each_wake};
 use super::heartbeat::{self, HeartbeatState};
-use super::widgets::{self, CardMode, LiveVitals, LoadPhase};
+use super::widgets::{self, LiveVitals, LoadPhase};
 
 pub use super::widgets::{DISMISS_LABEL, STALE_SUFFIX, TEASER_TEXT, TEASER_VALUE, VITALS_LABEL};
 
@@ -137,6 +140,71 @@ pub struct SessionsState {
     tail_wake: RwSignal<u64>,
     tail_watch: Arc<AtomicBool>,
     vitals: VitalsRow,
+    collapse: CollapseMemory,
+}
+
+/// The phone list's collapsed backend groups, loaded per server and saved on every toggle.
+struct CollapseMemory {
+    repository: SharedGroupCollapseRepository,
+    endpoint: Option<String>,
+    collapsed: RwSignal<Vec<SessionBackend>>,
+}
+
+impl CollapseMemory {
+    fn load(repository: SharedGroupCollapseRepository, endpoint: Option<String>) -> Self {
+        let collapsed = endpoint
+            .as_deref()
+            .map(|endpoint| repository.load(endpoint))
+            .unwrap_or_default();
+        Self {
+            repository,
+            endpoint,
+            collapsed: RwSignal::new(collapsed),
+        }
+    }
+
+    /// Re-reads the store when the shown server changed; writes only on a real difference, so a
+    /// build converges.
+    fn follow(&mut self, endpoint: Option<String>) {
+        if endpoint == self.endpoint {
+            return;
+        }
+        let collapsed = endpoint
+            .as_deref()
+            .map(|endpoint| self.repository.load(endpoint))
+            .unwrap_or_default();
+        self.endpoint = endpoint;
+        if collapsed != self.collapsed.get_untracked() {
+            self.collapsed.set(collapsed);
+        }
+    }
+
+    fn toggle(&self, backend: SessionBackend) {
+        let collapsed = toggled(&self.collapsed.get_untracked(), backend);
+        if let Some(endpoint) = &self.endpoint {
+            self.repository.save(endpoint, &collapsed);
+        }
+        self.collapsed.set(collapsed);
+    }
+}
+
+fn toggled(collapsed: &[SessionBackend], backend: SessionBackend) -> Vec<SessionBackend> {
+    if collapsed.contains(&backend) {
+        collapsed
+            .iter()
+            .copied()
+            .filter(|b| *b != backend)
+            .collect()
+    } else {
+        collapsed.iter().copied().chain([backend]).collect()
+    }
+}
+
+/// The backend a create without a group behind it lands on: the first available, else zellij.
+fn default_backend(available: &[SessionBackend]) -> SessionBackend {
+    group_by_backend(&[], available)
+        .first()
+        .map_or(SessionBackend::Zellij, |group| group.backend)
 }
 
 /// The vitals row's inputs. A route pushed past `/sessions` without [`Actions`] covers it too, once it was seen on top.
@@ -535,6 +603,13 @@ impl Component for SessionsScreen {
         let held = Arc::clone(&hold);
         on_cleanup(move || held.release());
         let teaser = expect_monitor_teaser_store();
+        let collapse = CollapseMemory::load(
+            expect_group_collapse_repository(),
+            connection
+                .server_info
+                .get_untracked()
+                .map(|info| info.endpoint),
+        );
 
         SessionsState {
             actions: Actions {
@@ -569,6 +644,7 @@ impl Component for SessionsScreen {
                 teaser,
                 seen_on_route: false,
             },
+            collapse,
         }
     }
 
@@ -667,6 +743,14 @@ impl Component for SessionsScreen {
         };
         let strip_read_only = seeded_page.as_ref().map_or(live_read_only, |p| p.read_only);
         let read_only = live_read_only || offline;
+        state
+            .collapse
+            .follow(info.as_ref().map(|info| info.endpoint.clone()));
+        let rows = ListRows {
+            available: widgets::available_backends(info.as_ref()),
+            collapsed: state.collapse.collapsed.get(),
+            read_only,
+        };
 
         let theme = widgets::active_theme();
         let colors = Palette::from_theme(&theme);
@@ -700,7 +784,7 @@ impl Component for SessionsScreen {
         };
 
         let live_scroller = list_view(
-            list_pieces(&sessions, loaded, settled, read_only, &colors, &layout),
+            list_pieces(&sessions, loaded, settled, &rows, &colors, &layout),
             &layout,
             true,
         );
@@ -718,12 +802,12 @@ impl Component for SessionsScreen {
                 let live_ids = sessions.iter().map(|session| &session.id);
                 let stale = frozen.1 != loaded || frozen_ids.ne(live_ids);
                 (
-                    list_pieces(&frozen.0, frozen.1, settled, read_only, &colors, &layout),
+                    list_pieces(&frozen.0, frozen.1, settled, &rows, &colors, &layout),
                     stale,
                 )
             } else {
                 (
-                    list_pieces(&sessions, loaded, settled, read_only, &colors, &layout),
+                    list_pieces(&sessions, loaded, settled, &rows, &colors, &layout),
                     false,
                 )
             };
@@ -850,35 +934,43 @@ enum ListLayout {
     },
 }
 
-/// The list's children in stagger order: the empty state, or a card per session closed by the dashed
-/// create row; [`widgets::loading_view`] instead until the first load settles, failure included.
+/// What the list builds from beside the sessions themselves.
+struct ListRows {
+    available: Vec<SessionBackend>,
+    collapsed: Vec<SessionBackend>,
+    read_only: bool,
+}
+
+/// The list's children in stagger order: Tablet's cards, or the phone's sections.
 fn list_pieces(
     sessions: &[Session],
     loaded: bool,
     settled: bool,
-    read_only: bool,
+    rows: &ListRows,
     colors: &Palette,
     layout: &ListLayout,
 ) -> Vec<AnyView<SessionsState>> // erasure: keep accumulator into Vec<AnyView>
 {
+    let phase = LoadPhase::of(loaded, settled);
     if let ListLayout::Tablet { full, selected } = layout {
-        let phase = LoadPhase::of(loaded, settled);
         let selected = selected.as_deref();
-        return widgets::tablet_list_pieces(sessions, phase, read_only, selected, *full, colors);
+        return widgets::tablet_list_pieces(
+            sessions,
+            phase,
+            rows.read_only,
+            selected,
+            *full,
+            colors,
+        );
     }
-    if loaded && sessions.is_empty() {
-        return vec![any(widgets::empty_view(read_only))];
-    }
-    let mut pieces: Vec<AnyView<SessionsState>> = sessions
-        .iter()
-        .map(|session| any(widgets::session_card(session, colors, CardMode::Compact)))
-        .collect();
-    pieces.push(if settled {
-        any(widgets::new_session_row(colors, read_only))
-    } else {
-        any(widgets::loading_view(colors))
-    });
-    pieces
+    widgets::compact_list_pieces(
+        sessions,
+        &rows.available,
+        phase,
+        rows.read_only,
+        &rows.collapsed,
+        colors,
+    )
 }
 
 fn list_view(
@@ -993,20 +1085,15 @@ impl Actions {
         self.app_nav.push(&location);
     }
 
-    pub fn open_create_dialog(&self, connection: &Arc<ConnectionController>) {
+    pub fn open_create_dialog(&self, backend: SessionBackend) {
         if self.controller.is_offline() {
             return;
         }
         self.pause_for_push();
         let controller = Arc::clone(&self.controller);
-        let available = connection
-            .server_info
-            .get_untracked()
-            .map(|info| info.available_backends)
-            .unwrap_or_default();
         widgets::open_new_session_dialog(
             &self.overlays,
-            &available,
+            backend,
             move |_app: &mut AppState, name: String, backend: SessionBackend| {
                 let handle = Arc::clone(&controller);
                 spawn_local(async move { handle.create(name, backend).await });
@@ -1144,8 +1231,21 @@ pub(super) fn retry_first_load(state: &mut SessionsState) {
     spawn_local(async move { controller.retry_first_load().await });
 }
 
+/// A create with no group behind it (Tablet's row, the empty state) lands on [`default_backend`].
 pub(super) fn open_create_dialog(state: &mut SessionsState) {
-    state.actions.open_create_dialog(&state.connection);
+    let info = state.connection.server_info.get_untracked();
+    let backend = default_backend(&widgets::available_backends(info.as_ref()));
+    open_create_dialog_for(state, backend);
+}
+
+pub(super) fn open_create_dialog_for(state: &mut SessionsState, backend: SessionBackend) {
+    if !refused_read_only(state) {
+        state.actions.open_create_dialog(backend);
+    }
+}
+
+pub(super) fn toggle_group(state: &mut SessionsState, backend: SessionBackend) {
+    state.collapse.toggle(backend);
 }
 
 /// Open the management sheet for `id`. Reads the read-only state untracked: a one-shot decision at open time.
@@ -1301,6 +1401,29 @@ mod tests {
         );
         back_press(&signal);
         assert!(back.take_request(3));
+    }
+
+    #[test]
+    fn a_toggle_adds_a_backend_once_and_a_second_toggle_removes_it() {
+        let once = toggled(&[SessionBackend::Zellij], SessionBackend::Tmux);
+        assert_eq!(once, vec![SessionBackend::Zellij, SessionBackend::Tmux]);
+        assert_eq!(
+            toggled(&once, SessionBackend::Zellij),
+            vec![SessionBackend::Tmux]
+        );
+    }
+
+    #[test]
+    fn a_create_without_a_group_lands_on_the_first_available_backend_else_zellij() {
+        assert_eq!(
+            default_backend(&[SessionBackend::Rex, SessionBackend::Tmux]),
+            SessionBackend::Tmux
+        );
+        assert_eq!(
+            default_backend(&[SessionBackend::Herdr]),
+            SessionBackend::Herdr
+        );
+        assert_eq!(default_backend(&[]), SessionBackend::Zellij);
     }
 
     #[test]

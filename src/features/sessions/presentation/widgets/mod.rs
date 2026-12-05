@@ -2,12 +2,18 @@
 //! type or calls its `pages::*` action shims.
 //! Amber is brand/CTA and the Tablet selection wash, never a health signal: liveness is `success`.
 
+mod backend_group;
 mod detail;
 mod list;
 mod manage_sheet;
 mod new_session_dialog;
 mod server_strip;
+#[allow(
+    dead_code,
+    reason = "the phone list no longer builds a Compact card; Tablet still does"
+)]
 mod session_card;
+mod session_row;
 mod snapshot;
 mod switcher_fab;
 mod vitals_strip;
@@ -28,15 +34,15 @@ pub use vitals_strip::{
 };
 
 pub(in crate::features::sessions::presentation) use crate::ui::palette::active_theme;
+pub(in crate::features::sessions::presentation) use backend_group::available_backends;
 pub(in crate::features::sessions::presentation) use detail::detail_pane;
 pub(in crate::features::sessions::presentation) use list::{
-    empty_view, header_band, loading_view, master_detail, new_session_row, tablet_list,
+    compact_list_pieces, header_band, master_detail, new_session_row, tablet_list,
     tablet_list_pieces,
 };
 pub(in crate::features::sessions::presentation) use manage_sheet::sheet_body;
 pub(in crate::features::sessions::presentation) use new_session_dialog::open_new_session_dialog;
 pub(in crate::features::sessions::presentation) use server_strip::{DOT, server_strip};
-pub(in crate::features::sessions::presentation) use session_card::{CardMode, session_card};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::features::sessions::presentation) enum LoadPhase {
