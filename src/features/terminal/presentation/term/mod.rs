@@ -230,7 +230,8 @@ impl InputSeam {
     }
 
     /// Any focus-requesting widget may call this, since frust blurs on a `Down` that claims no
-    /// focus. Paste is input; `Copy`/`Cut`/`SelectAll` are reads the grid answers itself.
+    /// focus. Paste is input; `Copy`/`Cut`/`SelectAll` are reads the grid answers itself. A key
+    /// that derives nothing (a Meta character) is `None`, so it goes on unhandled.
     pub fn absorb(&self, event: &InputEvent) -> Option<Emission> {
         if self.read_only() {
             return None;
@@ -241,7 +242,13 @@ impl InputSeam {
         let emission = {
             let mut source = self.source.borrow_mut();
             match event {
-                InputEvent::Key(key) => source.on_key(&key.key, key.modifiers),
+                InputEvent::Key(key) => {
+                    let emission = source.on_key(&key.key, key.modifiers);
+                    if emission.is_empty() {
+                        return None;
+                    }
+                    emission
+                }
                 InputEvent::Ime(ImeEvent::ApplyEditingState(state)) => source.on_snapshot(state),
                 InputEvent::Ime(ImeEvent::Commit(text)) => source.on_commit(text),
                 InputEvent::Ime(ImeEvent::Compose { text, .. }) => source.on_compose(text),

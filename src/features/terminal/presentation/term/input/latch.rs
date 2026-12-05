@@ -154,8 +154,15 @@ pub fn ctrl_target(unit: u32) -> Option<u32> {
     (0x40..=0x5f).contains(&upper).then_some(upper)
 }
 
+fn ctrl_byte(unit: u32) -> Option<u8> {
+    if unit == u32::from(b' ') {
+        return Some(0x00);
+    }
+    ctrl_target(unit).map(|upper| (upper & 0x1f) as u8)
+}
+
 /// Only a single-unit emission is transformed; a longer one passes and leaves the latch armed.
-/// Ctrl masks `& 0x1f` per [`ctrl_target`]; Alt prefixes [`ESC`].
+/// Ctrl masks `& 0x1f` per [`ctrl_target`], and a space becomes NUL; Alt prefixes [`ESC`].
 pub fn apply_latch(latch: ModifierLatch, data: &[u8]) -> Vec<u8> {
     let Some(unit) = single_unit(data) else {
         return data.to_vec();
@@ -168,9 +175,9 @@ pub fn apply_latch(latch: ModifierLatch, data: &[u8]) -> Vec<u8> {
         out.extend_from_slice(ESC);
     }
     if latch.ctrl.armed()
-        && let Some(upper) = ctrl_target(unit)
+        && let Some(byte) = ctrl_byte(unit)
     {
-        out.push((upper & 0x1f) as u8);
+        out.push(byte);
         return out;
     }
     out.extend_from_slice(data);
@@ -240,6 +247,28 @@ mod tests {
             ..ModifierLatch::NONE
         };
         assert_eq!(hex(&apply_latch(locked, b"w")), "17");
+    }
+
+    #[test]
+    fn ctrl_turns_a_space_into_nul_and_alt_still_prefixes_it() {
+        let both = ModifierLatch::CTRL.union(ModifierLatch::ALT);
+        assert_eq!(hex(&apply_latch(ModifierLatch::CTRL, b" ")), "00");
+        assert_eq!(hex(&apply_latch(both, b" ")), "1b00");
+        assert_eq!(hex(&apply_latch(ModifierLatch::ALT, b" ")), "1b20");
+        assert_eq!(hex(&apply_latch(ModifierLatch::NONE, b" ")), "20");
+        assert_eq!(ctrl_target(0x20), None, "the chord table is unchanged");
+    }
+
+    #[test]
+    fn an_armed_ctrl_spends_on_a_typed_space_and_a_lock_stays() {
+        let mut source = KeystrokeSource::new();
+        source.on_latch(Modifier::Ctrl);
+        assert_eq!(hex(&type_text(&mut source, " ")), "00");
+        assert_eq!(source.latch(), ModifierLatch::NONE);
+
+        let mut source = locked(Modifier::Ctrl);
+        assert_eq!(hex(&type_text(&mut source, "  ")), "0000");
+        assert_eq!(source.latch().ctrl, LatchState::Locked);
     }
 
     #[test]
