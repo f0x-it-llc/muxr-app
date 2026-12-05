@@ -75,6 +75,7 @@ pub enum ServerBackend {
     Zellij,
     Herdr,
     Tmux,
+    Rex,
 }
 
 impl ServerBackend {
@@ -83,6 +84,7 @@ impl ServerBackend {
             ServerBackend::Zellij => "zellij",
             ServerBackend::Herdr => "herdr",
             ServerBackend::Tmux => "tmux",
+            ServerBackend::Rex => "rex",
         }
     }
 
@@ -91,6 +93,7 @@ impl ServerBackend {
             Ok(Backend::Zellij) => Some(ServerBackend::Zellij),
             Ok(Backend::Herdr) => Some(ServerBackend::Herdr),
             Ok(Backend::Tmux) => Some(ServerBackend::Tmux),
+            Ok(Backend::Rex) => Some(ServerBackend::Rex),
             Ok(Backend::Unspecified) | Err(_) => None,
         }
     }

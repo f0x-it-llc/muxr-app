@@ -469,7 +469,7 @@ impl SessionsController {
             )
             .await;
         if let Ok(renamed) = renamed {
-            // The repository mints the id from the name, so a rename moves it: follow it while the selection
+            // Zellij, herdr and tmux mint the id from the name, so a rename moves it (rex keeps its id): follow it while the selection
             // still holds the old id (or a refresh cleared it); one the user moved elsewhere stays put.
             let current = self.selected.get_untracked();
             if was_selected && (current.is_none() || current.as_deref() == Some(old_id.as_str())) {
@@ -588,12 +588,14 @@ async fn recv_or_cancel(
 mod tests {
     use super::*;
     use crate::features::sessions::data::repositories::MockSessionsRepository;
-    use crate::features::sessions::data::repositories::mock_sessions_repository::SEEDED_DEV_ID;
+    use crate::features::sessions::data::repositories::mock_sessions_repository::{
+        SEEDED_DEV_ID, SEEDED_REX_ID,
+    };
     use crate::features::sessions::domain::entities::{
         CreateSessionParams, LayoutSummary, SessionStatus, ThirdMetric,
     };
 
-    const SEEDED_COUNT: usize = 4;
+    const SEEDED_COUNT: usize = 5;
 
     /// Test wiring: the mock repository behind the domain trait object; `di.rs` stays the only
     /// production site where presentation meets `data`.
@@ -804,6 +806,50 @@ mod tests {
 
         block_on(c.refresh());
         assert_eq!(c.selected.get_untracked(), Some(renamed));
+    }
+
+    #[test]
+    fn two_rex_sessions_with_one_name_are_both_listed_and_independently_selectable() {
+        let c = controller();
+        block_on(c.refresh());
+        block_on(c.create("api server".to_string(), SessionBackend::Rex));
+        block_on(c.create("api server".to_string(), SessionBackend::Rex));
+
+        let same: Vec<Session> = c
+            .sessions
+            .get_untracked()
+            .into_iter()
+            .filter(|s| s.name == "api server")
+            .collect();
+        assert_eq!(same.len(), 3, "the seeded one plus the two created");
+        let mut ids: Vec<&str> = same.iter().map(|s| s.id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 3, "every id is distinct");
+
+        c.select(&same[0].id);
+        assert_eq!(c.selected.get_untracked(), Some(same[0].id.clone()));
+        c.select(&same[1].id);
+        assert_eq!(c.selected.get_untracked(), Some(same[1].id.clone()));
+        assert_eq!(
+            c.session(&same[2].id).map(|s| s.id),
+            Some(same[2].id.clone())
+        );
+    }
+
+    #[test]
+    fn a_rex_rename_leaves_the_selection_on_the_same_id() {
+        let c = controller();
+        block_on(c.refresh());
+        c.select(SEEDED_REX_ID);
+
+        block_on(c.rename(SEEDED_REX_ID.to_string(), "web api".to_string()));
+
+        assert_eq!(c.selected.get_untracked().as_deref(), Some(SEEDED_REX_ID));
+        assert_eq!(
+            c.session(SEEDED_REX_ID).map(|s| s.name),
+            Some("web api".to_string())
+        );
     }
 
     #[test]

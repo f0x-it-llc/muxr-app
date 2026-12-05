@@ -1,8 +1,9 @@
-//! In-memory `SessionsRepository` seeded with `dev`, `jumping-peach` and `herdr`; create/rename/kill mutate that set in place.
+//! In-memory `SessionsRepository` seeded with `dev`, `jumping-peach`, `herdr`, `ops` and `api server`; create/rename/kill mutate that set in place.
 //! An unknown id or blank name maps to `AppFailure::Internal`; a duplicate name maps to `AppFailure::Network`.
 //! A `Mutex<Vec<Session>>` keeps it `Send + Sync`; `MOCK_LATENCY` keeps the async path realistic.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::agents::{AgentSummary, PREVIEW_AGENT_MARKS, agent_sort_key};
@@ -18,6 +19,13 @@ const MOCK_LATENCY: Duration = Duration::from_millis(20);
 pub const SEEDED_DEV_ID: &str = "zellij:dev";
 pub const SEEDED_PEACH_ID: &str = "zellij:jumping-peach";
 pub const SEEDED_HERDR_ID: &str = "herdr:herdr";
+pub const SEEDED_TMUX_ID: &str = "tmux:ops";
+/// A rex id is `rex:<uuid>` and never changes; its name is a free-form label.
+pub const SEEDED_REX_ID: &str = "rex:7c1d2e4a-5b3f-4a86-9d10-3e8f6a2b1c04";
+pub const SEEDED_REX_NAME: &str = "api server";
+
+/// Source of the uuid-shaped ids the mock mints for new rex sessions.
+static REX_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub struct MockSessionsRepository {
     sessions: Mutex<Vec<Session>>,
@@ -71,6 +79,12 @@ impl Default for MockSessionsRepository {
 /// Mirrors the gRPC repository's `<backend>:<name>` id, so a rename changes the id.
 fn session_id(backend: SessionBackend, name: &str) -> String {
     format!("{}:{name}", backend.label())
+}
+
+/// A uuid-shaped `rex:<uuid>` id that never derives from the name.
+fn mint_rex_id() -> String {
+    let n = REX_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("rex:00000000-0000-4000-8000-{n:012x}")
 }
 
 fn duplicate(name: &str) -> AppFailure {
@@ -258,6 +272,32 @@ fn seed() -> Vec<Session> {
             },
             agents: None,
         },
+        Session {
+            id: SEEDED_REX_ID.to_string(),
+            name: SEEDED_REX_NAME.to_string(),
+            status: SessionStatus::Running,
+            backend: SessionBackend::Rex,
+            age_secs: 25 * 60,
+            has_bell: false,
+            is_current: false,
+            layout: LayoutSummary {
+                tabs: 1,
+                panes: 2,
+                third: ThirdMetric::Clients(1),
+                preview: vec!["node server".to_string(), "ed@api:~".to_string()],
+                tabs_detail: vec![tab(
+                    0,
+                    "main",
+                    true,
+                    vec![
+                        pane("node server", Some("/home/ed/api"), true, false),
+                        pane("ed@api:~", Some("/home/ed/api"), false, false),
+                    ],
+                )],
+                space: None,
+            },
+            agents: None,
+        },
     ]
 }
 
@@ -300,11 +340,18 @@ fn seed_herdr_agents() -> Vec<SessionAgent> {
 
 fn new_session(name: String, backend: SessionBackend) -> Session {
     let third = match backend {
-        SessionBackend::Zellij | SessionBackend::Tmux => ThirdMetric::Clients(0),
+        SessionBackend::Zellij | SessionBackend::Tmux | SessionBackend::Rex => {
+            ThirdMetric::Clients(0)
+        }
         SessionBackend::Herdr => ThirdMetric::Spaces(0),
     };
     Session {
-        id: session_id(backend, &name),
+        id: match backend {
+            SessionBackend::Rex => mint_rex_id(),
+            SessionBackend::Zellij | SessionBackend::Herdr | SessionBackend::Tmux => {
+                session_id(backend, &name)
+            }
+        },
         name,
         status: SessionStatus::Running,
         backend,
@@ -387,8 +434,16 @@ impl SessionsRepository for MockSessionsRepository {
                 request.id
             )));
         };
-        let id = session_id(backend, &name);
-        if sessions.iter().any(|s| s.id == id && s.id != request.id) {
+        // A rex id never changes on rename; the others derive theirs from the name.
+        let id = match backend {
+            SessionBackend::Rex => request.id.clone(),
+            SessionBackend::Zellij | SessionBackend::Herdr | SessionBackend::Tmux => {
+                session_id(backend, &name)
+            }
+        };
+        if backend != SessionBackend::Rex
+            && sessions.iter().any(|s| s.id == id && s.id != request.id)
+        {
             return Err(duplicate(&name));
         }
         let Some(session) = sessions.iter_mut().find(|s| s.id == request.id) else {
@@ -417,7 +472,7 @@ impl SessionsRepository for MockSessionsRepository {
 mod tests {
     use super::*;
 
-    const SEEDED_COUNT: usize = 4;
+    const SEEDED_COUNT: usize = 5;
 
     fn block_on<T>(fut: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
@@ -451,7 +506,10 @@ mod tests {
         let sessions = block_on(repo.list_sessions()).expect("the mock never fails to list");
 
         let names: Vec<&str> = sessions.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["dev", "jumping-peach", "herdr", "ops"]);
+        assert_eq!(
+            names,
+            ["dev", "jumping-peach", "herdr", "ops", "api server"]
+        );
 
         assert!(sessions[0].status.is_live());
         assert_eq!(sessions[0].backend, SessionBackend::Zellij);
@@ -572,7 +630,13 @@ mod tests {
     #[test]
     fn killing_every_session_empties_the_store() {
         let repo = MockSessionsRepository::seeded();
-        for id in [SEEDED_DEV_ID, SEEDED_PEACH_ID, SEEDED_HERDR_ID, "tmux:ops"] {
+        for id in [
+            SEEDED_DEV_ID,
+            SEEDED_PEACH_ID,
+            SEEDED_HERDR_ID,
+            SEEDED_TMUX_ID,
+            SEEDED_REX_ID,
+        ] {
             block_on(repo.kill_session(id.to_string())).expect("kill succeeds");
         }
 
@@ -593,8 +657,65 @@ mod tests {
         let ids: Vec<String> = seed().into_iter().map(|s| s.id).collect();
         assert_eq!(
             ids,
-            [SEEDED_DEV_ID, SEEDED_PEACH_ID, SEEDED_HERDR_ID, "tmux:ops"]
+            [
+                SEEDED_DEV_ID,
+                SEEDED_PEACH_ID,
+                SEEDED_HERDR_ID,
+                SEEDED_TMUX_ID,
+                SEEDED_REX_ID
+            ]
         );
+    }
+
+    #[test]
+    fn the_seeded_rex_session_has_a_spaced_label_and_a_uuid_id() {
+        let rex = seed()
+            .into_iter()
+            .find(|s| s.backend == SessionBackend::Rex)
+            .expect("a rex session is seeded");
+        assert_eq!(rex.name, "api server");
+        assert_ne!(rex.id, format!("rex:{}", rex.name));
+        assert!(rex.id.starts_with("rex:") && rex.id.len() == "rex:".len() + 36);
+    }
+
+    #[test]
+    fn creating_a_rex_session_mints_a_uuid_id_and_allows_a_repeated_name() {
+        let repo = MockSessionsRepository::seeded();
+        let rex = |name: &str| CreateSessionParams {
+            name: name.to_string(),
+            backend: SessionBackend::Rex,
+        };
+        let a = block_on(repo.create_session(rex("api server"))).expect("create succeeds");
+        let b = block_on(repo.create_session(rex("api server"))).expect("a repeated label is fine");
+
+        assert_eq!(a.name, b.name);
+        assert_ne!(a.id, b.id);
+        for id in [&a.id, &b.id] {
+            assert!(
+                id.starts_with("rex:") && id.len() == "rex:".len() + 36,
+                "{id}"
+            );
+        }
+        assert_eq!(repo.snapshot().len(), SEEDED_COUNT + 2);
+    }
+
+    #[test]
+    fn renaming_a_rex_session_keeps_its_id_and_a_tmux_rename_changes_it() {
+        let repo = MockSessionsRepository::seeded();
+        let renamed = block_on(repo.rename_session(RenameRequest {
+            id: SEEDED_REX_ID.to_string(),
+            name: "web api".to_string(),
+        }))
+        .expect("rename succeeds");
+        assert_eq!(renamed.id, SEEDED_REX_ID);
+        assert_eq!(renamed.name, "web api");
+
+        let tmux = block_on(repo.rename_session(RenameRequest {
+            id: SEEDED_TMUX_ID.to_string(),
+            name: "ops-2".to_string(),
+        }))
+        .expect("rename succeeds");
+        assert_eq!(tmux.id, "tmux:ops-2");
     }
 
     #[test]

@@ -96,6 +96,7 @@ pub(super) fn backend_stat_label(backend: ServerBackend) -> &'static str {
         ServerBackend::Zellij => "zellij",
         ServerBackend::Herdr => "herdr",
         ServerBackend::Tmux => "tmux",
+        ServerBackend::Rex => "rex",
     }
 }
 
