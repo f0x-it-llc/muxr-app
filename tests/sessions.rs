@@ -30,13 +30,15 @@ use muxr::features::pro::data::monitor_teaser_store::MockMonitorTeaserStore;
 use muxr::features::pro::di::{SharedMonitorTeaserStore, expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::pro::domain::repositories::MonitorTeaserStore;
+use muxr::features::pro::presentation::controller::ProController;
 use muxr::features::servers::di::{
     BANNER_CONNECTING_DELAY_MS, expect_servers_controller, set_banner_connecting_delay_for_tests,
     set_banner_timings_for_tests,
 };
 use muxr::features::servers::di::{
-    PEER_TAIL, keep_peers, set_stage_clock_for_tests, stage_settled,
+    PEER_TAIL, keep_peers, set_stage_clock_for_tests, stage_settled, use_last_seen,
 };
+use muxr::features::servers::domain::entities::{PageSnapshot, SeenServer};
 use muxr::features::servers::presentation::controller::{SwitchGate, peer_endpoints};
 use muxr::features::sessions::data::repositories::mock_sessions_repository::{
     MockSessionsRepository, SEEDED_DEV_ID, SEEDED_HERDR_ID, SEEDED_TMUX_ID,
@@ -48,7 +50,7 @@ use muxr::features::sessions::domain::entities::{
 };
 use muxr::features::sessions::domain::repositories::SessionsRepository;
 use muxr::features::sessions::presentation::controllers::{
-    ConnectionTrouble, POLL_PERIOD_SECS, SessionsController,
+    ConnectionTrouble, POLL_PERIOD_SECS, SessionsController, snapshots_built_for_tests,
 };
 use muxr::features::sessions::presentation::pages::{
     DISMISS_LABEL, STALE_SUFFIX, TEASER_TEXT, TEASER_VALUE, VITALS_LABEL,
@@ -3396,8 +3398,8 @@ fn opening_the_switcher_on_a_phone_keeps_the_0_62_scale() {
     assert_eq!(open_card_scales(PHONE), (false, true));
 }
 
-fn select_a_peer_at(size: Size) {
-    let mut shell = Shell::mount(size);
+/// Pro, plus a saved server with an unlocked credential: a peer card on the stage.
+fn save_an_unlocked_peer(shell: &mut Shell) -> Arc<ProController> {
     mock_entitlement()
         .expect("tests/support opted this process into the mock")
         .set_entitlement(Entitlement::Pro);
@@ -3424,6 +3426,12 @@ fn select_a_peer_at(size: Size) {
         zeroize::Zeroizing::new("s3cr3t".to_string()),
     );
     expect_keyring().publish(keyring);
+    pro
+}
+
+fn select_a_peer_at(size: Size) {
+    let mut shell = Shell::mount(size);
+    let pro = save_an_unlocked_peer(&mut shell);
     shell.open_stage();
 
     let switcher = expect_servers_controller();
@@ -3448,6 +3456,56 @@ fn select_a_peer_at(size: Size) {
             .any(|l| l == "Select a session"),
         "{size:?}: the master-detail is up with nothing selected"
     );
+}
+
+#[test]
+fn a_peer_snapshot_render_leaves_the_live_detail_on_its_chosen_tab_chip() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut shell = Shell::mount(FULL_TABLET);
+    save_an_unlocked_peer(&mut shell);
+    let last_seen = use_last_seen().expect("the app provides the last-seen handle");
+    let page = PageSnapshot {
+        sessions: vec![stub_session("alpha")],
+        info: None,
+        read_only: false,
+    };
+    last_seen.record_seen(
+        SAVED_ENDPOINT,
+        SeenServer {
+            glimpses: Vec::new(),
+            seen_at_ms: epoch_millis(),
+            page: Some(Arc::new(page)),
+        },
+    );
+
+    let dev = *node_centers_by_value(&shell.root, SEEDED[0])
+        .first()
+        .expect("dev in the list");
+    tap(&mut shell.root, &mut shell.state, dev);
+    shell.settle();
+    let chip = shell.bounds("Tab edit");
+    let at = Point::new((chip.x0 + chip.x1) / 2.0, (chip.y0 + chip.y1) / 2.0);
+    tap(&mut shell.root, &mut shell.state, at);
+    shell.settle();
+    let labels = || node_labels(&shell.root);
+    assert!(labels().iter().any(|l| l == "Pane hx"), "{:?}", labels());
+
+    let before = snapshots_built_for_tests();
+    shell.open_stage();
+    assert!(
+        snapshots_built_for_tests() > before,
+        "the peer's snapshot was built"
+    );
+    expect_servers_controller().close();
+    shell.pump_until("the stage to close", |_| {
+        !expect_servers_controller().open.get_untracked() && stage_settled()
+    });
+    shell.settle();
+
+    let labels = node_labels(&shell.root);
+    assert!(labels.iter().any(|l| l == "Pane hx"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == "Pane btop"), "{labels:?}");
 }
 
 #[test]

@@ -140,6 +140,8 @@ pub struct SessionsState {
     tail_watch: Arc<AtomicBool>,
     vitals: VitalsRow,
     collapse: CollapseMemory,
+    /// The Tablet detail's tab chip pick and the session it was made in; a new selection drops it.
+    tab_pick: RwSignal<Option<(String, u32)>>,
 }
 
 /// The collapsed backend groups the phone list and Tablet column share, loaded per server and
@@ -645,6 +647,7 @@ impl Component for SessionsScreen {
                 seen_on_route: false,
             },
             collapse,
+            tab_pick: RwSignal::new(None),
         }
     }
 
@@ -834,7 +837,7 @@ impl Component for SessionsScreen {
                 let detail = widgets::detail_pane(
                     &sessions,
                     (agents_of.as_deref(), &agents),
-                    selected.as_deref(),
+                    (selected.as_deref(), Some(state.tab_pick)),
                     LoadPhase::of(loaded, settled),
                     read_only,
                     full,
@@ -1194,6 +1197,10 @@ pub(super) fn attach(state: &mut SessionsState, id: &str) {
 }
 
 pub(super) fn select(state: &mut SessionsState, id: &str) {
+    let reselected = state.actions.controller.selected.get_untracked().as_deref() == Some(id);
+    if !reselected && state.tab_pick.get_untracked().is_some() {
+        state.tab_pick.set(None);
+    }
     state.actions.controller.select_and_refresh_agents(id);
 }
 

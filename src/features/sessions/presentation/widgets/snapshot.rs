@@ -111,7 +111,7 @@ fn body<'a>(
         let detail = detail_pane(
             &page.sessions,
             (None, &[]),
-            None,
+            (None, None),
             LoadPhase::Loaded,
             page.read_only,
             full,
