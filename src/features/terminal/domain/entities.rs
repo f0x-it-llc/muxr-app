@@ -121,6 +121,22 @@ pub enum ScrollStep {
     Down,
 }
 
+/// Where a split places the new tiled pane, relative to the focused one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitDirection {
+    Right,
+    Down,
+}
+
+impl SplitDirection {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::Down => "down",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TermLineKind {
     Prompt,
@@ -296,5 +312,11 @@ mod tests {
     #[test]
     fn scroll_step_has_exactly_two_wheel_notch_values() {
         assert_ne!(ScrollStep::Up, ScrollStep::Down);
+    }
+
+    #[test]
+    fn a_split_direction_labels_itself_for_the_verb_log() {
+        assert_eq!(SplitDirection::Right.label(), "right");
+        assert_eq!(SplitDirection::Down.label(), "down");
     }
 }

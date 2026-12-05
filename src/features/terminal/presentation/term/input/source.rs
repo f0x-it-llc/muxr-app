@@ -9,9 +9,10 @@ use frust::authoring::{EditingState, Key, Modifiers, NamedKey};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::bytes::{
-    BACKSPACE_BYTE, BarKey, ENTER_BYTE, modified_sequence, named_key_bytes, paste_bytes, text_bytes,
+    BACKSPACE_BYTE, BarKey, ENTER_BYTE, Echo, RailKey, modified_sequence, named_key_bytes,
+    paste_bytes, text_bytes,
 };
-use super::latch::{ModifierLatch, apply_latch, single_unit};
+use super::latch::{LatchState, Modifier, ModifierLatch, apply_latch, ctrl_target, single_unit};
 use super::utf16::{clamp_front, clamp_index, diff, len_utf16, utf16_prefix, utf16_suffix};
 
 /// UTF-16 units the published mirror may reach before a re-anchor.
@@ -109,6 +110,7 @@ pub struct Emission {
     /// The caller must publish [`KeystrokeSource::published`] so the platform mirror follows.
     pub reconciled: bool,
     pub class: InputClass,
+    pub echo: Option<Echo>,
 }
 
 impl Emission {
@@ -117,6 +119,16 @@ impl Emission {
             bytes: Vec::new(),
             reconciled: false,
             class,
+            echo: None,
+        }
+    }
+
+    fn pressed(bytes: Vec<u8>, class: InputClass, echo: Echo) -> Self {
+        Self {
+            bytes,
+            reconciled: false,
+            class,
+            echo: Some(echo),
         }
     }
 
@@ -293,6 +305,7 @@ impl KeystrokeSource {
             bytes: Vec::new(),
             reconciled: true,
             class: InputClass::Desync,
+            echo: None,
         }
     }
 
@@ -321,7 +334,7 @@ impl KeystrokeSource {
         echo.composing_extent = composing.1;
     }
 
-    /// The one place bytes are produced; a single-unit emission disarms both flags together.
+    /// The one place bytes are produced; a single-unit emission spends every one-shot together.
     fn emit(&mut self, data: &[u8], transient: ModifierLatch) -> Vec<u8> {
         if data.is_empty() {
             return Vec::new();
@@ -329,7 +342,7 @@ impl KeystrokeSource {
         let effective = self.latch.union(transient);
         let out = apply_latch(effective, data);
         if single_unit(data).is_some() && self.latch.armed() {
-            self.latch = ModifierLatch::NONE;
+            self.latch = self.latch.spent();
         }
         self.emitted += out.len();
         self.revision += 1;
@@ -342,9 +355,7 @@ impl KeystrokeSource {
         let chosen = modified_sequence(sequence, self.latch.union(transient));
         let out = self.emit(chosen.map_or(sequence, |(variant, _)| variant), transient);
         if let Some((_, spent)) = chosen {
-            self.latch.shift &= !spent.shift;
-            self.latch.ctrl &= !spent.ctrl;
-            self.latch.alt &= !spent.alt;
+            self.latch.spend(spent);
         }
         out
     }
@@ -458,6 +469,7 @@ impl KeystrokeSource {
             bytes,
             reconciled,
             class,
+            echo: None,
         }
     }
 
@@ -478,6 +490,7 @@ impl KeystrokeSource {
             bytes,
             reconciled,
             class,
+            echo: None,
         }
     }
 
@@ -495,6 +508,7 @@ impl KeystrokeSource {
             bytes,
             reconciled,
             class: InputClass::Text,
+            echo: None,
         }
     }
 
@@ -538,6 +552,7 @@ impl KeystrokeSource {
                     bytes,
                     reconciled,
                     class,
+                    echo: None,
                 }
             }
             Key::Character(text) => {
@@ -555,38 +570,77 @@ impl KeystrokeSource {
                     bytes,
                     reconciled,
                     class,
+                    echo: None,
                 }
             }
         }
     }
 
-    /// `Fn` and an out-of-range `F(n)` derive nothing.
+    /// A latch cap is a two-state toggle that releases a lock; `Fn` and an out-of-range `F(n)`
+    /// derive nothing.
     pub fn on_bar_key(&mut self, key: BarKey) -> Emission {
-        let latch = match key {
-            BarKey::Ctrl => &mut self.latch.ctrl,
-            BarKey::Alt => &mut self.latch.alt,
-            BarKey::Shift => &mut self.latch.shift,
+        let modifier = match key {
+            BarKey::Ctrl => Modifier::Ctrl,
+            BarKey::Alt => Modifier::Alt,
+            BarKey::Shift => Modifier::Shift,
             _ => {
                 let Some(sequence) = key.sequence() else {
                     return Emission::inert(InputClass::None);
                 };
                 let bytes = self.emit_sequence(sequence, ModifierLatch::NONE);
-                return Emission {
-                    bytes,
-                    reconciled: false,
-                    class: InputClass::Sequence,
-                };
+                return Emission::pressed(bytes, InputClass::Sequence, Echo::Bar(key));
             }
         };
-        *latch = !*latch;
+        self.step_latch(modifier, LatchState::toggled)
+    }
+
+    /// Ctrl and Alt cycle Off, Once, Locked; Shift has no lock and toggles.
+    pub fn on_latch(&mut self, modifier: Modifier) -> Emission {
+        self.step_latch(modifier, LatchState::cycled)
+    }
+
+    fn step_latch(&mut self, modifier: Modifier, step: fn(LatchState) -> LatchState) -> Emission {
+        let latch = &mut self.latch;
+        let state = match modifier {
+            Modifier::Ctrl => {
+                latch.ctrl = step(latch.ctrl);
+                latch.ctrl
+            }
+            Modifier::Alt => {
+                latch.alt = step(latch.alt);
+                latch.alt
+            }
+            Modifier::Shift => {
+                latch.shift = !latch.shift;
+                LatchState::held(latch.shift)
+            }
+        };
         self.revision += 1;
-        Emission::inert(InputClass::Latch)
+        Emission::pressed(Vec::new(), InputClass::Latch, Echo::Latch(modifier, state))
+    }
+
+    pub fn on_rail_key(&mut self, key: RailKey) -> Emission {
+        let bytes = match key {
+            RailKey::Chord(ch) => {
+                if ch.len_utf16() != 1 || ctrl_target(u32::from(ch)).is_none() {
+                    return Emission::inert(InputClass::None);
+                }
+                let mut unit = [0u8; 4];
+                let data = ch.encode_utf8(&mut unit).as_bytes();
+                self.emit(data, ModifierLatch::CTRL)
+            }
+            _ => match key.sequence() {
+                Some(sequence) => self.emit(sequence, ModifierLatch::NONE),
+                None => return Emission::inert(InputClass::None),
+            },
+        };
+        Emission::pressed(bytes, InputClass::Sequence, Echo::Rail(key))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::harness::{hex, snapshot, type_text};
+    use super::super::harness::{hex, locked, snapshot, type_text};
     use super::*;
 
     #[test]
@@ -1603,5 +1657,86 @@ mod tests {
             source.on_key(&f1, mods(false, false, true)).bytes,
             b"\x1b[1;5P".to_vec()
         );
+    }
+
+    #[test]
+    fn a_chord_sends_its_control_byte_from_every_ctrl_state() {
+        let chord = RailKey::Chord('c');
+        let mut source = KeystrokeSource::new();
+        assert_eq!(hex(&source.on_rail_key(chord).bytes), "03");
+        assert_eq!(source.latch(), ModifierLatch::NONE);
+
+        source.on_latch(Modifier::Ctrl);
+        assert_eq!(hex(&source.on_rail_key(chord).bytes), "03");
+        assert_eq!(source.latch().ctrl, LatchState::Off, "Once is spent");
+
+        let mut source = locked(Modifier::Ctrl);
+        assert_eq!(hex(&source.on_rail_key(chord).bytes), "03");
+        assert_eq!(source.latch().ctrl, LatchState::Locked, "a lock stays");
+    }
+
+    #[test]
+    fn a_chord_on_a_character_ctrl_cannot_mask_sends_nothing() {
+        let mut source = KeystrokeSource::new();
+        source.on_latch(Modifier::Alt);
+        let emission = source.on_rail_key(RailKey::Chord('2'));
+        assert!(emission.bytes.is_empty() && emission.echo.is_none());
+        assert_eq!(source.latch().alt, LatchState::Once, "nothing spent");
+    }
+
+    #[test]
+    fn the_rail_literals_type_through_the_latch_and_back_tab_ignores_it() {
+        let mut source = KeystrokeSource::new();
+        assert_eq!(hex(&source.on_rail_key(RailKey::Tilde).bytes), "7e");
+        assert_eq!(hex(&source.on_rail_key(RailKey::Pipe).bytes), "7c");
+
+        source.on_latch(Modifier::Alt);
+        assert_eq!(hex(&source.on_rail_key(RailKey::Pipe).bytes), "1b7c");
+        assert_eq!(source.latch(), ModifierLatch::NONE, "Once is spent");
+
+        source.on_latch(Modifier::Ctrl);
+        source.on_latch(Modifier::Shift);
+        let back = source.on_rail_key(RailKey::BackTab);
+        assert_eq!(hex(&back.bytes), "1b5b5a");
+        assert_eq!(
+            source.latch(),
+            ModifierLatch::CTRL.union(ModifierLatch::SHIFT),
+            "consumes nothing"
+        );
+    }
+
+    #[test]
+    fn every_press_carries_an_echo_and_typing_carries_none() {
+        let mut source = KeystrokeSource::new();
+        let cases = [
+            (
+                source.on_latch(Modifier::Ctrl),
+                Echo::Latch(Modifier::Ctrl, LatchState::Once),
+            ),
+            (
+                source.on_latch(Modifier::Ctrl),
+                Echo::Latch(Modifier::Ctrl, LatchState::Locked),
+            ),
+            (
+                source.on_bar_key(BarKey::Ctrl),
+                Echo::Latch(Modifier::Ctrl, LatchState::Off),
+            ),
+            (
+                source.on_bar_key(BarKey::Shift),
+                Echo::Latch(Modifier::Shift, LatchState::Once),
+            ),
+            (source.on_bar_key(BarKey::Up), Echo::Bar(BarKey::Up)),
+            (
+                source.on_rail_key(RailKey::Tilde),
+                Echo::Rail(RailKey::Tilde),
+            ),
+        ];
+        for (emission, echo) in cases {
+            assert_eq!(emission.echo, Some(echo));
+        }
+        assert_eq!(source.on_bar_key(BarKey::Fn).echo, None);
+        assert_eq!(source.on_snapshot(&snapshot("a")).echo, None);
+        let key = source.on_key(&Key::Named(NamedKey::Tab), Modifiers::default());
+        assert_eq!(key.echo, None);
     }
 }

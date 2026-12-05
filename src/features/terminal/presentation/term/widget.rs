@@ -448,7 +448,8 @@ impl Widget for TerminalGridWidget {
             InputEvent::Overlay(_) => EventResult::Ignored,
             InputEvent::PointerContact { .. } | InputEvent::Scale(_) => EventResult::Ignored,
             InputEvent::FileDrop(_) => EventResult::Ignored,
-            InputEvent::Shortcut(_) => EventResult::Ignored,
+            InputEvent::Shortcut(_) | InputEvent::ShortcutReleased(_) => EventResult::Ignored,
+            InputEvent::KeyUp(_) | InputEvent::Semantics(_) => EventResult::Ignored,
         }
     }
 

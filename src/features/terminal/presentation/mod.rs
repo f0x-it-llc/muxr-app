@@ -5,6 +5,7 @@ pub mod actions;
 pub mod chrome;
 pub mod controller;
 pub mod keybar;
+pub mod keyrail;
 pub mod pages;
 pub mod term;
 pub mod widgets;

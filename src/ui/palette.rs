@@ -6,6 +6,8 @@ const AMBER_FAINT_ALPHA: f32 = 0.12;
 const AMBER_BORDER_ALPHA: f32 = 0.35;
 const FG_DIM_ALPHA: f32 = 0.62;
 const FG_FAINTEST_ALPHA: f32 = 0.22;
+/// The terminal's ANSI magenta: Glyph has no magenta token.
+const MAGENTA: Color = Color::from_rgb8(0xd9, 0x8a, 0xdf);
 
 pub fn active_theme() -> Theme {
     frust::use_context::<Theme>().unwrap_or_else(frust_glyph::baseline)
@@ -37,6 +39,7 @@ pub struct Palette {
     pub warning: Color,
     pub cyan: Color,
     pub cyan_faint: Color,
+    pub magenta: Color,
 }
 
 impl Palette {
@@ -71,6 +74,7 @@ impl Palette {
             cyan_faint: status.map_or(scheme.tertiary_container, |s| {
                 s.colors(theme.brightness).info_container
             }),
+            magenta: MAGENTA,
         }
     }
 }
@@ -176,6 +180,15 @@ mod tests {
         assert_eq!(palette.warning, scheme.primary);
         assert_eq!(palette.cyan, scheme.tertiary);
         assert_eq!(palette.cyan_faint, scheme.tertiary_container);
+    }
+
+    #[test]
+    fn magenta_is_the_terminals_ansi_magenta() {
+        let palette = Palette::from_theme(&frust_glyph::baseline());
+        assert_eq!(
+            palette.magenta,
+            crate::features::terminal::presentation::term::style::ANSI_MAGENTA
+        );
     }
 
     #[test]

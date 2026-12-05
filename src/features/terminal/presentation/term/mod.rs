@@ -33,7 +33,10 @@ use selection::{GridPoint, GridRange};
 
 pub use chip::{CopyChipView, CopyChipWidget, CopySink, PasteSource, copy_chip};
 pub use geometry::{FALLBACK_COLS, FALLBACK_ROWS};
-pub use input::{BarKey, Emission, KeystrokeSource, ModifierLatch};
+pub use input::{
+    BarKey, Echo, Emission, KeystrokeSource, LatchState, Modifier, ModifierLatch, RailKey,
+    echo_label,
+};
 pub use pinch::{PinchIntent, PinchIntentTracker, PinchSink};
 pub use style::{TerminalPalette, terminal_palette};
 pub use widget::{TerminalGridView, TerminalGridWidget, terminal_grid};
@@ -171,13 +174,38 @@ impl InputSeam {
         self.focus_claim.get()
     }
 
+    /// Every press, here and on the rail, carries its [`Echo`] in [`Emission::echo`].
     pub fn press_bar_key(&self, key: BarKey) -> Option<Emission> {
+        self.press(|source| source.on_bar_key(key))
+    }
+
+    pub fn press_rail_key(&self, key: RailKey) -> Option<Emission> {
+        self.press(|source| source.on_rail_key(key))
+    }
+
+    /// The rail's latch caps; [`press_bar_key`](Self::press_bar_key) stays a two-state toggle.
+    pub fn cycle_latch(&self, modifier: Modifier) -> Option<Emission> {
+        self.press(|source| source.on_latch(modifier))
+    }
+
+    fn press(&self, act: impl FnOnce(&mut KeystrokeSource) -> Emission) -> Option<Emission> {
         if self.read_only() {
             return None;
         }
-        let emission = self.source.borrow_mut().on_bar_key(key);
+        let emission = act(&mut self.source.borrow_mut());
         self.dispatch(&emission);
         Some(emission)
+    }
+
+    /// Reactive only when read in a `build` that also reads the session's `generation`.
+    pub fn alternate_screen(&self) -> bool {
+        if let Some(pump) = &self.pump {
+            return pump.emulator.borrow().alternate_screen();
+        }
+        self.screen
+            .borrow()
+            .as_ref()
+            .is_some_and(|emulator| emulator.borrow().alternate_screen())
     }
 
     pub fn latch(&self) -> ModifierLatch {
@@ -197,6 +225,7 @@ impl InputSeam {
             caret,
             content_type: ImeContentType::Terminal,
             suppress_soft_keyboard: self.read_only(),
+            keyboard_type: frust::KeyboardType::Text,
         }
     }
 
@@ -508,6 +537,10 @@ impl TerminalEmulator {
 
     pub fn screen(&self) -> &vt100::Screen {
         self.parser.screen()
+    }
+
+    pub fn alternate_screen(&self) -> bool {
+        self.parser.screen().alternate_screen()
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {

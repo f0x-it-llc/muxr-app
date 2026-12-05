@@ -41,6 +41,7 @@ use super::actions::{AfterCommit, rail_view};
 use super::chrome::WRAP_PAD;
 use super::controller::{LiveSession, TerminalController};
 use super::keybar;
+use super::keyrail::{KeyRail, key_rail};
 use super::term;
 use super::widgets::agents_section::{
     AgentsData, FocusedPane, PressAgent, agents_section, tree_split,
@@ -101,6 +102,8 @@ pub struct TerminalState {
     pub actions: Actions,
     /// `Some` from the first `build` that observes `TerminalController::live`, never `None` again.
     pub(super) live: Option<LiveSession>,
+    /// The phone's key rail; its `mux_open` outlives the rail's own mounts.
+    pub rail: KeyRail,
 }
 
 /// One cloneable bundle: overlay pages get `&mut AppState` and cannot see [`TerminalState`].
@@ -269,9 +272,11 @@ impl Component for TerminalScreen {
             });
         });
 
+        let rail = KeyRail::new().with_mux(actions.clone());
         TerminalState {
             actions,
             live: None,
+            rail,
         }
     }
 
@@ -544,7 +549,9 @@ impl Component for TerminalScreen {
                         .map(|insets| insets.view_insets.bottom > 0.0)
                         .unwrap_or(false)
                         && !pane_gone;
-                    Either::Right(keybar::key_bar(keyboard_up, &session.input))
+                    // Tracked here too: the context key reads the alternate screen in this build.
+                    let _generation = session.generation.get();
+                    Either::Right(key_rail(keyboard_up, &session.input, &state.rail))
                 };
                 Either::Left(
                     column()

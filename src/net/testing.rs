@@ -26,9 +26,9 @@ use crate::net::proto::{
     ListPushTargetsResp, LoginRequest, LoginResponse, MouseInput, MouseKind, NewPaneReq, NewTabReq,
     PaneTarget, RegisterPushTargetReq, RemovePushTargetReq, RenamePaneReq, RenameSessionReq,
     RenameSpaceReq, RenameTabReq, ResizePaneReq, RevokeTokenReq, ScrollDirection, ScrollReq,
-    ServerFrame, SessionInfo, SessionList, SessionRef, SpaceList, SwitchSpaceReq, TabTarget,
-    ToggleFullscreenReq, TokenInfo, TokenList, VersionInfo, WriteToPaneReq, client_frame,
-    server_frame,
+    ServerFrame, SessionInfo, SessionList, SessionRef, SpaceList, SplitDirection, SwitchSpaceReq,
+    TabTarget, ToggleFullscreenReq, TokenInfo, TokenList, VersionInfo, WriteToPaneReq,
+    client_frame, server_frame,
 };
 use crate::net::tls::{TrustConfig, leaf_fingerprint_hex};
 
@@ -225,6 +225,17 @@ fn ack_ok() -> ActionAck {
     }
 }
 
+fn ack_or_refusal(refusal: Option<String>) -> ActionAck {
+    match refusal {
+        Some(error) => ActionAck {
+            ok: false,
+            error,
+            info: String::new(),
+        },
+        None => ack_ok(),
+    }
+}
+
 /// Unlike [`TerminalScript`] there is nothing to drive: each RPC just answers once.
 #[derive(Default)]
 pub struct ActionLog {
@@ -243,6 +254,10 @@ struct ActionState {
     scroll_pane: Vec<ScrollReq>,
     toggle_pane_fullscreen: Vec<ToggleFullscreenReq>,
     toggle_pane_fullscreen_refusal: Option<String>,
+    close_pane: Vec<PaneTarget>,
+    close_pane_refusal: Option<String>,
+    toggle_pane_floating: Vec<PaneTarget>,
+    toggle_pane_floating_refusal: Option<String>,
 }
 
 impl ActionLog {
@@ -268,6 +283,43 @@ impl ActionLog {
 
     pub fn new_pane_calls(&self) -> Vec<NewPaneReq> {
         self.state().new_pane.clone()
+    }
+
+    /// Each `NewPane`'s direction, in call order; an unknown wire value reads unspecified.
+    pub fn new_pane_directions(&self) -> Vec<SplitDirection> {
+        self.state()
+            .new_pane
+            .iter()
+            .map(|request| request.direction())
+            .collect()
+    }
+
+    pub fn close_pane_calls(&self) -> Vec<PaneTarget> {
+        self.state().close_pane.clone()
+    }
+
+    pub fn refuse_close_pane(&self, error: &str) {
+        self.state().close_pane_refusal = Some(error.to_string());
+    }
+
+    pub fn toggle_pane_floating_calls(&self) -> Vec<PaneTarget> {
+        self.state().toggle_pane_floating.clone()
+    }
+
+    pub fn refuse_toggle_pane_floating(&self, error: &str) {
+        self.state().toggle_pane_floating_refusal = Some(error.to_string());
+    }
+
+    fn record_close_pane(&self, request: PaneTarget) -> Option<String> {
+        let mut state = self.state();
+        state.close_pane.push(request);
+        state.close_pane_refusal.clone()
+    }
+
+    fn record_toggle_pane_floating(&self, request: PaneTarget) -> Option<String> {
+        let mut state = self.state();
+        state.toggle_pane_floating.push(request);
+        state.toggle_pane_floating_refusal.clone()
     }
 
     pub fn rename_pane_calls(&self) -> Vec<RenamePaneReq> {
@@ -775,9 +827,11 @@ impl Muxr for FixtureService {
 
     async fn close_pane(
         &self,
-        _request: Request<PaneTarget>,
+        request: Request<PaneTarget>,
     ) -> Result<Response<ActionAck>, Status> {
-        Err(unsupported("ClosePane"))
+        require_bearer(&request)?;
+        let refusal = self.actions.record_close_pane(request.into_inner());
+        Ok(Response::new(ack_or_refusal(refusal)))
     }
 
     async fn new_pane(&self, request: Request<NewPaneReq>) -> Result<Response<ActionAck>, Status> {
@@ -804,9 +858,13 @@ impl Muxr for FixtureService {
 
     async fn toggle_pane_floating(
         &self,
-        _request: Request<PaneTarget>,
+        request: Request<PaneTarget>,
     ) -> Result<Response<ActionAck>, Status> {
-        Err(unsupported("TogglePaneFloating"))
+        require_bearer(&request)?;
+        let refusal = self
+            .actions
+            .record_toggle_pane_floating(request.into_inner());
+        Ok(Response::new(ack_or_refusal(refusal)))
     }
 
     async fn toggle_pane_fullscreen(
@@ -814,17 +872,10 @@ impl Muxr for FixtureService {
         request: Request<ToggleFullscreenReq>,
     ) -> Result<Response<ActionAck>, Status> {
         require_bearer(&request)?;
-        match self
+        let refusal = self
             .actions
-            .record_toggle_pane_fullscreen(request.into_inner())
-        {
-            Some(error) => Ok(Response::new(ActionAck {
-                ok: false,
-                error,
-                info: String::new(),
-            })),
-            None => Ok(Response::new(ack_ok())),
-        }
+            .record_toggle_pane_fullscreen(request.into_inner());
+        Ok(Response::new(ack_or_refusal(refusal)))
     }
 
     async fn new_tab(&self, request: Request<NewTabReq>) -> Result<Response<ActionAck>, Status> {
@@ -1132,9 +1183,10 @@ mod tests {
 
         let new_pane = NewPaneReq {
             session: "zellij:dev".to_string(),
-            floating: true,
+            floating: false,
             pane_name: String::new(),
             connection_id: "conn-1".to_string(),
+            direction: SplitDirection::Down as i32,
         };
         assert!(
             client
@@ -1146,6 +1198,7 @@ mod tests {
                 .ok
         );
         assert_eq!(actions.new_pane_calls(), vec![new_pane]);
+        assert_eq!(actions.new_pane_directions(), vec![SplitDirection::Down]);
 
         let target = PaneTarget {
             session: "zellij:dev".to_string(),
@@ -1178,6 +1231,28 @@ mod tests {
                 .ok
         );
         assert_eq!(actions.focus_pane_calls(), vec![target.clone()]);
+
+        assert!(
+            client
+                .authed()
+                .close_pane(target.clone())
+                .await
+                .expect("acked")
+                .into_inner()
+                .ok
+        );
+        assert_eq!(actions.close_pane_calls(), vec![target.clone()]);
+
+        assert!(
+            client
+                .authed()
+                .toggle_pane_floating(target.clone())
+                .await
+                .expect("acked")
+                .into_inner()
+                .ok
+        );
+        assert_eq!(actions.toggle_pane_floating_calls(), vec![target.clone()]);
 
         let scroll = ScrollReq {
             target: Some(target),

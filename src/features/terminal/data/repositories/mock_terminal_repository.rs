@@ -1,6 +1,6 @@
-//! In-memory [`TerminalRepository`] for headless suites and the desktop preview. Only space
-//! selection and pane focus move; the `*_for_tests` seams are process-global, so only a
-//! serialized suite may use them.
+//! In-memory [`TerminalRepository`] for headless suites and the desktop preview. Creates are only
+//! recorded; selection, focus and the pane verbs move the store. The `*_for_tests` seams are
+//! process-global, so only a serialized suite may use them.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -10,10 +10,10 @@ use std::time::Duration;
 use crate::agents::PREVIEW_AGENT_MARKS;
 use crate::failure::AppFailure;
 use crate::features::terminal::domain::entities::{
-    AgentEntry, AgentEventEntry, AgentMark, PaneEntry, Space, TabEntry, TermLine,
+    AgentEntry, AgentEventEntry, AgentMark, PaneEntry, Space, SplitDirection, TabEntry, TermLine,
 };
 use crate::features::terminal::domain::repositories::{
-    AgentSink, TerminalRepository, WatchEnd, WatchHandle,
+    AgentSink, Created, TerminalRepository, WatchEnd, WatchHandle,
 };
 
 const MOCK_LATENCY: Duration = Duration::from_millis(20);
@@ -28,6 +28,7 @@ pub fn add_test_tab(key: &str) {
 }
 
 pub const TEST_FLOATING_PANE_ID: u32 = 99;
+pub const TEST_FLOATING_PANE_TITLE: &str = "ed@devbox float";
 
 static TEST_FLOATING_OVERLAY: Mutex<Option<bool>> = Mutex::new(None);
 
@@ -46,10 +47,20 @@ pub fn seed_test_union_fullscreen(pane_ids: &[u32]) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = pane_ids.to_vec();
 }
 
+static TEST_UNION_FOCUS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// A relay that does not know this client's focus passes every layer's and client's focus through.
+pub fn seed_test_union_focus(pane_ids: &[u32]) {
+    *TEST_UNION_FOCUS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = pane_ids.to_vec();
+}
+
 pub fn clear_test_tabs() {
     lock_test_tabs().clear();
     seed_test_floating_overlay(None);
     seed_test_union_fullscreen(&[]);
+    seed_test_union_focus(&[]);
 }
 
 fn lock_test_tabs() -> std::sync::MutexGuard<'static, Vec<TabEntry>> {
@@ -335,7 +346,7 @@ impl MockTerminalRepository {
             tab.panes.push(PaneEntry {
                 agent: None,
                 id: TEST_FLOATING_PANE_ID,
-                title: String::new(),
+                title: TEST_FLOATING_PANE_TITLE.to_string(),
                 cwd: String::new(),
                 focused: false,
                 floating: true,
@@ -357,6 +368,13 @@ impl MockTerminalRepository {
                 pane.is_fullscreen |= union.contains(&pane.id);
             }
         }
+        let focus = TEST_UNION_FOCUS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        for pane in tabs.iter_mut().flat_map(|tab| tab.panes.iter_mut()) {
+            pane.focused |= focus.contains(&pane.id);
+        }
         mark_agents(tabs)
     }
 
@@ -371,6 +389,34 @@ impl MockTerminalRepository {
         self.tabs_by_space
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Runs `change` on the addressed pane's tab in the selected space; the overlay pane, which
+    /// lives only in the snapshot, is acknowledged unchanged.
+    fn with_pane_tab(
+        &self,
+        verb: &str,
+        pane_id: u32,
+        is_plugin: bool,
+        change: impl FnOnce(&mut TabEntry),
+    ) -> Result<(), AppFailure> {
+        let overlaid = TEST_FLOATING_OVERLAY
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some();
+        if !(overlaid && pane_id == TEST_FLOATING_PANE_ID && !is_plugin) {
+            let unknown = || AppFailure::Internal(format!("{verb}: no pane {pane_id}"));
+            let addressed = |pane: &PaneEntry| pane.id == pane_id && pane.is_plugin == is_plugin;
+            let space_id = self.selected_space_id().ok_or_else(unknown)?;
+            let mut tabs_by_space = self.lock_tabs();
+            let tab = tabs_by_space
+                .get_mut(&space_id)
+                .and_then(|tabs| tabs.iter_mut().find(|tab| tab.panes.iter().any(addressed)))
+                .ok_or_else(unknown)?;
+            change(tab);
+        }
+        log_verb(verb, pane_id);
+        Ok(())
     }
 }
 
@@ -693,6 +739,38 @@ impl TerminalRepository for MockTerminalRepository {
         tab.fullscreen_active = tab.panes.iter().any(|pane| pane.is_fullscreen);
         log_verb("toggle_pane_fullscreen", format!("{pane_id}:{is_plugin}"));
         Ok(())
+    }
+
+    /// Only the verb is recorded: no pane is added, like every create this store answers.
+    async fn split_pane(&self, direction: SplitDirection) -> Result<Created, AppFailure> {
+        clean_signals::time::sleep(MOCK_LATENCY).await;
+        log_verb("split_pane", direction.label());
+        Ok(Created::Followed(String::new()))
+    }
+
+    /// zellij hands focus to a remaining pane; the first one stands in for it here.
+    async fn close_pane(&self, pane_id: u32, is_plugin: bool) -> Result<(), AppFailure> {
+        clean_signals::time::sleep(MOCK_LATENCY).await;
+        self.with_pane_tab("close_pane", pane_id, is_plugin, |tab| {
+            let closed = |pane: &PaneEntry| pane.id == pane_id && pane.is_plugin == is_plugin;
+            let was_focused = tab.panes.iter().any(|pane| closed(pane) && pane.focused);
+            tab.panes.retain(|pane| !closed(pane));
+            if was_focused && let Some(first) = tab.panes.first_mut() {
+                first.focused = true;
+            }
+        })
+    }
+
+    async fn toggle_pane_floating(&self, pane_id: u32, is_plugin: bool) -> Result<(), AppFailure> {
+        clean_signals::time::sleep(MOCK_LATENCY).await;
+        self.with_pane_tab("toggle_pane_floating", pane_id, is_plugin, |tab| {
+            for pane in &mut tab.panes {
+                if pane.id == pane_id && pane.is_plugin == is_plugin {
+                    pane.floating = !pane.floating;
+                    tab.floating_panes_visible |= pane.floating;
+                }
+            }
+        })
     }
 }
 
@@ -1035,6 +1113,58 @@ mod tests {
         ));
         assert!(matches!(
             block_on(repo.toggle_pane_fullscreen(10, true)),
+            Err(AppFailure::Internal(_))
+        ));
+    }
+
+    #[test]
+    fn the_pane_verbs_log_split_close_and_toggle_floating() {
+        let repo = MockTerminalRepository::seeded();
+        // Checked call by call: a parallel test may clear the shared log in between.
+        let logged = |verb: &str| verb_log_for_tests().contains(&verb.to_string());
+        assert_eq!(
+            block_on(repo.split_pane(SplitDirection::Right)),
+            Ok(Created::Followed(String::new()))
+        );
+        assert!(logged("split_pane:right"));
+        assert!(block_on(repo.split_pane(SplitDirection::Down)).is_ok());
+        assert!(logged("split_pane:down"));
+        assert!(block_on(repo.toggle_pane_floating(11, false)).is_ok());
+        assert!(logged("toggle_pane_floating:11"));
+        assert!(block_on(repo.close_pane(10, false)).is_ok());
+        assert!(logged("close_pane:10"));
+    }
+
+    #[test]
+    fn closing_the_focused_pane_removes_it_and_focuses_a_survivor() {
+        let repo = MockTerminalRepository::seeded();
+        assert!(block_on(repo.close_pane(10, false)).is_ok());
+        let tabs = block_on(repo.list_tabs()).expect("the mock never fails to list");
+        let panes: Vec<(u32, bool)> = tabs[0]
+            .panes
+            .iter()
+            .map(|pane| (pane.id, pane.focused))
+            .collect();
+        assert_eq!(panes, [(11, true)]);
+        assert!(matches!(
+            block_on(repo.close_pane(10, false)),
+            Err(AppFailure::Internal(_))
+        ));
+    }
+
+    #[test]
+    fn toggle_pane_floating_flips_the_layer_and_shows_the_floating_panes() {
+        let repo = MockTerminalRepository::seeded();
+        assert!(block_on(repo.toggle_pane_floating(11, false)).is_ok());
+        let tabs = block_on(repo.list_tabs()).expect("the mock never fails to list");
+        assert!(tabs[0].panes.iter().any(|p| p.id == 11 && p.floating));
+        assert!(tabs[0].floating_panes_visible);
+
+        assert!(block_on(repo.toggle_pane_floating(11, false)).is_ok());
+        let tabs = block_on(repo.list_tabs()).expect("the mock never fails to list");
+        assert!(tabs[0].panes.iter().all(|p| !p.floating));
+        assert!(matches!(
+            block_on(repo.toggle_pane_floating(999, false)),
             Err(AppFailure::Internal(_))
         ));
     }

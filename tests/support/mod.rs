@@ -277,6 +277,14 @@ pub fn node_centers_by_label<S: 'static, V: View<S>>(
         .collect()
 }
 
+pub fn node_by_label<S: 'static, V: View<S>>(root: &RenderRoot<S, V>, label: &str) -> Option<Node> {
+    root.semantics()
+        .nodes
+        .into_iter()
+        .find(|(_, node)| node.label() == Some(label))
+        .map(|(_, node)| node)
+}
+
 pub fn node_roles<S: 'static, V: View<S>>(root: &RenderRoot<S, V>) -> Vec<Role> {
     root.semantics()
         .nodes
@@ -446,6 +454,19 @@ pub fn contact(id: u32, phase: PointerPhase, p: Point) -> InputEvent {
 pub fn tap<S: 'static, V: View<S>>(root: &mut RenderRoot<S, V>, state: &mut S, p: Point) {
     root.event(state, &pointer(PointerPhase::Down, p));
     root.event(state, &pointer(PointerPhase::Up, p));
+}
+
+/// `Down` at `from`, then one `Move` per point of `path`; the caller ends it with `Up` or `Cancel`.
+pub fn drag<S: 'static, V: View<S>>(
+    root: &mut RenderRoot<S, V>,
+    state: &mut S,
+    from: Point,
+    path: &[Point],
+) {
+    root.event(state, &pointer(PointerPhase::Down, from));
+    for &p in path {
+        root.event(state, &pointer(PointerPhase::Move, p));
+    }
 }
 
 pub fn center((origin, size): (Point, Size)) -> Point {
