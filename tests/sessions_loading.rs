@@ -635,7 +635,7 @@ const BAND_LANDED_MS: f64 =
     MIN_DENSE_MS + ASSEMBLY_OFFSET_MS + PIECE_DELAYS_MS[BAND_PIECES - 1] + PIECE_IN_MS;
 const FOURTH_NAME: &str = "late-arrival";
 /// A churned session's roll-up: a field the overlay is not keyed on, visible on a phone row.
-const CHURNED_AGENTS: &str = "1 agent: 1 working";
+const CHURNED_AGENTS: &str = "1 agent, working";
 const CHURNED_ID: &str = "tmux:ops";
 
 /// The glyph ids a card's name paints — `session_card` inks the theme's

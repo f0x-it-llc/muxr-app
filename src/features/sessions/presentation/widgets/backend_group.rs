@@ -15,7 +15,7 @@ use crate::agents::{AgentStatus, AgentSummary};
 use crate::connection::{ServerBackend, ServerInfo};
 use crate::features::sessions::domain::entities::SessionBackend;
 use crate::features::sessions::domain::groups::BackendGroup;
-use crate::ui::agent_marks::{status_tone, summary_line};
+use crate::ui::agent_marks::status_tone;
 use crate::ui::backend_mark::{MarkKind, backend_mark};
 use crate::ui::paint::{HAIRLINE, RADIUS_FULL};
 use crate::ui::palette::{Palette, inked};
@@ -52,6 +52,7 @@ const RULE_INSET: f64 = spacing::LG;
 
 /// Design constants (Penpot 12 · Cockpit `agentsBtn`).
 const PILL_HEIGHT: f64 = 30.0;
+const PILL_TOUCH_PAD: f64 = (44.0 - PILL_HEIGHT) / 2.0;
 const PILL_PAD_X: f64 = spacing::MD;
 const PILL_ICON: f64 = 12.0;
 const PILL_ICON_GAP: f64 = 5.0;
@@ -147,7 +148,8 @@ pub(in crate::features::sessions::presentation) fn backend_group(
         .radius(GROUP_RADIUS)
 }
 
-/// Everything left of the `+` toggles; the `+` sits beside the toggle so its tap never also collapses.
+/// Everything left of the roll-up and the `+` toggles; both sit beside the toggle so a tap on one
+/// never also collapses.
 fn header(
     group: &BackendGroup,
     collapsed: bool,
@@ -164,7 +166,7 @@ fn header(
     } else {
         CHEVRON_DOWN
     };
-    let mut lead = vec![
+    let lead = vec![
         inflexible(icon(chevron).size(CHEVRON_SIZE).color(colors.fg_dim)),
         h_gap(CHEVRON_GAP),
         inflexible(backend_mark::<SessionsState>(
@@ -177,9 +179,6 @@ fn header(
         inflexible(count_pill(group.sessions.len(), colors)),
         flexible(1, SizedBox::<SessionsState>(None, None)),
     ];
-    if collapsed && let Some(agents) = group.agents.as_ref().filter(|a| !a.is_empty()) {
-        lead.push(inflexible(agents_pill(agents, colors)));
-    }
     let toggle = GestureDetector(SizedBox::<SessionsState>(None, Some(HEADER_HEIGHT)).child(
         Padding(
             EdgeInsets {
@@ -197,8 +196,30 @@ fn header(
         .merged(false)
         .label(toggle_label(backend, collapsed));
     let mut children = vec![flexible(1, toggle)];
+    if collapsed && let Some(agents) = group.agents.as_ref().filter(|a| !a.is_empty()) {
+        let only = sole_agents_session(group);
+        children.push(inflexible(agents_button(
+            agents,
+            colors,
+            move |state: &mut SessionsState| match &only {
+                Some(id) => pages::open_agents(state, id),
+                None => pages::toggle_group(state, backend),
+            },
+        )));
+    }
     children.extend(trailing(group, read_only, colors));
     centered_row(children)
+}
+
+/// The one live session reporting agents, when there is exactly one: the roll-up opens its dialog.
+fn sole_agents_session(group: &BackendGroup) -> Option<String> {
+    let mut reporting = group.sessions.iter().filter(|session| {
+        session.status.is_live() && session.agents.as_ref().is_some_and(|a| !a.is_empty())
+    });
+    match (reporting.next(), reporting.next()) {
+        (Some(session), None) => Some(session.id.clone()),
+        _ => None,
+    }
 }
 
 fn trailing(
@@ -268,8 +289,21 @@ fn empty_row(can_create: bool, colors: &Palette) -> impl View<SessionsState> {
     ))
 }
 
-/// A non-interactive indicator: it handles no input, so a tap reaches the row or header under it.
-pub(super) fn agents_pill(summary: &AgentSummary, colors: &Palette) -> impl View<SessionsState> {
+fn agents_label(summary: &AgentSummary) -> String {
+    let noun = if summary.total == 1 {
+        "agent"
+    } else {
+        "agents"
+    };
+    format!("{} {noun}, {}", summary.total, most_urgent(summary).label())
+}
+
+/// A 30 px pill inside a 44 px touch band, placed beside a row's or header's own hit area.
+pub(super) fn agents_button(
+    summary: &AgentSummary,
+    colors: &Palette,
+    on_tap: impl Fn(&mut SessionsState) + 'static,
+) -> impl View<SessionsState> {
     let theme = active_theme();
     let tone = status_tone(colors, most_urgent(summary));
     let mut count_style = inked(&theme.type_scale.label_small, tone);
@@ -286,7 +320,11 @@ pub(super) fn agents_pill(summary: &AgentSummary, colors: &Palette) -> impl View
     .fill(tone.with_alpha(PILL_FILL_ALPHA))
     .border(tone.with_alpha(PILL_BORDER_ALPHA), HAIRLINE)
     .radius(RADIUS_FULL);
-    semantics(pill).label(summary_line(summary)).merged(true)
+    let target = Padding(EdgeInsets::symmetric(0.0, PILL_TOUCH_PAD), pill);
+    semantics(GestureDetector(target).on_tap(on_tap))
+        .button()
+        .merged(true)
+        .label(agents_label(summary))
 }
 
 /// An amber dot sized for the row's inline words.
@@ -319,6 +357,12 @@ mod tests {
         assert_eq!(most_urgent(&summary(0, 0, 2, 5)), AgentStatus::Working);
         assert_eq!(most_urgent(&summary(0, 0, 0, 2)), AgentStatus::Idle);
         assert_eq!(most_urgent(&summary(0, 0, 0, 0)), AgentStatus::Unknown);
+    }
+
+    #[test]
+    fn the_agents_button_reads_the_count_and_the_most_urgent_word() {
+        assert_eq!(agents_label(&summary(1, 1, 1, 1)), "4 agents, needs you");
+        assert_eq!(agents_label(&summary(0, 0, 1, 0)), "1 agent, working");
     }
 
     #[test]

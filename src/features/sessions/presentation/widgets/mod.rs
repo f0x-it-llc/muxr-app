@@ -2,6 +2,7 @@
 //! type or calls its `pages::*` action shims.
 //! Amber is brand/CTA and the Tablet selection wash, never a health signal: liveness is `success`.
 
+mod agents_dialog;
 mod backend_group;
 mod detail;
 mod info_sheet;
@@ -35,6 +36,7 @@ pub use vitals_strip::{
 };
 
 pub(in crate::features::sessions::presentation) use crate::ui::palette::active_theme;
+pub(in crate::features::sessions::presentation) use agents_dialog::open_agents_dialog;
 pub(in crate::features::sessions::presentation) use backend_group::available_backends;
 pub(in crate::features::sessions::presentation) use detail::detail_pane;
 pub(in crate::features::sessions::presentation) use info_sheet::open_info_sheet;

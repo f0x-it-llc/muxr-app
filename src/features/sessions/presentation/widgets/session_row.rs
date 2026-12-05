@@ -1,5 +1,5 @@
-//! A session as one 52 px row of a backend group: a tap attaches and a long-press opens the
-//! info sheet, both off everything left of the info button, which opens that sheet too.
+//! A session as one 52 px row of a backend group: a tap attaches and a long-press opens the info
+//! sheet, both off everything left of the agents and info buttons, which open their own overlays.
 
 use frust::authoring::text::{FontWeight, TextOverflow};
 use frust::authoring::{Color, Size};
@@ -16,7 +16,7 @@ use crate::ui::spacing;
 use crate::ui::topbar::icon_button;
 
 use super::super::pages::{self, SessionsState};
-use super::backend_group::{BUTTON_BOX, BUTTON_PAD_RIGHT, BUTTON_RADIUS, agents_pill, amber_dot};
+use super::backend_group::{BUTTON_BOX, BUTTON_PAD_RIGHT, BUTTON_RADIUS, agents_button, amber_dot};
 use super::session_card::bell_mark;
 use super::{active_theme, centered_row, h_gap};
 
@@ -61,9 +61,6 @@ pub(in crate::features::sessions::presentation) fn session_row(
     ];
     lead.extend(inline_words(session, colors));
     lead.push(flexible(1, SizedBox::<SessionsState>(None, None)));
-    if let Some(agents) = session.agents.as_ref().filter(|a| live && !a.is_empty()) {
-        lead.push(inflexible(agents_pill(agents, colors)));
-    }
 
     let tap_id = session.id.clone();
     let press_id = session.id.clone();
@@ -88,12 +85,17 @@ pub(in crate::features::sessions::presentation) fn session_row(
     .icon_size(INFO_ICON)
     .box_size(Size::new(BUTTON_BOX, BUTTON_BOX))
     .radius(BUTTON_RADIUS);
-    centered_row(vec![
-        flexible(1, body),
-        h_gap(INFO_GAP),
-        inflexible(info),
-        h_gap(BUTTON_PAD_RIGHT),
-    ])
+    let mut parts = vec![flexible(1, body)];
+    if let Some(agents) = session.agents.as_ref().filter(|a| live && !a.is_empty()) {
+        let agents_id = session.id.clone();
+        parts.push(inflexible(agents_button(
+            agents,
+            colors,
+            move |state: &mut SessionsState| pages::open_agents(state, &agents_id),
+        )));
+    }
+    parts.extend([h_gap(INFO_GAP), inflexible(info), h_gap(BUTTON_PAD_RIGHT)]);
+    centered_row(parts)
 }
 
 /// The initial on a green tile while running, a neutral one when resurrectible.
