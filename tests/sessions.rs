@@ -79,8 +79,10 @@ const FULL_TABLET: Size = Size::new(1024.0, 720.0);
 const COLLAPSED_TABLET: Size = Size::new(720.0, 720.0);
 const PHONE: Size = Size::new(390.0, 844.0);
 
-const SEEDED: [&str; 4] = ["dev", "jumping-peach", "herdr", "ops"];
-const RUNNING: usize = 3;
+const SEEDED: [&str; 5] = ["dev", "jumping-peach", "herdr", "ops", "api server"];
+/// Fits every seeded card plus the dashed row on the phone-sized list.
+const TALL_HEIGHT: f64 = 900.0;
+const RUNNING: usize = 4;
 
 fn mock_target(offer_credential: bool) -> ConnectTarget {
     ConnectTarget {
@@ -177,6 +179,15 @@ impl Harness {
 
     fn connected() -> Self {
         let mut harness = Harness::mount();
+        expect_connection_controller().connect(mock_target(false));
+        harness.await_sessions();
+        harness
+    }
+
+    /// [`connected`](Self::connected) over a surface tall enough to hold every seeded card and
+    /// the dashed `new session` row beneath them.
+    fn connected_tall() -> Self {
+        let mut harness = Harness::mount_over(None, Size::new(support::W, TALL_HEIGHT));
         expect_connection_controller().connect(mock_target(false));
         harness.await_sessions();
         harness
@@ -584,9 +595,9 @@ fn a_herdr_card_with_agents_renders_the_strip_and_the_needs_you_rollup() {
         "pill order: {order:?}"
     );
     // A blocked agent: the herdr card's badge reads `needs you`, so only the
-    // zellij and tmux cards still say `running`.
+    // zellij, tmux and rex cards still say `running`.
     assert_eq!(labels.iter().filter(|l| *l == "needs you").count(), 1);
-    assert_eq!(labels.iter().filter(|l| *l == "running").count(), 2);
+    assert_eq!(labels.iter().filter(|l| *l == "running").count(), 3);
 }
 
 #[test]
@@ -607,7 +618,7 @@ fn zero_count_pills_are_absent_and_an_unblocked_card_stays_running() {
         );
     }
     assert!(!labels.iter().any(|l| l == "needs you"), "{labels:?}");
-    assert_eq!(labels.iter().filter(|l| *l == "running").count(), 3);
+    assert_eq!(labels.iter().filter(|l| *l == "running").count(), 4);
 }
 
 #[test]
@@ -828,7 +839,7 @@ fn kill_through_the_sheet(h: &mut Harness, name: &str, confirm: bool) {
 fn the_dashed_row_creates_a_session() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected();
+    let mut h = Harness::connected_tall();
     assert_eq!(h.card_count(), SEEDED.len());
 
     let dialog = open_dialog_by_value(&mut h, "new session");
@@ -854,7 +865,7 @@ fn the_dashed_row_creates_a_session() {
 fn a_dead_space_down_blurs_the_focused_name_field_without_closing_the_dialog() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected();
+    let mut h = Harness::connected_tall();
 
     let dialog = open_dialog_by_value(&mut h, "new session");
     assert_eq!(h.depth(), 2, "the dialog is pushed as its own page");
@@ -2067,6 +2078,28 @@ fn a_tablet_card_tap_selects_it_and_the_detail_header_names_it() {
             .any(|v| v.starts_with("tabs \u{2192} panes") || v.starts_with("active tab")),
         "a resurrectible session draws no layout card: {values:?}"
     );
+}
+
+#[test]
+fn a_rex_session_with_a_spaced_label_shows_in_the_list_and_opens_its_detail() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(FULL_TABLET, None);
+    h.await_sessions();
+
+    assert!(
+        has_value(&h, "api server"),
+        "the list card prints the label"
+    );
+    h.tap_value("api server");
+    h.settle();
+
+    assert!(has_value(&h, "tabs \u{2192} panes"));
+    assert!(
+        has_value(&h, "api server"),
+        "the detail prints the label, not a bare id"
+    );
+    assert!(!has_value(&h, "rex:7c1d2e4a-5b3f-4a86-9d10-3e8f6a2b1c04"));
 }
 
 #[test]

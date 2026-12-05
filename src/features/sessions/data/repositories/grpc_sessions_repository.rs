@@ -1,5 +1,5 @@
 //! `muxrd`-backed `SessionsRepository`. Each call resolves the live client fresh; a disconnect maps to `AppFailure::Network`.
-//! Mutations address a session by `Session::id` (`SessionInfo.id`, e.g. `"zellij:dev"`), never by name.
+//! Mutations address a session by `Session::id` (`SessionInfo.id`, e.g. `"zellij:dev"` or `"rex:<uuid>"`), never by name.
 //! `ListSessions` reports zero tab/pane counts for running sessions, so counts and preview come from `GetLayout`.
 
 use std::sync::Arc;
@@ -114,7 +114,7 @@ impl SessionsRepository for GrpcSessionsRepository {
             .into_inner();
         error::ack_result(&ack)?;
         Ok(optimistic_session(
-            format!("{}:{name}", params.backend.label()),
+            created_id(params.backend, &name, &ack.info),
             name,
             params.backend,
         ))
@@ -139,10 +139,11 @@ impl SessionsRepository for GrpcSessionsRepository {
         error::ack_result(&ack)?;
         // An id without `:` falls back to zellij.
         let (prefix, _) = backend_prefix(&request.id).unwrap_or(("zellij", ""));
+        let backend = backend_from_prefix(prefix);
         Ok(optimistic_session(
-            format!("{prefix}:{name}"),
+            renamed_id(backend, &request.id, &name),
             name,
-            backend_from_prefix(prefix),
+            backend,
         ))
     }
 
@@ -271,6 +272,7 @@ fn create_request(name: &str, backend: SessionBackend) -> CreateSessionReq {
         SessionBackend::Zellij => Backend::Zellij,
         SessionBackend::Herdr => Backend::Herdr,
         SessionBackend::Tmux => Backend::Tmux,
+        SessionBackend::Rex => Backend::Rex,
     };
     CreateSessionReq {
         name: name.to_string(),
@@ -284,6 +286,7 @@ fn map_backend(value: i32) -> SessionBackend {
     match Backend::try_from(value) {
         Ok(Backend::Herdr) => SessionBackend::Herdr,
         Ok(Backend::Tmux) => SessionBackend::Tmux,
+        Ok(Backend::Rex) => SessionBackend::Rex,
         Ok(Backend::Zellij) | Ok(Backend::Unspecified) | Err(_) => SessionBackend::Zellij,
     }
 }
@@ -295,7 +298,7 @@ fn third_metric(status: SessionStatus, backend: SessionBackend, info: &SessionIn
     }
     match backend {
         SessionBackend::Herdr => ThirdMetric::Spaces(info.space_count),
-        SessionBackend::Zellij | SessionBackend::Tmux => {
+        SessionBackend::Zellij | SessionBackend::Tmux | SessionBackend::Rex => {
             ThirdMetric::Clients(info.connected_clients)
         }
     }
@@ -352,10 +355,40 @@ fn backend_prefix(id: &str) -> Option<(&str, &str)> {
     id.split_once(':')
 }
 
+/// The id of a session just created. Zellij, herdr and tmux derive it from the name. A rex id is
+/// `rex:<uuid>` and independent of the name, so it is the ack's `info` verbatim; with no such `info`
+/// (unexpected) the id is empty rather than invented, and the controller's post-create list reload
+/// supplies the real one.
+fn created_id(backend: SessionBackend, name: &str, info: &str) -> String {
+    match backend {
+        SessionBackend::Rex => {
+            if info.starts_with("rex:") {
+                info.to_string()
+            } else {
+                String::new()
+            }
+        }
+        SessionBackend::Zellij | SessionBackend::Herdr | SessionBackend::Tmux => {
+            format!("{}:{name}", backend.label())
+        }
+    }
+}
+
+/// A rex id never changes on rename; the other backends derive theirs from the name.
+fn renamed_id(backend: SessionBackend, old_id: &str, name: &str) -> String {
+    match backend {
+        SessionBackend::Rex => old_id.to_string(),
+        SessionBackend::Zellij | SessionBackend::Herdr | SessionBackend::Tmux => {
+            format!("{}:{name}", backend.label())
+        }
+    }
+}
+
 fn backend_from_prefix(prefix: &str) -> SessionBackend {
     match prefix {
         "herdr" => SessionBackend::Herdr,
         "tmux" => SessionBackend::Tmux,
+        "rex" => SessionBackend::Rex,
         _ => SessionBackend::Zellij,
     }
 }
@@ -363,7 +396,9 @@ fn backend_from_prefix(prefix: &str) -> SessionBackend {
 fn optimistic_session(id: String, name: String, backend: SessionBackend) -> Session {
     let third = match backend {
         SessionBackend::Herdr => ThirdMetric::Spaces(0),
-        SessionBackend::Zellij | SessionBackend::Tmux => ThirdMetric::Clients(0),
+        SessionBackend::Zellij | SessionBackend::Tmux | SessionBackend::Rex => {
+            ThirdMetric::Clients(0)
+        }
     };
     Session {
         id,
@@ -596,6 +631,7 @@ mod tests {
             (Backend::Zellij as i32, SessionBackend::Zellij),
             (Backend::Herdr as i32, SessionBackend::Herdr),
             (Backend::Tmux as i32, SessionBackend::Tmux),
+            (Backend::Rex as i32, SessionBackend::Rex),
             (999, SessionBackend::Zellij),
         ] {
             assert_eq!(map_backend(wire), want);
@@ -678,6 +714,9 @@ mod tests {
         assert_eq!(herdr.name, "work");
         let tmux = create_request("ops", SessionBackend::Tmux);
         assert_eq!(tmux.backend, Backend::Tmux as i32);
+        let rex = create_request("api server", SessionBackend::Rex);
+        assert_eq!(rex.backend, Backend::Rex as i32);
+        assert_eq!(rex.name, "api server");
     }
 
     #[test]
@@ -836,7 +875,61 @@ mod tests {
         assert_eq!(backend_from_prefix("herdr"), SessionBackend::Herdr);
         assert_eq!(backend_from_prefix("zellij"), SessionBackend::Zellij);
         assert_eq!(backend_from_prefix("tmux"), SessionBackend::Tmux);
+        assert_eq!(backend_from_prefix("rex"), SessionBackend::Rex);
         assert_eq!(backend_from_prefix("mystery"), SessionBackend::Zellij);
+    }
+
+    const REX_ID: &str = "rex:7c1d2e4a-5b3f-4a86-9d10-3e8f6a2b1c04";
+
+    #[test]
+    fn a_rex_create_takes_the_acks_id_verbatim_and_never_derives_one_from_the_name() {
+        assert_eq!(
+            created_id(SessionBackend::Rex, "api server", REX_ID),
+            REX_ID
+        );
+        assert_eq!(created_id(SessionBackend::Rex, "api server", ""), "");
+        assert_eq!(
+            created_id(SessionBackend::Rex, "api server", "api server"),
+            ""
+        );
+    }
+
+    #[test]
+    fn the_other_backends_still_derive_the_created_id_from_the_name() {
+        for backend in [
+            SessionBackend::Zellij,
+            SessionBackend::Herdr,
+            SessionBackend::Tmux,
+        ] {
+            assert_eq!(
+                created_id(backend, "work", "ignored"),
+                format!("{}:work", backend.label())
+            );
+        }
+    }
+
+    #[test]
+    fn a_rex_rename_keeps_the_id_and_a_tmux_rename_changes_it() {
+        assert_eq!(renamed_id(SessionBackend::Rex, REX_ID, "web api"), REX_ID);
+        assert_eq!(
+            renamed_id(SessionBackend::Tmux, "tmux:ops", "ops-2"),
+            "tmux:ops-2"
+        );
+        assert_eq!(
+            renamed_id(SessionBackend::Zellij, "zellij:dev", "dev-2"),
+            "zellij:dev-2"
+        );
+    }
+
+    #[test]
+    fn a_rex_session_with_a_spaced_label_maps_with_its_uuid_id_and_client_count() {
+        let mut wire = info(REX_ID, "api server", Backend::Rex as i32, false);
+        wire.connected_clients = 2;
+        let session = map_session(wire, None);
+        assert_eq!(session.id, REX_ID);
+        assert_eq!(session.name, "api server");
+        assert_eq!(session.backend, SessionBackend::Rex);
+        assert_eq!(session.layout.third, ThirdMetric::Clients(2));
     }
 
     #[test]

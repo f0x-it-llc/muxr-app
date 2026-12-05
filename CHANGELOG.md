@@ -8,6 +8,7 @@ Versions are the store versions, and dates are release dates.
 ### Added
 
 - The app works with tmux sessions, on a muxrd with the tmux backend.
+- The app works with rex sessions, on a muxrd with the rex backend.
 
 ## 1.0.3 - 2026-11-27
 

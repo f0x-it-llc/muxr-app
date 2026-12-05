@@ -56,6 +56,7 @@ pub enum SessionBackend {
     Zellij,
     Herdr,
     Tmux,
+    Rex,
 }
 
 impl SessionBackend {
@@ -64,6 +65,7 @@ impl SessionBackend {
             SessionBackend::Zellij => "zellij",
             SessionBackend::Herdr => "herdr",
             SessionBackend::Tmux => "tmux",
+            SessionBackend::Rex => "rex",
         }
     }
 }

@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use frust::{NavigatorController, PopResult, View};
+use frust::{NavigatorController, PopResult, View, request_repaint};
 use frust_glyph::{GlyphSideSheetHandle, glyph_side_sheet, show_glyph_side_sheet};
 
 use super::SheetHandle;
@@ -25,6 +25,8 @@ pub fn show_side_sheet<State: 'static, V: View<State>, F: View<State>>(
     let sheet = SheetHandle::new(move || {
         if let Some(handle) = close_cell.borrow().as_ref() {
             handle.close();
+            // As in `sheet::show_sheet`: the close is only seen by a paint.
+            request_repaint();
         }
     });
     let body_sheet = sheet.clone();

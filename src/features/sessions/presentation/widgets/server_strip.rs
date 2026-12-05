@@ -162,6 +162,20 @@ mod tests {
     }
 
     #[test]
+    fn the_strips_meta_line_names_rex() {
+        assert_eq!(
+            meta_line(&info(
+                TrustMode::NoVerification,
+                vec![
+                    backend(ServerBackend::Tmux, "3.5"),
+                    backend(ServerBackend::Rex, "1.0.1"),
+                ]
+            )),
+            "tmux 3.5 \u{b7} rex 1.0.1"
+        );
+    }
+
+    #[test]
     fn a_server_that_reported_no_backends_falls_back_to_the_handshakes_version() {
         assert_eq!(
             meta_line(&info(TrustMode::NoVerification, Vec::new())),

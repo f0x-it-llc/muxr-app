@@ -762,11 +762,11 @@ fn a_later_close_after_call_re_times_the_pending_close_rather_than_stacking_a_se
 
     let first = sheet.clone();
     spawn_local(async move {
-        first.close_after(Duration::from_millis(400)).await;
+        first.close_after(Duration::from_millis(400), 0).await;
     });
     let second = sheet.clone();
     spawn_local(async move {
-        second.close_after(Duration::from_millis(20)).await;
+        second.close_after(Duration::from_millis(20), 0).await;
     });
 
     // Ride out the real async timer at the zero paint clock so the staged exit is not nudged early.
@@ -778,6 +778,111 @@ fn a_later_close_after_call_re_times_the_pending_close_rather_than_stacking_a_se
 
     assert_eq!(dismissed.get(), 1, "exactly one close landed");
     assert_eq!(h.depth(), 1, "…and it popped the side sheet");
+}
+
+/// Rides out real async timers at the zero paint clock, then lets the staged exit finish.
+fn ride_out(h: &mut Harness, wait: Duration) {
+    let deadline = Instant::now() + wait;
+    while Instant::now() < deadline {
+        pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 1);
+    }
+    h.flush();
+}
+
+#[test]
+fn a_dialog_is_refused_while_the_side_sheet_counts_down_to_its_close() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount();
+
+    let (sheet, dismissed) = open_side_sheet_with_handle(&mut h);
+    assert_eq!(h.depth(), 2);
+    assert!(sheet.admit_overlay(), "a resting sheet takes a dialog");
+    let stamp = sheet.overlay_stamp();
+
+    let closing = sheet.clone();
+    spawn_local(async move {
+        closing.close_after(Duration::from_millis(60), stamp).await;
+    });
+    pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 1);
+
+    // The sheet's exit pops the top page: a dialog pushed now would go in the sheet's place and
+    // strand the sheet's own page, invisible and modal.
+    assert!(
+        !sheet.admit_overlay(),
+        "a sheet on its way out takes no dialog"
+    );
+
+    ride_out(&mut h, Duration::from_millis(200));
+    assert_eq!(dismissed.get(), 1, "the close landed");
+    assert_eq!(h.depth(), 1, "…and it was the side sheet that went");
+    assert!(!sheet.admit_overlay(), "a closed sheet takes no dialog");
+}
+
+#[test]
+fn a_commit_that_lands_under_a_dialog_leaves_the_side_sheet_and_the_dialog_alone() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount();
+
+    let (sheet, dismissed) = open_side_sheet_with_handle(&mut h);
+    assert_eq!(h.depth(), 2);
+
+    // The commit's tap takes its stamp; the dialog goes up while the commit is still in flight.
+    let stamp = sheet.overlay_stamp();
+    assert!(sheet.admit_overlay());
+    h.controller
+        .push(|| any(text("a dialog over the side sheet")));
+    h.settle();
+    assert_eq!(h.depth(), 3);
+
+    let landing = sheet.clone();
+    spawn_local(async move {
+        landing.close_after(Duration::from_millis(20), stamp).await;
+    });
+    ride_out(&mut h, Duration::from_millis(200));
+
+    assert_eq!(h.depth(), 3, "nothing popped: the dialog is still up");
+    assert_eq!(
+        dismissed.get(),
+        0,
+        "…and the side sheet under it never closed"
+    );
+    assert!(
+        sheet.admit_overlay(),
+        "a skipped close leaves the sheet resting, not half closed"
+    );
+    assert!(sheet.close(), "…so it can still be closed for real later");
+}
+
+#[test]
+fn a_superseded_close_beat_does_not_reopen_the_side_sheet_to_dialogs() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount();
+
+    let (sheet, dismissed) = open_side_sheet_with_handle(&mut h);
+    let stamp = sheet.overlay_stamp();
+    let first = sheet.clone();
+    spawn_local(async move {
+        first.close_after(Duration::from_millis(20), stamp).await;
+    });
+    let second = sheet.clone();
+    spawn_local(async move {
+        second.close_after(Duration::from_millis(400), stamp).await;
+    });
+
+    // The first beat has ended without closing; the second still owns the countdown.
+    ride_out(&mut h, Duration::from_millis(120));
+    assert_eq!(dismissed.get(), 0, "the re-timed close has not landed yet");
+    assert!(
+        !sheet.admit_overlay(),
+        "the ended beat must not disarm the one that replaced it"
+    );
+
+    ride_out(&mut h, Duration::from_millis(500));
+    assert_eq!(dismissed.get(), 1, "exactly one close landed");
+    assert_eq!(h.depth(), 1);
 }
 
 const INTERNAL_DETAIL: &str = "tls handshake to 10.0.0.4:50051 timed out";

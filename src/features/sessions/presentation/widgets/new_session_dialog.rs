@@ -26,12 +26,14 @@ pub(in crate::features::sessions::presentation) fn offered(
         ServerBackend::Zellij,
         ServerBackend::Herdr,
         ServerBackend::Tmux,
+        ServerBackend::Rex,
     ] {
         if available.contains(&wanted) {
             out.push(match wanted {
                 ServerBackend::Zellij => SessionBackend::Zellij,
                 ServerBackend::Herdr => SessionBackend::Herdr,
                 ServerBackend::Tmux => SessionBackend::Tmux,
+                ServerBackend::Rex => SessionBackend::Rex,
             });
         }
     }
@@ -163,6 +165,18 @@ mod tests {
             ]
         );
         assert_eq!(offered(&[ServerBackend::Tmux]), vec![SessionBackend::Tmux]);
+    }
+
+    #[test]
+    fn rex_is_offered_only_when_the_server_advertises_it() {
+        assert_eq!(
+            offered(&[ServerBackend::Zellij, ServerBackend::Rex]),
+            vec![SessionBackend::Zellij, SessionBackend::Rex]
+        );
+        assert_eq!(offered(&[ServerBackend::Rex]), vec![SessionBackend::Rex]);
+        assert!(
+            !offered(&[ServerBackend::Zellij, ServerBackend::Tmux]).contains(&SessionBackend::Rex)
+        );
     }
 
     #[test]
