@@ -1,5 +1,5 @@
 //! `.sess-card`: the whole box is the control. A tap attaches (on Tablet it selects); a long-press
-//! opens the management sheet and never also fires the tap.
+//! opens the info sheet and never also fires the tap.
 
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color, EventCtx, EventResult, InputEvent,
@@ -188,9 +188,7 @@ pub(in crate::features::sessions::presentation) fn session_card(
             CardMode::Compact => pages::attach(state, &tap_id),
             CardMode::Tablet { .. } => pages::select(state, &tap_id),
         })
-        .on_long_press(move |state: &mut SessionsState| {
-            pages::open_manage_sheet(state, &manage_id)
-        });
+        .on_long_press(move |state: &mut SessionsState| pages::open_info_sheet(state, &manage_id));
 
     if live {
         Either::Left(pressable)
