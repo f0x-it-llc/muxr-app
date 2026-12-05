@@ -2,7 +2,9 @@
 //!
 //! One capped string-list key holds `<endpoint>|<backend label>` entries, oldest first; bad entries are skipped.
 
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use frust::spawn_blocking;
 use frust_shared_preferences::{PrefsError, SharedPreferences};
@@ -77,6 +79,40 @@ fn replace_entries(
     out
 }
 
+/// Orders the blocking saves: each takes a ticket on the calling thread in toggle order, and the
+/// read-modify-writes run one at a time, an endpoint's older ticket skipping once a newer one wrote.
+#[derive(Default)]
+struct SaveOrder {
+    next: AtomicU64,
+    written: Mutex<HashMap<String, u64>>,
+}
+
+impl SaveOrder {
+    fn ticket(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Whether the write ran: it is skipped when `endpoint` already holds a newer ticket's write.
+    fn persist(
+        &self,
+        ticket: u64,
+        endpoint: &str,
+        collapsed: &[SessionBackend],
+        read: impl FnOnce() -> Vec<String>,
+        write: impl FnOnce(Vec<String>),
+    ) -> bool {
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if written.get(endpoint).is_some_and(|&newest| newest > ticket) {
+            return false;
+        }
+        write(replace_entries(&read(), endpoint, collapsed));
+        written.insert(endpoint.to_owned(), ticket);
+        true
+    }
+}
+
+static SAVES: LazyLock<SaveOrder> = LazyLock::new(SaveOrder::default);
+
 pub struct PrefsGroupCollapseRepository {
     store: SharedPreferences,
 }
@@ -97,19 +133,24 @@ impl GroupCollapseRepository for PrefsGroupCollapseRepository {
             .unwrap_or_default()
     }
 
-    // Persists via `spawn_blocking`; write failures are logged, not surfaced.
+    // Persists via `spawn_blocking` in [`SaveOrder`]; write failures are logged, not surfaced.
     fn save(&self, endpoint: &str, collapsed: &[SessionBackend]) {
         let store = self.store.clone();
         let endpoint = endpoint.to_owned();
         let collapsed = collapsed.to_vec();
+        let ticket = SAVES.ticket();
         spawn_blocking(move || {
-            let existing = store
-                .get_string_list(KEY_COLLAPSED_GROUPS)
-                .unwrap_or_default();
-            let updated = replace_entries(&existing, &endpoint, &collapsed);
-            if let Err(err) = store.set_string_list(KEY_COLLAPSED_GROUPS, updated) {
-                log::warn!("cockpit: failed to persist collapsed groups: {err}");
-            }
+            let read = || {
+                store
+                    .get_string_list(KEY_COLLAPSED_GROUPS)
+                    .unwrap_or_default()
+            };
+            let write = |updated| {
+                if let Err(err) = store.set_string_list(KEY_COLLAPSED_GROUPS, updated) {
+                    log::warn!("cockpit: failed to persist collapsed groups: {err}");
+                }
+            };
+            SAVES.persist(ticket, &endpoint, &collapsed, read, write);
         });
     }
 }
@@ -205,6 +246,46 @@ mod tests {
         assert_eq!(updated.len(), MAX_ENTRIES);
         assert_eq!(updated[0], "host1:1|tmux", "the oldest entry was dropped");
         assert_eq!(updated.last().unwrap(), "a.example:7777|rex");
+    }
+
+    fn run(order: &SaveOrder, store: &Mutex<Vec<String>>, job: (u64, &str, &[SessionBackend])) {
+        let (ticket, endpoint, collapsed) = job;
+        let read = || store.lock().expect("store").clone();
+        let write = |updated| *store.lock().expect("store") = updated;
+        order.persist(ticket, endpoint, collapsed, read, write);
+    }
+
+    #[test]
+    fn a_save_landing_after_a_newer_one_for_its_endpoint_never_overwrites_it() {
+        let (order, store) = (SaveOrder::default(), Mutex::new(Vec::new()));
+        let collapse = order.ticket();
+        let expand = order.ticket();
+        let other = order.ticket();
+        run(&order, &store, (expand, A, &[]));
+        run(&order, &store, (other, B, &[SessionBackend::Rex]));
+        run(&order, &store, (collapse, A, &[SessionBackend::Tmux]));
+        let entries = store.lock().expect("store").clone();
+        assert!(
+            decode_entries(&entries, A).is_empty(),
+            "the last toggle won"
+        );
+        assert_eq!(decode_entries(&entries, B), vec![SessionBackend::Rex]);
+
+        let late_b = order.ticket();
+        run(&order, &store, (late_b, B, &[]));
+        assert!(decode_entries(&store.lock().expect("store"), B).is_empty());
+    }
+
+    #[test]
+    fn an_older_save_for_another_endpoint_still_writes() {
+        let (order, store) = (SaveOrder::default(), Mutex::new(Vec::new()));
+        let a = order.ticket();
+        let b = order.ticket();
+        run(&order, &store, (b, B, &[SessionBackend::Rex]));
+        run(&order, &store, (a, A, &[SessionBackend::Zellij]));
+        let entries = store.lock().expect("store").clone();
+        assert_eq!(decode_entries(&entries, A), vec![SessionBackend::Zellij]);
+        assert_eq!(decode_entries(&entries, B), vec![SessionBackend::Rex]);
     }
 
     #[test]
