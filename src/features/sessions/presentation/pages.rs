@@ -777,6 +777,7 @@ impl Component for SessionsScreen {
             .controller
             .set_detail_visible(rule.is_tablet());
         let agents = state.actions.controller.agents.get();
+        let agents_of = state.actions.controller.agents_of.get();
         let tone = if rule.is_tablet() {
             colors.surface
         } else {
@@ -832,7 +833,7 @@ impl Component for SessionsScreen {
             ListLayout::Tablet { full, .. } => {
                 let detail = widgets::detail_pane(
                     &sessions,
-                    &agents,
+                    (agents_of.as_deref(), &agents),
                     selected.as_deref(),
                     LoadPhase::of(loaded, settled),
                     read_only,

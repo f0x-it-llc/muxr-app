@@ -4561,3 +4561,47 @@ fn the_tablet_detail_keeps_its_agents_after_a_dialog_opened_and_closed() {
     });
     assert!(!has_label(&h, "builder, working"));
 }
+
+#[test]
+fn another_sessions_agents_dialog_never_lends_its_rows_to_the_tablet_detail() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let metrics = support::metrics_at(FULL_TABLET.width, FULL_TABLET.height);
+    let repository = Some(Arc::clone(&repo) as SharedSessionsRepository);
+    let poll = Some(Arc::new(FastPollPreferences) as SharedPreferencesRepository);
+    let mut h = support::mount_with_metrics(Some(metrics), || {
+        Harness::mount_with(repository, poll, FULL_TABLET)
+    });
+    expect_connection_controller().connect(mock_target(false));
+    h.await_sessions();
+    tap_last_value(&mut h, SEEDED[2]);
+    h.settle();
+    h.pump_until("the detail's agents", |h| {
+        has_value(h, "AI AGENTS \u{b7} 4")
+    });
+
+    h.long_press_card("ops");
+    h.settle();
+    h.tap_label(SHOW_AGENTS);
+    h.settle();
+    h.pump_until("the tmux dialog", |h| has_label(h, "builder, working"));
+    let lists = repo.lists();
+    h.pump_until("two polls under the dialog", |h| {
+        let values = node_values(&h.root);
+        assert!(
+            !values
+                .iter()
+                .any(|v| v == "builder \u{b7} codex" || v.starts_with("AI AGENTS")),
+            "the herdr detail drew another session's rows: {values:?}"
+        );
+        repo.lists() >= lists + 2
+    });
+
+    h.tap_label(CLOSE);
+    h.flush();
+    h.pump_until("herdr's rows back", |h| {
+        has_value(h, "AI AGENTS \u{b7} 4") && has_value(h, "reviewer \u{b7} claude")
+    });
+    assert!(!has_value(&h, "builder \u{b7} codex"));
+}

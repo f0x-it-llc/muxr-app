@@ -87,6 +87,8 @@ pub struct SessionsController {
     /// The Tablet detail's selection, keyed by [`Session::id`]; cleared by a load whose set lacks that id.
     pub selected: RwSignal<Option<String>>,
     pub agents: RwSignal<Vec<SessionAgent>>,
+    /// The session [`Self::agents`] belongs to, written with it; `None` while the list is empty.
+    pub agents_of: RwSignal<Option<String>>,
     repository: Arc<dyn SessionsRepository + Send + Sync>,
     glimpse_sink: Option<(LastSeenHandle, Arc<ConnectionController>)>,
     detail_visible: AtomicBool,
@@ -129,6 +131,7 @@ impl SessionsController {
             first_load_settled: RwSignal::new(false),
             selected: RwSignal::new(None),
             agents: RwSignal::new(Vec::new()),
+            agents_of: RwSignal::new(None),
             repository,
             glimpse_sink: use_last_seen().zip(frust::use_context::<Arc<ConnectionController>>()),
             detail_visible: AtomicBool::new(false),
@@ -410,7 +413,7 @@ impl SessionsController {
             *current = target.clone();
             drop(current);
             self.agents_generation.fetch_add(1, Ordering::SeqCst);
-            self.publish_agents(Vec::new());
+            self.publish_agents(None, Vec::new());
         }
         target
     }
@@ -422,14 +425,14 @@ impl SessionsController {
             return;
         };
         let generation = self.agents_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let answer = self.repository.list_agents(target).await;
+        let answer = self.repository.list_agents(target.clone()).await;
         if self.agents_generation.load(Ordering::SeqCst) != generation || !self.alive() {
             return;
         }
         match answer {
             Ok(mut agents) => {
                 agents.sort_by_key(|agent| agent_sort_key(agent.status, agent.change_seq));
-                self.publish_agents(agents);
+                self.publish_agents(Some(target), agents);
             }
             Err(failure) => {
                 log::debug!("sessions: list_agents failed, keeping the rows: {failure}")
@@ -442,7 +445,11 @@ impl SessionsController {
     }
 
     /// Read-compare-then-write, so an unchanged list never rebuilds.
-    fn publish_agents(&self, agents: Vec<SessionAgent>) {
+    fn publish_agents(&self, of: Option<String>, agents: Vec<SessionAgent>) {
+        let of = of.filter(|_| !agents.is_empty());
+        if self.agents_of.try_with_untracked(|current| *current != of) == Some(true) {
+            self.agents_of.set(of);
+        }
         if self.agents.try_with_untracked(|current| *current != agents) == Some(true) {
             self.agents.set(agents);
         }

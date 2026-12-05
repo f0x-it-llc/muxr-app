@@ -82,9 +82,11 @@ thread_local! {
     static CHOSEN_TAB: RefCell<Option<(String, u32)>> = const { RefCell::new(None) };
 }
 
+/// `agents` is the controller's rows with the session they were read for: a detail draws only its own
+/// session's rows, and renders any other as a session whose agents are not loaded.
 pub(in crate::features::sessions::presentation) fn detail_pane(
     sessions: &[Session],
-    agents: &[SessionAgent],
+    agents: (Option<&str>, &[SessionAgent]),
     selected: Option<&str>,
     phase: LoadPhase,
     read_only: bool,
@@ -101,7 +103,9 @@ pub(in crate::features::sessions::presentation) fn detail_pane(
         PaneState::Loading => Either::Left(loading_body(full)),
         PaneState::Empty => Either::Right(hint(EMPTY_TITLE, EMPTY_DESC)),
         PaneState::Selected(index) => {
-            return selected_detail(&sessions[index], agents, chosen, read_only, full, colors);
+            let session = &sessions[index];
+            let rows = own_agents(agents, &session.id);
+            return selected_detail(session, rows, chosen, read_only, full, colors);
         }
         PaneState::NoSelection => Either::Right(hint(SELECT_TITLE, SELECT_DESC)),
     };
@@ -125,6 +129,13 @@ fn chosen_tab(shown: Option<&str>) -> Option<u32> {
 
 fn choose_tab(id: &str, index: u32) {
     CHOSEN_TAB.with(|cell| *cell.borrow_mut() = Some((id.to_string(), index)));
+}
+
+fn own_agents<'a>(agents: (Option<&str>, &'a [SessionAgent]), id: &str) -> &'a [SessionAgent] {
+    match agents {
+        (Some(of), rows) if of == id => rows,
+        _ => &[],
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -741,6 +752,27 @@ mod tests {
         assert_eq!(agent_location(&agent), "api \u{203a} shell \u{203a} p2");
         agent.space_name = None;
         assert_eq!(agent_location(&agent), "shell \u{203a} p2");
+    }
+
+    #[test]
+    fn a_detail_takes_only_the_rows_read_for_its_own_session() {
+        let rows = [SessionAgent {
+            pane_id: 1,
+            tab_position: Some(0),
+            space_id: None,
+            space_name: None,
+            tab_name: "work".to_string(),
+            kind: "codex".to_string(),
+            name: None,
+            display_kind: None,
+            status: AgentStatus::Working,
+            title: None,
+            summary: None,
+            change_seq: 0,
+        }];
+        assert_eq!(own_agents((Some("herdr:a"), &rows), "herdr:a").len(), 1);
+        assert!(own_agents((Some("tmux:ops"), &rows), "herdr:a").is_empty());
+        assert!(own_agents((None, &rows), "herdr:a").is_empty());
     }
 
     #[test]

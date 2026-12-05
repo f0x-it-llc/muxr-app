@@ -110,7 +110,7 @@ fn body<'a>(
         let list = scroll_view(tablet_list(pieces));
         let detail = detail_pane(
             &page.sessions,
-            &[],
+            (None, &[]),
             None,
             LoadPhase::Loaded,
             page.read_only,
