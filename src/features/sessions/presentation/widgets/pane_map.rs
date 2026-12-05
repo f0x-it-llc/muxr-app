@@ -62,14 +62,23 @@ pub(super) struct Frame {
 
 /// Frames inside a `w` x `h` box for every placed pane, or one equal row of the tiled ones when none is placed.
 pub(super) fn tile_frames(panes: &[PaneSummary], w: f64, h: f64) -> Vec<Frame> {
-    if !panes.iter().any(|pane| pane.rect.is_some()) {
+    if !panes.iter().any(|pane| place_of(pane).is_some()) {
         return equal_row(panes, w, h);
     }
     panes
         .iter()
         .enumerate()
-        .filter_map(|(index, pane)| pane.rect.map(|rect| placed(index, rect, w, h)))
+        .filter_map(|(index, pane)| place_of(pane).map(|rect| placed(index, rect, w, h)))
         .collect()
+}
+
+/// The pane's rect when every fraction is finite; any other rect counts as no place at all.
+fn place_of(pane: &PaneSummary) -> Option<PaneRect> {
+    pane.rect.filter(|rect| {
+        [rect.x, rect.y, rect.w, rect.h]
+            .iter()
+            .all(|v| v.is_finite())
+    })
 }
 
 fn placed(pane: usize, rect: PaneRect, w: f64, h: f64) -> Frame {
@@ -137,8 +146,8 @@ fn equal_row(panes: &[PaneSummary], w: f64, h: f64) -> Vec<Frame> {
 
 /// `+n floating` and/or `+n other` for the panes [`tile_frames`] leaves out.
 pub(super) fn hidden_caption(panes: &[PaneSummary]) -> Option<String> {
-    let any_placed = panes.iter().any(|pane| pane.rect.is_some());
-    let unplaced = || panes.iter().filter(|pane| pane.rect.is_none());
+    let any_placed = panes.iter().any(|pane| place_of(pane).is_some());
+    let unplaced = || panes.iter().filter(|pane| place_of(pane).is_none());
     let floating = unplaced().filter(|pane| pane.floating).count();
     let other = if any_placed {
         unplaced().filter(|pane| !pane.floating).count()
@@ -183,11 +192,11 @@ fn map_view<S: 'static>(
     let inner = |extent: f64| (extent - 2.0 * MAP_PAD).max(0.0);
     let inner_h = inner(height);
     let frames = tile_frames(panes, inner(width.unwrap_or(FILL_WIDTH_FLOOR)), inner_h);
-    let tiles = if panes.iter().any(|pane| pane.rect.is_some()) {
+    let tiles = if panes.iter().any(|pane| place_of(pane).is_some()) {
         let mut placed = stack::<S>();
         for frame in frames {
             let pane = &panes[frame.pane];
-            if let Some(rect) = pane.rect {
+            if let Some(rect) = place_of(pane) {
                 placed = placed.child(slot(rect, tile(pane, frame, tap.clone(), colors)));
             }
         }
@@ -494,5 +503,28 @@ mod tests {
         let frames = tile_frames(&old, 100.0, 50.0);
         assert_eq!(frames.iter().map(|f| f.pane).collect::<Vec<_>>(), [0]);
         assert_eq!(hidden_caption(&old).as_deref(), Some("+1 floating"));
+    }
+
+    #[test]
+    fn a_non_finite_rect_draws_no_tile_and_never_panics() {
+        let panes = [
+            pane("btop", Some((0.0, 0.0, 1.0, 1.0)), false),
+            pane("nan", Some((f32::NAN, 0.0, 0.5, 1.0)), false),
+            pane("inf", Some((0.0, 0.0, f32::INFINITY, 1.0)), false),
+        ];
+        let frames = tile_frames(&panes, 200.0, 100.0);
+        assert_eq!(frames.iter().map(|f| f.pane).collect::<Vec<_>>(), [0]);
+        assert_eq!(hidden_caption(&panes).as_deref(), Some("+2 other"));
+        let _ = map_view::<()>(
+            &panes,
+            Some(200.0),
+            100.0,
+            None,
+            &Palette::from_theme(&active_theme()),
+        );
+
+        let lone = [pane("nan", Some((0.0, f32::NAN, 1.0, f32::NAN)), false)];
+        let frames = tile_frames(&lone, 200.0, 100.0);
+        assert!(frames.iter().all(|f| f.x.is_finite() && f.w.is_finite()));
     }
 }
