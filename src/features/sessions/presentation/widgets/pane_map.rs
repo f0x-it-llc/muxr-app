@@ -1,18 +1,23 @@
-//! A tab's panes drawn at their reported places, the focused one in amber; panes with no place
-//! are counted in a caption under the map, and a tab with no geometry at all falls back to one row.
+//! A tab's panes drawn at their reported places, the focused one in amber, and the tab chip that picks
+//! the tab; panes with no place are counted in a caption under the map, and a tab with no geometry at
+//! all falls back to one row.
 
-use frust::authoring::text::{FontWeight, TextOverflow};
+use std::rc::Rc;
+
+use frust::authoring::Color;
+use frust::authoring::text::{FontWeight, TextOverflow, TextStyle};
 use frust::{
-    Align, Alignment, CrossAxisAlignment, EdgeInsets, Padding, SizedBox, View, column, container,
-    stack, text,
+    Align, Alignment, Axis, CrossAxisAlignment, EdgeInsets, Either, FlexChild, FlexView,
+    GestureDetector, Padding, SizedBox, View, column, container, flexible, row, semantics, stack,
+    text,
 };
 
-use crate::features::sessions::domain::entities::{PaneRect, PaneSummary};
+use crate::features::sessions::domain::entities::{PaneRect, PaneSummary, TabSummary};
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
-/// Design constants (Penpot 12 · Cockpit `paneMap`).
+/// Design constants (Penpot 12 · Cockpit `paneMap`, `tabChips`).
 const MAP_RADIUS: f64 = 10.0;
 const MAP_PAD: f64 = spacing::XS;
 const GUTTER: f64 = spacing::TIGHT;
@@ -28,7 +33,23 @@ const MIN_CWD_HEIGHT: f64 = 34.0;
 const CAPTION_GAP: f64 = spacing::XS;
 /// A fraction this close to either end of an axis sits on the box's edge, so that side takes no gutter.
 const EDGE: f32 = 0.01;
+/// Flex shares per axis: a placed pane's fractions become integer flex factors.
+const SHARES: f32 = 10_000.0;
+/// The narrowest width a filling map is drawn at, used only to decide which tiles have room for text.
+const FILL_WIDTH_FLOOR: f64 = 280.0;
 const CENTER_LEFT: Alignment = Alignment { x: -1.0, y: 0.0 };
+pub(super) const CHIP_HEIGHT: f64 = 30.0;
+const CHIP_RADIUS: f64 = 8.0;
+const CHIP_PAD_LEFT: f64 = spacing::MD;
+const CHIP_PAD_RIGHT: f64 = spacing::BASE;
+const INDEX_SIZE: f64 = 16.0;
+const INDEX_RADIUS: f64 = 4.0;
+const INDEX_GAP: f64 = spacing::SM;
+const INDEX_TEXT_SIZE: f32 = 10.0;
+const CHIP_TEXT_SIZE: f32 = 11.0;
+
+/// A tile tap, handed the pane's wire id.
+pub(super) type PaneTap<S> = Rc<dyn Fn(&mut S, u32)>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Frame {
@@ -63,14 +84,33 @@ fn placed(pane: usize, rect: PaneRect, w: f64, h: f64) -> Frame {
     }
 }
 
-fn span(start: f32, size: f32, extent: f64) -> (f64, f64) {
+fn clamped(start: f32, size: f32) -> (f32, f32) {
     let start = start.clamp(0.0, 1.0);
-    let size = size.clamp(0.0, 1.0 - start);
+    (start, size.clamp(0.0, 1.0 - start))
+}
+
+/// The half gutters a span gives up on its sides away from the box's edges.
+fn gutters(start: f32, size: f32) -> (f64, f64) {
     let half = GUTTER / 2.0;
     let lead = if start > EDGE { half } else { 0.0 };
     let trail = if start + size < 1.0 - EDGE { half } else { 0.0 };
+    (lead, trail)
+}
+
+fn span(start: f32, size: f32, extent: f64) -> (f64, f64) {
+    let (start, size) = clamped(start, size);
+    let (lead, trail) = gutters(start, size);
     let from = f64::from(start) * extent + lead;
     (from, (f64::from(size) * extent - lead - trail).max(0.0))
+}
+
+/// Flex factors before, across and after a span; the span keeps at least one share.
+fn shares(start: f32, size: f32) -> (u32, u32, u32) {
+    let (start, size) = clamped(start, size);
+    let total = SHARES as u32;
+    let before = ((start * SHARES).round() as u32).min(total - 1);
+    let across = ((size * SHARES).round() as u32).clamp(1, total - before);
+    (before, across, total - before - across)
 }
 
 fn equal_row(panes: &[PaneSummary], w: f64, h: f64) -> Vec<Frame> {
@@ -113,38 +153,65 @@ pub(super) fn hidden_caption(panes: &[PaneSummary]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
 }
 
+/// A `width` x `height` map whose tiles take no tap.
 pub(super) fn pane_map<S: 'static>(
     panes: &[PaneSummary],
     width: f64,
     height: f64,
     colors: &Palette,
 ) -> impl View<S> + use<S> {
-    let inner_w = (width - 2.0 * MAP_PAD).max(0.0);
-    let inner_h = (height - 2.0 * MAP_PAD).max(0.0);
-    let mut tiles = stack::<S>();
-    for frame in tile_frames(panes, inner_w, inner_h) {
-        let offset = EdgeInsets {
-            left: frame.x,
-            top: frame.y,
-            right: 0.0,
-            bottom: 0.0,
-        };
-        let placed = SizedBox::<S>(Some(frame.w), Some(frame.h)).child(tile::<S>(
-            &panes[frame.pane],
-            frame,
-            colors,
-        ));
-        tiles = tiles.child(Padding(offset, placed));
-    }
+    map_view(panes, Some(width), height, None, colors)
+}
+
+/// A map `height` tall filling the width it is laid out in; each tile is a button running `on_tap`.
+pub(super) fn tappable_pane_map<S: 'static>(
+    panes: &[PaneSummary],
+    height: f64,
+    on_tap: PaneTap<S>,
+    colors: &Palette,
+) -> impl View<S> + use<S> {
+    map_view(panes, None, height, Some(on_tap), colors)
+}
+
+fn map_view<S: 'static>(
+    panes: &[PaneSummary],
+    width: Option<f64>,
+    height: f64,
+    tap: Option<PaneTap<S>>,
+    colors: &Palette,
+) -> impl View<S> + use<S> {
+    let inner = |extent: f64| (extent - 2.0 * MAP_PAD).max(0.0);
+    let inner_h = inner(height);
+    let frames = tile_frames(panes, inner(width.unwrap_or(FILL_WIDTH_FLOOR)), inner_h);
+    let tiles = if panes.iter().any(|pane| pane.rect.is_some()) {
+        let mut placed = stack::<S>();
+        for frame in frames {
+            let pane = &panes[frame.pane];
+            if let Some(rect) = pane.rect {
+                placed = placed.child(slot(rect, tile(pane, frame, tap.clone(), colors)));
+            }
+        }
+        Either::Left(placed)
+    } else {
+        let tiled = frames
+            .into_iter()
+            .map(|frame| flexible(1, tile(&panes[frame.pane], frame, tap.clone(), colors)))
+            .collect();
+        Either::Right(
+            FlexView::new(Axis::Horizontal, tiled)
+                .gap(GUTTER)
+                .cross_axis(CrossAxisAlignment::Stretch),
+        )
+    };
     let map = container(Padding(
         EdgeInsets::all(MAP_PAD),
-        SizedBox::<S>(Some(inner_w), Some(inner_h)).child(tiles),
+        SizedBox::<S>(width.map(inner), Some(inner_h)).child(tiles),
     ))
     .fill(colors.page)
     .border(colors.rule, HAIRLINE)
     .radius(MAP_RADIUS);
     let mut parts = column::<S>()
-        .child(SizedBox::<S>(Some(width), Some(height)).child(map))
+        .child(SizedBox::<S>(width, Some(height)).child(map))
         .gap(CAPTION_GAP)
         .cross_axis(CrossAxisAlignment::Start);
     if let Some(caption) = hidden_caption(panes) {
@@ -155,7 +222,44 @@ pub(super) fn pane_map<S: 'static>(
     parts
 }
 
-fn tile<S: 'static>(pane: &PaneSummary, frame: Frame, colors: &Palette) -> impl View<S> + use<S> {
+/// `rect` placed by flex shares, so the tile follows whatever size the map is laid out at.
+fn slot<S: 'static, V: View<S>>(rect: PaneRect, tile: V) -> FlexView<S> {
+    let (start_x, size_x) = clamped(rect.x, rect.w);
+    let (start_y, size_y) = clamped(rect.y, rect.h);
+    let (left, right) = gutters(start_x, size_x);
+    let (top, bottom) = gutters(start_y, size_y);
+    let inset = EdgeInsets {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let (before, across, after) = shares(rect.x, rect.w);
+    let line = spaced(
+        Axis::Horizontal,
+        before,
+        flexible(across, Padding(inset, tile)),
+        after,
+    );
+    let (before, down, after) = shares(rect.y, rect.h);
+    spaced(Axis::Vertical, before, flexible(down, line), after)
+}
+
+fn spaced<S: 'static>(axis: Axis, before: u32, child: FlexChild<S>, after: u32) -> FlexView<S> {
+    let gap = |share: u32| (share > 0).then(|| flexible(share, SizedBox::<S>(None, None)));
+    let children = [gap(before), Some(child), gap(after)]
+        .into_iter()
+        .flatten()
+        .collect();
+    FlexView::new(axis, children).cross_axis(CrossAxisAlignment::Stretch)
+}
+
+fn tile<S: 'static>(
+    pane: &PaneSummary,
+    frame: Frame,
+    tap: Option<PaneTap<S>>,
+    colors: &Palette,
+) -> impl View<S> + use<S> {
     let theme = active_theme();
     let (fill, border, ink) = if pane.focused {
         (colors.amber_faint, colors.amber_border, colors.amber)
@@ -168,9 +272,7 @@ fn tile<S: 'static>(pane: &PaneSummary, frame: Frame, colors: &Palette) -> impl 
         .gap(LINE_GAP)
         .cross_axis(CrossAxisAlignment::Start);
     if shows_text {
-        let mut title = inked(&theme.type_scale.label_small, ink);
-        title.size = TITLE_SIZE;
-        title.weight = FontWeight::MEDIUM;
+        let title = sized_style(&theme.type_scale.label_small, ink, TITLE_SIZE);
         lines = lines.child(one_line(pane.title.clone(), title));
         if let Some(cwd) = pane.cwd.as_ref().filter(|_| tall) {
             let mut dim = inked(&theme.type_scale.label_small, colors.fg_dim);
@@ -183,7 +285,7 @@ fn tile<S: 'static>(pane: &PaneSummary, frame: Frame, colors: &Palette) -> impl 
     } else {
         (0.0, CENTER_LEFT)
     };
-    container(Padding(
+    let boxed = container(Padding(
         EdgeInsets {
             left: TILE_PAD_X,
             top,
@@ -194,17 +296,98 @@ fn tile<S: 'static>(pane: &PaneSummary, frame: Frame, colors: &Palette) -> impl 
     ))
     .fill(fill)
     .border(border, HAIRLINE)
-    .radius(TILE_RADIUS)
+    .radius(TILE_RADIUS);
+    let Some(tap) = tap else {
+        return Either::Right(boxed);
+    };
+    let id = pane.id;
+    let pressable = GestureDetector(boxed).on_tap(move |state: &mut S| tap(state, id));
+    Either::Left(
+        semantics(pressable)
+            .button()
+            .merged(false)
+            .label(format!("Pane {}", pane.title)),
+    )
 }
 
-fn one_line<S: 'static>(
-    content: String,
-    style: frust::authoring::text::TextStyle,
-) -> impl View<S> + use<S> {
+fn sized_style(base: &TextStyle, ink: Color, size: f32) -> TextStyle {
+    let mut style = inked(base, ink);
+    style.size = size;
+    style.weight = FontWeight::MEDIUM;
+    style
+}
+
+fn one_line<S: 'static>(content: String, style: TextStyle) -> impl View<S> + use<S> {
     text(content)
         .style(style)
         .max_lines(1)
         .overflow(TextOverflow::Ellipsis)
+}
+
+/// One tab as a chip: its 1-based position badge and its name, amber while `on`; a tap runs `choose`.
+pub(super) fn tab_chip<S: 'static, F: Fn(&mut S) + 'static>(
+    tab: &TabSummary,
+    on: bool,
+    choose: F,
+    colors: &Palette,
+) -> impl View<S> + use<S, F> {
+    let theme = active_theme();
+    let (fill, border, index_fill, index_ink, name_ink) = if on {
+        let on_amber = theme.scheme().on_primary;
+        (
+            colors.amber_wash,
+            colors.amber_border,
+            colors.amber,
+            on_amber,
+            colors.fg,
+        )
+    } else {
+        (
+            colors.base,
+            colors.outline,
+            colors.raised,
+            colors.fg_dim,
+            colors.fg_dim,
+        )
+    };
+    let index = container(
+        SizedBox::<S>(Some(INDEX_SIZE), Some(INDEX_SIZE)).child(Align(
+            Alignment::CENTER,
+            text((tab.index + 1).to_string()).style(sized_style(
+                &theme.type_scale.label_small,
+                index_ink,
+                INDEX_TEXT_SIZE,
+            )),
+        )),
+    )
+    .fill(index_fill)
+    .radius(INDEX_RADIUS);
+    let name = text(tab.name.clone()).style(sized_style(
+        &theme.type_scale.label_small,
+        name_ink,
+        CHIP_TEXT_SIZE,
+    ));
+    let content = row::<S>()
+        .child(index)
+        .child(name)
+        .gap(INDEX_GAP)
+        .cross_axis(CrossAxisAlignment::Center);
+    let chip = container(SizedBox::<S>(None, Some(CHIP_HEIGHT)).child(Padding(
+        EdgeInsets {
+            left: CHIP_PAD_LEFT,
+            top: 0.0,
+            right: CHIP_PAD_RIGHT,
+            bottom: 0.0,
+        },
+        content,
+    )))
+    .fill(fill)
+    .border(border, HAIRLINE)
+    .radius(CHIP_RADIUS);
+    semantics(GestureDetector(chip).on_tap(choose))
+        .button()
+        .merged(false)
+        .label(format!("Tab {}", tab.name))
 }
 
 #[cfg(test)]
@@ -262,6 +445,17 @@ mod tests {
         );
         assert_eq!(frames.len(), 1);
         close(frames[0], (0.0, 0.0, 300.0, 120.0));
+    }
+
+    #[test]
+    fn flex_shares_split_an_axis_like_the_frames_and_keep_a_slim_span() {
+        assert_eq!(shares(0.0, 0.6), (0, 6_000, 4_000));
+        assert_eq!(shares(0.6, 0.4), (6_000, 4_000, 0));
+        assert_eq!(shares(0.25, 0.5), (2_500, 5_000, 2_500));
+        assert_eq!(shares(0.5, 0.0), (5_000, 1, 4_999));
+        assert_eq!(shares(1.2, 0.3), (9_999, 1, 0));
+        assert_eq!(gutters(0.0, 0.6), (0.0, GUTTER / 2.0));
+        assert_eq!(gutters(0.6, 0.4), (GUTTER / 2.0, 0.0));
     }
 
     #[test]
