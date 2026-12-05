@@ -37,6 +37,8 @@ const EDGE: f32 = 0.01;
 const SHARES: f32 = 10_000.0;
 /// The narrowest width a filling map is drawn at, used only to decide which tiles have room for text.
 const FILL_WIDTH_FLOOR: f64 = 280.0;
+/// The share of the smaller tile two tiles may cover in common before one of them is left out.
+const OVERLAP_LIMIT: f64 = 0.2;
 const CENTER_LEFT: Alignment = Alignment { x: -1.0, y: 0.0 };
 pub(super) const CHIP_HEIGHT: f64 = 30.0;
 const CHIP_RADIUS: f64 = 8.0;
@@ -67,11 +69,29 @@ pub(super) fn tile_frames(panes: &[PaneSummary], w: f64, h: f64) -> Vec<Frame> {
     if !panes.iter().any(|pane| place_of(pane).is_some()) {
         return equal_row(panes, w, h);
     }
-    panes
+    let mut frames: Vec<Frame> = panes
         .iter()
         .enumerate()
         .filter_map(|(index, pane)| place_of(pane).map(|rect| placed(index, rect, w, h)))
-        .collect()
+        .collect();
+    frames.sort_by_key(|frame| !panes[frame.pane].focused);
+    let mut kept: Vec<Frame> = Vec::with_capacity(frames.len());
+    for frame in frames {
+        if !kept.iter().any(|other| covers(other, &frame)) {
+            kept.push(frame);
+        }
+    }
+    kept.sort_by_key(|frame| frame.pane);
+    kept
+}
+
+/// Whether two frames share more than a fifth of the smaller one: a fullscreen or stacked pane lying over its
+/// neighbours. The focused pane is placed first, so it is the one that stays.
+fn covers(a: &Frame, b: &Frame) -> bool {
+    let overlap = |a0: f64, a1: f64, b0: f64, b1: f64| (a1.min(b1) - a0.max(b0)).max(0.0);
+    let shared = overlap(a.x, a.x + a.w, b.x, b.x + b.w) * overlap(a.y, a.y + a.h, b.y, b.y + b.h);
+    let smaller = (a.w * a.h).min(b.w * b.h);
+    smaller > 0.0 && shared > smaller * OVERLAP_LIMIT
 }
 
 /// The pane's rect when every fraction is finite; any other rect counts as no place at all.
@@ -401,20 +421,22 @@ pub(super) fn tab_chip<S: 'static, F: Fn(&mut S) + 'static>(
         name_ink,
         CHIP_TEXT_SIZE,
     ));
+    // A zero-width strut gives the row the chip's height, so its content centres without filling the wrap's width.
     let content = row::<S>()
+        .child(SizedBox::<S>(Some(0.0), Some(CHIP_HEIGHT)))
         .child(index)
         .child(name)
         .gap(INDEX_GAP)
         .cross_axis(CrossAxisAlignment::Center);
-    let chip = container(SizedBox::<S>(None, Some(CHIP_HEIGHT)).child(Padding(
+    let chip = container(Padding(
         EdgeInsets {
-            left: CHIP_PAD_LEFT,
+            left: CHIP_PAD_LEFT - INDEX_GAP,
             top: 0.0,
             right: CHIP_PAD_RIGHT,
             bottom: 0.0,
         },
         content,
-    )))
+    ))
     .fill(fill)
     .border(border, HAIRLINE)
     .radius(CHIP_RADIUS);
@@ -450,6 +472,18 @@ mod tests {
                 && near(got.3, expected.3),
             "{got:?} vs {expected:?}"
         );
+    }
+
+    #[test]
+    fn a_tile_lying_over_another_is_left_out_and_the_focused_one_stays() {
+        let mut over = pane("zoomed", Some((0.0, 0.0, 1.0, 1.0)), false);
+        over.focused = true;
+        let under = pane("under", Some((0.0, 0.0, 0.5, 0.9)), false);
+        let frames = tile_frames(&[under.clone(), over], 300.0, 100.0);
+        assert_eq!(frames.iter().map(|f| f.pane).collect::<Vec<_>>(), vec![1]);
+        let beside = pane("beside", Some((0.5, 0.0, 0.5, 1.0)), false);
+        let left = pane("left", Some((0.0, 0.0, 0.5, 1.0)), false);
+        assert_eq!(tile_frames(&[left, beside], 300.0, 100.0).len(), 2);
     }
 
     #[test]

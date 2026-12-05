@@ -385,11 +385,15 @@ fn pane_rects(panes: &[PaneMsg]) -> Vec<Option<PaneRect>> {
         return vec![None; panes.len()];
     }
     let (width, height) = ((x1 - x0) as f64, (y1 - y0) as f64);
+    let fullscreen = panes.iter().any(|pane| tiled(pane) && pane.is_fullscreen);
     panes
         .iter()
         .map(|pane| {
-            if !tiled(pane) {
+            if !tiled(pane) || (fullscreen && !pane.is_fullscreen) {
                 return None;
+            }
+            if fullscreen {
+                return unit_rect(0.0, 0.0, 1.0, 1.0);
             }
             let x = (u64::from(pane.x) - x0) as f64 / width;
             let y = (u64::from(pane.y) - y0) as f64 / height;
@@ -680,6 +684,15 @@ mod tests {
         let rects = pane_rects(&[placed(0, 0, 80, 24), floating, plugin, placed(0, 0, 0, 0)]);
         near(rects[0], 0.0, 0.0, 1.0, 1.0);
         assert!(rects[1..].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_fullscreen_pane_takes_the_whole_map_and_hides_its_neighbours() {
+        let mut zoomed = placed(0, 0, 100, 40);
+        zoomed.is_fullscreen = true;
+        let rects = pane_rects(&[placed(0, 0, 50, 36), zoomed, placed(50, 0, 50, 36)]);
+        near(rects[1], 0.0, 0.0, 1.0, 1.0);
+        assert_eq!((rects[0], rects[2]), (None, None));
     }
 
     #[test]
