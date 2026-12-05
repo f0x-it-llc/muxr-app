@@ -99,7 +99,21 @@ pub struct PaneSummary {
     pub focused: bool,
     pub floating: bool,
     pub exited: bool,
+    /// `None` for floating, plugin and zero-sized panes, or when the tab has no tiled geometry.
+    pub rect: Option<PaneRect>,
 }
+
+/// A tiled pane's place in its tab, as fractions (0.0..=1.0) of the tab's tiled area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+// Geometry is always finite, so reflexivity holds; this lets the summaries keep deriving `Eq`.
+impl Eq for PaneRect {}
 
 impl LayoutSummary {
     pub fn focused_tab(&self) -> Option<&TabSummary> {

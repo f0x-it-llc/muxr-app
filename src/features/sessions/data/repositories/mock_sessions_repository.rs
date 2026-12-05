@@ -9,8 +9,8 @@ use std::time::Duration;
 use crate::agents::{AgentSummary, PREVIEW_AGENT_MARKS, agent_sort_key};
 use crate::failure::AppFailure;
 use crate::features::sessions::domain::entities::{
-    CreateSessionParams, LayoutSummary, PaneSummary, RenameRequest, Session, SessionAgent,
-    SessionBackend, SessionStatus, TabSummary, ThirdMetric,
+    CreateSessionParams, LayoutSummary, PaneRect, PaneSummary, RenameRequest, Session,
+    SessionAgent, SessionBackend, SessionStatus, TabSummary, ThirdMetric,
 };
 use crate::features::sessions::domain::repositories::SessionsRepository;
 
@@ -99,6 +99,14 @@ fn pane(title: &str, cwd: Option<&str>, focused: bool, floating: bool) -> PaneSu
         focused,
         floating,
         exited: false,
+        rect: None,
+    }
+}
+
+fn at(pane: PaneSummary, x: f32, y: f32, w: f32, h: f32) -> PaneSummary {
+    PaneSummary {
+        rect: Some(PaneRect { x, y, w, h }),
+        ..pane
     }
 }
 
@@ -144,8 +152,20 @@ fn seed() -> Vec<Session> {
                         "main",
                         true,
                         vec![
-                            pane("btop", Some("/home/ed"), true, false),
-                            pane("ed@workbench:~", Some("/home/ed"), false, false),
+                            at(
+                                pane("btop", Some("/home/ed"), true, false),
+                                0.0,
+                                0.0,
+                                0.6,
+                                1.0,
+                            ),
+                            at(
+                                pane("ed@workbench:~", Some("/home/ed"), false, false),
+                                0.6,
+                                0.0,
+                                0.4,
+                                0.5,
+                            ),
                             pane("scratch", None, false, true),
                         ],
                     ),
@@ -163,18 +183,40 @@ fn seed() -> Vec<Session> {
                         "edit",
                         false,
                         vec![
-                            pane("hx", Some("/home/ed/muxr"), false, false),
-                            pane("shell", Some("/home/ed/muxr"), false, false),
+                            at(
+                                pane("hx", Some("/home/ed/muxr"), false, false),
+                                0.0,
+                                0.0,
+                                0.6,
+                                1.0,
+                            ),
+                            at(
+                                pane("shell", Some("/home/ed/muxr"), false, false),
+                                0.6,
+                                0.0,
+                                0.4,
+                                0.5,
+                            ),
+                            at(
+                                pane("tests", Some("/home/ed/muxr"), false, false),
+                                0.6,
+                                0.5,
+                                0.4,
+                                0.5,
+                            ),
                         ],
                     ),
                     tab(
                         3,
                         "logs",
                         false,
-                        vec![
+                        vec![at(
                             pane("journalctl", None, false, false),
-                            pane("shell", None, false, false),
-                        ],
+                            0.0,
+                            0.0,
+                            1.0,
+                            1.0,
+                        )],
                     ),
                 ],
                 space: None,
