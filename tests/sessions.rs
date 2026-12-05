@@ -4458,6 +4458,27 @@ fn the_dialog_closes_when_its_session_leaves_the_list() {
 }
 
 #[test]
+fn a_transient_drop_of_the_agents_summary_keeps_the_dialog_open_until_they_return() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = dialog_harness(&repo, true);
+    open_agents(&mut h, TMUX_PILL, "builder, working");
+
+    repo.inner.seed_agents_for_tests(SEEDED_TMUX_ID, None);
+    h.pump_until("the quiet dialog", |h| has_value(h, "no agents right now"));
+    assert_eq!(h.depth(), 2, "still the dialog");
+    assert!(has_label(&h, OPEN_SESSION));
+    assert!(!has_label(&h, "builder, working"));
+
+    let pair = Some(summary(0, 0, 1, 1, &["codex", "claude"]));
+    repo.inner.seed_agents_for_tests(SEEDED_TMUX_ID, pair);
+    h.pump_until("the rows back", |h| has_label(h, "builder, working"));
+    assert!(!has_value(&h, "no agents right now"));
+    assert_eq!(h.depth(), 2);
+}
+
+#[test]
 fn the_collapsed_herdr_headers_pill_opens_the_herdr_dialog_without_expanding() {
     let _g = serial();
     let _ambient = setup();
