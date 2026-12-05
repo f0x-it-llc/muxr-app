@@ -1,4 +1,4 @@
-//! The `/sessions` route: the session list and every action a row, a card or its info sheet can take.
+//! The `/sessions` route: the session list and every action a row, the detail or a sheet can take.
 //! Every push goes through [`Actions`], which pauses the controller's mock poll first; both cadence
 //! loops re-resolve `layout_refresh_secs` before every sleep.
 
@@ -142,7 +142,8 @@ pub struct SessionsState {
     collapse: CollapseMemory,
 }
 
-/// The phone list's collapsed backend groups, loaded per server and saved on every toggle.
+/// The collapsed backend groups the phone list and Tablet column share, loaded per server and
+/// saved on every toggle.
 struct CollapseMemory {
     repository: SharedGroupCollapseRepository,
     endpoint: Option<String>,
@@ -829,7 +830,6 @@ impl Component for SessionsScreen {
         let mut bands = match layout {
             ListLayout::Compact { .. } => vec![inflexible(strip), flexible(1, list)],
             ListLayout::Tablet { full, .. } => {
-                let footer = settled.then(|| widgets::new_session_row(&colors, read_only));
                 let detail = widgets::detail_pane(
                     &sessions,
                     &agents,
@@ -839,7 +839,7 @@ impl Component for SessionsScreen {
                     full,
                     &colors,
                 );
-                let body = widgets::master_detail(strip, list, footer, detail, full, &colors);
+                let body = widgets::master_detail(strip, list, detail, full, &colors);
                 vec![flexible(1, body)]
             }
         };
@@ -940,7 +940,8 @@ struct ListRows {
     read_only: bool,
 }
 
-/// The list's children in stagger order: Tablet's cards, or the phone's sections.
+/// The list's children in stagger order: the sections, whose rows select on Tablet and attach on
+/// the phone.
 fn list_pieces(
     sessions: &[Session],
     loaded: bool,
@@ -951,14 +952,14 @@ fn list_pieces(
 ) -> Vec<AnyView<SessionsState>> // erasure: keep accumulator into Vec<AnyView>
 {
     let phase = LoadPhase::of(loaded, settled);
-    if let ListLayout::Tablet { full, selected } = layout {
-        let selected = selected.as_deref();
+    if let ListLayout::Tablet { selected, .. } = layout {
         return widgets::tablet_list_pieces(
             sessions,
+            &rows.available,
             phase,
             rows.read_only,
-            selected,
-            *full,
+            &rows.collapsed,
+            selected.as_deref(),
             colors,
         );
     }
@@ -1228,7 +1229,7 @@ pub(super) fn retry_first_load(state: &mut SessionsState) {
     spawn_local(async move { controller.retry_first_load().await });
 }
 
-/// A create with no group behind it (Tablet's row, the empty state) lands on [`default_backend`].
+/// A create with no group behind it (the empty state) lands on [`default_backend`].
 pub(super) fn open_create_dialog(state: &mut SessionsState) {
     let info = state.connection.server_info.get_untracked();
     let backend = default_backend(&widgets::available_backends(info.as_ref()));

@@ -10,11 +10,6 @@ mod list;
 mod new_session_dialog;
 mod pane_map;
 mod server_strip;
-#[allow(
-    dead_code,
-    reason = "the phone list no longer builds a Compact card; Tablet still does"
-)]
-mod session_card;
 mod session_row;
 mod snapshot;
 mod switcher_fab;
@@ -41,8 +36,7 @@ pub(in crate::features::sessions::presentation) use backend_group::available_bac
 pub(in crate::features::sessions::presentation) use detail::detail_pane;
 pub(in crate::features::sessions::presentation) use info_sheet::open_info_sheet;
 pub(in crate::features::sessions::presentation) use list::{
-    compact_list_pieces, header_band, master_detail, new_session_row, tablet_list,
-    tablet_list_pieces,
+    compact_list_pieces, header_band, master_detail, tablet_list, tablet_list_pieces,
 };
 pub(in crate::features::sessions::presentation) use new_session_dialog::open_new_session_dialog;
 pub(in crate::features::sessions::presentation) use server_strip::{DOT, server_strip};

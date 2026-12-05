@@ -21,7 +21,7 @@ use crate::ui::palette::{Palette, inked};
 use crate::ui::spacing;
 
 use super::super::pages::{self, SessionsState};
-use super::session_card::{bell_mark, status_variant};
+use super::session_row::{bell_mark, status_variant};
 use super::{LoadPhase, active_theme, centered_row, gapped_column, h_gap};
 
 const BODY_PAD: f64 = spacing::XXL;

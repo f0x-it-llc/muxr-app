@@ -13,6 +13,7 @@ use frust::{
 use frust_core::{NamedKey, PointerPhase, RenderRoot};
 use frust_text::TextContext;
 use kurbo::{Point, Size};
+use peniko::Color;
 
 use muxr::agents::{AgentStatus, AgentSummary};
 use muxr::connection::CAP_HOST_VITALS;
@@ -78,6 +79,9 @@ const PHONE_LANDSCAPE_H: f64 = 390.0;
 const FULL_TABLET: Size = Size::new(1024.0, 720.0);
 const COLLAPSED_TABLET: Size = Size::new(720.0, 720.0);
 const PHONE: Size = Size::new(390.0, 844.0);
+const TABLET_COLUMN_WIDTH: f64 = 340.0;
+const TABLET_COLUMN_PAD_X: f64 = 12.0;
+const ROW_HEIGHT: f64 = 52.0;
 
 const SEEDED: [&str; 5] = ["dev", "jumping-peach", "herdr", "ops", "api server"];
 /// Fits every seeded row plus one more on the phone list.
@@ -385,13 +389,6 @@ fn open_dialog_by_label(h: &mut Harness, label: &str) -> Chrome {
     Chrome::diff(&before, &after)
 }
 
-fn open_dialog_by_value(h: &mut Harness, value: &str) -> Chrome {
-    let before = h.frame();
-    h.tap_value(value);
-    let after = h.settle();
-    Chrome::diff(&before, &after)
-}
-
 fn open_info_sheet(h: &mut Harness, name: &str) -> Chrome {
     let before = h.frame();
     h.long_press_card(name);
@@ -556,33 +553,30 @@ fn the_seeded_sessions_render_as_rows_in_their_backend_groups() {
 }
 
 #[test]
-fn the_seeded_sessions_render_as_tablet_cards_with_their_own_third_metric() {
+fn the_tablet_master_column_renders_the_backend_groups_with_rows_and_no_info_button() {
     let _g = serial();
     let _ambient = setup();
     let mut h = sized(FULL_TABLET, None);
     h.await_sessions();
+    let scene = h.frame();
 
     let values = node_values(&h.root);
-    for span in [
-        "\u{25a3} 9 panes",
-        "\u{25e7} 4 tabs",
-        "\u{25ce} 0 clients",
-        "\u{25c6} 5 spaces",
-        "0 tabs saved",
-    ] {
-        assert!(
-            values.iter().any(|v| v == span),
-            "the meta row prints {span:?}: {values:?}"
-        );
+    for wanted in ["MULTIPLEXERS", "5 sessions"] {
+        assert!(values.iter().any(|v| v == wanted), "{wanted}: {values:?}");
     }
-    let labels = node_labels(&h.root);
+    for backend in ["zellij", "herdr", "tmux", "rex"] {
+        assert!(has_label(&h, &format!("Collapse {backend}")), "{backend}");
+    }
     assert!(
-        labels.iter().any(|l| l == "running") && labels.iter().any(|l| l == "resurrectible"),
-        "both status chips are reachable from the seed: {labels:?}"
+        !values.iter().any(|v| v == "\u{25a3} 9 panes"),
+        "a row prints no card meta row: {values:?}"
     );
-    assert!(
-        !labels.iter().any(|l| l.starts_with("Collapse ")),
-        "the tablet list keeps its cards: {labels:?}"
+    assert!(!has_label(&h, INFO), "a Tablet row has no info button");
+    let column = TABLET_COLUMN_WIDTH - 2.0 * TABLET_COLUMN_PAD_X;
+    assert_eq!(
+        group_cards_in(&scene, TABLET_COLUMN_PAD_X, column).len(),
+        SEEDED_GROUPS,
+        "one group card per backend at the column's width"
     );
 }
 
@@ -2144,7 +2138,7 @@ fn tap_last_value(h: &mut Harness, value: &str) {
 }
 
 #[test]
-fn a_tablet_card_tap_selects_it_and_the_detail_header_names_it() {
+fn a_tablet_row_tap_selects_it_and_the_detail_header_names_it() {
     let _g = serial();
     let _ambient = setup();
     let mut h = sized(FULL_TABLET, None);
@@ -2154,7 +2148,7 @@ fn a_tablet_card_tap_selects_it_and_the_detail_header_names_it() {
     );
     h.await_sessions();
     assert!(has_label(&h, "Select a session"), "nothing selected yet");
-    assert_eq!(count_values(&h, SEEDED[1]), 1, "only the card names it");
+    assert_eq!(count_values(&h, SEEDED[1]), 1, "only the row names it");
 
     h.tap_value(SEEDED[1]);
     h.settle();
@@ -2185,10 +2179,7 @@ fn a_rex_session_with_a_spaced_label_shows_in_the_list_and_opens_its_detail() {
     let mut h = sized(FULL_TABLET, None);
     h.await_sessions();
 
-    assert!(
-        has_value(&h, "api server"),
-        "the list card prints the label"
-    );
+    assert!(has_value(&h, "api server"), "the list row prints the label");
     h.tap_value("api server");
     h.settle();
 
@@ -2201,7 +2192,7 @@ fn a_rex_session_with_a_spaced_label_shows_in_the_list_and_opens_its_detail() {
 }
 
 #[test]
-fn a_tablet_card_long_press_opens_the_info_sheet() {
+fn a_tablet_row_long_press_opens_the_info_sheet() {
     let _g = serial();
     let _ambient = setup();
     let mut h = sized(FULL_TABLET, None);
@@ -2274,7 +2265,7 @@ fn the_tablet_detail_lists_the_seeded_agents_in_priority_order_and_a_row_tap_dee
     let mut h = sized(FULL_TABLET, None);
     h.await_sessions();
 
-    h.tap_value(SEEDED[2]);
+    tap_last_value(&mut h, SEEDED[2]);
     h.settle();
     h.pump_until("the agent list", |h| has_value(h, "AI AGENTS \u{b7} 4"));
 
@@ -2345,7 +2336,7 @@ fn the_herdr_detail_names_its_space_on_the_collapsed_band() {
     let mut h = sized(COLLAPSED_TABLET, None);
     h.await_sessions();
 
-    h.tap_value(SEEDED[2]);
+    tap_last_value(&mut h, SEEDED[2]);
     h.settle();
 
     assert_eq!(h.depth(), 1);
@@ -2415,40 +2406,131 @@ fn a_failed_first_load_offers_a_retry_that_reruns_it() {
     assert!(!has_label(&h, "Couldn't load sessions"));
 }
 
+/// Every fill of `color` sized `width` by `height`, square or rounded.
+fn fills_sized(scene: &RecScene, color: Color, width: Option<f64>, height: f64) -> usize {
+    let square = scene.fills.iter().map(|(_, size, c)| (size, c));
+    let rounded = scene.rounded_fills.iter().map(|(_, size, _, c)| (size, c));
+    square
+        .chain(rounded)
+        .filter(|(size, c)| {
+            **c == color
+                && (size.height - height).abs() < EPSILON
+                && width.is_none_or(|w| (size.width - w).abs() < EPSILON)
+        })
+        .count()
+}
+
 #[test]
-fn a_selected_tablet_card_fills_with_the_opaque_amber_wash_not_a_translucent_tint() {
+fn a_selected_tablet_row_carries_the_amber_wash_and_a_2px_leading_bar() {
     let _g = serial();
     let _ambient = setup();
     let mut h = sized(FULL_TABLET, None);
     h.await_sessions();
-    h.tap_value(SEEDED[1]);
-    let scene = h.settle();
     let colors = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline());
-
-    let fills = &scene.rounded_fills;
-    let area = |s: &Size| s.width * s.height;
-    let (accent_idx, accent_origin, accent_size) = fills
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, _, _, c))| *c == colors.amber)
-        .map(|(i, (o, s, _, _))| (i, *o, *s))
-        .max_by(|a, b| area(&a.2).partial_cmp(&area(&b.2)).unwrap())
-        .expect("the selected card's accent box");
-    let inset_like = |o: &Point, s: &Size| {
-        (o.x - (accent_origin.x + 2.0)).abs() < EPSILON
-            && (o.y - accent_origin.y).abs() < EPSILON
-            && (s.height - accent_size.height).abs() < EPSILON
+    let wash = colors.amber.with_alpha(0.08);
+    let marks = |scene: &RecScene| {
+        (
+            fills_sized(scene, wash, None, ROW_HEIGHT),
+            fills_sized(scene, colors.amber, Some(2.0), ROW_HEIGHT),
+        )
     };
-    let wash_idx = fills
-        .iter()
-        .position(|(o, s, _, c)| *c == colors.amber_wash && inset_like(o, s))
-        .expect("the opaque amber wash inset by the strip");
-    assert!(accent_idx < wash_idx, "the wash paints over the accent box");
+    assert_eq!(marks(&h.frame()), (0, 0), "nothing selected yet");
+
+    h.tap_value(SEEDED[1]);
+    assert_eq!(marks(&h.settle()), (1, 1), "the wash and the bar");
+
+    h.tap_value(SEEDED[3]);
+    assert_eq!(marks(&h.settle()), (1, 1), "they moved, never doubled");
+}
+
+#[test]
+fn a_tablet_rows_agents_pill_selects_its_session_instead_of_opening_a_dialog() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(FULL_TABLET, None);
+    h.await_sessions();
+
+    h.tap_label(HERDR_PILL);
+    h.settle();
+    h.pump_until("the detail's agents", |h| {
+        has_value(h, "AI AGENTS \u{b7} 4")
+    });
+    assert_eq!(h.depth(), 1, "no dialog on Tablet");
+    assert!(!has_label(&h, "Select a session"));
+}
+
+#[test]
+fn a_collapsed_tablet_groups_roll_up_selects_its_one_agent_session() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(FULL_TABLET, None);
+    h.await_sessions();
+    h.tap_label("Collapse herdr");
+    h.frame();
+
+    h.tap_label(HERDR_PILL);
+    h.settle();
+    h.pump_until("the detail's agents", |h| {
+        has_value(h, "AI AGENTS \u{b7} 4")
+    });
+    assert_eq!(h.depth(), 1, "no dialog on Tablet");
+    assert!(has_label(&h, "Expand herdr"), "the group stayed collapsed");
+}
+
+#[test]
+fn collapsing_the_selected_sessions_group_keeps_the_detail_on_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(FULL_TABLET, None);
+    h.await_sessions();
+    h.tap_value("ops");
+    h.settle();
+    assert_eq!(count_values(&h, "ops"), 2, "the row and the detail header");
+
+    h.tap_label("Collapse tmux");
+    h.settle();
+
+    assert!(has_label(&h, "Expand tmux"));
+    assert_eq!(count_values(&h, "ops"), 1, "the row is folded away");
     assert!(
-        !fills
-            .iter()
-            .any(|(o, s, _, c)| *c == colors.amber_faint && inset_like(o, s)),
-        "no translucent tint rides directly on the accent box any more"
+        !has_label(&h, "Select a session"),
+        "the detail still shows the selection"
+    );
+}
+
+#[test]
+fn resizing_phone_to_tablet_and_back_keeps_the_collapsed_groups_and_the_selection() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(PHONE, None);
+    h.await_sessions();
+    h.tap_label("Collapse tmux");
+    h.frame();
+
+    h.surface = FULL_TABLET;
+    support::reprovide_metrics(support::metrics_at(FULL_TABLET.width, FULL_TABLET.height));
+    h.settle();
+    assert!(has_label(&h, "Expand tmux"), "{:?}", node_labels(&h.root));
+    assert!(has_label(&h, "Collapse zellij"));
+    h.tap_value(SEEDED[0]);
+    h.settle();
+    assert_eq!(count_values(&h, SEEDED[0]), 2, "selected on Tablet");
+    assert_eq!(h.depth(), 1);
+
+    h.surface = PHONE;
+    support::reprovide_metrics(support::metrics_at(PHONE.width, PHONE.height));
+    h.settle();
+    assert!(has_label(&h, "Expand tmux"), "{:?}", node_labels(&h.root));
+    assert!(!has_label(&h, "Select a session"), "no detail on a phone");
+
+    h.surface = FULL_TABLET;
+    support::reprovide_metrics(support::metrics_at(FULL_TABLET.width, FULL_TABLET.height));
+    h.settle();
+    assert!(has_label(&h, "Expand tmux"));
+    assert_eq!(
+        count_values(&h, SEEDED[0]),
+        2,
+        "the selection survived the phone round trip"
     );
 }
 
@@ -2662,27 +2744,31 @@ fn herdr_offers_no_plus_and_reads_one_session_instead() {
 }
 
 #[test]
-fn the_tablet_create_row_lands_on_the_first_advertised_backend() {
+fn the_plus_on_a_tablet_group_opens_that_backends_dialog_and_creates_there() {
     let _g = serial();
     let _ambient = setup();
-    for (backends, want) in [
-        (
-            vec![ServerBackend::Tmux, ServerBackend::Zellij],
-            SessionBackend::Zellij,
-        ),
-        (vec![ServerBackend::Tmux], SessionBackend::Tmux),
-        (Vec::new(), SessionBackend::Zellij),
-    ] {
-        let (mut h, repo) = offering(FULL_TABLET, backends);
-        let dialog = open_dialog_by_value(&mut h, "new session");
-        assert!(
-            has_value(&h, &format!("New {} session", want.label())),
-            "{:?}",
-            node_values(&h.root)
-        );
-        create_named(&mut h, &dialog, "plain");
-        assert_eq!(repo.created.lock().unwrap()[0].backend, want);
-    }
+    let (mut h, repo) = offering(
+        FULL_TABLET,
+        vec![ServerBackend::Zellij, ServerBackend::Tmux],
+    );
+    assert!(
+        !has_value(&h, "new session"),
+        "the column has no create row of its own: {:?}",
+        node_values(&h.root)
+    );
+
+    let dialog = open_dialog_by_label(&mut h, "New tmux session");
+    assert!(
+        has_value(&h, "New tmux session"),
+        "{:?}",
+        node_values(&h.root)
+    );
+    create_named(&mut h, &dialog, "on-tmux");
+
+    assert_eq!(
+        repo.created.lock().unwrap()[0].backend,
+        SessionBackend::Tmux
+    );
 }
 
 #[test]
@@ -2690,7 +2776,7 @@ fn a_blank_name_creates_nothing() {
     let _g = serial();
     let _ambient = setup();
     let (mut h, repo) = offering(FULL_TABLET, vec![ServerBackend::Zellij]);
-    let dialog = open_dialog_by_value(&mut h, "new session");
+    let dialog = open_dialog_by_label(&mut h, "New zellij session");
     h.tap(center(dialog.content_child()));
     h.type_text("   ");
     h.press(NamedKey::Enter);
@@ -2985,7 +3071,7 @@ const TABLET_FAB_INSET: f64 = 24.0;
 const COMPACT_FAB_INSET: f64 = 16.0;
 const TABLET_CARD_SCALE: f64 = 0.58;
 const PHONE_CARD_SCALE: f64 = 0.62;
-const FULL_SIDE_WIDTH: f64 = 300.0;
+const FULL_SIDE_WIDTH: f64 = TABLET_COLUMN_WIDTH;
 const COLLAPSED_SIDE_WIDTH: f64 = 240.0;
 const SERVERS_FAB: &str = "Servers";
 const SAVED_HOST: &str = "saved.example";
@@ -3729,10 +3815,7 @@ fn a_pro_row_shows_the_seeded_vitals_and_holds_one_stream_while_uncovered(layout
     assert_eq!(summary_opens(), 1, "{layout:?}");
     assert_eq!(mock.open_watches(), 1, "{layout:?}");
 
-    match layout {
-        VitalsLayout::Compact => h.tap_label("New zellij session"),
-        VitalsLayout::Tablet => h.tap_value("new session"),
-    }
+    h.tap_label("New zellij session");
     h.settle();
     assert_eq!(
         h.depth(),
@@ -4298,7 +4381,7 @@ fn the_tablet_detail_keeps_its_agents_after_a_dialog_opened_and_closed() {
     });
     expect_connection_controller().connect(mock_target(false));
     h.await_sessions();
-    h.tap_value(SEEDED[2]);
+    tap_last_value(&mut h, SEEDED[2]);
     h.settle();
     h.pump_until("the detail's agents", |h| {
         has_value(h, "AI AGENTS \u{b7} 4")
