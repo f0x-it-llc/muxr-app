@@ -37,7 +37,7 @@ use crate::features::sessions::di::{
     SharedGroupCollapseRepository, expect_group_collapse_repository, expect_sessions_repository,
 };
 use crate::features::sessions::domain::entities::{Session, SessionAgent, SessionBackend};
-use crate::features::sessions::domain::groups::group_by_backend;
+use crate::features::sessions::domain::groups::{BackendGroup, group_by_backend};
 use crate::features::settings::di::{SharedPreferencesRepository, expect_preferences_repository};
 use crate::net::wake::WakeReason;
 use crate::responsive::Responsive;
@@ -140,6 +140,8 @@ pub struct SessionsState {
     tail_watch: Arc<AtomicBool>,
     vitals: VitalsRow,
     collapse: CollapseMemory,
+    /// The Tablet detail's tab chip pick and the session it was made in; a new selection drops it.
+    tab_pick: RwSignal<Option<(String, u32)>>,
 }
 
 /// The collapsed backend groups the phone list and Tablet column share, loaded per server and
@@ -200,11 +202,16 @@ fn toggled(collapsed: &[SessionBackend], backend: SessionBackend) -> Vec<Session
     }
 }
 
-/// The backend a create without a group behind it lands on: the first available, else zellij.
-fn default_backend(available: &[SessionBackend]) -> SessionBackend {
+/// The backend a create without a group behind it lands on: the first available one that offers a
+/// create, zellij when the server advertises none, and `None` when every advertised one refuses.
+pub(super) fn default_backend(available: &[SessionBackend]) -> Option<SessionBackend> {
+    if available.is_empty() {
+        return Some(SessionBackend::Zellij);
+    }
     group_by_backend(&[], available)
-        .first()
-        .map_or(SessionBackend::Zellij, |group| group.backend)
+        .into_iter()
+        .find(BackendGroup::can_create)
+        .map(|group| group.backend)
 }
 
 /// The vitals row's inputs. A route pushed past `/sessions` without [`Actions`] covers it too, once it was seen on top.
@@ -645,6 +652,7 @@ impl Component for SessionsScreen {
                 seen_on_route: false,
             },
             collapse,
+            tab_pick: RwSignal::new(None),
         }
     }
 
@@ -777,6 +785,7 @@ impl Component for SessionsScreen {
             .controller
             .set_detail_visible(rule.is_tablet());
         let agents = state.actions.controller.agents.get();
+        let agents_of = state.actions.controller.agents_of.get();
         let tone = if rule.is_tablet() {
             colors.surface
         } else {
@@ -832,8 +841,8 @@ impl Component for SessionsScreen {
             ListLayout::Tablet { full, .. } => {
                 let detail = widgets::detail_pane(
                     &sessions,
-                    &agents,
-                    selected.as_deref(),
+                    (agents_of.as_deref(), &agents),
+                    (selected.as_deref(), Some(state.tab_pick)),
                     LoadPhase::of(loaded, settled),
                     read_only,
                     full,
@@ -1193,6 +1202,10 @@ pub(super) fn attach(state: &mut SessionsState, id: &str) {
 }
 
 pub(super) fn select(state: &mut SessionsState, id: &str) {
+    let reselected = state.actions.controller.selected.get_untracked().as_deref() == Some(id);
+    if !reselected && state.tab_pick.get_untracked().is_some() {
+        state.tab_pick.set(None);
+    }
     state.actions.controller.select_and_refresh_agents(id);
 }
 
@@ -1232,8 +1245,9 @@ pub(super) fn retry_first_load(state: &mut SessionsState) {
 /// A create with no group behind it (the empty state) lands on [`default_backend`].
 pub(super) fn open_create_dialog(state: &mut SessionsState) {
     let info = state.connection.server_info.get_untracked();
-    let backend = default_backend(&widgets::available_backends(info.as_ref()));
-    open_create_dialog_for(state, backend);
+    if let Some(backend) = default_backend(&widgets::available_backends(info.as_ref())) {
+        open_create_dialog_for(state, backend);
+    }
 }
 
 pub(super) fn open_create_dialog_for(state: &mut SessionsState, backend: SessionBackend) {
@@ -1416,16 +1430,17 @@ mod tests {
     }
 
     #[test]
-    fn a_create_without_a_group_lands_on_the_first_available_backend_else_zellij() {
+    fn a_create_without_a_group_lands_on_the_first_creatable_backend_else_zellij() {
         assert_eq!(
             default_backend(&[SessionBackend::Rex, SessionBackend::Tmux]),
-            SessionBackend::Tmux
+            Some(SessionBackend::Tmux)
         );
         assert_eq!(
-            default_backend(&[SessionBackend::Herdr]),
-            SessionBackend::Herdr
+            default_backend(&[SessionBackend::Herdr, SessionBackend::Rex]),
+            Some(SessionBackend::Rex)
         );
-        assert_eq!(default_backend(&[]), SessionBackend::Zellij);
+        assert_eq!(default_backend(&[SessionBackend::Herdr]), None);
+        assert_eq!(default_backend(&[]), Some(SessionBackend::Zellij));
     }
 
     #[test]

@@ -62,7 +62,8 @@ fn sessions_summary(count: usize) -> String {
 }
 
 /// The phone list's pieces in stagger order: one per section, then [`loading_view`] until the first
-/// load settles. A server with no backend and no session keeps the full-screen [`empty_view`].
+/// load settles. A server with no backend and no session keeps the full-screen [`empty_view`]; a failed
+/// first load is the Retry state instead.
 pub(in crate::features::sessions::presentation) fn compact_list_pieces(
     sessions: &[Session],
     available: &[SessionBackend],
@@ -83,8 +84,7 @@ pub(in crate::features::sessions::presentation) fn compact_list_pieces(
     )
 }
 
-/// The phone list's pieces with rows that select instead of attaching, `selected` marked; a failed
-/// first load is the Retry state instead.
+/// The phone list's pieces with rows that select instead of attaching, `selected` marked.
 pub(in crate::features::sessions::presentation) fn tablet_list_pieces(
     sessions: &[Session],
     available: &[SessionBackend],
@@ -95,9 +95,6 @@ pub(in crate::features::sessions::presentation) fn tablet_list_pieces(
     colors: &Palette,
 ) -> Vec<AnyView<SessionsState>> // erasure: keep accumulator into Vec<AnyView>
 {
-    if phase == LoadPhase::Failed {
-        return vec![any(failed_view())];
-    }
     grouped_pieces(
         sessions,
         available,
@@ -119,12 +116,16 @@ fn grouped_pieces(
     colors: &Palette,
 ) -> Vec<AnyView<SessionsState>> // erasure: keep accumulator into Vec<AnyView>
 {
+    if phase == LoadPhase::Failed {
+        return vec![any(failed_view())];
+    }
     if sessions.is_empty() {
         if phase == LoadPhase::Loading {
             return vec![any(loading_view(colors))];
         }
         if available.is_empty() {
-            return vec![any(empty_view(read_only))];
+            let creatable = pages::default_backend(available).is_some();
+            return vec![any(empty_view(read_only, creatable))];
         }
     }
     let sections = [multiplexers(
@@ -236,28 +237,32 @@ fn failed_view() -> impl View<SessionsState> {
 }
 
 /// `read_only` turns the action ghost and inert; with no group behind it, a create takes the page's
-/// default backend.
+/// default backend, and with no creatable backend there is no action.
 pub(in crate::features::sessions::presentation) fn empty_view(
     read_only: bool,
+    creatable: bool,
 ) -> impl View<SessionsState> {
     let style = if read_only {
         ButtonStyle::Ghost
     } else {
         ButtonStyle::Primary
     };
-    empty_state("No sessions", "Create one to start working on this server.")
-        .glyph("\u{25a3}")
-        .action(
-            button(
-                format!("{NEW_SESSION_PLUS} {NEW_SESSION_LABEL}"),
-                move |state: &mut SessionsState| {
-                    if !read_only {
-                        pages::open_create_dialog(state);
-                    }
-                },
-            )
-            .style(style),
+    let empty =
+        empty_state("No sessions", "Create one to start working on this server.").glyph("\u{25a3}");
+    if !creatable {
+        return empty;
+    }
+    empty.action(
+        button(
+            format!("{NEW_SESSION_PLUS} {NEW_SESSION_LABEL}"),
+            move |state: &mut SessionsState| {
+                if !read_only {
+                    pages::open_create_dialog(state);
+                }
+            },
         )
+        .style(style),
+    )
 }
 
 #[cfg(test)]

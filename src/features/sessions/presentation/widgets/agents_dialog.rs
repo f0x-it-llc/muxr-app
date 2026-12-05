@@ -1,6 +1,6 @@
-//! The agents dialog: one session's agents, most urgent first, under its roll-up pills. While it is
-//! open that session is the controller's agents target; every way it closes hands the target back.
-//! A choice pops with a result, so the attach runs after the dialog's page is gone.
+//! The agents dialog: one session's agents, most urgent first, under its roll-up pills; it stays open
+//! while the session is live and closes once it is gone. While open that session is the agents target;
+//! every way it closes hands the target back. A choice pops with a result, so the attach runs after.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -60,6 +60,7 @@ const TITLE: &str = "Agents";
 const CLOSE: &str = "Close";
 const OPEN_SESSION: &str = "Open session";
 const LOADING: &str = "loading agents\u{2026}";
+const NO_AGENTS: &str = "no agents right now";
 
 /// Bumped by every open, so a closed dialog's late cleanup never clears a newer dialog's target.
 static OPENED: AtomicU64 = AtomicU64::new(0);
@@ -180,13 +181,10 @@ impl Component for AgentsDialog {
                 .sessions
                 .get()
                 .into_iter()
-                .find(|session| session.id == self.id)
-                .and_then(|session| {
-                    let summary = session
-                        .agents
-                        .clone()
-                        .filter(|a| session.status.is_live() && !a.is_empty())?;
-                    Some((session, summary, agents))
+                .find(|session| session.id == self.id && session.status.is_live())
+                .map(|session| {
+                    let summary = session.agents.clone().filter(|a| !a.is_empty());
+                    (session, summary, agents)
                 })
         };
         let Some((session, summary, agents)) = shown else {
@@ -195,13 +193,21 @@ impl Component for AgentsDialog {
         };
         let height = use_context::<WindowMetrics>().map_or(FALLBACK_HEIGHT, |m| m.size.height);
         let colors = Palette::from_theme(&active_theme());
+        let body = match &summary {
+            Some(summary) => Either::Left(
+                column::<()>()
+                    .child(roll_up_pills(summary))
+                    .child(SizedBox::<()>(None, Some(PILLS_GAP)))
+                    .child(self.agent_list(&agents, height, &colors))
+                    .cross_axis(CrossAxisAlignment::Stretch),
+            ),
+            None => Either::Right(quiet_line(NO_AGENTS, &colors)),
+        };
         Either::Left(
             column::<()>()
                 .child(title_row(&session, &colors))
                 .child(SizedBox::<()>(None, Some(TITLE_GAP)))
-                .child(roll_up_pills(&summary))
-                .child(SizedBox::<()>(None, Some(PILLS_GAP)))
-                .child(self.agent_list(&agents, height, &colors))
+                .child(body)
                 .cross_axis(CrossAxisAlignment::Stretch),
         )
     }
@@ -211,7 +217,7 @@ impl AgentsDialog {
     /// Empty while the first read is in flight: the summary already said there are agents.
     fn agent_list(&self, agents: &[SessionAgent], height: f64, colors: &Palette) -> impl View<()> {
         if agents.is_empty() {
-            return EitherOf3::A(loading_line(colors));
+            return EitherOf3::A(quiet_line(LOADING, colors));
         }
         let mut list = column::<()>().cross_axis(CrossAxisAlignment::Stretch);
         for agent in agents {
@@ -276,11 +282,11 @@ fn roll_up_pills(summary: &AgentSummary) -> impl View<()> {
     pills
 }
 
-fn loading_line(colors: &Palette) -> impl View<()> {
+fn quiet_line(line: &'static str, colors: &Palette) -> impl View<()> {
     let theme = active_theme();
     SizedBox::<()>(None, Some(LOADING_HEIGHT)).child(Align(
         CENTER_LEFT,
-        text(LOADING).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
+        text(line).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
     ))
 }
 

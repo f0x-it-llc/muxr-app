@@ -2,16 +2,15 @@
 //! layout (tab chips over a tappable pane map) on the left, then clients and the tabs-to-panes tree, or
 //! the agents. Rename and kill follow the info sheet: absent for herdr and under a read-only credential.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use frust::authoring::text::TextOverflow;
 use frust::icons::PANE_MARK;
 use frust::{
     Align, Alignment, AnyView, ButtonStyle, ContainerView, CrossAxisAlignment, EdgeInsets, Either,
-    FlexChild, FlexView, GestureDetector, Padding, SizedBox, View, WindowMetrics, any, button,
-    colored_box, column, container, divider, flexible, icon, inflexible, row, scroll_view, text,
-    use_context, wrap,
+    FlexChild, FlexView, GestureDetector, Get, Padding, RwSignal, Set, SizedBox, View,
+    WindowMetrics, any, button, colored_box, column, container, divider, flexible, icon,
+    inflexible, row, scroll_view, text, use_context, wrap,
 };
 use frust_glyph::{BadgeVariant, badge, empty_state, glyph_card, skeleton, stat_card, tag};
 
@@ -77,54 +76,47 @@ const THIS_DEVICE: &str = "this device";
 const SAVED_CLIENTS: &str = "none while the session is saved";
 const UNREPORTED_CLIENTS: &str = "not reported";
 
-thread_local! {
-    /// The tab chip last picked, with the session it was picked in.
-    static CHOSEN_TAB: RefCell<Option<(String, u32)>> = const { RefCell::new(None) };
-}
+/// The live page's tab chip pick, with the session it was picked in.
+type TabPick = RwSignal<Option<(String, u32)>>;
 
+/// `agents` is the controller's rows with the session they were read for: a detail draws only its own
+/// session's rows, and renders any other as a session whose agents are not loaded. `selection` is the
+/// selected id with the live page's tab pick; a snapshot passes no pick and shows the focused tab.
 pub(in crate::features::sessions::presentation) fn detail_pane(
     sessions: &[Session],
-    agents: &[SessionAgent],
-    selected: Option<&str>,
+    agents: (Option<&str>, &[SessionAgent]),
+    selection: (Option<&str>, Option<TabPick>),
     phase: LoadPhase,
     read_only: bool,
     full: bool,
     colors: &Palette,
 ) -> ContainerView<SessionsState> {
+    let (selected, pick) = selection;
     let state = pane_state(phase, sessions.len(), selected_index(sessions, selected));
-    let shown = match state {
-        PaneState::Selected(index) => Some(sessions[index].id.as_str()),
-        _ => None,
-    };
-    let chosen = chosen_tab(shown);
     let body = match state {
         PaneState::Loading => Either::Left(loading_body(full)),
         PaneState::Empty => Either::Right(hint(EMPTY_TITLE, EMPTY_DESC)),
         PaneState::Selected(index) => {
-            return selected_detail(&sessions[index], agents, chosen, read_only, full, colors);
+            let session = &sessions[index];
+            let rows = own_agents(agents, &session.id);
+            let tabs = pick.map(|pick| (chosen_tab(pick.get().as_ref(), &session.id), pick));
+            return selected_detail(session, rows, tabs, read_only, full, colors);
         }
         PaneState::NoSelection => Either::Right(hint(SELECT_TITLE, SELECT_DESC)),
     };
     container(body).fill(colors.base)
 }
 
-/// The chip picked for the shown session; a pick made under another selection is dropped, so every
-/// selection opens on its focused tab.
-fn chosen_tab(shown: Option<&str>) -> Option<u32> {
-    CHOSEN_TAB.with(|cell| {
-        let mut chosen = cell.borrow_mut();
-        match (chosen.as_ref(), shown) {
-            (Some((id, index)), Some(shown)) if id == shown => Some(*index),
-            _ => {
-                *chosen = None;
-                None
-            }
-        }
-    })
+/// The chip picked for the shown session; a pick made under another session counts as none.
+fn chosen_tab(pick: Option<&(String, u32)>, shown: &str) -> Option<u32> {
+    pick.filter(|(id, _)| id == shown).map(|&(_, index)| index)
 }
 
-fn choose_tab(id: &str, index: u32) {
-    CHOSEN_TAB.with(|cell| *cell.borrow_mut() = Some((id.to_string(), index)));
+fn own_agents<'a>(agents: (Option<&str>, &'a [SessionAgent]), id: &str) -> &'a [SessionAgent] {
+    match agents {
+        (Some(of), rows) if of == id => rows,
+        _ => &[],
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,7 +193,7 @@ fn loading_body(full: bool) -> impl View<SessionsState> {
 fn selected_detail(
     session: &Session,
     agents: &[SessionAgent],
-    chosen: Option<u32>,
+    tabs: Option<(Option<u32>, TabPick)>,
     read_only: bool,
     full: bool,
     colors: &Palette,
@@ -214,7 +206,7 @@ fn selected_detail(
     match kind {
         BodyKind::Resurrect => left.push(any(resurrect_card(session, colors))),
         BodyKind::OverviewOnly => {}
-        BodyKind::Full => left.push(any(layout_card(session, chosen, map_height(), colors))),
+        BodyKind::Full => left.push(any(layout_card(session, tabs, map_height(), colors))),
     }
     let mut right = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
     if kind != BodyKind::Resurrect && !agents.is_empty() {
@@ -396,13 +388,16 @@ fn space_prefix(session: &Session) -> Option<String> {
     }
 }
 
-/// Tab chips over the chosen tab's pane map; a tile attaches straight to its pane.
+/// Tab chips over the chosen tab's pane map; a tile attaches straight to its pane. Without a pick
+/// (a snapshot) the focused tab shows and a chip writes nothing.
 fn layout_card(
     session: &Session,
-    chosen: Option<u32>,
+    pick: Option<(Option<u32>, TabPick)>,
     map_height: f64,
     colors: &Palette,
 ) -> impl View<SessionsState> {
+    let chosen = pick.as_ref().and_then(|(chosen, _)| *chosen);
+    let pick = pick.map(|(_, pick)| pick);
     let tabs = &session.layout.tabs_detail;
     let shown = chosen
         .and_then(|index| tabs.iter().find(|tab| tab.index == index))
@@ -414,7 +409,11 @@ fn layout_card(
     for tab in tabs {
         let on = shown.is_some_and(|shown| shown.index == tab.index);
         let (id, index) = (session.id.clone(), tab.index);
-        let choose = move |_state: &mut SessionsState| choose_tab(&id, index);
+        let choose = move |_state: &mut SessionsState| {
+            if let Some(pick) = pick {
+                pick.set(Some((id.clone(), index)));
+            }
+        };
         chips = chips.child(tab_chip(tab, on, choose, colors));
     }
     let (tab, panes) = shown.map_or((0, &[][..]), |tab| (tab.index, tab.panes.as_slice()));
@@ -744,6 +743,27 @@ mod tests {
     }
 
     #[test]
+    fn a_detail_takes_only_the_rows_read_for_its_own_session() {
+        let rows = [SessionAgent {
+            pane_id: 1,
+            tab_position: Some(0),
+            space_id: None,
+            space_name: None,
+            tab_name: "work".to_string(),
+            kind: "codex".to_string(),
+            name: None,
+            display_kind: None,
+            status: AgentStatus::Working,
+            title: None,
+            summary: None,
+            change_seq: 0,
+        }];
+        assert_eq!(own_agents((Some("herdr:a"), &rows), "herdr:a").len(), 1);
+        assert!(own_agents((Some("tmux:ops"), &rows), "herdr:a").is_empty());
+        assert!(own_agents((None, &rows), "herdr:a").is_empty());
+    }
+
+    #[test]
     fn a_tabs_pane_count_reads_in_the_singular_for_one() {
         assert_eq!(panes_count(1), "1 pane");
         assert_eq!(panes_count(3), "3 panes");
@@ -796,15 +816,11 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_tab_holds_for_its_session_and_drops_on_another_selection() {
-        assert_eq!(chosen_tab(Some("zellij:a")), None);
-        choose_tab("zellij:a", 2);
-        assert_eq!(chosen_tab(Some("zellij:a")), Some(2));
-        assert_eq!(chosen_tab(Some("zellij:b")), None);
-        assert_eq!(chosen_tab(Some("zellij:a")), None, "dropped, not parked");
-        choose_tab("zellij:a", 1);
-        assert_eq!(chosen_tab(None), None);
-        assert_eq!(chosen_tab(Some("zellij:a")), None);
+    fn a_picked_tab_holds_only_for_the_session_it_was_picked_in() {
+        let pick = ("zellij:a".to_string(), 2);
+        assert_eq!(chosen_tab(None, "zellij:a"), None);
+        assert_eq!(chosen_tab(Some(&pick), "zellij:a"), Some(2));
+        assert_eq!(chosen_tab(Some(&pick), "zellij:b"), None);
     }
 
     #[test]

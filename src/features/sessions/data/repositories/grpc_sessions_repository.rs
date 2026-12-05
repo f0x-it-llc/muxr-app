@@ -356,37 +356,64 @@ fn layout_derived_from(layout: Layout) -> LayoutDerived {
     }
 }
 
-/// One entry per input pane. Tiled, non-plugin panes with a size are normalised against their
-/// bounding box (so a tab bar or status line offset still lands on 0..1); every other pane, and every
-/// pane of a tab with an empty box, is `None`.
+/// One entry per input pane. Tiled, non-plugin panes with a size whose end fits in `u32` are
+/// normalised against their bounding box (so a tab bar or status line offset still lands on 0..1);
+/// every other pane, and every pane of a tab with an empty box, is `None`.
 fn pane_rects(panes: &[PaneMsg]) -> Vec<Option<PaneRect>> {
-    let tiled =
-        |pane: &PaneMsg| !pane.is_floating && !pane.is_plugin && pane.rows > 0 && pane.cols > 0;
-    let mut bounds: Option<(u32, u32, u32, u32)> = None;
+    let tiled = |pane: &PaneMsg| {
+        let fits = |start: u32, len: u32| u64::from(start) + u64::from(len) <= u64::from(u32::MAX);
+        !pane.is_floating
+            && !pane.is_plugin
+            && pane.rows > 0
+            && pane.cols > 0
+            && fits(pane.x, pane.cols)
+            && fits(pane.y, pane.rows)
+    };
+    let mut bounds: Option<(u64, u64, u64, u64)> = None;
     for pane in panes.iter().filter(|pane| tiled(pane)) {
-        let (x1, y1) = (pane.x + pane.cols, pane.y + pane.rows);
+        let (x0, y0) = (u64::from(pane.x), u64::from(pane.y));
+        let (x1, y1) = (x0 + u64::from(pane.cols), y0 + u64::from(pane.rows));
         bounds = Some(match bounds {
-            None => (pane.x, pane.y, x1, y1),
-            Some((bx0, by0, bx1, by1)) => {
-                (bx0.min(pane.x), by0.min(pane.y), bx1.max(x1), by1.max(y1))
-            }
+            None => (x0, y0, x1, y1),
+            Some((bx0, by0, bx1, by1)) => (bx0.min(x0), by0.min(y0), bx1.max(x1), by1.max(y1)),
         });
     }
     let Some((x0, y0, x1, y1)) = bounds else {
         return vec![None; panes.len()];
     };
-    let (width, height) = ((x1 - x0) as f32, (y1 - y0) as f32);
+    if x1 <= x0 || y1 <= y0 {
+        return vec![None; panes.len()];
+    }
+    let (width, height) = ((x1 - x0) as f64, (y1 - y0) as f64);
     panes
         .iter()
         .map(|pane| {
-            tiled(pane).then(|| PaneRect {
-                x: (pane.x - x0) as f32 / width,
-                y: (pane.y - y0) as f32 / height,
-                w: pane.cols as f32 / width,
-                h: pane.rows as f32 / height,
-            })
+            if !tiled(pane) {
+                return None;
+            }
+            let x = (u64::from(pane.x) - x0) as f64 / width;
+            let y = (u64::from(pane.y) - y0) as f64 / height;
+            unit_rect(
+                x,
+                y,
+                f64::from(pane.cols) / width,
+                f64::from(pane.rows) / height,
+            )
         })
         .collect()
+}
+
+fn unit_rect(x: f64, y: f64, w: f64, h: f64) -> Option<PaneRect> {
+    const SLACK: f64 = 1e-6;
+    let fraction = |v: f64| {
+        (v.is_finite() && (-SLACK..=1.0 + SLACK).contains(&v)).then(|| v.clamp(0.0, 1.0) as f32)
+    };
+    Some(PaneRect {
+        x: fraction(x)?,
+        y: fraction(y)?,
+        w: fraction(w)?,
+        h: fraction(h)?,
+    })
 }
 
 fn backend_prefix(id: &str) -> Option<(&str, &str)> {
@@ -659,6 +686,33 @@ mod tests {
     fn a_tab_with_an_empty_box_has_no_rects() {
         let rects = pane_rects(&[placed(0, 0, 0, 0), placed(3, 3, 0, 5)]);
         assert_eq!(rects, vec![None, None]);
+    }
+
+    #[test]
+    fn a_pane_whose_end_overflows_u32_gets_no_rect_and_leaves_the_others_intact() {
+        let rects = pane_rects(&[placed(0, 0, 80, 24), placed(u32::MAX, 0, 1, 24)]);
+        near(rects[0], 0.0, 0.0, 1.0, 1.0);
+        assert_eq!(rects[1], None);
+        let rects = pane_rects(&[placed(0, u32::MAX, 10, 1)]);
+        assert_eq!(rects, vec![None]);
+    }
+
+    #[test]
+    fn panes_whose_wrapped_ends_would_make_a_zero_box_get_no_rects() {
+        let rects = pane_rects(&[
+            placed(u32::MAX, 0, 1, 1),
+            placed(u32::MAX - 1, u32::MAX - 1, 2, 2),
+        ]);
+        assert_eq!(rects, vec![None, None]);
+    }
+
+    #[test]
+    fn unit_rect_rejects_non_finite_and_out_of_range_fractions_and_clamps_float_slack() {
+        assert_eq!(unit_rect(f64::NAN, 0.0, 1.0, 1.0), None);
+        assert_eq!(unit_rect(0.0, 0.0, f64::INFINITY, 1.0), None);
+        assert_eq!(unit_rect(0.0, 0.0, 1.5, 1.0), None);
+        let rect = unit_rect(-1e-9, 0.0, 1.0 + 1e-9, 1.0).expect("within slack");
+        assert_eq!((rect.x, rect.w), (0.0, 1.0));
     }
 
     fn tab(panes: Vec<PaneMsg>) -> TabMsg {
