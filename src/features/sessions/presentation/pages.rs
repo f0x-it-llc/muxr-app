@@ -37,7 +37,7 @@ use crate::features::sessions::di::{
     SharedGroupCollapseRepository, expect_group_collapse_repository, expect_sessions_repository,
 };
 use crate::features::sessions::domain::entities::{Session, SessionAgent, SessionBackend};
-use crate::features::sessions::domain::groups::group_by_backend;
+use crate::features::sessions::domain::groups::{BackendGroup, group_by_backend};
 use crate::features::settings::di::{SharedPreferencesRepository, expect_preferences_repository};
 use crate::net::wake::WakeReason;
 use crate::responsive::Responsive;
@@ -202,11 +202,16 @@ fn toggled(collapsed: &[SessionBackend], backend: SessionBackend) -> Vec<Session
     }
 }
 
-/// The backend a create without a group behind it lands on: the first available, else zellij.
-fn default_backend(available: &[SessionBackend]) -> SessionBackend {
+/// The backend a create without a group behind it lands on: the first available one that offers a
+/// create, zellij when the server advertises none, and `None` when every advertised one refuses.
+pub(super) fn default_backend(available: &[SessionBackend]) -> Option<SessionBackend> {
+    if available.is_empty() {
+        return Some(SessionBackend::Zellij);
+    }
     group_by_backend(&[], available)
-        .first()
-        .map_or(SessionBackend::Zellij, |group| group.backend)
+        .into_iter()
+        .find(BackendGroup::can_create)
+        .map(|group| group.backend)
 }
 
 /// The vitals row's inputs. A route pushed past `/sessions` without [`Actions`] covers it too, once it was seen on top.
@@ -1240,8 +1245,9 @@ pub(super) fn retry_first_load(state: &mut SessionsState) {
 /// A create with no group behind it (the empty state) lands on [`default_backend`].
 pub(super) fn open_create_dialog(state: &mut SessionsState) {
     let info = state.connection.server_info.get_untracked();
-    let backend = default_backend(&widgets::available_backends(info.as_ref()));
-    open_create_dialog_for(state, backend);
+    if let Some(backend) = default_backend(&widgets::available_backends(info.as_ref())) {
+        open_create_dialog_for(state, backend);
+    }
 }
 
 pub(super) fn open_create_dialog_for(state: &mut SessionsState, backend: SessionBackend) {
@@ -1424,16 +1430,17 @@ mod tests {
     }
 
     #[test]
-    fn a_create_without_a_group_lands_on_the_first_available_backend_else_zellij() {
+    fn a_create_without_a_group_lands_on_the_first_creatable_backend_else_zellij() {
         assert_eq!(
             default_backend(&[SessionBackend::Rex, SessionBackend::Tmux]),
-            SessionBackend::Tmux
+            Some(SessionBackend::Tmux)
         );
         assert_eq!(
-            default_backend(&[SessionBackend::Herdr]),
-            SessionBackend::Herdr
+            default_backend(&[SessionBackend::Herdr, SessionBackend::Rex]),
+            Some(SessionBackend::Rex)
         );
-        assert_eq!(default_backend(&[]), SessionBackend::Zellij);
+        assert_eq!(default_backend(&[SessionBackend::Herdr]), None);
+        assert_eq!(default_backend(&[]), Some(SessionBackend::Zellij));
     }
 
     #[test]
