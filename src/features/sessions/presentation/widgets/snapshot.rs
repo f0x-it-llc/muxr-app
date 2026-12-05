@@ -28,7 +28,7 @@ use super::super::heartbeat::HeartbeatVisual;
 use super::super::pages::SessionsState;
 use super::{
     LoadPhase, available_backends, compact_list_pieces, detail_pane, gapped_column, host_of,
-    master_detail, new_session_row, page_tone, server_strip, tablet_list, tablet_list_pieces,
+    master_detail, page_tone, server_strip, tablet_list, tablet_list_pieces,
 };
 
 const FALLBACK_TITLE: &str = "muxrd";
@@ -95,18 +95,19 @@ fn body<'a>(
         page.read_only,
         colors,
     );
+    let available = available_backends(page.info.as_ref());
     if rule.is_tablet() {
         let full = rule.is_full();
         let pieces = tablet_list_pieces(
             &page.sessions,
+            &available,
             LoadPhase::Loaded,
             page.read_only,
+            collapsed,
             None,
-            full,
             colors,
         );
         let list = scroll_view(tablet_list(pieces));
-        let footer = Some(new_session_row(colors, page.read_only));
         let detail = detail_pane(
             &page.sessions,
             &[],
@@ -116,10 +117,9 @@ fn body<'a>(
             full,
             colors,
         );
-        let body = master_detail(strip, list, footer, detail, full, colors);
+        let body = master_detail(strip, list, detail, full, colors);
         return Either::Left(page_tone(body, colors));
     }
-    let available = available_backends(page.info.as_ref());
     let pieces = compact_list_pieces(
         &page.sessions,
         &available,
@@ -287,14 +287,16 @@ mod tests {
     }
 
     #[test]
-    fn a_tablet_snapshot_prints_the_list_column_beside_the_unselected_detail() {
+    fn a_tablet_snapshot_prints_the_grouped_master_column_beside_the_unselected_detail() {
         let root = mounted(
             &page(&["alpha"]),
             rule_at(1024.0, 720.0),
             Size::new(1024.0, 720.0),
         );
         let values = values(&root);
-        assert!(values.iter().any(|v| v == "alpha"), "{values:?}");
+        for wanted in ["alpha", "zellij", "MULTIPLEXERS", "1 session"] {
+            assert!(values.iter().any(|v| v == wanted), "{wanted}: {values:?}");
+        }
     }
 
     #[test]

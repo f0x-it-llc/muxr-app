@@ -1,13 +1,13 @@
-//! One multiplexer's group card on the phone list: a 48 px header that collapses it, then a
-//! [`session_row`] per session or a one-line empty row. Composed from primitives, since Glyph's
-//! accordion header has no leading, count or trailing slots.
+//! One multiplexer's group card on the phone list and the Tablet master column: a 48 px header that
+//! collapses it, then a [`session_row`] per session or a one-line empty row. Composed from
+//! primitives, since Glyph's accordion header has no leading, count or trailing slots.
 
 use frust::authoring::Size;
 use frust::authoring::text::FontWeight;
 use frust::icons::{ADD, CHEVRON_RIGHT};
 use frust::{
     Align, Alignment, Axis, CrossAxisAlignment, EdgeInsets, FlexChild, FlexView, GestureDetector,
-    IconSource, Padding, SizedBox, View, colored_box, container, divider, flexible, icon,
+    IconSource, Padding, SizedBox, View, clip, colored_box, container, divider, flexible, icon,
     inflexible, semantics, text,
 };
 
@@ -23,7 +23,7 @@ use crate::ui::spacing;
 use crate::ui::topbar::icon_button;
 
 use super::super::pages::{self, SessionsState};
-use super::session_row::session_row;
+use super::session_row::{ListMode, session_row};
 use super::{active_theme, centered_row, h_gap};
 
 /// Design constants (Penpot 12 · Cockpit `group`).
@@ -123,10 +123,13 @@ pub(in crate::features::sessions::presentation) fn backend_group(
     group: &BackendGroup,
     collapsed: bool,
     read_only: bool,
+    mode: ListMode<'_>,
     colors: &Palette,
 ) -> impl View<SessionsState> {
     let can_create = group.can_create() && !read_only;
-    let mut parts = vec![inflexible(header(group, collapsed, read_only, colors))];
+    let mut parts = vec![inflexible(header(
+        group, collapsed, read_only, mode, colors,
+    ))];
     if !collapsed {
         parts.push(inflexible(divider(colors.rule)));
         if group.sessions.is_empty() {
@@ -139,21 +142,27 @@ pub(in crate::features::sessions::presentation) fn backend_group(
                     divider(colors.rule),
                 )));
             }
-            parts.push(inflexible(session_row(session, colors)));
+            parts.push(inflexible(session_row(
+                session,
+                mode.row(&session.id),
+                colors,
+            )));
         }
     }
-    container(FlexView::new(Axis::Vertical, parts).cross_axis(CrossAxisAlignment::Stretch))
+    let body = FlexView::new(Axis::Vertical, parts).cross_axis(CrossAxisAlignment::Stretch);
+    container(clip(body).radius(GROUP_RADIUS))
         .fill(colors.surface)
         .border(colors.outline, HAIRLINE)
         .radius(GROUP_RADIUS)
 }
 
 /// Everything left of the roll-up and the `+` toggles; both sit beside the toggle so a tap on one
-/// never also collapses.
+/// never also collapses. On Tablet the roll-up selects where the phone opens the agents dialog.
 fn header(
     group: &BackendGroup,
     collapsed: bool,
     read_only: bool,
+    mode: ListMode<'_>,
     colors: &Palette,
 ) -> impl View<SessionsState> {
     let theme = active_theme();
@@ -198,12 +207,14 @@ fn header(
     let mut children = vec![flexible(1, toggle)];
     if collapsed && let Some(agents) = group.agents.as_ref().filter(|a| !a.is_empty()) {
         let only = sole_agents_session(group);
+        let tablet = matches!(mode, ListMode::Tablet { .. });
         children.push(inflexible(agents_button(
             agents,
             colors,
-            move |state: &mut SessionsState| match &only {
-                Some(id) => pages::open_agents(state, id),
-                None => pages::toggle_group(state, backend),
+            move |state: &mut SessionsState| match (&only, tablet) {
+                (Some(id), false) => pages::open_agents(state, id),
+                (Some(id), true) => pages::select(state, id),
+                (None, _) => pages::toggle_group(state, backend),
             },
         )));
     }
@@ -211,7 +222,7 @@ fn header(
     centered_row(children)
 }
 
-/// The one live session reporting agents, when there is exactly one: the roll-up opens its dialog.
+/// The one live session reporting agents, when there is exactly one: the roll-up opens it.
 fn sole_agents_session(group: &BackendGroup) -> Option<String> {
     let mut reporting = group.sessions.iter().filter(|session| {
         session.status.is_live() && session.agents.as_ref().is_some_and(|a| !a.is_empty())

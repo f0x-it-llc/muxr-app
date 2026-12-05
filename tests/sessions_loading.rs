@@ -638,8 +638,8 @@ const FOURTH_NAME: &str = "late-arrival";
 const CHURNED_AGENTS: &str = "1 agent, working";
 const CHURNED_ID: &str = "tmux:ops";
 
-/// The glyph ids a card's name paints — `session_card` inks the theme's
-/// `label_large` slot, and inking replaces only the color.
+/// The glyph ids a session row's name paints: colour and size change no id, so the theme's
+/// `label_large` face stands in for the row's name style.
 fn name_ids(name: &str) -> Vec<u32> {
     glyph_ids(name, &frust_glyph::baseline().type_scale.label_large)
 }
