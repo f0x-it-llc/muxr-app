@@ -72,7 +72,6 @@ const SCRIM_POINT: Point = Point::new(4.0, 4.0);
 const PANEL_PADDING: f64 = 20.0;
 const LIST_PAD_X: f64 = 16.0;
 const ROW_BORDER_INSET: f64 = 1.0;
-const ACCENT_WIDTH: f64 = 2.0;
 /// How long a pumped wait may run before the test fails rather than hangs.
 const PUMP_DEADLINE: Duration = Duration::from_secs(5);
 const SESSIONS_CLAMP_WIDTH: f64 = 640.0;
@@ -82,9 +81,12 @@ const COLLAPSED_TABLET: Size = Size::new(720.0, 720.0);
 const PHONE: Size = Size::new(390.0, 844.0);
 
 const SEEDED: [&str; 5] = ["dev", "jumping-peach", "herdr", "ops", "api server"];
-/// Fits every seeded card plus the dashed row on the phone-sized list.
+/// Fits every seeded row plus one more on the phone list.
 const TALL_HEIGHT: f64 = 900.0;
-const RUNNING: usize = 4;
+/// The seed's groups: zellij, herdr, tmux, rex.
+const SEEDED_GROUPS: usize = 4;
+const INFO: &str = "Info";
+const MOCK_ENDPOINT: &str = "mock.example:7777";
 
 fn mock_target(offer_credential: bool) -> ConnectTarget {
     ConnectTarget {
@@ -153,20 +155,7 @@ impl Harness {
         }
         let nav: NavigatorController<AppState> = NavigatorController::new();
         let _router = install_app_router(&nav, &nav, expect_connection_controller());
-        let logic_nav = nav.clone();
-        let logic: Logic = Box::new(move |_state: &mut AppState| {
-            let screen_nav = logic_nav.clone();
-            let overlay_nav = logic_nav.clone();
-            any(Stack(vec![
-                any(sessions_page(screen_nav, logic_nav.clone())),
-                any(navigator(&overlay_nav, || {
-                    any(SizedBox::<AppState>(
-                        Some(f64::INFINITY),
-                        Some(f64::INFINITY),
-                    ))
-                })),
-            ]))
-        });
+        let logic = page_logic(nav.clone());
         let mut harness = Harness {
             nav,
             root: RenderRoot::new(),
@@ -179,6 +168,19 @@ impl Harness {
         harness
     }
 
+    /// Unmounts the page for a frame, then mounts a fresh one under the same app state.
+    fn remount(&mut self) {
+        self.logic = Box::new(|_state: &mut AppState| {
+            any(SizedBox::<AppState>(
+                Some(f64::INFINITY),
+                Some(f64::INFINITY),
+            ))
+        });
+        self.frame();
+        self.logic = page_logic(self.nav.clone());
+        self.frame();
+    }
+
     fn connected() -> Self {
         let mut harness = Harness::mount();
         expect_connection_controller().connect(mock_target(false));
@@ -186,8 +188,8 @@ impl Harness {
         harness
     }
 
-    /// [`connected`](Self::connected) over a surface tall enough to hold every seeded card and
-    /// the dashed `new session` row beneath them.
+    /// [`connected`](Self::connected) over a surface tall enough to hold every seeded row and one
+    /// more.
     fn connected_tall() -> Self {
         let mut harness = Harness::mount_over(None, Size::new(support::W, TALL_HEIGHT));
         expect_connection_controller().connect(mock_target(false));
@@ -289,8 +291,12 @@ impl Harness {
             })
     }
 
+    /// The last node printing `name`: a session named like its backend sits under its header.
     fn long_press_card(&mut self, name: &str) {
-        let point = self.center_of(name);
+        let point = node_centers_by_value(&self.root, name)
+            .last()
+            .copied()
+            .unwrap_or_else(|| panic!("nothing printing {name:?}"));
         long_press(
             &mut self.root,
             &mut self.logic,
@@ -310,9 +316,13 @@ impl Harness {
         self.root.event(&mut self.state, &named_key(key));
     }
 
-    fn card_count(&mut self) -> usize {
-        let scene = self.frame();
-        card_backs(&scene).len()
+    /// Session rows on the phone list: each carries one info button.
+    fn row_count(&mut self) -> usize {
+        self.frame();
+        node_labels(&self.root)
+            .iter()
+            .filter(|l| *l == INFO)
+            .count()
     }
 
     /// The navigator's page-stack depth (1 = only the harness's empty base
@@ -322,29 +332,47 @@ impl Harness {
     }
 }
 
-fn card_backs(scene: &RecScene) -> Vec<(Point, Size)> {
-    let width = support::W - 2.0 * LIST_PAD_X - ACCENT_WIDTH;
+fn page_logic(nav: NavigatorController<AppState>) -> Logic {
+    Box::new(move |_state: &mut AppState| {
+        let screen_nav = nav.clone();
+        let overlay_nav = nav.clone();
+        any(Stack(vec![
+            any(sessions_page(screen_nav, nav.clone())),
+            any(navigator(&overlay_nav, || {
+                any(SizedBox::<AppState>(
+                    Some(f64::INFINITY),
+                    Some(f64::INFINITY),
+                ))
+            })),
+        ]))
+    })
+}
+
+/// The phone list's group cards: full list-column width, at the column's left edge.
+fn group_cards_in(scene: &RecScene, left: f64, width: f64) -> Vec<(Point, Size)> {
     scene
         .rounded
         .iter()
         .copied()
         .filter(|(origin, size)| {
-            (size.width - width).abs() < EPSILON
-                && (origin.x - (LIST_PAD_X + ACCENT_WIDTH)).abs() < EPSILON
+            (size.width - width).abs() < EPSILON && (origin.x - left).abs() < EPSILON
         })
         .collect()
 }
 
-fn accent_bars(scene: &RecScene) -> Vec<(Point, Size)> {
-    let width = support::W - 2.0 * LIST_PAD_X;
-    scene
-        .rounded
-        .iter()
-        .copied()
-        .filter(|(origin, size)| {
-            (size.width - width).abs() < EPSILON && (origin.x - LIST_PAD_X).abs() < EPSILON
-        })
-        .collect()
+fn group_cards(scene: &RecScene) -> Vec<(Point, Size)> {
+    group_cards_in(scene, LIST_PAD_X, support::W - 2.0 * LIST_PAD_X)
+}
+
+/// Every server backend advertised, so each group exists whether or not it has sessions.
+fn advertise(backends: Vec<ServerBackend>) {
+    let connection = expect_connection_controller();
+    let mut info = connection
+        .server_info
+        .get_untracked()
+        .expect("the mock connect published server info");
+    info.available_backends = backends;
+    connection.server_info.set(Some(info));
 }
 
 fn open_dialog_by_label(h: &mut Harness, label: &str) -> Chrome {
@@ -506,10 +534,11 @@ fn four_reported_backends_show_four_chips_in_server_order_beside_the_read_only_b
 }
 
 #[test]
-fn the_seeded_sessions_render_as_cards_with_their_own_third_metric() {
+fn the_seeded_sessions_render_as_rows_in_their_backend_groups() {
     let _g = serial();
     let _ambient = setup();
-    let h = Harness::connected();
+    let mut h = Harness::connected();
+    let scene = h.frame();
 
     let values = node_values(&h.root);
     for name in SEEDED {
@@ -518,6 +547,45 @@ fn the_seeded_sessions_render_as_cards_with_their_own_third_metric() {
             "the seeded session {name:?} renders: {values:?}"
         );
     }
+    for wanted in ["MULTIPLEXERS", "5 sessions"] {
+        assert!(values.iter().any(|v| v == wanted), "{wanted}: {values:?}");
+    }
+    assert!(
+        !values
+            .iter()
+            .any(|v| v == "\u{25a3} 9 panes" || v == "btop"),
+        "a phone row prints no meta row and no pane previews: {values:?}"
+    );
+    assert_eq!(h.row_count(), SEEDED.len(), "one row per session");
+    assert_eq!(
+        group_cards(&scene).len(),
+        SEEDED_GROUPS,
+        "one card per group"
+    );
+    let labels = node_labels(&h.root);
+    for gone in [
+        "Attach",
+        "Rename",
+        "Kill",
+        "Switch",
+        "running",
+        "resurrectible",
+    ] {
+        assert!(
+            !labels.iter().any(|l| l == gone),
+            "the card's {gone:?} chrome is gone from the phone: {labels:?}"
+        );
+    }
+}
+
+#[test]
+fn the_seeded_sessions_render_as_tablet_cards_with_their_own_third_metric() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(FULL_TABLET, None);
+    h.await_sessions();
+
+    let values = node_values(&h.root);
     for span in [
         "\u{25a3} 9 panes",
         "\u{25e7} 4 tabs",
@@ -530,54 +598,59 @@ fn the_seeded_sessions_render_as_cards_with_their_own_third_metric() {
             "the meta row prints {span:?}: {values:?}"
         );
     }
-    assert!(
-        !values.iter().any(|v| v.contains("created")),
-        "no `created` line survives the redesign: {values:?}"
-    );
     let labels = node_labels(&h.root);
-    for gone in ["Attach", "Rename", "Kill", "Switch", "+"] {
-        assert!(
-            !labels.iter().any(|l| l == gone),
-            "the {gone:?} button row is gone: {labels:?}"
-        );
-    }
     assert!(
         labels.iter().any(|l| l == "running") && labels.iter().any(|l| l == "resurrectible"),
         "both status chips are reachable from the seed: {labels:?}"
     );
     assert!(
-        labels.iter().any(|l| l == "zellij") && labels.iter().any(|l| l == "herdr"),
-        "…and both backend chips: {labels:?}"
+        !labels.iter().any(|l| l.starts_with("Collapse ")),
+        "the tablet list keeps its cards: {labels:?}"
     );
 }
 
 #[test]
-fn an_idle_card_carries_no_accent_and_no_pane_pills() {
+fn four_backends_render_four_groups_in_fixed_order_with_their_counts() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
-    let scene = h.frame();
+    advertise(vec![
+        ServerBackend::Rex,
+        ServerBackend::Tmux,
+        ServerBackend::Herdr,
+        ServerBackend::Zellij,
+    ]);
+    h.frame();
 
-    assert_eq!(card_backs(&scene).len(), SEEDED.len(), "one fill per card");
-    assert_eq!(
-        accent_bars(&scene).len(),
-        RUNNING,
-        "only the running cards paint the success accent: {:?}",
-        accent_bars(&scene)
-    );
+    let labels = node_labels(&h.root);
+    let order: Vec<usize> = ["zellij", "herdr", "tmux", "rex"]
+        .iter()
+        .map(|backend| position(&labels, &format!("Collapse {backend}")))
+        .collect();
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
 
     let values = node_values(&h.root);
-    for pill in ["btop", "ed@workbench:~"] {
-        assert!(
-            values.iter().any(|v| v == pill),
-            "a running card previews {pill:?}: {values:?}"
-        );
-    }
-    assert_eq!(
-        values.iter().filter(|v| *v == "\u{b7}\u{b7}\u{b7}").count(),
-        2,
-        "herdr's two placeholder pills, and no others: {values:?}"
-    );
+    let count_after = |backend: &str| {
+        let at = values
+            .iter()
+            .position(|v| v == backend)
+            .unwrap_or_else(|| panic!("no {backend} header: {values:?}"));
+        values[at + 1].clone()
+    };
+    assert_eq!(count_after("zellij"), "2");
+    assert_eq!(count_after("herdr"), "1");
+    assert_eq!(count_after("tmux"), "1");
+    assert_eq!(count_after("rex"), "1");
+}
+
+#[test]
+fn a_resurrectible_row_reads_saved_and_this_device_marks_only_the_current_row() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::connected();
+
+    assert_eq!(count_values(&h, "saved"), 1, "jumping-peach is saved");
+    assert_eq!(count_values(&h, "this device"), 1, "dev is this device");
 }
 
 fn connected_with(seed: impl FnOnce(&MockSessionsRepository)) -> Harness {
@@ -608,44 +681,33 @@ fn position(labels: &[String], wanted: &str) -> usize {
         .unwrap_or_else(|| panic!("{wanted:?} missing: {labels:?}"))
 }
 
+fn agent_pills(h: &Harness) -> Vec<String> {
+    node_labels(&h.root)
+        .into_iter()
+        .filter(|l| l.contains(" agent: ") || l.contains(" agents: "))
+        .collect()
+}
+
 #[test]
-fn a_herdr_card_with_agents_renders_the_strip_and_the_needs_you_rollup() {
+fn a_herdr_row_with_agents_shows_one_pill_with_the_roll_up() {
     let _g = serial();
     let _ambient = setup();
     let mut h = connected_with(|_| {});
     h.frame();
 
-    let labels = node_labels(&h.root);
-    let values = node_values(&h.root);
-    for tile in ["C", "X", "G"] {
-        assert!(
-            labels.iter().any(|l| l == tile),
-            "tile {tile:?}: {labels:?}"
-        );
-    }
-    assert!(values.iter().any(|v| v == "4 agents"), "count: {values:?}");
-    assert!(
-        labels
-            .iter()
-            .any(|l| l == "4 agents: 1 needs you, 1 done, 1 working, 1 idle"),
-        "summary line: {labels:?}"
+    assert_eq!(
+        agent_pills(&h),
+        ["4 agents: 1 needs you, 1 done, 1 working, 1 idle"],
+        "only herdr reports agents"
     );
-    let order: Vec<usize> = ["\u{25c9} 1", "\u{2713} 1", "\u{25cf} 1", "\u{25cb} 1"]
-        .iter()
-        .map(|p| position(&labels, p))
-        .collect();
     assert!(
-        order.windows(2).all(|w| w[0] < w[1]),
-        "pill order: {order:?}"
+        !node_labels(&h.root).iter().any(|l| l == "needs you"),
+        "the phone row carries no status chip"
     );
-    // A blocked agent: the herdr card's badge reads `needs you`, so only the
-    // zellij, tmux and rex cards still say `running`.
-    assert_eq!(labels.iter().filter(|l| *l == "needs you").count(), 1);
-    assert_eq!(labels.iter().filter(|l| *l == "running").count(), 3);
 }
 
 #[test]
-fn zero_count_pills_are_absent_and_an_unblocked_card_stays_running() {
+fn a_working_only_roll_up_reads_as_working() {
     let _g = serial();
     let _ambient = setup();
     let mut h = connected_with(|repo| {
@@ -653,20 +715,11 @@ fn zero_count_pills_are_absent_and_an_unblocked_card_stays_running() {
     });
     h.frame();
 
-    let labels = node_labels(&h.root);
-    assert!(labels.iter().any(|l| l == "\u{25cf} 2"), "{labels:?}");
-    for gone in ["\u{25c9}", "\u{2713}", "\u{25cb}"] {
-        assert!(
-            !labels.iter().any(|l| l.starts_with(gone)),
-            "no {gone} pill: {labels:?}"
-        );
-    }
-    assert!(!labels.iter().any(|l| l == "needs you"), "{labels:?}");
-    assert_eq!(labels.iter().filter(|l| *l == "running").count(), 4);
+    assert_eq!(agent_pills(&h), ["2 agents: 2 working"]);
 }
 
 #[test]
-fn a_zellij_card_and_an_idle_card_render_no_strip() {
+fn a_saved_session_shows_no_agents_pill() {
     let _g = serial();
     let _ambient = setup();
     let mut h = connected_with(|repo| {
@@ -675,38 +728,21 @@ fn a_zellij_card_and_an_idle_card_render_no_strip() {
     });
     h.frame();
 
-    let values = node_values(&h.root);
-    assert_eq!(values.iter().filter(|v| v.ends_with(" agents")).count(), 1);
-    assert!(values.iter().any(|v| v == "4 agents"), "{values:?}");
-    assert!(!values.iter().any(|v| v == "2 agents"), "{values:?}");
+    assert_eq!(agent_pills(&h).len(), 1, "{:?}", agent_pills(&h));
 }
 
 #[test]
-fn a_session_without_agents_renders_as_it_always_did() {
+fn a_session_without_agents_shows_no_pill_and_keeps_its_row() {
     let _g = serial();
     let _ambient = setup();
-    let mut with = connected_with(|_| {});
-    let scene_with = with.frame();
     let mut without = connected_with(|repo| repo.seed_agents_for_tests(SEEDED_HERDR_ID, None));
-    let scene_without = without.frame();
 
-    let labels = node_labels(&without.root);
-    assert!(!labels.iter().any(|l| l == "needs you"), "{labels:?}");
     assert!(
-        !node_values(&without.root)
-            .iter()
-            .any(|v| v.contains("agents")),
-        "no count text"
+        agent_pills(&without).is_empty(),
+        "{:?}",
+        agent_pills(&without)
     );
-    assert_eq!(card_backs(&scene_without).len(), SEEDED.len());
-    assert_eq!(accent_bars(&scene_without).len(), RUNNING);
-    let tallest = |scene: &RecScene| {
-        card_backs(scene)
-            .iter()
-            .map(|(_, size)| size.height)
-            .fold(0.0, f64::max)
-    };
-    assert!(tallest(&scene_with) > tallest(&scene_without));
+    assert_eq!(without.row_count(), SEEDED.len());
 }
 
 fn tap_outcome(connected: bool) -> (usize, usize) {
@@ -807,7 +843,7 @@ fn the_sheets_rename_row_round_trips() {
         "the old name is gone, not duplicated: {values:?}"
     );
     assert_eq!(
-        h.card_count(),
+        h.row_count(),
         SEEDED.len(),
         "a rename never changes the list length"
     );
@@ -851,14 +887,14 @@ fn the_sheets_kill_row_confirms_first_then_removes_the_card() {
 
     kill_through_the_sheet(&mut h, SEEDED[0], false);
     assert_eq!(h.depth(), 1, "the scrim tap closed the dialog");
-    assert_eq!(h.card_count(), SEEDED.len(), "…and nothing was killed");
+    assert_eq!(h.row_count(), SEEDED.len(), "…and nothing was killed");
 
     kill_through_the_sheet(&mut h, SEEDED[0], true);
     h.pump_until_values("the killed card to disappear", |values| {
         !values.iter().any(|v| v == SEEDED[0])
     });
     assert_eq!(h.depth(), 1);
-    assert_eq!(h.card_count(), SEEDED.len() - 1);
+    assert_eq!(h.row_count(), SEEDED.len() - 1);
 }
 
 fn kill_through_the_sheet(h: &mut Harness, name: &str, confirm: bool) {
@@ -880,28 +916,49 @@ fn kill_through_the_sheet(h: &mut Harness, name: &str, confirm: bool) {
 }
 
 #[test]
-fn the_dashed_row_creates_a_session() {
+fn the_plus_on_a_group_creates_a_session_in_that_backend() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected_tall();
-    assert_eq!(h.card_count(), SEEDED.len());
+    assert_eq!(h.row_count(), SEEDED.len());
 
-    let dialog = open_dialog_by_value(&mut h, "new session");
+    let dialog = open_dialog_by_label(&mut h, "New tmux session");
     assert_eq!(h.depth(), 2, "the dialog is pushed as its own page");
+    assert!(
+        has_value(&h, "New tmux session"),
+        "the dialog is titled for the group's backend: {:?}",
+        node_values(&h.root)
+    );
+    assert!(
+        !has_label(&h, "zellij") && !has_label(&h, "herdr"),
+        "no backend picker"
+    );
 
     h.tap(center(dialog.content_child()));
     h.type_text("staging");
-    h.press(NamedKey::Enter);
+    h.settle();
+    h.tap_label("Create");
     h.flush();
 
-    h.pump_until_values("the created session's card", |values| {
+    h.pump_until("the created session's row", |h| h.depth() == 1);
+    h.pump_until_values("the created session's row", |values| {
         values.iter().any(|v| v == "staging")
     });
     assert_eq!(h.depth(), 1, "the dialog closed behind it");
     assert_eq!(
-        h.card_count(),
+        h.row_count(),
         SEEDED.len() + 1,
-        "the new card joined the list rather than replacing one"
+        "the new row joined the list rather than replacing one"
+    );
+    let created = muxr::features::sessions::di::expect_mock_sessions_repository()
+        .snapshot()
+        .into_iter()
+        .find(|session| session.name == "staging")
+        .expect("the mock holds the created session");
+    assert_eq!(created.backend, SessionBackend::Tmux);
+    assert!(
+        has_label(&h, "Collapse tmux"),
+        "the + never toggled its group"
     );
 }
 
@@ -911,7 +968,7 @@ fn a_dead_space_down_blurs_the_focused_name_field_without_closing_the_dialog() {
     let _ambient = setup();
     let mut h = Harness::connected_tall();
 
-    let dialog = open_dialog_by_value(&mut h, "new session");
+    let dialog = open_dialog_by_label(&mut h, "New zellij session");
     assert_eq!(h.depth(), 2, "the dialog is pushed as its own page");
 
     h.tap(center(dialog.content_child()));
@@ -937,29 +994,65 @@ fn a_dead_space_down_blurs_the_focused_name_field_without_closing_the_dialog() {
     );
 }
 
+fn kill_every_seeded_session(h: &mut Harness) {
+    for name in SEEDED {
+        kill_through_the_sheet(h, name, true);
+        h.pump_until_values("the killed row to disappear", move |values| {
+            !values.iter().any(|v| v == name)
+        });
+    }
+}
+
 #[test]
-fn killing_every_session_shows_the_empty_state_and_creates_from_it() {
+fn killing_every_session_keeps_the_available_groups_with_their_empty_rows() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
 
-    for _ in 0..SEEDED.len() {
-        let name = node_values(&h.root)
-            .into_iter()
-            .find(|v| SEEDED.contains(&v.as_str()))
-            .expect("a card is still on screen");
-        kill_through_the_sheet(&mut h, &name, true);
-        h.pump_until_values("the killed card to disappear", move |values| {
-            !values.contains(&name)
-        });
-    }
+    kill_every_seeded_session(&mut h);
+
+    assert!(
+        !has_label(&h, "No sessions"),
+        "a server with a backend never shows the full-screen empty state: {:?}",
+        node_labels(&h.root)
+    );
+    assert_eq!(h.row_count(), 0, "…and no rows");
+    assert!(has_value(&h, "0 sessions"), "{:?}", node_values(&h.root));
+    assert!(
+        has_value(&h, "no sessions \u{b7} tap + to start one"),
+        "the advertised zellij group stays with its empty row: {:?}",
+        node_values(&h.root)
+    );
+    assert!(
+        !has_label(&h, "Collapse tmux"),
+        "an unadvertised, emptied backend goes"
+    );
+
+    let dialog = open_dialog_by_label(&mut h, "New zellij session");
+    h.tap(center(dialog.content_child()));
+    h.type_text("first");
+    h.press(NamedKey::Enter);
+    h.flush();
+    h.pump_until_values("a session created from the empty group", |values| {
+        values.iter().any(|v| v == "first")
+    });
+    assert_eq!(h.row_count(), 1);
+}
+
+#[test]
+fn a_server_with_no_backend_and_no_session_keeps_the_empty_state_and_creates_from_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    advertise(Vec::new());
+    kill_every_seeded_session(&mut h);
 
     let labels = node_labels(&h.root);
     assert!(
         labels.iter().any(|l| l == "No sessions"),
-        "an emptied list shows the empty state: {labels:?}"
+        "an emptied list with no backend shows the empty state: {labels:?}"
     );
-    assert_eq!(h.card_count(), 0, "…and no cards");
+    assert_eq!(h.row_count(), 0, "…and no rows");
 
     let dialog = open_dialog_by_label(&mut h, "+ new session");
     h.tap(center(dialog.content_child()));
@@ -1044,19 +1137,6 @@ fn this_screen_never_touches_the_pending_offer() {
     );
 }
 
-fn card_backs_in(scene: &RecScene, left: f64, width: f64) -> Vec<(Point, Size)> {
-    let card_width = width - ACCENT_WIDTH;
-    scene
-        .rounded
-        .iter()
-        .copied()
-        .filter(|(origin, size)| {
-            (size.width - card_width).abs() < EPSILON
-                && (origin.x - (left + ACCENT_WIDTH)).abs() < EPSILON
-        })
-        .collect()
-}
-
 #[test]
 fn wide_metrics_clamp_and_center_the_list_column_but_not_the_conn_row_strip() {
     let _g = serial();
@@ -1069,11 +1149,11 @@ fn wide_metrics_clamp_and_center_the_list_column_but_not_the_conn_row_strip() {
     let margin = (support::W - SESSIONS_CLAMP_WIDTH) / 2.0;
     let list_left = margin + LIST_PAD_X;
     let list_width = SESSIONS_CLAMP_WIDTH - 2.0 * LIST_PAD_X;
-    let cards = card_backs_in(&scene, list_left, list_width);
+    let groups = group_cards_in(&scene, list_left, list_width);
     assert_eq!(
-        cards.len(),
-        SEEDED.len(),
-        "every seeded card still renders, just narrower and centered"
+        groups.len(),
+        SEEDED_GROUPS,
+        "every group still renders, just narrower and centered"
     );
 
     const STRIP_PAD_X: f64 = 16.0;
@@ -1100,10 +1180,9 @@ fn narrow_metrics_leave_the_list_column_unclamped_like_no_metrics_at_all() {
     h.await_sessions();
 
     let scene = h.frame();
-    let cards = card_backs(&scene);
     assert_eq!(
-        cards.len(),
-        SEEDED.len(),
+        group_cards(&scene).len(),
+        SEEDED_GROUPS,
         "narrow metrics take the same unclamped branch as no metrics at all"
     );
 }
@@ -1116,13 +1195,23 @@ fn read_only_disables_create_and_the_sheets_rename_and_kill_rows() {
     expect_connection_controller().is_read_only.set(true);
     h.frame();
 
-    let before = h.frame();
-    h.tap_value("new session");
-    let after = h.settle();
-    assert_eq!(h.depth(), 1, "a read-only tap opens no create dialog");
+    advertise(vec![
+        ServerBackend::Zellij,
+        ServerBackend::Herdr,
+        ServerBackend::Tmux,
+        ServerBackend::Rex,
+    ]);
+    h.frame();
+    let labels = node_labels(&h.root);
     assert!(
-        added(&before.rounded, &after.rounded).is_empty(),
-        "…and paints no new chrome"
+        !labels.iter().any(|l| l.starts_with("New ")),
+        "no group offers a + on a read-only token: {labels:?}"
+    );
+    assert!(!has_value(&h, "one session"), "…and herdr no caption");
+    assert_eq!(
+        labels.iter().filter(|l| l.starts_with("Collapse ")).count(),
+        4,
+        "every group still renders: {labels:?}"
     );
 
     open_manage_sheet(&mut h, SEEDED[0]);
@@ -1155,12 +1244,8 @@ fn read_only_leaves_the_empty_states_own_create_action_disabled_too() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
-    for name in SEEDED {
-        kill_through_the_sheet(&mut h, name, true);
-        h.pump_until_values("the killed card to disappear", move |values| {
-            !values.iter().any(|v| v == name)
-        });
-    }
+    advertise(Vec::new());
+    kill_every_seeded_session(&mut h);
     assert!(
         node_labels(&h.root).iter().any(|l| l == "No sessions"),
         "an emptied list shows the empty state"
@@ -1453,7 +1538,7 @@ fn assert_only_beta(h: &mut Harness) {
         !values.iter().any(|s| s.starts_with("alpha")),
         "host A's cards are gone: {values:?}"
     );
-    assert_eq!(h.card_count(), 1);
+    assert_eq!(h.row_count(), 1);
 }
 
 #[test]
@@ -1500,7 +1585,7 @@ fn switching_servers_across_frames_replaces_the_old_hosts_cards_and_selection() 
         !values.iter().any(|s| s.starts_with("alpha")),
         "host A's cards are gone as soon as host B is up, before its list lands: {values:?}"
     );
-    assert_eq!(h.card_count(), 0);
+    assert_eq!(h.row_count(), 0);
 
     repo.open();
     h.pump_until_values("host B's list", |v| v.iter().any(|s| s == "beta-one"));
@@ -2494,7 +2579,7 @@ fn a_phone_card_tap_still_attaches_and_marks_this_device() {
         !has_label(&h, "Select a session"),
         "no detail pane on a phone"
     );
-    assert_eq!(count_values(&h, "\u{25cf} this device"), 1);
+    assert_eq!(count_values(&h, "this device"), 1);
 
     h.tap_value(SEEDED[0]);
     h.settle();
@@ -2536,22 +2621,13 @@ impl SessionsRepository for RecordingCreateRepo {
     }
 }
 
-fn offering(backends: Vec<ServerBackend>) -> (Harness, Arc<RecordingCreateRepo>) {
+fn offering(size: Size, backends: Vec<ServerBackend>) -> (Harness, Arc<RecordingCreateRepo>) {
     let repo = Arc::new(RecordingCreateRepo {
         created: Mutex::new(Vec::new()),
     });
-    let mut h = sized(
-        FULL_TABLET,
-        Some(Arc::clone(&repo) as SharedSessionsRepository),
-    );
-    let connection = expect_connection_controller();
-    let mut info = connection
-        .server_info
-        .get_untracked()
-        .expect("the mock connect published server info");
-    info.available_backends = backends;
-    connection.server_info.set(Some(info));
-    h.pump_until_values("the seeded card", |values| {
+    let mut h = sized(size, Some(Arc::clone(&repo) as SharedSessionsRepository));
+    advertise(backends);
+    h.pump_until_values("the seeded row", |values| {
         values.iter().any(|v| v == "alpha")
     });
     (h, repo)
@@ -2562,84 +2638,169 @@ fn create_named(h: &mut Harness, dialog: &Chrome, name: &str) {
     h.type_text(name);
     h.press(NamedKey::Enter);
     h.flush();
-    h.pump_until_values("the created card", |values| {
-        values.iter().any(|v| v == name)
-    });
+    h.pump_until_values("the created row", |values| values.iter().any(|v| v == name));
 }
 
 #[test]
-fn two_offered_backends_show_the_choice_and_herdr_reaches_the_repository() {
+fn an_advertised_backend_without_sessions_shows_its_empty_row_and_its_plus() {
     let _g = serial();
     let _ambient = setup();
-    let (mut h, repo) = offering(vec![ServerBackend::Zellij, ServerBackend::Herdr]);
+    let (mut h, repo) = offering(PHONE, vec![ServerBackend::Zellij, ServerBackend::Tmux]);
 
-    let dialog = open_dialog_by_value(&mut h, "new session");
     assert!(
-        has_label(&h, "zellij") && has_label(&h, "herdr"),
-        "the segmented control is mounted"
+        has_value(&h, "no sessions \u{b7} tap + to start one"),
+        "{:?}",
+        node_values(&h.root)
     );
-
-    let (pill_origin, pill_size) = *dialog.rounded.last().expect("the selected segment's pill");
-    let y = node_centers_by_label(&h.root, "herdr")[0].y;
-    h.tap(Point::new(pill_origin.x + pill_size.width + 20.0, y));
-    h.settle();
-    create_named(&mut h, &dialog, "on-herdr");
+    let dialog = open_dialog_by_label(&mut h, "New tmux session");
+    create_named(&mut h, &dialog, "on-tmux");
 
     let created = repo.created.lock().unwrap();
     assert_eq!(created.len(), 1);
-    assert_eq!(created[0].name, "on-herdr");
-    assert_eq!(created[0].backend, SessionBackend::Herdr);
+    assert_eq!(created[0].name, "on-tmux");
+    assert_eq!(created[0].backend, SessionBackend::Tmux);
 }
 
 #[test]
-fn two_offered_backends_default_to_zellij() {
+fn herdr_offers_no_plus_and_reads_one_session_instead() {
     let _g = serial();
     let _ambient = setup();
-    let (mut h, repo) = offering(vec![ServerBackend::Herdr, ServerBackend::Zellij]);
+    let (h, _repo) = offering(PHONE, vec![ServerBackend::Zellij, ServerBackend::Herdr]);
 
-    let dialog = open_dialog_by_value(&mut h, "new session");
-    create_named(&mut h, &dialog, "untouched");
-
-    assert_eq!(
-        repo.created.lock().unwrap()[0].backend,
-        SessionBackend::Zellij
+    assert!(has_value(&h, "one session"), "{:?}", node_values(&h.root));
+    assert!(!has_label(&h, "New herdr session"));
+    assert!(has_label(&h, "New zellij session"));
+    assert!(
+        has_value(&h, "no sessions"),
+        "herdr's empty row offers no +: {:?}",
+        node_values(&h.root)
     );
 }
 
 #[test]
-fn a_lone_backend_mounts_no_choice_and_creates_on_it() {
+fn the_tablet_create_row_lands_on_the_first_advertised_backend() {
     let _g = serial();
     let _ambient = setup();
-    let (mut h, repo) = offering(vec![ServerBackend::Zellij]);
-
-    let dialog = open_dialog_by_value(&mut h, "new session");
-    assert!(!has_label(&h, "herdr"), "no segmented control");
-    create_named(&mut h, &dialog, "plain");
-
-    assert_eq!(
-        repo.created.lock().unwrap()[0].backend,
-        SessionBackend::Zellij
-    );
-}
-
-#[test]
-fn a_blank_name_creates_nothing_with_or_without_the_choice() {
-    let _g = serial();
-    let _ambient = setup();
-    for backends in [
-        vec![ServerBackend::Zellij],
-        vec![ServerBackend::Zellij, ServerBackend::Herdr],
+    for (backends, want) in [
+        (
+            vec![ServerBackend::Tmux, ServerBackend::Zellij],
+            SessionBackend::Zellij,
+        ),
+        (vec![ServerBackend::Tmux], SessionBackend::Tmux),
+        (Vec::new(), SessionBackend::Zellij),
     ] {
-        let (mut h, repo) = offering(backends);
+        let (mut h, repo) = offering(FULL_TABLET, backends);
         let dialog = open_dialog_by_value(&mut h, "new session");
-        h.tap(center(dialog.content_child()));
-        h.type_text("   ");
-        h.press(NamedKey::Enter);
-        h.tap_label("Create");
-        h.flush();
-        assert_eq!(h.depth(), 2, "a blank name leaves the dialog open");
-        assert!(repo.created.lock().unwrap().is_empty());
+        assert!(
+            has_value(&h, &format!("New {} session", want.label())),
+            "{:?}",
+            node_values(&h.root)
+        );
+        create_named(&mut h, &dialog, "plain");
+        assert_eq!(repo.created.lock().unwrap()[0].backend, want);
     }
+}
+
+#[test]
+fn a_blank_name_creates_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, repo) = offering(FULL_TABLET, vec![ServerBackend::Zellij]);
+    let dialog = open_dialog_by_value(&mut h, "new session");
+    h.tap(center(dialog.content_child()));
+    h.type_text("   ");
+    h.press(NamedKey::Enter);
+    h.tap_label("Create");
+    h.flush();
+    assert_eq!(h.depth(), 2, "a blank name leaves the dialog open");
+    assert!(repo.created.lock().unwrap().is_empty());
+}
+
+#[test]
+fn tapping_a_header_collapses_its_group_and_a_fresh_page_remembers_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    assert!(has_value(&h, "ops"));
+
+    h.tap_label("Collapse tmux");
+    h.frame();
+    assert!(!has_value(&h, "ops"), "the tmux rows are gone");
+    assert!(has_label(&h, "Expand tmux"));
+    assert_eq!(h.row_count(), SEEDED.len() - 1);
+    assert_eq!(
+        muxr::features::sessions::di::expect_group_collapse_repository().load(MOCK_ENDPOINT),
+        vec![SessionBackend::Tmux],
+        "the toggle is saved for the endpoint"
+    );
+
+    h.remount();
+    h.pump_until_values("the remounted list", |values| {
+        values.iter().any(|v| v == "dev")
+    });
+    assert!(
+        has_label(&h, "Expand tmux"),
+        "a fresh page starts collapsed"
+    );
+    assert!(!has_value(&h, "ops"));
+
+    h.tap_label("Expand tmux");
+    h.frame();
+    assert!(has_value(&h, "ops"), "expanding brings the rows back");
+    assert!(
+        muxr::features::sessions::di::expect_group_collapse_repository()
+            .load(MOCK_ENDPOINT)
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_collapsed_group_with_agents_keeps_the_roll_up_pill_on_its_header() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = connected_with(|_| {});
+
+    h.tap_label("Collapse herdr");
+    h.frame();
+    assert_eq!(h.row_count(), SEEDED.len() - 1, "the herdr row is gone");
+    assert_eq!(
+        agent_pills(&h),
+        ["4 agents: 1 needs you, 1 done, 1 working, 1 idle"],
+        "the header carries the group's roll-up"
+    );
+
+    h.tap_label("Collapse zellij");
+    h.frame();
+    assert_eq!(
+        agent_pills(&h).len(),
+        1,
+        "a group without agents adds no pill"
+    );
+}
+
+#[test]
+fn the_info_button_opens_the_management_sheet_without_attaching() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+
+    h.tap_label(INFO);
+    h.settle();
+    assert_eq!(h.depth(), 2, "the sheet is pushed as its own page");
+    let labels = node_labels(&h.root);
+    assert!(labels.iter().any(|l| l == "Attach"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "Rename\u{2026}"), "{labels:?}");
+}
+
+#[test]
+fn tapping_a_row_attaches() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+
+    h.tap_value("ops");
+    h.settle();
+    assert_eq!(h.depth(), 2, "the row tap pushed the terminal");
 }
 
 #[test]
@@ -3470,7 +3631,10 @@ fn a_pro_row_shows_the_seeded_vitals_and_holds_one_stream_while_uncovered(layout
     assert_eq!(summary_opens(), 1, "{layout:?}");
     assert_eq!(mock.open_watches(), 1, "{layout:?}");
 
-    h.tap_value("new session");
+    match layout {
+        VitalsLayout::Compact => h.tap_label("New zellij session"),
+        VitalsLayout::Tablet => h.tap_value("new session"),
+    }
     h.settle();
     assert_eq!(
         h.depth(),

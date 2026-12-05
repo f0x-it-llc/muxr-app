@@ -1,5 +1,5 @@
-//! The create entry points (`.new-sess-btn`, the empty state) and the Tablet list column with its
-//! failed-load Retry and the [`master_detail`] row.
+//! The phone list's sections, the create entry points (`.new-sess-btn`, the empty state) and the
+//! Tablet list column with its failed-load Retry and the [`master_detail`] row.
 
 use frust::authoring::DashPattern;
 use frust::motion::AnimatedOpacity;
@@ -10,15 +10,19 @@ use frust::{
 };
 use frust_glyph::empty_state;
 
-use crate::features::sessions::domain::entities::Session;
+use crate::features::sessions::domain::entities::{Session, SessionBackend};
+use crate::features::sessions::domain::groups::group_by_backend;
 use crate::ui::paint::{DASH_OFF, DASH_ON, HAIRLINE};
 use crate::ui::palette::{Palette, inked};
 use crate::ui::spacing;
 
 use super::super::pages::{self, SessionsState};
+use super::backend_group::backend_group;
 use super::session_card::{CardMode, IDLE_OPACITY, session_card};
 use super::{LoadPhase, active_theme, centered_row, gapped_column, h_gap};
 
+const MULTIPLEXERS_LABEL: &str = "MULTIPLEXERS";
+const SECTION_GAP: f64 = spacing::MD;
 const NEW_ROW_PAD: f64 = 13.0;
 const NEW_ROW_GAP: f64 = spacing::XS;
 const NEW_SESSION_PLUS: &str = "+";
@@ -75,6 +79,87 @@ pub(in crate::features::sessions::presentation) fn loading_view(
             text(LOADING_LABEL).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
         ),
     )
+}
+
+/// One titled block of the phone list; a later section is one more entry in the list's sections.
+struct Section {
+    label: &'static str,
+    summary: String,
+    content: Vec<AnyView<SessionsState>>,
+}
+
+fn sessions_summary(count: usize) -> String {
+    if count == 1 {
+        "1 session".to_string()
+    } else {
+        format!("{count} sessions")
+    }
+}
+
+/// The phone list's pieces in stagger order: one per section, then [`loading_view`] until the first
+/// load settles. A server with no backend and no session keeps the full-screen [`empty_view`].
+pub(in crate::features::sessions::presentation) fn compact_list_pieces(
+    sessions: &[Session],
+    available: &[SessionBackend],
+    phase: LoadPhase,
+    read_only: bool,
+    collapsed: &[SessionBackend],
+    colors: &Palette,
+) -> Vec<AnyView<SessionsState>> // erasure: keep accumulator into Vec<AnyView>
+{
+    if sessions.is_empty() {
+        if phase == LoadPhase::Loading {
+            return vec![any(loading_view(colors))];
+        }
+        if available.is_empty() {
+            return vec![any(empty_view(read_only))];
+        }
+    }
+    let sections = [multiplexers(
+        sessions, available, read_only, collapsed, colors,
+    )];
+    let mut pieces: Vec<AnyView<SessionsState>> = sections
+        .into_iter()
+        .map(|section| any(section_view(section, colors)))
+        .collect();
+    if phase == LoadPhase::Loading {
+        pieces.push(any(loading_view(colors)));
+    }
+    pieces
+}
+
+fn multiplexers(
+    sessions: &[Session],
+    available: &[SessionBackend],
+    read_only: bool,
+    collapsed: &[SessionBackend],
+    colors: &Palette,
+) -> Section {
+    let content = group_by_backend(sessions, available)
+        .iter()
+        .map(|group| {
+            let folded = collapsed.contains(&group.backend);
+            any(backend_group(group, folded, read_only, colors))
+        })
+        .collect();
+    Section {
+        label: MULTIPLEXERS_LABEL,
+        summary: sessions_summary(sessions.len()),
+        content,
+    }
+}
+
+fn section_view(section: Section, colors: &Palette) -> impl View<SessionsState> {
+    let theme = active_theme();
+    let style = inked(&theme.type_scale.label_small, colors.fg_dim);
+    let head = centered_row(vec![
+        inflexible(text(section.label).style(style.clone())),
+        flexible(1, SizedBox::<SessionsState>(None, None)),
+        inflexible(text(section.summary).style(style)),
+    ]);
+    let mut parts: Vec<AnyView<SessionsState>> = vec![any(head)]; // erasure: keep accumulator into Vec<AnyView>
+    parts.extend(section.content);
+    gapped_column(parts, SECTION_GAP)
 }
 
 pub(in crate::features::sessions::presentation) fn tablet_list_pieces(
@@ -195,4 +280,16 @@ pub(in crate::features::sessions::presentation) fn empty_view(
             )
             .style(style),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_section_summary_counts_sessions_in_the_singular_and_plural() {
+        assert_eq!(sessions_summary(0), "0 sessions");
+        assert_eq!(sessions_summary(1), "1 session");
+        assert_eq!(sessions_summary(7), "7 sessions");
+    }
 }
