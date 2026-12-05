@@ -2167,7 +2167,7 @@ fn a_tablet_row_tap_selects_it_and_the_detail_header_names_it() {
     assert!(
         !values
             .iter()
-            .any(|v| v.starts_with("tabs \u{2192} panes") || v.starts_with("active tab")),
+            .any(|v| v.starts_with("tabs \u{2192} panes") || v.starts_with("layout")),
         "a resurrectible session draws no layout card: {values:?}"
     );
 }
@@ -2218,7 +2218,8 @@ fn the_tabs_to_panes_card_opens_the_focused_tab_on_its_pane_pills() {
 
     assert!(has_label(&h, "\u{2192} attach"));
     assert!(has_value(&h, "tabs \u{2192} panes"));
-    assert!(has_value(&h, "active tab \u{b7} main"));
+    assert!(has_value(&h, "layout"));
+    assert!(has_value(&h, "0 attached"), "the clients card");
     for tab in ["main", "build", "edit", "logs"] {
         assert!(has_value(&h, tab), "every tab is listed: {tab}");
     }
@@ -2283,9 +2284,10 @@ fn the_tablet_detail_lists_the_seeded_agents_in_priority_order_and_a_row_tap_dee
         order.windows(2).all(|pair| pair[0] < pair[1]),
         "blocked, done, working, idle: {values:?}"
     );
-    assert!(
-        at("AI AGENTS \u{b7} 4") < at("tabs \u{2192} panes \u{b7} space home"),
-        "the agents sit above the tabs card"
+    assert_eq!(
+        at("tabs \u{2192} panes \u{b7} space home"),
+        None,
+        "the agents take the right column in place of the tabs card"
     );
     assert!(has_value(&h, "home \u{203a} work \u{203a} p0"));
 
@@ -2340,9 +2342,127 @@ fn the_herdr_detail_names_its_space_on_the_collapsed_band() {
     h.settle();
 
     assert_eq!(h.depth(), 1);
-    assert!(has_value(&h, "space \u{b7} home \u{b7} tab \u{b7} work"));
-    assert!(has_value(&h, "tabs \u{2192} panes \u{b7} space home"));
+    assert!(has_value(&h, "layout \u{b7} space home"));
+    assert!(has_label(&h, "Tab work") && has_label(&h, "Tab notes"));
     assert_eq!(stat_value(&h, "spaces").as_deref(), Some("5"));
+}
+
+fn select_dev_on_full_tablet() -> Harness {
+    let mut h = sized(FULL_TABLET, None);
+    h.await_sessions();
+    h.tap_value(SEEDED[0]);
+    h.settle();
+    h
+}
+
+#[test]
+fn the_detail_layout_shows_the_focused_tabs_chips_and_pane_tiles() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = select_dev_on_full_tablet();
+
+    for chip in ["Tab main", "Tab build", "Tab edit", "Tab logs"] {
+        assert!(has_label(&h, chip), "{chip}: {:?}", node_labels(&h.root));
+    }
+    for tile in ["Pane btop", "Pane ed@workbench:~"] {
+        assert!(has_label(&h, tile), "the focused tab's tile {tile}");
+    }
+    assert!(
+        !has_label(&h, "Pane hx"),
+        "another tab's pane stays off the map"
+    );
+    assert!(!has_label(&h, "Pane scratch"), "a floating pane is no tile");
+    assert!(has_value(&h, "+1 floating"));
+}
+
+#[test]
+fn choosing_another_tab_chip_swaps_the_detail_maps_tiles() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = select_dev_on_full_tablet();
+
+    h.tap_label("Tab edit");
+    h.settle();
+    for tile in ["Pane hx", "Pane shell", "Pane tests"] {
+        assert!(has_label(&h, tile), "the chosen tab's tile {tile}");
+    }
+    assert!(!has_label(&h, "Pane btop"), "{:?}", node_labels(&h.root));
+    assert!(!has_value(&h, "+1 floating"), "edit has no floating pane");
+    assert_eq!(h.depth(), 1, "a chip only chooses");
+}
+
+#[test]
+fn tapping_a_detail_pane_tile_pushes_the_terminal_route_for_that_tab_and_pane() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = select_dev_on_full_tablet();
+
+    h.tap_label("Tab edit");
+    h.settle();
+    h.tap_label("Pane tests");
+    h.settle();
+    assert_eq!(h.depth(), 2, "a tile pushes the terminal route");
+    let nav = muxr::routes::app_nav();
+    let param = |key: &str| nav.param(key);
+    assert_eq!(
+        param(muxr::routes::TERMINAL_SESSION_QUERY_KEY).as_deref(),
+        Some(SEEDED_DEV_ID)
+    );
+    assert_eq!(
+        param(muxr::routes::TERMINAL_TAB_QUERY_KEY).as_deref(),
+        Some("2")
+    );
+    assert_eq!(
+        param(muxr::routes::TERMINAL_PANE_QUERY_KEY).as_deref(),
+        Some("2")
+    );
+}
+
+#[test]
+fn a_resurrectible_detail_shows_the_sentence_in_place_of_chips_and_map() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(FULL_TABLET, None);
+    h.await_sessions();
+    h.tap_value(SEEDED[1]);
+    h.settle();
+
+    let values = node_values(&h.root);
+    assert!(
+        values
+            .iter()
+            .any(|v| v.starts_with("This session is kept by the server")),
+        "{values:?}"
+    );
+    assert!(has_value(&h, "none while the session is saved"));
+    let labels = node_labels(&h.root);
+    assert!(
+        !labels
+            .iter()
+            .any(|l| l.starts_with("Tab ") || l.starts_with("Pane ")),
+        "no chips and no map: {labels:?}"
+    );
+}
+
+#[test]
+fn a_herdr_detail_shows_its_agents_and_offers_no_rename_or_kill() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(FULL_TABLET, None);
+    h.await_sessions();
+    tap_last_value(&mut h, SEEDED[2]);
+    h.settle();
+    h.pump_until("the agent list", |h| has_value(h, "AI AGENTS \u{b7} 4"));
+
+    let labels = node_labels(&h.root);
+    for gone in ["rename", "kill"] {
+        assert!(!labels.iter().any(|l| l == gone), "{gone}: {labels:?}");
+    }
+    assert!(has_label(&h, "\u{2192} attach"), "{labels:?}");
+    assert!(
+        has_label(&h, "Tab work"),
+        "the layout card stays on the left"
+    );
 }
 
 struct FailFirstRepo {
@@ -2546,24 +2666,13 @@ fn read_only_on_tablet_chips_the_strip_and_leaves_only_attach_working() {
 
     h.tap_value(SEEDED[0]);
     h.settle();
-    let toasts = muxr::ui::toasts::app_toasts();
-    toasts.clear();
-    for action in ["rename", "kill"] {
-        h.tap_label(action);
-        h.settle();
-        assert_eq!(h.depth(), 1, "a read-only {action} opens nothing");
+    let labels = node_labels(&h.root);
+    for gone in ["rename", "kill"] {
+        assert!(
+            !labels.iter().any(|l| l == gone),
+            "a read-only token is offered no {gone}: {labels:?}"
+        );
     }
-    let raised = toasts.pending_untracked();
-    assert_eq!(raised.len(), 1, "one refusal, deduped: {raised:?}");
-    assert!(raised.iter().all(|t| t.starts_with("Read-only session")));
-    muxr::ui::toasts::advance_toast_clock_for_tests(
-        muxr::ui::toasts::DEDUPE_WINDOW + Duration::from_millis(1),
-    );
-    h.tap_label("kill");
-    h.settle();
-    let raised = toasts.pending_untracked();
-    assert_eq!(raised.len(), 2, "past the window it shows: {raised:?}");
-    assert_eq!(h.depth(), 1, "still nothing opened");
 
     h.tap_label("\u{2192} attach");
     h.settle();

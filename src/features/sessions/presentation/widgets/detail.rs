@@ -1,13 +1,17 @@
-//! The Tablet detail pane: the selected session's header and actions over a grid of cards
-//! (overview, the active tab's pane tiles, the tabs and panes tree, and an agents section). Under a
-//! read-only credential rename and kill turn ghost and refuse with a toast; attach never does.
+//! The Tablet detail pane: the selected session's header and actions over its cards, overview and the
+//! layout (tab chips over a tappable pane map) on the left, then clients and the tabs-to-panes tree, or
+//! the agents. Rename and kill follow the info sheet: absent for herdr and under a read-only credential.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use frust::authoring::text::TextOverflow;
 use frust::icons::PANE_MARK;
 use frust::{
-    Align, Alignment, AnyView, Axis, ButtonStyle, ContainerView, CrossAxisAlignment, EdgeInsets,
-    Either, EitherOf3, FlexChild, FlexView, GestureDetector, Padding, SizedBox, View, any, button,
-    column, container, divider, flexible, icon, inflexible, row, scroll_view, text,
+    Align, Alignment, AnyView, ButtonStyle, ContainerView, CrossAxisAlignment, EdgeInsets, Either,
+    FlexChild, FlexView, GestureDetector, Padding, SizedBox, View, WindowMetrics, any, button,
+    colored_box, column, container, divider, flexible, icon, inflexible, row, scroll_view, text,
+    use_context, wrap,
 };
 use frust_glyph::{BadgeVariant, badge, empty_state, glyph_card, skeleton, stat_card, tag};
 
@@ -21,6 +25,7 @@ use crate::ui::palette::{Palette, inked};
 use crate::ui::spacing;
 
 use super::super::pages::{self, SessionsState};
+use super::pane_map::{PaneTap, tab_chip, tappable_pane_map};
 use super::session_row::{bell_mark, status_variant};
 use super::{LoadPhase, active_theme, centered_row, gapped_column, h_gap};
 
@@ -31,9 +36,14 @@ const HEAD_PAD_Y: f64 = spacing::SM;
 const HEAD_GAP: f64 = spacing::MD;
 const CHIP_GAP: f64 = spacing::SM;
 const STAT_GAP: f64 = spacing::SM;
-const TILES_HEIGHT: f64 = 112.0;
-const TILE_GAP: f64 = spacing::TIGHT;
-const TILE_PAD: f64 = spacing::SM;
+/// Design constants (Penpot 12 · Cockpit tablet detail): the 510 and 289 px columns, a 401 px map in an
+/// 834 px window.
+const LEFT_FLEX: u32 = 5;
+const RIGHT_FLEX: u32 = 3;
+const MAP_MIN_HEIGHT: f64 = 300.0;
+const MAP_HEIGHT_SHARE: f64 = 0.48;
+const MAP_GAP: f64 = spacing::BASE;
+const CLIENT_DOT: f64 = 6.0;
 const TAB_PAD_X: f64 = spacing::MD;
 const TAB_PAD_Y: f64 = spacing::SM;
 const PILL_GAP: f64 = spacing::XS;
@@ -63,6 +73,14 @@ const RESURRECT_TITLE: &str = "saved, not running";
 const RESURRECT_DESC: &str = "This session is kept by the server but has no live panes. \
                               Attaching resurrects it with its saved tabs; the layout preview \
                               appears once it runs.";
+const THIS_DEVICE: &str = "this device";
+const SAVED_CLIENTS: &str = "none while the session is saved";
+const UNREPORTED_CLIENTS: &str = "not reported";
+
+thread_local! {
+    /// The tab chip last picked, with the session it was picked in.
+    static CHOSEN_TAB: RefCell<Option<(String, u32)>> = const { RefCell::new(None) };
+}
 
 pub(in crate::features::sessions::presentation) fn detail_pane(
     sessions: &[Session],
@@ -73,15 +91,40 @@ pub(in crate::features::sessions::presentation) fn detail_pane(
     full: bool,
     colors: &Palette,
 ) -> ContainerView<SessionsState> {
-    let body = match pane_state(phase, sessions.len(), selected_index(sessions, selected)) {
+    let state = pane_state(phase, sessions.len(), selected_index(sessions, selected));
+    let shown = match state {
+        PaneState::Selected(index) => Some(sessions[index].id.as_str()),
+        _ => None,
+    };
+    let chosen = chosen_tab(shown);
+    let body = match state {
         PaneState::Loading => Either::Left(loading_body(full)),
         PaneState::Empty => Either::Right(hint(EMPTY_TITLE, EMPTY_DESC)),
         PaneState::Selected(index) => {
-            return selected_detail(&sessions[index], agents, read_only, full, colors);
+            return selected_detail(&sessions[index], agents, chosen, read_only, full, colors);
         }
         PaneState::NoSelection => Either::Right(hint(SELECT_TITLE, SELECT_DESC)),
     };
     container(body).fill(colors.base)
+}
+
+/// The chip picked for the shown session; a pick made under another selection is dropped, so every
+/// selection opens on its focused tab.
+fn chosen_tab(shown: Option<&str>) -> Option<u32> {
+    CHOSEN_TAB.with(|cell| {
+        let mut chosen = cell.borrow_mut();
+        match (chosen.as_ref(), shown) {
+            (Some((id, index)), Some(shown)) if id == shown => Some(*index),
+            _ => {
+                *chosen = None;
+                None
+            }
+        }
+    })
+}
+
+fn choose_tab(id: &str, index: u32) {
+    CHOSEN_TAB.with(|cell| *cell.borrow_mut() = Some((id.to_string(), index)));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,23 +168,6 @@ fn body_kind(live: bool, has_tabs: bool) -> BodyKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TileLayout {
-    None,
-    One,
-    Two,
-    Stacked,
-}
-
-fn tile_layout(pane_count: usize) -> TileLayout {
-    match pane_count {
-        0 => TileLayout::None,
-        1 => TileLayout::One,
-        2 => TileLayout::Two,
-        _ => TileLayout::Stacked,
-    }
-}
-
 fn pills_per_row(full: bool) -> usize {
     if full {
         PILLS_PER_ROW_FULL
@@ -164,88 +190,76 @@ fn loading_body(full: bool) -> impl View<SessionsState> {
         .desc(skeleton(stretch, SKELETON_STATS));
     let layout = glyph_card()
         .title(skeleton(stretch, SKELETON_TITLE))
-        .desc(skeleton(stretch, TILES_HEIGHT));
+        .desc(skeleton(stretch, MAP_MIN_HEIGHT));
     let rows = (0..3).map(|_| skeleton(stretch, SKELETON_ROW)).collect();
     let tree = glyph_card().desc(gapped_column(rows, spacing::SM));
-    let cards = vec![any(grid(vec![overview, layout], full)), any(tree)]; // erasure: keep accumulator into Vec<AnyView>
-    body_scroller(cards)
+    let left = vec![any(overview), any(layout)]; // erasure: keep accumulator into Vec<AnyView>
+    let right = vec![any(tree)]; // erasure: keep accumulator into Vec<AnyView>
+    body_scroller(columns(left, right, full))
 }
 
 fn selected_detail(
     session: &Session,
     agents: &[SessionAgent],
+    chosen: Option<u32>,
     read_only: bool,
     full: bool,
     colors: &Palette,
 ) -> ContainerView<SessionsState> {
-    let overview = overview_card(session, colors);
     let kind = body_kind(
         session.status.is_live(),
         !session.layout.tabs_detail.is_empty(),
     );
-    // erasure: keep accumulator into Vec<AnyView>
-    let cards = match kind {
-        BodyKind::Resurrect => {
-            vec![
-                any(resurrect_card(session, colors)),
-                any(grid(vec![overview], full)),
-            ]
-        }
-        BodyKind::OverviewOnly => vec![any(grid(vec![overview], full))],
-        BodyKind::Full => vec![
-            any(grid(
-                vec![
-                    Either::Left(overview),
-                    Either::Right(active_tab_card(session, colors)),
-                ],
-                full,
-            )),
-            any(tree_card(session, full, colors)),
-        ],
-    };
-    let mut cards = cards; // erasure: keep accumulator into Vec<AnyView>
+    let mut left = vec![any(overview_card(session, colors))]; // erasure: keep accumulator into Vec<AnyView>
+    match kind {
+        BodyKind::Resurrect => left.push(any(resurrect_card(session, colors))),
+        BodyKind::OverviewOnly => {}
+        BodyKind::Full => left.push(any(layout_card(session, chosen, map_height(), colors))),
+    }
+    let mut right = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
     if kind != BodyKind::Resurrect && !agents.is_empty() {
-        // Above the spaces/tabs/panes card, which is last in `Full`.
-        let at = cards.len() - usize::from(kind == BodyKind::Full);
-        cards.insert(at, any(agents_section(&session.id, agents, colors)));
+        right.push(any(agents_section(&session.id, agents, colors)));
+    } else {
+        right.push(any(clients_card(session, colors)));
+        if kind == BodyKind::Full {
+            right.push(any(tree_card(session, full, colors)));
+        }
     }
     container(
         column()
             .child(header(session, read_only, colors))
             .child(divider(colors.rule))
-            .flex(1, body_scroller(cards))
+            .flex(1, body_scroller(columns(left, right, full)))
             .cross_axis(CrossAxisAlignment::Stretch),
     )
     .fill(colors.base)
 }
 
-fn body_scroller(cards: Vec<AnyView<SessionsState>>) -> impl View<SessionsState> {
-    scroll_view(Padding(
-        EdgeInsets::all(BODY_PAD),
-        gapped_column(cards, GRID_GAP),
-    ))
+/// Scales with the window's height, never below the design's floor.
+fn map_height() -> f64 {
+    use_context::<WindowMetrics>().map_or(MAP_MIN_HEIGHT, |metrics| {
+        (metrics.size.height * MAP_HEIGHT_SHARE).max(MAP_MIN_HEIGHT)
+    })
 }
 
-fn grid<V: View<SessionsState>>(cards: Vec<V>, full: bool) -> FlexView<SessionsState> {
+fn body_scroller(body: FlexView<SessionsState>) -> impl View<SessionsState> {
+    scroll_view(Padding(EdgeInsets::all(BODY_PAD), body))
+}
+
+/// Two columns side by side on the full band; on the collapsed band the right one follows the left.
+fn columns(
+    left: Vec<AnyView<SessionsState>>,
+    right: Vec<AnyView<SessionsState>>,
+    full: bool,
+) -> FlexView<SessionsState> {
     if !full {
-        return gapped_column(cards, GRID_GAP);
+        return gapped_column(left.into_iter().chain(right).collect(), GRID_GAP);
     }
-    let mut rows = Vec::new();
-    let mut cards = cards.into_iter();
-    while let Some(first) = cards.next() {
-        let second = match cards.next() {
-            Some(second) => flexible(1, second),
-            None => flexible(1, SizedBox::<SessionsState>(None, None)),
-        };
-        rows.push(
-            row()
-                .flex(1, first)
-                .push(second)
-                .gap(GRID_GAP)
-                .cross_axis(CrossAxisAlignment::Start),
-        );
-    }
-    gapped_column(rows, GRID_GAP)
+    row()
+        .flex(LEFT_FLEX, gapped_column(left, GRID_GAP))
+        .flex(RIGHT_FLEX, gapped_column(right, GRID_GAP))
+        .gap(GRID_GAP)
+        .cross_axis(CrossAxisAlignment::Start)
 }
 
 fn header(session: &Session, read_only: bool, colors: &Palette) -> impl View<SessionsState> {
@@ -273,43 +287,46 @@ fn header(session: &Session, read_only: bool, colors: &Palette) -> impl View<Ses
     if session.has_bell {
         chips.push(inflexible(badge("bell", BadgeVariant::Warning)));
     }
-    let actions = centered_row(vec![
-        flexible(1, SizedBox::<SessionsState>(None, None)),
-        inflexible(mutation_button(
+    let mut actions = vec![flexible(1, SizedBox::<SessionsState>(None, None))];
+    if mutable(session, read_only) {
+        actions.push(inflexible(mutation_button(
             "rename",
             ButtonStyle::Secondary,
-            read_only,
             session,
             pages::open_rename,
-        )),
-        h_gap(CHIP_GAP),
-        inflexible(mutation_button(
+        )));
+        actions.push(h_gap(CHIP_GAP));
+        actions.push(inflexible(mutation_button(
             "kill",
             ButtonStyle::Danger,
-            read_only,
             session,
             pages::open_kill,
-        )),
-        h_gap(CHIP_GAP),
-        inflexible(attach_button(session)),
-    ]);
+        )));
+        actions.push(h_gap(CHIP_GAP));
+    }
+    actions.push(inflexible(attach_button(session)));
     container(Padding(
         EdgeInsets::symmetric(HEAD_PAD_X, HEAD_PAD_Y),
-        gapped_column(vec![centered_row(chips).gap(CHIP_GAP), actions], HEAD_GAP),
+        gapped_column(
+            vec![centered_row(chips).gap(CHIP_GAP), centered_row(actions)],
+            HEAD_GAP,
+        ),
     ))
     .fill(colors.surface)
 }
 
-/// Rename or kill: `style` normally, ghost under read-only, where the page's shim refuses it with a toast.
+/// The server refuses rename and kill for herdr, and a read-only token may not change anything.
+fn mutable(session: &Session, read_only: bool) -> bool {
+    !read_only && session.backend != SessionBackend::Herdr
+}
+
 fn mutation_button(
     label: &'static str,
     style: ButtonStyle,
-    read_only: bool,
     session: &Session,
     press: fn(&mut SessionsState, &str),
 ) -> impl View<SessionsState> {
     let id = session.id.clone();
-    let style = if read_only { ButtonStyle::Ghost } else { style };
     button(label, move |state: &mut SessionsState| press(state, &id)).style(style)
 }
 
@@ -379,62 +396,65 @@ fn space_prefix(session: &Session) -> Option<String> {
     }
 }
 
-fn active_tab_card(session: &Session, colors: &Palette) -> impl View<SessionsState> {
-    let tab = session.layout.focused_tab();
-    let tab_name = tab.map_or("\u{2014}", |tab| tab.name.as_str());
+/// Tab chips over the chosen tab's pane map; a tile attaches straight to its pane.
+fn layout_card(
+    session: &Session,
+    chosen: Option<u32>,
+    map_height: f64,
+    colors: &Palette,
+) -> impl View<SessionsState> {
+    let tabs = &session.layout.tabs_detail;
+    let shown = chosen
+        .and_then(|index| tabs.iter().find(|tab| tab.index == index))
+        .or_else(|| session.layout.focused_tab())
+        .or_else(|| tabs.first());
+    let mut chips = wrap::<SessionsState>()
+        .spacing(CHIP_GAP)
+        .run_spacing(CHIP_GAP);
+    for tab in tabs {
+        let on = shown.is_some_and(|shown| shown.index == tab.index);
+        let (id, index) = (session.id.clone(), tab.index);
+        let choose = move |_state: &mut SessionsState| choose_tab(&id, index);
+        chips = chips.child(tab_chip(tab, on, choose, colors));
+    }
+    let (tab, panes) = shown.map_or((0, &[][..]), |tab| (tab.index, tab.panes.as_slice()));
+    let id = session.id.clone();
+    let tap: PaneTap<SessionsState> =
+        Rc::new(move |state: &mut SessionsState, pane| pages::attach_pane(state, &id, tab, pane));
     let title = match space_prefix(session) {
-        Some(space) => format!("space{SEP}{space}{SEP}tab{SEP}{tab_name}"),
-        None => format!("active tab{SEP}{tab_name}"),
+        Some(space) => format!("layout{SEP}space {space}"),
+        None => "layout".to_string(),
     };
-    let panes = tab.map_or(&[][..], |tab| tab.panes.as_slice());
-    let tiles = match (tile_layout(panes.len()), panes) {
-        (TileLayout::None, _) => EitherOf3::A(card_title("no panes reported", colors)),
-        (TileLayout::One, [only]) => EitherOf3::B(tile(only, colors)),
-        (TileLayout::Two, [a, b]) => EitherOf3::C(tile_row(vec![
-            flexible(1, tile(a, colors)),
-            flexible(1, tile(b, colors)),
-        ])),
-        (_, [first, rest @ ..]) => {
-            let stacked = rest.iter().map(|pane| flexible(1, tile(pane, colors)));
-            let stack = FlexView::new(Axis::Vertical, stacked.collect())
-                .gap(TILE_GAP)
-                .cross_axis(CrossAxisAlignment::Stretch);
-            EitherOf3::C(tile_row(vec![
-                flexible(2, tile(first, colors)),
-                flexible(1, stack),
-            ]))
-        }
-        (_, []) => EitherOf3::A(card_title("no panes reported", colors)),
-    };
-    glyph_card()
-        .title(card_title(title, colors))
-        .desc(SizedBox::<SessionsState>(None, Some(TILES_HEIGHT)).child(tiles))
+    let body = column()
+        .child(chips)
+        .child(tappable_pane_map(panes, map_height, tap, colors))
+        .gap(MAP_GAP)
+        .cross_axis(CrossAxisAlignment::Stretch);
+    glyph_card().title(card_title(title, colors)).desc(body)
 }
 
-fn tile_row(children: Vec<FlexChild<SessionsState>>) -> FlexView<SessionsState> {
-    FlexView::new(Axis::Horizontal, children)
-        .gap(TILE_GAP)
-        .cross_axis(CrossAxisAlignment::Stretch)
-}
-
-fn tile(pane: &PaneSummary, colors: &Palette) -> impl View<SessionsState> {
+fn clients_card(session: &Session, colors: &Palette) -> impl View<SessionsState> {
     let theme = active_theme();
-    let (fill, border, ink) = if pane.focused {
-        (colors.amber_faint, colors.amber_border, colors.amber)
-    } else {
-        (colors.raised, colors.rule, colors.fg_muted)
+    let line = match session.layout.third {
+        ThirdMetric::Clients(n) => format!("{n} attached"),
+        ThirdMetric::TabsSaved(_) => SAVED_CLIENTS.to_string(),
+        ThirdMetric::Spaces(_) => UNREPORTED_CLIENTS.to_string(),
     };
-    let title = text(pane.title.clone())
-        .style(inked(&theme.type_scale.label_small, ink))
-        .max_lines(1)
-        .overflow(TextOverflow::Ellipsis);
-    container(Padding(
-        EdgeInsets::all(TILE_PAD),
-        Align(Alignment::TOP_LEFT, title),
-    ))
-    .fill(fill)
-    .border(border, HAIRLINE)
-    .radius(theme.shape.extra_small)
+    let mut lines = column()
+        .gap(spacing::XS)
+        .cross_axis(CrossAxisAlignment::Start);
+    if session.is_current {
+        let dot = colored_box::<SessionsState>()
+            .size(CLIENT_DOT, CLIENT_DOT)
+            .radius(RADIUS_FULL)
+            .fill(colors.amber);
+        let mark = text(THIS_DEVICE).style(inked(&theme.type_scale.label_large, colors.amber));
+        lines = lines.child(centered_row(vec![inflexible(dot), inflexible(mark)]).gap(CHIP_GAP));
+    }
+    lines = lines.child(text(line).style(inked(&theme.type_scale.label_small, colors.fg_dim)));
+    glyph_card()
+        .title(card_title("clients", colors))
+        .desc(lines)
 }
 
 fn tree_card(session: &Session, full: bool, colors: &Palette) -> impl View<SessionsState> {
@@ -476,7 +496,7 @@ fn tab_rect(id: &str, tab: &TabSummary, full: bool, colors: &Palette) -> impl Vi
         head.push(inflexible(bell_mark(colors)));
         head.push(h_gap(CHIP_GAP));
     }
-    head.push(inflexible(tab_chip(tab)));
+    head.push(inflexible(tab_badge(tab)));
     // erasure: keep accumulator into Vec<AnyView>
     let mut parts = vec![any(Padding(
         EdgeInsets::symmetric(TAB_PAD_X, TAB_PAD_Y),
@@ -496,7 +516,7 @@ fn tab_rect(id: &str, tab: &TabSummary, full: bool, colors: &Palette) -> impl Vi
         .radius(theme.shape.small)
 }
 
-fn tab_chip(tab: &TabSummary) -> impl View<SessionsState> {
+fn tab_badge(tab: &TabSummary) -> impl View<SessionsState> {
     if tab.focused {
         badge("focused tab", BadgeVariant::Accent)
     } else if tab.has_bell {
@@ -776,12 +796,15 @@ mod tests {
     }
 
     #[test]
-    fn panes_tile_one_two_or_a_stack_by_count() {
-        assert_eq!(tile_layout(0), TileLayout::None);
-        assert_eq!(tile_layout(1), TileLayout::One);
-        assert_eq!(tile_layout(2), TileLayout::Two);
-        assert_eq!(tile_layout(3), TileLayout::Stacked);
-        assert_eq!(tile_layout(9), TileLayout::Stacked);
+    fn a_picked_tab_holds_for_its_session_and_drops_on_another_selection() {
+        assert_eq!(chosen_tab(Some("zellij:a")), None);
+        choose_tab("zellij:a", 2);
+        assert_eq!(chosen_tab(Some("zellij:a")), Some(2));
+        assert_eq!(chosen_tab(Some("zellij:b")), None);
+        assert_eq!(chosen_tab(Some("zellij:a")), None, "dropped, not parked");
+        choose_tab("zellij:a", 1);
+        assert_eq!(chosen_tab(None), None);
+        assert_eq!(chosen_tab(Some("zellij:a")), None);
     }
 
     #[test]

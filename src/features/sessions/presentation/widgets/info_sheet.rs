@@ -25,7 +25,7 @@ use crate::ui::spacing;
 
 use super::super::pages::Actions;
 use super::backend_group::most_urgent;
-use super::pane_map::pane_map;
+use super::pane_map::{CHIP_HEIGHT, pane_map, tab_chip};
 
 /// Design constants (Penpot 12 · Cockpit `infoSheet`, `stats`, `tabChips`).
 const AVATAR_SIZE: f64 = 36.0;
@@ -43,16 +43,7 @@ const STAT_VALUE_SIZE: f32 = 18.0;
 const STAT_VALUE_HEIGHT: f64 = 24.0;
 const STAT_LABEL_SIZE: f32 = 9.5;
 const BELL_DOT: f64 = 8.0;
-const CHIP_HEIGHT: f64 = 30.0;
-const CHIP_RADIUS: f64 = 8.0;
-const CHIP_PAD_LEFT: f64 = spacing::MD;
-const CHIP_PAD_RIGHT: f64 = spacing::BASE;
 const CHIP_GAP: f64 = spacing::XS;
-const INDEX_SIZE: f64 = 16.0;
-const INDEX_RADIUS: f64 = 4.0;
-const INDEX_GAP: f64 = spacing::SM;
-const INDEX_TEXT_SIZE: f32 = 10.0;
-const CHIP_TEXT_SIZE: f32 = 11.0;
 const MAP_HEIGHT: f64 = 150.0;
 const MAP_GAP: f64 = spacing::MD;
 const NOT_RUNNING_HEIGHT: f64 = CHIP_HEIGHT + MAP_GAP + MAP_HEIGHT;
@@ -421,7 +412,9 @@ fn layout_block(
         .run_spacing(CHIP_GAP);
     for tab in tabs {
         let on = shown.is_some_and(|shown| shown.index == tab.index);
-        chips = chips.child(tab_chip(tab, on, colors));
+        let index = tab.index;
+        let choose = move |state: &mut InfoSheetState| state.chosen = Some(index);
+        chips = chips.child(tab_chip(tab, on, choose, colors));
     }
     let panes = shown.map_or(&[][..], |tab| tab.panes.as_slice());
     let map = column::<InfoSheetState>()
@@ -446,73 +439,6 @@ fn not_running(colors: &Palette) -> impl View<InfoSheetState> + use<> {
         .border_style(BorderStyle::Dashed(DashPattern::new(DASH_ON, DASH_OFF)))
         .radius(NOT_RUNNING_RADIUS),
     )
-}
-
-fn tab_chip(tab: &TabSummary, on: bool, colors: &Palette) -> impl View<InfoSheetState> + use<> {
-    let theme = active_theme();
-    let (fill, border, index_fill, index_ink, name_ink) = if on {
-        let on_amber = theme.scheme().on_primary;
-        (
-            colors.amber_wash,
-            colors.amber_border,
-            colors.amber,
-            on_amber,
-            colors.fg,
-        )
-    } else {
-        (
-            colors.base,
-            colors.outline,
-            colors.raised,
-            colors.fg_dim,
-            colors.fg_dim,
-        )
-    };
-    let index = container(
-        SizedBox::<InfoSheetState>(Some(INDEX_SIZE), Some(INDEX_SIZE)).child(Align(
-            Alignment::CENTER,
-            text((tab.index + 1).to_string()).style(sized_style(
-                &theme.type_scale.label_small,
-                index_ink,
-                INDEX_TEXT_SIZE,
-                FontWeight::MEDIUM,
-            )),
-        )),
-    )
-    .fill(index_fill)
-    .radius(INDEX_RADIUS);
-    let name = text(tab.name.clone()).style(sized_style(
-        &theme.type_scale.label_small,
-        name_ink,
-        CHIP_TEXT_SIZE,
-        FontWeight::MEDIUM,
-    ));
-    let content = row::<InfoSheetState>()
-        .child(index)
-        .child(name)
-        .gap(INDEX_GAP)
-        .cross_axis(CrossAxisAlignment::Center);
-    let chip = container(
-        SizedBox::<InfoSheetState>(None, Some(CHIP_HEIGHT)).child(Padding(
-            EdgeInsets {
-                left: CHIP_PAD_LEFT,
-                top: 0.0,
-                right: CHIP_PAD_RIGHT,
-                bottom: 0.0,
-            },
-            content,
-        )),
-    )
-    .fill(fill)
-    .border(border, HAIRLINE)
-    .radius(CHIP_RADIUS);
-    let index = tab.index;
-    let pressable =
-        GestureDetector(chip).on_tap(move |state: &mut InfoSheetState| state.chosen = Some(index));
-    semantics(pressable)
-        .button()
-        .merged(false)
-        .label(format!("Tab {}", tab.name))
 }
 
 /// The agents line is one button, its chevron at the right: it hands over to the agents dialog.
