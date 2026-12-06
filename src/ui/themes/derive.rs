@@ -44,7 +44,7 @@ const INK_BORDER: f32 = 0.10;
 const INK_OUTLINE: f32 = 0.18;
 const TOOLTIP_BORDER_ALPHA: f32 = 0.10;
 
-/// The terminal's own colours, exactly as the scheme states them.
+/// The terminal's own colours as the scheme states them; a selection too faint to see falls back to the accent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TerminalColors {
     pub background: Color,

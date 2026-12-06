@@ -26,9 +26,8 @@ const MIN_COMMUNITY_THEMES: usize = 60;
 const TEXT_MIN: f64 = 4.5;
 const ROLE_MIN: f64 = 3.0;
 
-/// Themes whose own foreground is too close to their background (4.66 and 4.52) to keep body
-/// and muted text readable on the derived page and cards; each is due to leave the catalogue.
-const CONTRAST_SKIP: &[&str] = &["everforest-light-med", "tokyo-night-day"];
+/// Ids excused from the floors while they wait to leave the catalogue; empty on a release branch.
+const CONTRAST_SKIP: &[&str] = &[];
 
 fn community() -> Vec<ThemeInfo> {
     all()

@@ -108,23 +108,6 @@ ansi = [
 ]
 
 [[theme]]
-id = "everforest-light-med"
-family = "Everforest"
-name = "Everforest Light Med"
-mode = "light"
-accent = 2
-license = "MIT"
-source = "https://github.com/icewind/everforest.iterm2"
-background = "#efebd4"
-foreground = "#5c6a72"
-cursor = "#f57d26"
-selection = "#eaedc8"
-ansi = [
-    "#7a8478", "#e67e80", "#9ab373", "#c1a266", "#7fbbb3", "#d699b6", "#83c092", "#b2af9f",
-    "#a6b0a0", "#f85552", "#8da101", "#dfa000", "#3a94c5", "#df69ba", "#35a77c", "#fffbef",
-]
-
-[[theme]]
 id = "github-dark"
 family = "GitHub"
 name = "GitHub Dark"
@@ -853,23 +836,6 @@ selection = "#33467c"
 ansi = [
     "#15161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
     "#414868", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#c0caf5",
-]
-
-[[theme]]
-id = "tokyo-night-day"
-family = "Tokyo Night"
-name = "Tokyo Night Day"
-mode = "light"
-accent = 4
-license = "Apache-2.0"
-source = "https://github.com/folke/tokyonight.nvim"
-background = "#e1e2e7"
-foreground = "#3760bf"
-cursor = "#3760bf"
-selection = "#99a7df"
-ansi = [
-    "#e9e9ed", "#f52a65", "#587539", "#8c6c3e", "#2e7de9", "#9854f1", "#007197", "#6172b0",
-    "#a1a6c5", "#f52a65", "#587539", "#8c6c3e", "#2e7de9", "#9854f1", "#007197", "#3760bf",
 ]
 
 [[theme]]

@@ -27,7 +27,7 @@ The colour values were collected from https://github.com/mbadolato/iTerm2-Color-
 
 - Source: https://github.com/icewind/everforest.iterm2
 - Licence: MIT
-- Themes: 2
+- Themes: 1
 - Copyright (c) 2021 Nikolai Osaulenko
 - Based on https://github.com/sainnhe/everforest, Copyright (c) 2019 sainnhe (MIT)
 
@@ -143,7 +143,7 @@ The colour values were collected from https://github.com/mbadolato/iTerm2-Color-
 
 - Source: https://github.com/folke/tokyonight.nvim
 - Licence: Apache-2.0
-- Themes: 5
+- Themes: 4
 - tokyonight.nvim by Folke Lemaitre. The upstream LICENSE is the unmodified Apache License 2.0 text; the repository carries no NOTICE file.
 
 ## Tomorrow
