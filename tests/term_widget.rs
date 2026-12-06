@@ -801,3 +801,39 @@ fn unmounting_cancels_the_pump_so_nothing_writes_after_teardown() {
         "…nor feed the emulator it no longer paints"
     );
 }
+
+#[test]
+fn a_palette_from_another_theme_repaints_with_its_background_and_red() {
+    use muxr::features::terminal::presentation::term::terminal_palette;
+    use muxr::ui::themes::theme_for;
+
+    let emulator: SharedEmulator = Rc::new(RefCell::new(TerminalEmulator::with_defaults()));
+    emulator.borrow_mut().feed(b"\x1b[41mSOS\x1b[0m ok");
+    let a = terminal_palette(&theme_for("gruvbox-dark", frust_glyph::baseline()));
+    let b = terminal_palette(&theme_for("catppuccin-latte", frust_glyph::baseline()));
+    assert_ne!(a.background, b.background);
+
+    let first = terminal_grid(Rc::clone(&emulator), 1, a, FONT_SIZE).label(LABEL);
+    let mut counter = 0u64;
+    let mut ctx = BuildCtx::new(&mut counter);
+    let mut widget = View::<()>::build(&first, &mut ctx);
+    let second = terminal_grid(Rc::clone(&emulator), 1, b, FONT_SIZE).label(LABEL);
+    let flags = View::<()>::rebuild(&second, &first, &mut widget, &mut ctx);
+    assert!(flags.needs_layout(), "a new palette reshapes");
+
+    let mut grid = Grid {
+        widget,
+        emulator,
+        tcx: TextContext::new(),
+        palette: b,
+        size: Size::ZERO,
+    };
+    let scene = grid.frame();
+    assert_eq!(scene.fills[0].2, b.background);
+    assert_eq!(
+        scene.fills_in(b.ansi[1]).len(),
+        1,
+        "the red run uses B's red"
+    );
+    assert!(scene.fills_in(a.ansi[1]).is_empty());
+}
