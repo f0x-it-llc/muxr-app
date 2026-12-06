@@ -1,10 +1,12 @@
-//! Cell style and colour resolution. Every slot resolves against the theme's dark side: the
-//! grid paints on `GlyphInk::terminal_bg`, which never follows the platform brightness.
+//! Cell style and colour resolution. A theme with `TerminalColors` supplies every slot; without
+//! one every slot resolves against the theme's dark side, never the platform brightness.
 
 use frust::authoring::Color;
 use frust::authoring::text::{FontFamily, FontStyle, FontWeight, LineHeight, TextStyle};
 use frust::{Brightness, StatusPalette, Theme, Tween};
 use frust_glyph::GlyphInk;
+
+use crate::ui::themes::TerminalColors;
 
 /// Cell height as a multiple of the font size (CSS unitless `line-height`).
 pub const LINE_HEIGHT: f32 = 1.2;
@@ -23,7 +25,7 @@ pub const ANSI_BLUE: Color = Color::from_rgb8(0x6c, 0x8c, 0xff);
 
 pub const ANSI_MAGENTA: Color = Color::from_rgb8(0xd9, 0x8a, 0xdf);
 
-/// `ansi` holds `Color::Idx(0..=15)`: 0-7 normal, 8-15 bright.
+/// `ansi` holds the resolved colours by ANSI slot 0..=15: 0-7 normal, 8-15 bright.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TerminalPalette {
     pub background: Color,
@@ -41,6 +43,23 @@ impl TerminalPalette {
 }
 
 pub fn terminal_palette(theme: &Theme) -> TerminalPalette {
+    match theme.extension::<TerminalColors>() {
+        Some(colors) => scheme_palette(colors),
+        None => dark_palette(theme),
+    }
+}
+
+fn scheme_palette(colors: &TerminalColors) -> TerminalPalette {
+    TerminalPalette {
+        background: colors.background,
+        foreground: colors.foreground,
+        cursor: colors.cursor,
+        selection: colors.selection.with_alpha(SELECTION_ALPHA),
+        ansi: colors.ansi,
+    }
+}
+
+fn dark_palette(theme: &Theme) -> TerminalPalette {
     let ink = theme
         .extension::<GlyphInk>()
         .copied()
@@ -197,12 +216,49 @@ mod tests {
     }
 
     #[test]
-    fn the_palette_is_brightness_invariant_like_the_ink_it_sits_on() {
-        let mut dark = frust_glyph::baseline();
-        dark.brightness = Brightness::Dark;
-        let mut light = frust_glyph::baseline();
-        light.brightness = Brightness::Light;
-        assert_eq!(terminal_palette(&dark), terminal_palette(&light));
+    fn the_muxr_themes_keep_the_fallback_palette() {
+        use crate::ui::themes::theme_for;
+        let fallback = TerminalPalette::fallback();
+        for id in ["muxr-dark", "muxr-light"] {
+            let theme = theme_for(id, frust_glyph::baseline());
+            assert_eq!(terminal_palette(&theme), fallback, "{id}");
+        }
+    }
+
+    #[test]
+    fn gruvbox_dark_paints_its_own_colours() {
+        use crate::ui::themes::theme_for;
+        let theme = theme_for("gruvbox-dark", frust_glyph::baseline());
+        let palette = terminal_palette(&theme);
+        assert_eq!(palette.background, Color::from_rgb8(0x28, 0x28, 0x28));
+        assert_eq!(palette.foreground, Color::from_rgb8(0xeb, 0xdb, 0xb2));
+        assert_eq!(palette.ansi[1], Color::from_rgb8(0xcc, 0x24, 0x1d));
+    }
+
+    #[test]
+    fn every_community_theme_palette_is_its_terminal_colors() {
+        use crate::ui::themes::{MUXR_DARK_ID, MUXR_LIGHT_ID, all, theme_for};
+        for info in all() {
+            if info.id == MUXR_DARK_ID || info.id == MUXR_LIGHT_ID {
+                continue;
+            }
+            let theme = theme_for(info.id, frust_glyph::baseline());
+            let colors = theme
+                .extension::<TerminalColors>()
+                .copied()
+                .unwrap_or_else(|| panic!("{} carries TerminalColors", info.id));
+            let palette = terminal_palette(&theme);
+            assert_eq!(palette.ansi, colors.ansi, "{}", info.id);
+            assert_eq!(palette.background, colors.background, "{}", info.id);
+            assert_eq!(palette.foreground, colors.foreground, "{}", info.id);
+            assert_eq!(palette.cursor, colors.cursor, "{}", info.id);
+            assert_eq!(
+                palette.selection,
+                colors.selection.with_alpha(SELECTION_ALPHA),
+                "{}",
+                info.id
+            );
+        }
     }
 
     #[test]
