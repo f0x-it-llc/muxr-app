@@ -1,0 +1,246 @@
+//! The `/settings/app/theme` route: every theme on a dark or a light tab, grouped by family with
+//! Muxr first. A free theme, or any with Pro, installs on tap and the page stays; a locked one
+//! raises the paywall, and nothing is installed for it when a purchase lands.
+use std::rc::Rc;
+use std::sync::Arc;
+
+use clean_signals_frust::{use_controller, use_failure_listener};
+use frust::{
+    Component, Get, GetUntracked, NavigatorController, View, WindowMetrics, any, component,
+    spawn_local, use_context,
+};
+
+use crate::AppState;
+use crate::failure::AppFailure;
+use crate::features::pro::di::expect_pro_controller;
+use crate::features::pro::domain::entities::ProFeature;
+use crate::features::pro::presentation::UpgradeContext;
+use crate::features::pro::presentation::controller::ProController;
+use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
+use crate::features::settings::di::{expect_preferences_repository, expect_theme_selection};
+use crate::responsive::Responsive;
+use crate::ui::palette::{Palette, active_theme};
+use crate::ui::themes::{self, MUXR_DARK_ID, ThemeInfo, ThemeMode};
+use crate::ui::toasts::app_toasts;
+
+use super::controller::AppSettingsController;
+use super::widgets::{self, ThemeRow};
+
+/// A locked tap while the store has not answered: no paywall, the store is asked again.
+pub const CHECKING_PRO_TOAST: &str = "Checking Muxr Pro. Tap the theme again in a moment.";
+
+pub fn theme_page(overlays: NavigatorController<AppState>) -> impl View<AppState> {
+    component(ThemeScreen { overlays })
+}
+
+pub struct ThemeScreen {
+    overlays: NavigatorController<AppState>,
+}
+
+/// What a tap on a theme outside the free set does, as the last build read the entitlement.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Access {
+    Unlocked,
+    Locked,
+    Deciding,
+}
+
+pub struct ThemeState {
+    overlays: NavigatorController<AppState>,
+    controller: Arc<AppSettingsController>,
+    pro: Arc<ProController>,
+    catalogue: Vec<ThemeInfo>,
+    /// Seeded from the installed theme at mount, then moved only by the tabs, so the rebuild a
+    /// theme install triggers keeps it.
+    tab: ThemeMode,
+    access: Access,
+}
+
+impl Component for ThemeScreen {
+    type State = ThemeState;
+
+    fn init(&self) -> ThemeState {
+        let controller = use_controller::<AppSettingsController, AppFailure>(|| {
+            AppSettingsController::new(expect_preferences_repository(), expect_theme_selection())
+        });
+        use_failure_listener(controller.core().failures(), |failure: AppFailure| {
+            app_toasts().raise(&failure);
+        });
+        let loading = Arc::clone(&controller);
+        spawn_local(async move { loading.refresh().await });
+
+        let pro = expect_pro_controller();
+        let asking = Arc::clone(&pro);
+        spawn_local(async move { asking.resolve().await });
+
+        let catalogue = themes::all();
+        let tab = installed_info(&catalogue, &controller.effective_theme_id()).mode;
+        ThemeState {
+            overlays: self.overlays.clone(),
+            controller,
+            pro,
+            catalogue,
+            tab,
+            access: Access::Deciding,
+        }
+    }
+
+    fn build(&self, state: &mut ThemeState) -> impl View<ThemeState> {
+        // Tracked, with the entitlement below: a pick or a purchase rebuilds the rows.
+        let _picked = state.controller.appearance.get();
+        state.access = if state.pro.can_use(ProFeature::Themes) {
+            Access::Unlocked
+        } else if state.pro.is_deciding(ProFeature::Themes) {
+            Access::Deciding
+        } else {
+            Access::Locked
+        };
+        let responsive = Responsive::of(use_context::<WindowMetrics>());
+        let colors = Palette::from_theme(&active_theme());
+        let current = installed_info(&state.catalogue, &state.controller.effective_theme_id()).id;
+
+        let mut body = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
+        body.push(any(widgets::theme_tabs(
+            state.tab,
+            |state: &mut ThemeState, mode| state.tab = mode,
+        )));
+        for (family, members) in families(&state.catalogue, state.tab) {
+            body.push(any(widgets::family_header(family, &colors)));
+            for info in members {
+                let id = info.id;
+                let row = ThemeRow {
+                    current: id == current,
+                    locked: !themes::is_free(id) && state.access != Access::Unlocked,
+                    info,
+                };
+                body.push(any(widgets::theme_row(
+                    &row,
+                    &colors,
+                    move |state: &mut ThemeState| state.pick(id),
+                )));
+            }
+        }
+        widgets::page_tone(
+            widgets::phone_scroller(body, responsive.wide_clamp),
+            &colors,
+        )
+    }
+}
+
+impl ThemeState {
+    fn pick(&mut self, id: &'static str) {
+        match (themes::is_free(id), self.access) {
+            (true, _) | (false, Access::Unlocked) => self.install(id),
+            (false, Access::Locked) => show_upgrade_sheet_for(
+                &self.overlays,
+                Arc::clone(&self.pro),
+                ProFeature::Themes,
+                UpgradeContext {
+                    on_unlocked: Rc::new(|| {}),
+                    server_limit: None,
+                },
+            ),
+            (false, Access::Deciding) => {
+                let pro = Arc::clone(&self.pro);
+                spawn_local(async move { pro.resolve().await });
+                app_toasts().show(CHECKING_PRO_TOAST);
+            }
+        }
+    }
+
+    fn install(&self, id: &'static str) {
+        let controller = Arc::clone(&self.controller);
+        spawn_local(async move {
+            // The write carries the rest of the appearance, so it must start from the stored one.
+            if !controller.loaded.get_untracked() {
+                controller.refresh().await;
+            }
+            controller.set_theme(id.to_string()).await;
+        });
+    }
+}
+
+/// An id the catalogue does not hold installs as Muxr Dark, so it is marked as Muxr Dark.
+fn installed_info(catalogue: &[ThemeInfo], id: &str) -> ThemeInfo {
+    let find = |wanted: &str| catalogue.iter().find(|info| info.id == wanted).copied();
+    find(id)
+        .or_else(|| find(MUXR_DARK_ID))
+        .expect("the catalogue holds Muxr Dark")
+}
+
+/// Families in catalogue order, which puts Muxr first; each lists its themes of `mode`.
+fn families(catalogue: &[ThemeInfo], mode: ThemeMode) -> Vec<(&'static str, Vec<ThemeInfo>)> {
+    let mut groups: Vec<(&'static str, Vec<ThemeInfo>)> = Vec::new();
+    for info in catalogue.iter().filter(|info| info.mode == mode) {
+        match groups.iter_mut().find(|(family, _)| *family == info.family) {
+            Some((_, members)) => members.push(*info),
+            None => groups.push((info.family, vec![*info])),
+        }
+    }
+    groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::themes::{MUXR_LIGHT_ID, all};
+
+    fn ids(groups: &[(&str, Vec<ThemeInfo>)]) -> Vec<&'static str> {
+        groups
+            .iter()
+            .flat_map(|(_, members)| members.iter().map(|info| info.id))
+            .collect()
+    }
+
+    #[test]
+    fn each_tab_opens_on_the_muxr_family_with_its_own_muxr_theme() {
+        let catalogue = all();
+        let dark = families(&catalogue, ThemeMode::Dark);
+        let light = families(&catalogue, ThemeMode::Light);
+        assert_eq!(dark[0].0, "Muxr");
+        assert_eq!(dark[0].1[0].id, MUXR_DARK_ID);
+        assert_eq!(light[0].0, "Muxr");
+        assert_eq!(light[0].1[0].id, MUXR_LIGHT_ID);
+    }
+
+    #[test]
+    fn the_two_tabs_split_the_catalogue_without_loss_or_overlap() {
+        let catalogue = all();
+        let mut shown = ids(&families(&catalogue, ThemeMode::Dark));
+        shown.extend(ids(&families(&catalogue, ThemeMode::Light)));
+        shown.sort_unstable();
+        let mut every: Vec<&str> = catalogue.iter().map(|info| info.id).collect();
+        every.sort_unstable();
+        assert_eq!(shown, every);
+    }
+
+    #[test]
+    fn a_family_is_one_group_per_tab_listed_where_it_first_appears() {
+        let catalogue = all();
+        let dark = families(&catalogue, ThemeMode::Dark);
+        let names: Vec<&str> = dark.iter().map(|(family, _)| *family).collect();
+        let mut first_seen: Vec<&str> = Vec::new();
+        for info in catalogue.iter().filter(|info| info.mode == ThemeMode::Dark) {
+            if !first_seen.contains(&info.family) {
+                first_seen.push(info.family);
+            }
+        }
+        assert_eq!(names, first_seen);
+        for (family, members) in &dark {
+            assert!(
+                members.iter().all(|info| info.family == *family),
+                "{family}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_id_is_marked_as_muxr_dark() {
+        let catalogue = all();
+        assert_eq!(installed_info(&catalogue, "no-such-theme").id, MUXR_DARK_ID);
+        assert_eq!(
+            installed_info(&catalogue, "gruvbox-light").mode,
+            ThemeMode::Light
+        );
+    }
+}

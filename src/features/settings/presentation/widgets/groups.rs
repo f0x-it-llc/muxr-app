@@ -16,6 +16,7 @@ use super::server_sheet::{DELETE_LABEL, FORGET_SERVER_LABEL, SAVED_CREDENTIAL_LA
 
 const APP_SETTINGS_VALUE: &str = "fonts, bell, Muxr Pro, servers";
 const GETTING_STARTED_VALUE: &str = "pair a server in three steps";
+pub const THEME_LABEL: &str = "theme";
 
 /// The same copy the saved-server sheet prints for these two actions.
 const SAVED_CREDENTIAL_VALUE: &str = "on this device";
@@ -145,11 +146,21 @@ pub(in super::super) fn about_rows(colors: &Palette) -> Vec<AnyView<AppSettingsS
     ]
 }
 
+/// `theme_name` is the effective theme's, which a lapsed entitlement may hold below the stored one.
 pub(in super::super) fn appearance_rows(
     prefs: &AppearancePrefs,
+    theme_name: &'static str,
     colors: &Palette,
 ) -> Vec<AnyView<AppSettingsState>> {
     vec![
+        settings_row(
+            rows::MARK_THEME,
+            THEME_LABEL,
+            theme_name,
+            ValueTone::Plain,
+            RowAction::Theme,
+            colors,
+        ),
         settings_row(
             rows::MARK_FONT_FAMILY,
             "font family",
