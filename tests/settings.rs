@@ -68,6 +68,9 @@ use muxr::features::settings::presentation::pages::settings_page;
 use muxr::features::settings::presentation::scramble::{
     TIMELINE_MS, advance_animation_clock_for_tests, set_animation_clock_for_tests,
 };
+use muxr::features::settings::presentation::theme_credits_page::{
+    community_themes, credit_families, theme_credits_page,
+};
 use muxr::features::settings::presentation::theme_page::{CHECKING_PRO_TOAST, theme_page};
 use muxr::features::settings::presentation::token_pages::{open_new_token, tokens_page};
 use muxr::features::settings::presentation::widgets::{
@@ -94,6 +97,8 @@ use support::{
 
 const SURFACE: Size = Size::new(800.0, 1700.0);
 /// Tall enough to lay every theme row of either tab inside the viewport.
+/// Tall enough to lay the family list and the whole notice inside the viewport.
+const CREDITS_SURFACE: Size = Size::new(800.0, 40000.0);
 const THEME_SURFACE: Size = Size::new(800.0, 7200.0);
 
 const SCRIM_POINT: Point = Point::new(4.0, 4.0);
@@ -178,6 +183,7 @@ enum Page {
     Tokens,
     App,
     Theme,
+    ThemeCredits,
 }
 
 struct Harness {
@@ -223,6 +229,7 @@ impl Harness {
                 Page::Tokens => any(tokens_page(screen_nav)),
                 Page::App => any(app_settings_page(screen_nav)),
                 Page::Theme => any(theme_page(screen_nav)),
+                Page::ThemeCredits => any(theme_credits_page()),
             };
             any(Stack(vec![
                 screen,
@@ -242,6 +249,7 @@ impl Harness {
             tcx: TextContext::new(),
             surface: match page {
                 Page::Theme => THEME_SURFACE,
+                Page::ThemeCredits => CREDITS_SURFACE,
                 Page::Server | Page::Tokens | Page::App => SURFACE,
             },
         };
@@ -2789,7 +2797,7 @@ fn with_vault_credential(page: Page, unlocked: bool, pro: bool) -> Harness {
     match page {
         Page::Server | Page::Tokens => harness.await_tokens(),
         Page::App => await_label(&mut harness, CRED_LABEL),
-        Page::Theme => {}
+        Page::Theme | Page::ThemeCredits => {}
     }
     if pro {
         pump_until(
@@ -5468,4 +5476,99 @@ fn a_locked_tap_while_the_store_has_not_answered_asks_again_instead_of_upselling
     );
     assert_eq!(stored_theme_id(), MUXR_DARK_ID);
     assert_eq!(installed_theme_id().as_deref(), Some(MUXR_DARK_ID));
+}
+
+fn credits() -> Harness {
+    Harness::mount_page(Page::ThemeCredits, || {})
+}
+
+#[test]
+fn the_theme_credits_row_counts_the_community_themes_and_leaves_out_muxrs_own() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::app();
+
+    let community = all_themes()
+        .iter()
+        .filter(|info| info.family != "Muxr")
+        .count();
+    assert!(community > 0);
+    assert_eq!(community_themes().len(), community);
+    let values = node_values(&h.root);
+    assert_eq!(
+        value_after(&values, "theme credits"),
+        format!("{community} themes, open-source licences"),
+        "{values:?}"
+    );
+}
+
+#[test]
+fn tapping_the_theme_credits_row_pushes_the_notices_page() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::app();
+
+    h.tap_value("theme credits");
+    h.settle();
+
+    assert_eq!(h.depth(), 2, "the notices are pushed as their own page");
+}
+
+#[test]
+fn the_theme_credits_page_lists_every_community_family_with_its_licence_and_host() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = credits();
+
+    let values = node_values(&h.root);
+    let families = credit_families();
+    assert!(!families.is_empty());
+    for family in &families {
+        assert_eq!(
+            value_after(&values, family.name),
+            format!("{} \u{b7} {}", family.licence, family.hosts),
+            "{}",
+            family.name
+        );
+    }
+    assert!(!values.iter().any(|v| v == "Muxr"), "{values:?}");
+}
+
+#[test]
+fn the_theme_credits_page_prints_the_bundled_licence_texts_without_fence_markers() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = credits();
+
+    let values = node_values(&h.root);
+    for wanted in ["MIT License", "Apache License"] {
+        assert!(
+            values.iter().any(|v| v.contains(wanted)),
+            "{wanted:?} is shown among {} values",
+            values.len()
+        );
+    }
+    assert!(!values.iter().any(|v| v.lines().any(|line| line == "```")));
+}
+
+#[test]
+fn the_theme_credits_page_shows_the_notice_headings_as_headings() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = credits();
+
+    let headings: Vec<String> = h
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Heading)
+        .filter_map(|(_, node)| node.label().map(str::to_string))
+        .collect();
+    for wanted in ["Theme credits", "Licence texts"] {
+        assert!(
+            headings.iter().any(|h| h == wanted),
+            "{wanted}: {headings:?}"
+        );
+    }
 }

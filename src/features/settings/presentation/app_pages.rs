@@ -31,7 +31,9 @@ use crate::features::settings::domain::entities::{
     AppearancePrefs, CursorStyle, PollPrefs, font_size_label, refresh_label,
 };
 use crate::responsive::Responsive;
-use crate::routes::{Nav, PageMark, SETTINGS_ROUTE, THEME_ROUTE, add_server_location, app_nav};
+use crate::routes::{
+    Nav, PageMark, SETTINGS_ROUTE, THEME_CREDITS_ROUTE, THEME_ROUTE, add_server_location, app_nav,
+};
 use crate::ui::dialogs::confirm_dialog;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::{SheetHandle, show_sheet};
@@ -227,6 +229,7 @@ impl RowHost for AppSettingsState {
             RowAction::UpgradeSheet => self.actions.open_upgrade_sheet(),
             RowAction::GettingStarted => open_getting_started(&self.actions.overlays),
             RowAction::Theme => self.actions.servers.app_nav.push(THEME_ROUTE),
+            RowAction::ThemeCredits => self.actions.servers.app_nav.push(THEME_CREDITS_ROUTE),
             // Unreachable: this screen renders no such row, and an inert row carries no gesture.
             RowAction::Static | RowAction::AppSettings | RowAction::AuthTokens => {}
         }

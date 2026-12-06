@@ -22,6 +22,7 @@ use crate::features::sessions::presentation::pages::sessions_page;
 use crate::features::sessions::presentation::widgets::host_of;
 use crate::features::settings::presentation::app_pages::app_settings_page;
 use crate::features::settings::presentation::pages::settings_page;
+use crate::features::settings::presentation::theme_credits_page::theme_credits_page;
 use crate::features::settings::presentation::theme_page::theme_page;
 use crate::features::settings::presentation::token_pages::tokens_page;
 use crate::features::terminal::presentation::pages::terminal_page;
@@ -33,6 +34,7 @@ pub const SETTINGS_ROUTE: &str = "/settings";
 pub const APP_SETTINGS_ROUTE: &str = "/settings/app";
 pub const TOKENS_ROUTE: &str = "/settings/tokens";
 pub const THEME_ROUTE: &str = "/settings/app/theme";
+pub const THEME_CREDITS_ROUTE: &str = "/settings/app/theme-credits";
 pub const MONITOR_ROUTE: &str = "/monitor";
 pub const MONITOR_CPU_ROUTE: &str = "/monitor/cpu";
 pub const MONITOR_PROCESSES_ROUTE: &str = "/monitor/processes";
@@ -165,6 +167,12 @@ pub fn route_meta(path: &str) -> Option<RouteMeta> {
         }),
         THEME_ROUTE => Some(RouteMeta {
             title: BarTitle::Fixed("theme"),
+            leading: BarLeading::Back,
+            action: None,
+            guarded: false,
+        }),
+        THEME_CREDITS_ROUTE => Some(RouteMeta {
+            title: BarTitle::Fixed("theme credits"),
             leading: BarLeading::Back,
             action: None,
             guarded: false,
@@ -680,6 +688,9 @@ pub(crate) fn build_routes(
                 Route::new(THEME_ROUTE, {
                     let overlays = overlays.clone();
                     move |_params: &RouteParams| theme_page(overlays.clone())
+                }),
+                Route::new(THEME_CREDITS_ROUTE, |_params: &RouteParams| {
+                    theme_credits_page()
                 }),
                 Route::new(MONITOR_ROUTE, {
                     let overlays = overlays.clone();
