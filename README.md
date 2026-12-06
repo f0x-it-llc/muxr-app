@@ -25,11 +25,14 @@ and others) run in, so you can watch and steer them from your phone. It needs
 - Supports read-only tokens, for a device that should watch without typing.
 - Shows the connected server's live cpu, memory, disks, network and processes on a Monitor page, with a vitals row on the Sessions screen; a full-access token can terminate or kill a process. This is a Muxr Pro feature and needs monitoring turned on in `muxrd`, where it is off by default.
 - Protects saved credentials with the device's biometrics. There is no account.
+- Offers 97 colour schemes, dark and light, from 34 families including Muxr's own, such as Gruvbox, Catppuccin, Tokyo Night, Nord and Rosé Pine. Pick one in app settings under theme: the app and an attached terminal change at once, and the choice is kept across launches.
 - Has settings for tokens, fonts and appearance.
 
 ## Price
 
 The app is free for one server. Muxr Pro is a one-time $19.99 purchase, 50% off ($9.99) until January 13, 2027. Pro unlocks more than one server. There is no subscription and no account.
+Three themes are free: Muxr Dark, Muxr Light and Gruvbox Dark. Every other theme comes with Muxr Pro.
+The colour schemes come from their original authors. The `theme credits` page in app settings and `assets/themes/NOTICE.md` list each family with its source, license and copyright notice.
 
 ## Status
 

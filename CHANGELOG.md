@@ -9,6 +9,7 @@ Versions are the store versions, and dates are release dates.
 
 - The app works with tmux sessions, on a muxrd with the tmux backend.
 - The app works with rex sessions, on a muxrd with the rex backend.
+- Themes: 97 colour schemes, dark and light, on Android and iOS. Pick one in app settings under theme; the app and an attached terminal change at once, and the choice is kept across launches. Muxr Dark, Muxr Light and Gruvbox Dark are free, and every other theme needs Muxr Pro. The `theme credits` page in app settings and `assets/themes/NOTICE.md` credit the theme authors.
 
 ## 1.0.3 - 2026-11-27
 
