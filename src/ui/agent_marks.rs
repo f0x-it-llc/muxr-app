@@ -6,11 +6,12 @@ use frust::{
     Align, Alignment, AnyView, EdgeInsets, Padding, SizedBox, View, any, colored_box, container,
     stack,
 };
-use frust_glyph::{BadgeVariant, avatar, badge};
+use frust_glyph::{AvatarView, BadgeVariant, avatar, badge};
 
 use crate::agents::{AgentStatus, AgentSummary};
 use crate::ui::paint::{GLOW_SPREAD, GLOW_STD_DEV, HAIRLINE, RADIUS_FULL};
 use crate::ui::palette::{Palette, active_theme, washed};
+use crate::ui::themes::contrast;
 
 pub const DOT: f64 = 8.0;
 /// A blocked dot's halo slot: the dot plus a 25 % ring around it.
@@ -20,7 +21,12 @@ const HALO_ALPHA: f32 = 0.25;
 struct KindMark {
     monogram: &'static str,
     accent: Color,
+    /// The `outline`-role border a brand colour needs to stay visible on its surface.
+    ring: Option<Color>,
 }
+
+/// Below this contrast against its surface a brand colour gets a ring.
+const RING_MIN_CONTRAST: f64 = 3.0;
 
 const CLAUDE: Color = Color::from_rgb8(0xD9, 0x77, 0x57);
 const CODEX: Color = Color::from_rgb8(0x74, 0xAA, 0x9C);
@@ -47,7 +53,12 @@ fn kind_mark(kind: &str, colors: &Palette) -> KindMark {
         "pi" => ("π", PI),
         _ => (UNKNOWN_MONOGRAM, colors.fg_muted),
     };
-    KindMark { monogram, accent }
+    let ring = (contrast(accent, colors.surface) < RING_MIN_CONTRAST).then_some(colors.outline);
+    KindMark {
+        monogram,
+        accent,
+        ring,
+    }
 }
 
 pub fn status_tone(colors: &Palette, status: AgentStatus) -> Color {
@@ -100,7 +111,17 @@ pub fn status_dot<S: 'static>(status: AgentStatus) -> impl View<S> {
 pub fn kind_tile<S: 'static>(kind: &str, size: f64) -> impl View<S> {
     let colors = Palette::from_theme(&active_theme());
     let mark = kind_mark(kind, &colors);
-    avatar(mark.monogram).size(size).accent(mark.accent)
+    ringed(
+        avatar(mark.monogram).size(size).accent(mark.accent),
+        mark.ring,
+    )
+}
+
+fn ringed(tile: AvatarView, ring: Option<Color>) -> AvatarView {
+    match ring {
+        Some(color) => tile.border_color(color),
+        None => tile,
+    }
 }
 
 pub fn kind_tiles<S: 'static>(kinds: &[String], max: usize) -> impl View<S> {
@@ -112,11 +133,11 @@ pub fn kind_tiles<S: 'static>(kinds: &[String], max: usize) -> impl View<S> {
     let mut layers = stack::<S>();
     for (i, kind) in kinds[..shown].iter().enumerate() {
         let mark = kind_mark(kind, &colors);
-        let tile = opaque_tile::<S>(mark.monogram, mark.accent, size, &colors);
+        let tile = opaque_tile::<S>(mark.monogram, mark.accent, mark.ring, size, &colors);
         layers = layers.child(offset(i, step, any(tile)));
     }
     if hidden > 0 {
-        let tail = opaque_tile::<S>(format!("+{hidden}"), colors.fg_muted, size, &colors);
+        let tail = opaque_tile::<S>(format!("+{hidden}"), colors.fg_muted, None, size, &colors);
         layers = layers.child(offset(shown, step, any(tail)));
     }
     layers
@@ -126,14 +147,18 @@ pub fn kind_tiles<S: 'static>(kinds: &[String], max: usize) -> impl View<S> {
 fn opaque_tile<S: 'static>(
     label: impl Into<String>,
     accent: Color,
+    ring: Option<Color>,
     size: f64,
     colors: &Palette,
 ) -> impl View<S> {
-    avatar(label).size(size).accent(accent).background(washed(
-        colors.surface,
-        accent,
-        TILE_WASH_ALPHA,
-    ))
+    ringed(
+        avatar(label).size(size).accent(accent).background(washed(
+            colors.surface,
+            accent,
+            TILE_WASH_ALPHA,
+        )),
+        ring,
+    )
 }
 
 fn offset<S: 'static>(index: usize, step: f64, tile: AnyView<S>) -> impl View<S> {
@@ -190,6 +215,34 @@ pub fn summary_line(summary: &AgentSummary) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::themes::{find, theme_for};
+
+    fn palette_of(id: &str) -> Palette {
+        Palette::from_theme(&theme_for(id, frust_glyph::baseline()))
+    }
+
+    #[test]
+    fn a_near_white_brand_colour_gets_the_outline_ring_on_a_light_surface() {
+        let light = palette_of("catppuccin-latte");
+        let mark = kind_mark("cursor", &light);
+        assert_eq!(mark.accent, CURSOR, "no recolouring");
+        assert_eq!(mark.ring, Some(light.outline));
+    }
+
+    #[test]
+    fn a_high_contrast_brand_colour_gets_no_ring() {
+        let dark = palette_of("muxr-dark");
+        for kind in [
+            "claude", "codex", "gemini", "cursor", "opencode", "copilot", "pi",
+        ] {
+            assert_eq!(kind_mark(kind, &dark).ring, None, "{kind} on muxr-dark");
+        }
+        assert!(find("catppuccin-latte").is_some());
+        let light = palette_of("catppuccin-latte");
+        let dark_ink = Palette::from_theme(&theme_for("gruvbox-dark", frust_glyph::baseline()));
+        assert_eq!(kind_mark("gemini", &dark_ink).ring, None);
+        assert_eq!(light.outline, kind_mark("cursor", &light).ring.unwrap());
+    }
 
     #[test]
     fn glyphs_are_the_design_shapes() {

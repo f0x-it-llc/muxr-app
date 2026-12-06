@@ -7,7 +7,7 @@ use frust::authoring::{
     Affine, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, LayoutCtx, PaintCtx, PaintScene,
     Point, SemanticsCtx, Size, View, Widget, build_child, rebuild_child, teardown_child,
 };
-use frust::{FrameTime, Image, ImageFit, ImageSource, ImageView, RwSignal, Set, Theme};
+use frust::{Brightness, FrameTime, Image, ImageFit, ImageSource, ImageView, RwSignal, Set, Theme};
 
 use super::spec;
 use super::{ShapedGlyph, delta_ms, fill_size, mono_style, reduce_motion};
@@ -79,6 +79,12 @@ pub fn icon_visual(elapsed_ms: f64, reduce_motion: bool) -> IconVisual {
     }
 }
 
+/// The dark raster is a tile of its own, wrong on a light page: a Light theme (or a failed
+/// decode) gets the vector icon in scheme colours.
+pub(crate) fn paints_vector(has_raster: bool, theme: Option<&Theme>) -> bool {
+    !has_raster || theme.is_some_and(|theme| theme.brightness == Brightness::Light)
+}
+
 #[derive(Clone)]
 pub enum IconArt {
     Image(ImageSource),
@@ -129,6 +135,8 @@ pub struct IconPhaseWidget {
     fallback_glyph: Option<ShapedGlyph>,
     fallback_style: Option<TextStyle>,
     icon_origin: Point,
+    /// Whether the last layout chose the vector icon over the raster.
+    vector: bool,
     elapsed_ms: f64,
     last_frame: Option<FrameTime>,
     on_phase: Option<RwSignal<IconPhase>>,
@@ -183,6 +191,7 @@ impl<State: 'static> View<State> for IconPhaseView<State> {
             fallback_glyph: None,
             fallback_style: None,
             icon_origin: Point::ZERO,
+            vector: false,
             elapsed_ms: 0.0,
             last_frame: None,
             on_phase: self.on_phase,
@@ -231,21 +240,20 @@ impl Widget for IconPhaseWidget {
             (size.height - icon.height) / 2.0,
         );
 
-        match &mut self.child {
-            Some(pod) => {
-                pod.layout_child(ctx, &BoxConstraints::tight(icon));
-                pod.set_origin(self.icon_origin);
-            }
-            None => {
-                let theme = Theme::from_layout_ctx(ctx).cloned();
-                let style = mono_style(
-                    theme.as_ref(),
-                    (spec::ICON_SIZE * FALLBACK_GLYPH_FRACTION) as f32,
-                );
-                if self.fallback_style.as_ref() != Some(&style) {
-                    self.fallback_glyph = Some(ShapedGlyph::shape(ctx, FALLBACK_GLYPH, &style));
-                    self.fallback_style = Some(style);
-                }
+        if let Some(pod) = &mut self.child {
+            pod.layout_child(ctx, &BoxConstraints::tight(icon));
+            pod.set_origin(self.icon_origin);
+        }
+        let theme = Theme::from_layout_ctx(ctx).cloned();
+        self.vector = paints_vector(self.child.is_some(), theme.as_ref());
+        if self.vector {
+            let style = mono_style(
+                theme.as_ref(),
+                (spec::ICON_SIZE * FALLBACK_GLYPH_FRACTION) as f32,
+            );
+            if self.fallback_style.as_ref() != Some(&style) {
+                self.fallback_glyph = Some(ShapedGlyph::shape(ctx, FALLBACK_GLYPH, &style));
+                self.fallback_style = Some(style);
             }
         }
         size
@@ -274,8 +282,8 @@ impl Widget for IconPhaseWidget {
                 visual.opacity as f32,
             );
             match &mut self.child {
-                Some(pod) => pod.paint_child(ctx, scene),
-                None => self.paint_fallback(ctx, scene, origin),
+                Some(pod) if !self.vector => pod.paint_child(ctx, scene),
+                _ => self.paint_fallback(ctx, scene, origin),
             }
             scene.pop_layer();
             scene.pop_transform();
@@ -298,6 +306,17 @@ impl Widget for IconPhaseWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_light_theme_paints_the_vector_icon_and_a_dark_one_the_raster() {
+        let base = frust_glyph::baseline();
+        let light = crate::ui::themes::theme_for("gruvbox-light", base.clone());
+        let dark = crate::ui::themes::theme_for("gruvbox-dark", base);
+        assert!(paints_vector(true, Some(&light)));
+        assert!(!paints_vector(true, Some(&dark)));
+        assert!(!paints_vector(true, None));
+        assert!(paints_vector(false, Some(&dark)), "no raster, no choice");
+    }
 
     #[test]
     fn the_first_frame_starts_scaled_down_and_invisible() {

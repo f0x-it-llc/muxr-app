@@ -15,7 +15,7 @@ use frust::{FrameTime, Theme};
 use super::spec;
 use super::{
     ShapedGlyph, SplashRng, accent_ink, delta_ms, fill_size, frame_factor, mono_style,
-    reduce_motion, with_alpha,
+    rain_head_color, reduce_motion, with_alpha,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,6 +247,7 @@ impl Widget for RainWidget {
         let fade = overall_fade(self.elapsed_ms);
         let factor = frame_factor(delta);
         let ink = accent_ink(theme);
+        let head = rain_head_color(theme);
         let origin = ctx.origin();
         let height = self.size.height;
 
@@ -277,7 +278,7 @@ impl Widget for RainWidget {
                 // A fresh glyph per cell per frame: the source's flicker.
                 let glyph = spec::pool_to_distinct(self.rng.below(spec::POOL_LEN));
                 let color = if trail == 0 {
-                    with_alpha(spec::RAIN_HEAD_COLOR, trail_alpha(trail, fade))
+                    with_alpha(head, trail_alpha(trail, fade))
                 } else {
                     with_alpha(ink, trail_alpha(trail, fade))
                 };

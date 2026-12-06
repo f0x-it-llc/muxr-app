@@ -2,11 +2,15 @@ use frust::authoring::Color;
 use frust::authoring::text::TextStyle;
 use frust::{StatusPalette, Theme};
 
+use crate::ui::themes::TerminalColors;
+
 const AMBER_FAINT_ALPHA: f32 = 0.12;
 const AMBER_BORDER_ALPHA: f32 = 0.35;
 const FG_DIM_ALPHA: f32 = 0.62;
 const FG_FAINTEST_ALPHA: f32 = 0.22;
 /// The terminal's ANSI magenta: Glyph has no magenta token.
+/// ANSI slot 5 of a terminal colour scheme.
+const ANSI_MAGENTA_SLOT: usize = 5;
 const MAGENTA: Color = Color::from_rgb8(0xd9, 0x8a, 0xdf);
 
 pub fn active_theme() -> Theme {
@@ -74,7 +78,9 @@ impl Palette {
             cyan_faint: status.map_or(scheme.tertiary_container, |s| {
                 s.colors(theme.brightness).info_container
             }),
-            magenta: MAGENTA,
+            magenta: theme
+                .extension::<TerminalColors>()
+                .map_or(MAGENTA, |terminal| terminal.ansi[ANSI_MAGENTA_SLOT]),
         }
     }
 }
@@ -189,6 +195,25 @@ mod tests {
             palette.magenta,
             crate::features::terminal::presentation::term::style::ANSI_MAGENTA
         );
+    }
+
+    #[test]
+    fn a_light_community_theme_has_a_page_lighter_than_its_text() {
+        let theme = crate::ui::themes::theme_for("gruvbox-light", frust_glyph::baseline());
+        let palette = Palette::from_theme(&theme);
+        let lightness = |c: Color| c.components[0] + c.components[1] + c.components[2];
+        assert!(lightness(palette.page) > lightness(palette.fg));
+    }
+
+    #[test]
+    fn a_theme_with_terminal_colours_takes_its_magenta_from_ansi_slot_five() {
+        let theme = crate::ui::themes::theme_for("gruvbox-dark", frust_glyph::baseline());
+        let terminal = theme
+            .extension::<TerminalColors>()
+            .expect("a community theme carries its terminal colours");
+        let palette = Palette::from_theme(&theme);
+        assert_eq!(palette.magenta, terminal.ansi[5]);
+        assert_ne!(palette.magenta, MAGENTA);
     }
 
     #[test]
