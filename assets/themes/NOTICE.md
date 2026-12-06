@@ -3,11 +3,17 @@
 The community themes in Muxr are terminal colour schemes made by their authors and shared under open-source licences. Each family is listed below with its source, licence and copyright notice. The full licence texts follow.
 
 ## iTerm2-Color-Schemes
-
-The colour values were collected from https://github.com/mbadolato/iTerm2-Color-Schemes at commit 46506c5.
+Unless a family says otherwise, its colour values were collected from https://github.com/mbadolato/iTerm2-Color-Schemes at commit 46506c5.
 
 - Licence: MIT
 - Copyright (c) 2011 to Present Mark Badolato
+
+## Apprentice
+
+- Source: https://github.com/romainl/Apprentice
+- Licence: MIT
+- Themes: 1
+- Copyright (c) 2016 Romain Lafourcade
 
 ## Ayu
 
@@ -23,13 +29,28 @@ The colour values were collected from https://github.com/mbadolato/iTerm2-Color-
 - Themes: 4
 - Copyright (c) 2021 Catppuccin
 
+## Deus
+
+- Source: https://github.com/ajmwagar/vim-deus
+- Licence: MIT
+- Themes: 1
+- Copyright (c) 2017 Avery Wagar
+
+## Dracula
+
+- Source: https://github.com/dracula/ghostty
+- Licence: MIT
+- Themes: 1
+- Copyright (c) 2023 Dracula Theme
+
 ## Everforest
 
 - Source: https://github.com/icewind/everforest.iterm2
 - Licence: MIT
-- Themes: 1
+- Themes: 3
 - Copyright (c) 2021 Nikolai Osaulenko
 - Based on https://github.com/sainnhe/everforest, Copyright (c) 2019 sainnhe (MIT)
+- The Dark Med and Dark Soft variants come from the same repository.
 
 ## GitHub
 
@@ -37,6 +58,13 @@ The colour values were collected from https://github.com/mbadolato/iTerm2-Color-
 - Licence: MIT
 - Themes: 8
 - Copyright (c) 2020 Primer
+
+## Gotham
+
+- Source: https://github.com/whatyouhide/vim-gotham
+- Licence: MIT
+- Themes: 1
+- Copyright (c) 2014 Andrea Leopardi
 
 ## Gruvbox
 
@@ -57,8 +85,16 @@ The colour values were collected from https://github.com/mbadolato/iTerm2-Color-
 
 - Source: https://github.com/rebelot/kanagawa.nvim
 - Licence: MIT
-- Themes: 2
+- Themes: 3
 - Copyright (c) 2021 Tommaso Laurenzi
+- Kanagawa Lotus comes from the same repository (extras/alacritty).
+
+## Lucario
+
+- Source: https://github.com/raphamorim/lucario
+- Licence: MIT
+- Themes: 1
+- Copyright (c) 2014-present Raphael Amorim
 
 ## Miasma
 
@@ -74,6 +110,20 @@ The colour values were collected from https://github.com/mbadolato/iTerm2-Color-
 - Themes: 1
 - Copyright (c) 2017-present vim-moonfly-colors authors
 
+## Night Owl
+
+- Source: https://github.com/sdras/night-owl-vscode-theme
+- Licence: MIT
+- Themes: 2
+- Copyright (c) 2018 Sarah Drasner
+
+## Nightfly
+
+- Source: https://github.com/bluz71/vim-nightfly-colors
+- Licence: MIT
+- Themes: 1
+- Copyright (c) 2020-present vim-nightfly-colors authors
+
 ## Nightfox
 
 - Source: https://github.com/EdenEast/nightfox.nvim
@@ -81,12 +131,27 @@ The colour values were collected from https://github.com/mbadolato/iTerm2-Color-
 - Themes: 7
 - Copyright (c) 2021 James Simpson
 
+## Noctis
+
+- Source: https://github.com/liviuschera/noctis
+- Licence: MIT
+- Themes: 11
+- Copyright (c) 2018 Liviu Schera
+
 ## Nord
 
 - Source: https://github.com/nordtheme/iterm2
 - Licence: MIT
-- Themes: 2
+- Themes: 3
 - Copyright (c) 2016-present Sven Greb <development@svengreb.de> (https://www.svengreb.de)
+- Nord Wave: https://github.com/dimitrisnl/nord-wave, Copyright (c) 2026 Dimitrios Lytras (MIT)
+
+## Nordic
+
+- Source: https://github.com/AlexvZyl/nordic.nvim
+- Licence: MIT
+- Themes: 1
+- Copyright (c) 2023 Alexander van Zyl
 
 ## One
 
@@ -101,6 +166,13 @@ The colour values were collected from https://github.com/mbadolato/iTerm2-Color-
 - Licence: MIT
 - Themes: 2
 - Copyright (c) 2019 Son A. Pham <sp@sonpham.me>
+
+## Posterpole
+
+- Source: https://github.com/ilof2/posterpole.nvim
+- Licence: MIT
+- Themes: 1
+- Copyright (c) 2024 Ilya
 
 ## Rosé Pine
 
@@ -124,6 +196,13 @@ The colour values were collected from https://github.com/mbadolato/iTerm2-Color-
 - Themes: 1
 - Copyright (c) Ahmad Awais (https://AhmadAwais.com/). The upstream README and package.json declare MIT.
 
+## Solarized
+
+- Source: https://github.com/altercation/solarized
+- Licence: MIT
+- Themes: 1
+- Copyright (c) 2011 Ethan Schoonover
+
 ## Sonokai
 
 - Source: https://github.com/sainnhe/sonokai
@@ -138,6 +217,13 @@ The colour values were collected from https://github.com/mbadolato/iTerm2-Color-
 - Themes: 1
 - Copyright (c) 2018 Daniel Berg
 - Copyright (c) 2018 Srcery Contributers
+
+## Tender
+
+- Source: https://github.com/jacoborus/tender.vim
+- Licence: MIT
+- Themes: 1
+- Copyright (c) 2020 Jacobo Tabernero
 
 ## Tokyo Night
 

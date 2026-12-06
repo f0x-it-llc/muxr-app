@@ -1,9 +1,27 @@
-# Terminal colour schemes compiled into the app by build.rs. Values come from
-# https://github.com/mbadolato/iTerm2-Color-Schemes (MIT) at `source_commit`; licences and
-# credits are in NOTICE.md. `id` is stored in user preferences: never rename one.
+# Terminal colour schemes compiled into the app by build.rs. Each theme names its `source`:
+# most values come from https://github.com/mbadolato/iTerm2-Color-Schemes (MIT) at
+# `source_commit`, the rest from the theme's own repository. Licences and credits are in
+# NOTICE.md. `id` is stored in user preferences: never rename one.
 
 schema = 1
 source_commit = "46506c5bc0b478325c28edc8ad371151267ee2af"
+
+[[theme]]
+id = "apprentice"
+family = "Apprentice"
+name = "Apprentice"
+mode = "dark"
+accent = 4
+license = "MIT"
+source = "https://github.com/romainl/Apprentice"
+background = "#262626"
+foreground = "#bcbcbc"
+cursor = "#bcbcbc"
+selection = "#87afd7"
+ansi = [
+    "#1c1c1c", "#af5f5f", "#5f875f", "#87875f", "#5f87af", "#5f5f87", "#5f8787", "#6c6c6c",
+    "#444444", "#ff8700", "#87af87", "#ffffaf", "#87afd7", "#8787af", "#5fafaf", "#ffffff",
+]
 
 [[theme]]
 id = "ayu-mirage"
@@ -91,6 +109,40 @@ ansi = [
 ]
 
 [[theme]]
+id = "deus"
+family = "Deus"
+name = "Deus"
+mode = "dark"
+accent = 2
+license = "MIT"
+source = "https://github.com/ajmwagar/vim-deus"
+background = "#2c323b"
+foreground = "#eaeaea"
+cursor = "#eaeaea"
+selection = "#eaeaea"
+ansi = [
+    "#242a32", "#d54e53", "#98c379", "#e5c07b", "#83a598", "#c678dd", "#70c0ba", "#eaeaea",
+    "#666666", "#ec3e45", "#90c966", "#edbf69", "#73ba9f", "#c858e9", "#2bcec2", "#ffffff",
+]
+
+[[theme]]
+id = "dracula"
+family = "Dracula"
+name = "Dracula"
+mode = "dark"
+accent = 5
+license = "MIT"
+source = "https://github.com/dracula/ghostty"
+background = "#282a36"
+foreground = "#f8f8f2"
+cursor = "#f8f8f2"
+selection = "#44475a"
+ansi = [
+    "#21222c", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
+    "#6272a4", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff",
+]
+
+[[theme]]
 id = "everforest-dark-hard"
 family = "Everforest"
 name = "Everforest Dark Hard"
@@ -102,6 +154,40 @@ background = "#1e2326"
 foreground = "#d3c6aa"
 cursor = "#e69875"
 selection = "#4c3743"
+ansi = [
+    "#7a8478", "#e67e80", "#a7c080", "#dbbc7f", "#7fbbb3", "#d699b6", "#83c092", "#f2efdf",
+    "#a6b0a0", "#f85552", "#8da101", "#dfa000", "#3a94c5", "#df69ba", "#35a77c", "#fffbef",
+]
+
+[[theme]]
+id = "everforest-dark-med"
+family = "Everforest"
+name = "Everforest Dark Med"
+mode = "dark"
+accent = 2
+license = "MIT"
+source = "https://github.com/icewind/everforest.iterm2"
+background = "#232a2e"
+foreground = "#d3c6aa"
+cursor = "#e69875"
+selection = "#543a48"
+ansi = [
+    "#7a8478", "#e67e80", "#a7c080", "#dbbc7f", "#7fbbb3", "#d699b6", "#83c092", "#f2efdf",
+    "#a6b0a0", "#f85552", "#8da101", "#dfa000", "#3a94c5", "#df69ba", "#35a77c", "#fffbef",
+]
+
+[[theme]]
+id = "everforest-dark-soft"
+family = "Everforest"
+name = "Everforest Dark Soft"
+mode = "dark"
+accent = 2
+license = "MIT"
+source = "https://github.com/icewind/everforest.iterm2"
+background = "#293136"
+foreground = "#d3c6aa"
+cursor = "#e69875"
+selection = "#5c3f4f"
 ansi = [
     "#7a8478", "#e67e80", "#a7c080", "#dbbc7f", "#7fbbb3", "#d699b6", "#83c092", "#f2efdf",
     "#a6b0a0", "#f85552", "#8da101", "#dfa000", "#3a94c5", "#df69ba", "#35a77c", "#fffbef",
@@ -241,6 +327,23 @@ selection = "#0e1116"
 ansi = [
     "#0e1116", "#a0111f", "#024c1a", "#3f2200", "#0349b4", "#622cbc", "#1b7c83", "#66707b",
     "#4b535d", "#86061d", "#055d20", "#4e2c00", "#1168e3", "#844ae7", "#3192aa", "#88929d",
+]
+
+[[theme]]
+id = "gotham"
+family = "Gotham"
+name = "Gotham"
+mode = "dark"
+accent = 6
+license = "MIT"
+source = "https://github.com/whatyouhide/vim-gotham"
+background = "#0c1014"
+foreground = "#99d1ce"
+cursor = "#99d1ce"
+selection = "#091f2e"
+ansi = [
+    "#0c1014", "#c23127", "#2aa889", "#edb443", "#195466", "#4e5166", "#33859e", "#99d1ce",
+    "#0c1014", "#c23127", "#2aa889", "#edb443", "#195466", "#4e5166", "#33859e", "#99d1ce",
 ]
 
 [[theme]]
@@ -414,6 +517,23 @@ ansi = [
 ]
 
 [[theme]]
+id = "kanagawa-lotus"
+family = "Kanagawa"
+name = "Kanagawa Lotus"
+mode = "light"
+accent = 4
+license = "MIT"
+source = "https://github.com/rebelot/kanagawa.nvim"
+background = "#f2ecbc"
+foreground = "#545464"
+cursor = "#545464"
+selection = "#c9cbd1"
+ansi = [
+    "#1f1f28", "#c84053", "#6f894e", "#77713f", "#4d699b", "#b35b79", "#597b75", "#545464",
+    "#8a8980", "#d7474b", "#6e915f", "#836f4a", "#6693bf", "#624c83", "#5e857a", "#43436c",
+]
+
+[[theme]]
 id = "kanagawa-wave"
 family = "Kanagawa"
 name = "Kanagawa Wave"
@@ -428,6 +548,23 @@ selection = "#dcd7ba"
 ansi = [
     "#090618", "#c34043", "#76946a", "#c0a36e", "#7e9cd8", "#957fb8", "#6a9589", "#c8c093",
     "#727169", "#e82424", "#98bb6c", "#e6c384", "#7fb4ca", "#938aa9", "#7aa89f", "#dcd7ba",
+]
+
+[[theme]]
+id = "lucario"
+family = "Lucario"
+name = "Lucario"
+mode = "dark"
+accent = 3
+license = "MIT"
+source = "https://github.com/raphamorim/lucario"
+background = "#2b3e50"
+foreground = "#f8f8f2"
+cursor = "#f8f8f2"
+selection = "#f8f8f2"
+ansi = [
+    "#19242f", "#e94b35", "#199c4b", "#f0cc04", "#5c98cd", "#ca94ff", "#8be0fd", "#f8f8f2",
+    "#2f3943", "#ff6541", "#72cc5a", "#ffffa5", "#d6acff", "#d4a9ff", "#b9ecfd", "#ffffff",
 ]
 
 [[theme]]
@@ -462,6 +599,57 @@ selection = "#b2ceee"
 ansi = [
     "#323437", "#ff5454", "#8cc85f", "#e3c78a", "#80a0ff", "#cf87e8", "#79dac8", "#c6c6c6",
     "#949494", "#ff5189", "#36c692", "#c6c684", "#74b2ff", "#ae81ff", "#85dc85", "#e4e4e4",
+]
+
+[[theme]]
+id = "light-owl"
+family = "Night Owl"
+name = "Light Owl"
+mode = "light"
+accent = 4
+license = "MIT"
+source = "https://github.com/sdras/night-owl-vscode-theme"
+background = "#f6f6f6"
+foreground = "#403f53"
+cursor = "#90a7b2"
+selection = "#e0e0e0"
+ansi = [
+    "#403f53", "#de3d3b", "#08916a", "#e0af02", "#288ed7", "#d6438a", "#2aa298", "#93a1a1",
+    "#403f53", "#de3d3b", "#08916a", "#daaa01", "#288ed7", "#d6438a", "#2aa298", "#93a1a1",
+]
+
+[[theme]]
+id = "night-owl"
+family = "Night Owl"
+name = "Night Owl"
+mode = "dark"
+accent = 4
+license = "MIT"
+source = "https://github.com/sdras/night-owl-vscode-theme"
+background = "#011627"
+foreground = "#d6deeb"
+cursor = "#80a4c2"
+selection = "#1b90dd"
+ansi = [
+    "#011627", "#ef5350", "#22da6e", "#c5e478", "#82aaff", "#c792ea", "#21c7a8", "#ffffff",
+    "#575656", "#ef5350", "#22da6e", "#ffeb95", "#82aaff", "#c792ea", "#7fdbca", "#ffffff",
+]
+
+[[theme]]
+id = "nightfly"
+family = "Nightfly"
+name = "Nightfly"
+mode = "dark"
+accent = 4
+license = "MIT"
+source = "https://github.com/bluz71/vim-nightfly-colors"
+background = "#011627"
+foreground = "#bdc1c6"
+cursor = "#9ca1aa"
+selection = "#b2ceee"
+ansi = [
+    "#1d3b53", "#fc514e", "#a1cd5e", "#e3d18a", "#82aaff", "#c792ea", "#7fdbca", "#a1aab8",
+    "#7c8f8f", "#ff5874", "#21c7a8", "#ecc48d", "#82aaff", "#ae81ff", "#7fdbca", "#d6deeb",
 ]
 
 [[theme]]
@@ -584,6 +772,193 @@ ansi = [
 ]
 
 [[theme]]
+id = "noctis"
+family = "Noctis"
+name = "Noctis"
+mode = "dark"
+accent = 6
+license = "MIT"
+source = "https://github.com/liviuschera/noctis"
+background = "#03191b"
+foreground = "#b2cacd"
+cursor = "#b2cacd"
+selection = "#169fb1"
+ansi = [
+    "#324a4d", "#e66533", "#49e9a6", "#e4b781", "#49ace9", "#df769b", "#49d6e9", "#b2cacd",
+    "#47686c", "#e97749", "#60ebb1", "#e69533", "#60b6eb", "#e798b3", "#60dbeb", "#c1d4d7",
+]
+
+[[theme]]
+id = "noctis-azureus"
+family = "Noctis"
+name = "Noctis Azureus"
+mode = "dark"
+accent = 6
+license = "MIT"
+source = "https://github.com/liviuschera/noctis"
+background = "#051b29"
+foreground = "#becfda"
+cursor = "#becfda"
+selection = "#1679b6"
+ansi = [
+    "#28353e", "#e66533", "#49e9a6", "#e4b781", "#49ace9", "#df769b", "#49d6e9", "#aec3d0",
+    "#475e6c", "#e97749", "#60ebb1", "#e69533", "#60b6eb", "#e798b3", "#60dbeb", "#becfda",
+]
+
+[[theme]]
+id = "noctis-bordo"
+family = "Noctis"
+name = "Noctis Bordo"
+mode = "dark"
+accent = 6
+license = "MIT"
+source = "https://github.com/liviuschera/noctis"
+background = "#272022"
+foreground = "#cbbec2"
+cursor = "#cbbec2"
+selection = "#997582"
+ansi = [
+    "#47393e", "#e66533", "#49e9a6", "#e4b781", "#49ace9", "#df769b", "#49d6e9", "#b9acb0",
+    "#69545b", "#e97749", "#60ebb1", "#e69533", "#60b6eb", "#e798b3", "#60dbeb", "#cbbec2",
+]
+
+[[theme]]
+id = "noctis-hibernus"
+family = "Noctis"
+name = "Noctis Hibernus"
+mode = "light"
+accent = 6
+license = "MIT"
+source = "https://github.com/liviuschera/noctis"
+background = "#e1eeef"
+foreground = "#005661"
+cursor = "#005661"
+selection = "#ade2eb"
+ansi = [
+    "#003b42", "#e34e1c", "#00b368", "#f49725", "#0094f0", "#ff5792", "#00bdd6", "#8ca6a6",
+    "#004d57", "#ff4000", "#00d17a", "#ff8c00", "#0fa3ff", "#ff6b9f", "#00cbe6", "#bbc3c4",
+]
+
+[[theme]]
+id = "noctis-lilac"
+family = "Noctis"
+name = "Noctis Lilac"
+mode = "light"
+accent = 6
+license = "MIT"
+source = "https://github.com/liviuschera/noctis"
+background = "#e9e7f3"
+foreground = "#0c006b"
+cursor = "#0c006b"
+selection = "#b4adeb"
+ansi = [
+    "#0c006b", "#e34e1c", "#00b368", "#f49725", "#0094f0", "#ff5792", "#00bdd6", "#8ca6a6",
+    "#0f0080", "#ff4000", "#00d17a", "#ff8c00", "#0fa3ff", "#ff6b9f", "#00cbe6", "#bbc3c4",
+]
+
+[[theme]]
+id = "noctis-lux"
+family = "Noctis"
+name = "Noctis Lux"
+mode = "light"
+accent = 6
+license = "MIT"
+source = "https://github.com/liviuschera/noctis"
+background = "#f6edda"
+foreground = "#005661"
+cursor = "#005661"
+selection = "#ade2eb"
+ansi = [
+    "#003b42", "#e34e1c", "#00b368", "#f49725", "#0094f0", "#ff5792", "#00bdd6", "#8ca6a6",
+    "#004d57", "#ff4000", "#00d17a", "#ff8c00", "#0fa3ff", "#ff6b9f", "#00cbe6", "#bbc3c4",
+]
+
+[[theme]]
+id = "noctis-minimus"
+family = "Noctis"
+name = "Noctis Minimus"
+mode = "dark"
+accent = 6
+license = "MIT"
+source = "https://github.com/liviuschera/noctis"
+background = "#0e1920"
+foreground = "#c5cdd3"
+cursor = "#c5cdd3"
+selection = "#496d83"
+ansi = [
+    "#182a35", "#c08872", "#72c09f", "#c8a984", "#6196b8", "#c28097", "#72b7c0", "#c5cdd3",
+    "#425866", "#ca8468", "#84c8ab", "#d1aa7b", "#68a4ca", "#c88da2", "#84c0c8", "#c5d1d3",
+]
+
+[[theme]]
+id = "noctis-obscuro"
+family = "Noctis"
+name = "Noctis Obscuro"
+mode = "dark"
+accent = 6
+license = "MIT"
+source = "https://github.com/liviuschera/noctis"
+background = "#020c0e"
+foreground = "#b2cacd"
+cursor = "#b2cacd"
+selection = "#169fb1"
+ansi = [
+    "#324a4d", "#e66533", "#49e9a6", "#e4b781", "#49ace9", "#df769b", "#49d6e9", "#b2cacd",
+    "#47686c", "#e97749", "#60ebb1", "#e69533", "#60b6eb", "#e798b3", "#60dbeb", "#c1d4d7",
+]
+
+[[theme]]
+id = "noctis-sereno"
+family = "Noctis"
+name = "Noctis Sereno"
+mode = "dark"
+accent = 6
+license = "MIT"
+source = "https://github.com/liviuschera/noctis"
+background = "#041d20"
+foreground = "#b2cacd"
+cursor = "#b2cacd"
+selection = "#169fb1"
+ansi = [
+    "#324a4d", "#e66533", "#49e9a6", "#e4b781", "#49ace9", "#df769b", "#49d6e9", "#b2cacd",
+    "#47686c", "#e97749", "#60ebb1", "#e69533", "#60b6eb", "#e798b3", "#60dbeb", "#c1d4d7",
+]
+
+[[theme]]
+id = "noctis-uva"
+family = "Noctis"
+name = "Noctis Uva"
+mode = "dark"
+accent = 6
+license = "MIT"
+source = "https://github.com/liviuschera/noctis"
+background = "#1f1d30"
+foreground = "#c5c2d6"
+cursor = "#c5c2d6"
+selection = "#6e67a8"
+ansi = [
+    "#302f3d", "#e66533", "#49e9a6", "#e4b781", "#49ace9", "#df769b", "#49d6e9", "#b6b3cc",
+    "#504e65", "#e97749", "#60ebb1", "#e69533", "#60b6eb", "#e798b3", "#60dbeb", "#c5c2d6",
+]
+
+[[theme]]
+id = "noctis-viola"
+family = "Noctis"
+name = "Noctis Viola"
+mode = "dark"
+accent = 6
+license = "MIT"
+source = "https://github.com/liviuschera/noctis"
+background = "#291d35"
+foreground = "#ccbfd9"
+cursor = "#ccbfd9"
+selection = "#8767a8"
+ansi = [
+    "#362f3d", "#e66533", "#49e9a6", "#e4b781", "#49ace9", "#df769b", "#49d6e9", "#bfafcf",
+    "#594e65", "#e97749", "#60ebb1", "#e69533", "#60b6eb", "#e798b3", "#60dbeb", "#ccbfd9",
+]
+
+[[theme]]
 id = "nord"
 family = "Nord"
 name = "Nord"
@@ -615,6 +990,40 @@ selection = "#d8dee9"
 ansi = [
     "#3b4252", "#bf616a", "#96b17f", "#c5a565", "#81a1c1", "#b48ead", "#7bb3c3", "#a5abb6",
     "#4c566a", "#bf616a", "#96b17f", "#c5a565", "#81a1c1", "#b48ead", "#82afae", "#eceff4",
+]
+
+[[theme]]
+id = "nord-wave"
+family = "Nord"
+name = "Nord Wave"
+mode = "dark"
+accent = 6
+license = "MIT"
+source = "https://github.com/dimitrisnl/nord-wave"
+background = "#212121"
+foreground = "#d8dee9"
+cursor = "#ebcb8b"
+selection = "#616161"
+ansi = [
+    "#3b4252", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#88c0d0", "#e5e9f0",
+    "#4c566a", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#8fbcbb", "#eceff4",
+]
+
+[[theme]]
+id = "nordic"
+family = "Nordic"
+name = "Nordic"
+mode = "dark"
+accent = 3
+license = "MIT"
+source = "https://github.com/AlexvZyl/nordic.nvim"
+background = "#242933"
+foreground = "#c0c8d8"
+cursor = "#c0c8d8"
+selection = "#2e3440"
+ansi = [
+    "#191d24", "#bf616a", "#a3be8c", "#ebcb8b", "#5e81ac", "#88c0d0", "#b48ead", "#c0c8d8",
+    "#3b4252", "#c5727a", "#b1c89d", "#efd49f", "#88c0d0", "#be9db8", "#9fc6c5", "#d8dee9",
 ]
 
 [[theme]]
@@ -683,6 +1092,23 @@ selection = "#bfceff"
 ansi = [
     "#383a42", "#e45649", "#50a14f", "#c18401", "#0184bc", "#a626a4", "#0997b3", "#bababa",
     "#4f525e", "#e06c75", "#98c379", "#d8b36e", "#61afef", "#c678dd", "#56b6c2", "#ffffff",
+]
+
+[[theme]]
+id = "posterpole"
+family = "Posterpole"
+name = "Posterpole"
+mode = "dark"
+accent = 3
+license = "MIT"
+source = "https://github.com/ilof2/posterpole.nvim"
+background = "#141414"
+foreground = "#afa79d"
+cursor = "#afa79d"
+selection = "#302c2c"
+ansi = [
+    "#302c2c", "#a97070", "#738c7b", "#c7916b", "#6c7f93", "#7b6284", "#8fa3a2", "#afa79d",
+    "#4b4444", "#bc8f8f", "#8fa396", "#d5ad90", "#8a99a8", "#957b9d", "#8fa3a2", "#c6c0b9",
 ]
 
 [[theme]]
@@ -788,6 +1214,23 @@ ansi = [
 ]
 
 [[theme]]
+id = "solarized-light"
+family = "Solarized"
+name = "Solarized Light"
+mode = "light"
+accent = 4
+license = "MIT"
+source = "https://github.com/altercation/solarized"
+background = "#fcf4dc"
+foreground = "#536870"
+cursor = "#536870"
+selection = "#eae3cb"
+ansi = [
+    "#002831", "#d11c24", "#738a05", "#a57706", "#2176c7", "#c61c6f", "#259286", "#eae3cb",
+    "#001e27", "#bd3613", "#475b62", "#536870", "#708284", "#5956ba", "#819090", "#fcf4dc",
+]
+
+[[theme]]
 id = "sonokai"
 family = "Sonokai"
 name = "Sonokai"
@@ -819,6 +1262,23 @@ selection = "#fce8c3"
 ansi = [
     "#1c1b19", "#ef2f27", "#519f50", "#fbb829", "#2c78bf", "#e02c6d", "#0aaeb3", "#baa67f",
     "#918175", "#f75341", "#98bc37", "#fed06e", "#68a8e4", "#ff5c8f", "#2be4d0", "#fce8c3",
+]
+
+[[theme]]
+id = "tender"
+family = "Tender"
+name = "Tender"
+mode = "dark"
+accent = 3
+license = "MIT"
+source = "https://github.com/jacoborus/tender.vim"
+background = "#282828"
+foreground = "#eeeeee"
+cursor = "#eeeeee"
+selection = "#293b44"
+ansi = [
+    "#282828", "#f43753", "#c9d05c", "#ffc24b", "#b3deef", "#d3b987", "#73cef4", "#eeeeee",
+    "#1d1d1d", "#f43753", "#c9d05c", "#ffc24b", "#b3deef", "#d3b987", "#73cef4", "#ffffff",
 ]
 
 [[theme]]
