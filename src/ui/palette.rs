@@ -8,9 +8,9 @@ const AMBER_FAINT_ALPHA: f32 = 0.12;
 const AMBER_BORDER_ALPHA: f32 = 0.35;
 const FG_DIM_ALPHA: f32 = 0.62;
 const FG_FAINTEST_ALPHA: f32 = 0.22;
-/// The terminal's ANSI magenta: Glyph has no magenta token.
 /// ANSI slot 5 of a terminal colour scheme.
 const ANSI_MAGENTA_SLOT: usize = 5;
+/// The terminal's ANSI magenta, used when the theme has no terminal colours: Glyph has no magenta token.
 const MAGENTA: Color = Color::from_rgb8(0xd9, 0x8a, 0xdf);
 
 pub fn active_theme() -> Theme {

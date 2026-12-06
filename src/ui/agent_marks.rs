@@ -21,8 +21,15 @@ const HALO_ALPHA: f32 = 0.25;
 struct KindMark {
     monogram: &'static str,
     accent: Color,
-    /// The `outline`-role border a brand colour needs to stay visible on its surface.
-    ring: Option<Color>,
+    /// What a brand colour needs to stay visible on its surface.
+    ring: Option<Ring>,
+}
+
+/// The `outline`-role border and the `fg` monogram ink of a mark below the contrast floor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ring {
+    border: Color,
+    ink: Color,
 }
 
 /// Below this contrast against its surface a brand colour gets a ring.
@@ -53,7 +60,10 @@ fn kind_mark(kind: &str, colors: &Palette) -> KindMark {
         "pi" => ("π", PI),
         _ => (UNKNOWN_MONOGRAM, colors.fg_muted),
     };
-    let ring = (contrast(accent, colors.surface) < RING_MIN_CONTRAST).then_some(colors.outline);
+    let ring = (contrast(accent, colors.surface) < RING_MIN_CONTRAST).then_some(Ring {
+        border: colors.outline,
+        ink: colors.fg,
+    });
     KindMark {
         monogram,
         accent,
@@ -117,9 +127,9 @@ pub fn kind_tile<S: 'static>(kind: &str, size: f64) -> impl View<S> {
     )
 }
 
-fn ringed(tile: AvatarView, ring: Option<Color>) -> AvatarView {
+fn ringed(tile: AvatarView, ring: Option<Ring>) -> AvatarView {
     match ring {
-        Some(color) => tile.border_color(color),
+        Some(ring) => tile.border_color(ring.border).foreground(ring.ink),
         None => tile,
     }
 }
@@ -147,7 +157,7 @@ pub fn kind_tiles<S: 'static>(kinds: &[String], max: usize) -> impl View<S> {
 fn opaque_tile<S: 'static>(
     label: impl Into<String>,
     accent: Color,
-    ring: Option<Color>,
+    ring: Option<Ring>,
     size: f64,
     colors: &Palette,
 ) -> impl View<S> {
@@ -215,7 +225,7 @@ pub fn summary_line(summary: &AgentSummary) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::themes::{find, theme_for};
+    use crate::ui::themes::theme_for;
 
     fn palette_of(id: &str) -> Palette {
         Palette::from_theme(&theme_for(id, frust_glyph::baseline()))
@@ -226,7 +236,17 @@ mod tests {
         let light = palette_of("catppuccin-latte");
         let mark = kind_mark("cursor", &light);
         assert_eq!(mark.accent, CURSOR, "no recolouring");
-        assert_eq!(mark.ring, Some(light.outline));
+        assert_eq!(
+            mark.ring,
+            Some(Ring {
+                border: light.outline,
+                ink: light.fg
+            })
+        );
+        assert!(
+            contrast(light.fg, light.surface) >= 4.5,
+            "the monogram stays legible"
+        );
     }
 
     #[test]
@@ -237,11 +257,15 @@ mod tests {
         ] {
             assert_eq!(kind_mark(kind, &dark).ring, None, "{kind} on muxr-dark");
         }
-        assert!(find("catppuccin-latte").is_some());
         let light = palette_of("catppuccin-latte");
         let dark_ink = Palette::from_theme(&theme_for("gruvbox-dark", frust_glyph::baseline()));
         assert_eq!(kind_mark("gemini", &dark_ink).ring, None);
-        assert_eq!(light.outline, kind_mark("cursor", &light).ring.unwrap());
+        assert_eq!(
+            kind_mark("cursor", &light).ring.map(|ring| ring.border),
+            Some(light.outline)
+        );
+        // Above the floor nothing overrides the brand colour as the monogram ink.
+        assert_eq!(kind_mark("gemini", &dark_ink).ring, None);
     }
 
     #[test]
