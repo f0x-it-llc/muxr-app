@@ -9,7 +9,7 @@ use frust::authoring::{
     Role, SemanticsCtx, Size, View, Widget, build_child, erase_callback, rebuild_child,
     teardown_child,
 };
-use frust::{CrossAxisAlignment, IconData, SizedBox, icon, row, text};
+use frust::{CrossAxisAlignment, IconData, SizedBox, Theme, icon, row, text};
 
 use crate::ui::palette::active_theme;
 
@@ -267,7 +267,9 @@ impl Widget for IconButtonWidget {
         self.mark.paint_child(ctx, scene);
         if self.pressed {
             // Washed in the mark's own ink so both a ghost slot and an accent disc darken.
-            let wash = self.ink.unwrap_or(Color::BLACK);
+            let wash = self.ink.unwrap_or_else(|| {
+                Theme::from_paint_ctx(ctx).map_or(Color::BLACK, |theme| theme.scheme().shadow)
+            });
             scene.fill_rounded_rect(origin, size, self.radius, wash.with_alpha(PRESSED_OPACITY));
         }
     }

@@ -15,6 +15,7 @@ pub mod sheet;
 pub mod side_sheet;
 pub mod spacing;
 pub mod splash;
+pub mod themes;
 pub mod toasts;
 pub mod topbar;
 

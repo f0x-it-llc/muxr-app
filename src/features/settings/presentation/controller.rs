@@ -2,11 +2,11 @@
 //! [`SavedServersController`] for the device's saved servers, and [`AppSettingsController`] for
 //! device-wide preferences. Only the last two serve with no server connected.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use clean_signals::{ControllerCore, NoParams, RunOptions};
-use frust::{Get, GetUntracked, RwSignal, Set, spawn_local};
+use frust::{Get, GetUntracked, RwSignal, Set, Update, spawn_local};
 use zeroize::Zeroizing;
 
 use crate::connection::ConnectionController;
@@ -16,6 +16,8 @@ use crate::features::connect::domain::entities::{CredentialStatus, SavedServer};
 use crate::features::connect::presentation::{
     KeyringUnlock, KeyringUnlockOutcome, SAVED_LIST_UNAVAILABLE_MESSAGE,
 };
+use crate::features::pro::domain::entities::{Entitlement, effective_theme_id};
+use crate::features::pro::presentation::controller::ProController;
 use crate::features::settings::domain::entities::{
     AppearancePrefs, AuthToken, CreateTokenRequest, MintedToken, PollPrefs, Preferences, TokenScope,
 };
@@ -24,7 +26,9 @@ use crate::features::settings::domain::repositories::{
 };
 use crate::features::settings::domain::use_cases::{
     CreateToken, ListTokens, LoadPreferences, RevokeToken, UpdateAppearance, UpdatePollPrefs,
+    UpdateTheme,
 };
+use crate::ui::themes;
 use crate::ui::toasts::app_toasts;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -584,12 +588,87 @@ impl AsRef<ControllerCore<AppFailure>> for SavedServersController {
     }
 }
 
+/// App-scoped: the stored theme choice and the theme installed for it, which the entitlement may
+/// overrule without rewriting the choice.
+pub struct ThemeSelection {
+    stored: Mutex<String>,
+    installed: Mutex<Option<String>>,
+    pro: Arc<ProController>,
+}
+
+impl ThemeSelection {
+    /// Installs the effective theme now, then again whenever the entitlement changes.
+    pub fn install(stored: String, pro: Arc<ProController>) -> Arc<Self> {
+        let selection = Arc::new(Self {
+            stored: Mutex::new(stored),
+            installed: Mutex::new(None),
+            pro,
+        });
+        selection.reinstall(selection.pro.entitlement.get_untracked());
+        let follower = Arc::downgrade(&selection);
+        selection.pro.on_entitlement_change(move |entitlement| {
+            if let Some(selection) = follower.upgrade() {
+                selection.reinstall(entitlement);
+            }
+        });
+        selection
+    }
+
+    pub fn stored(&self) -> String {
+        lock(&self.stored).clone()
+    }
+
+    pub fn effective(&self) -> String {
+        self.effective_for(self.pro.entitlement.get_untracked())
+    }
+
+    /// `None` until the first install.
+    pub fn installed(&self) -> Option<String> {
+        lock(&self.installed).clone()
+    }
+
+    fn select(&self, id: &str) {
+        let changed = {
+            let mut stored = lock(&self.stored);
+            let changed = *stored != id;
+            id.clone_into(&mut stored);
+            changed
+        };
+        if changed {
+            self.reinstall(self.pro.entitlement.get_untracked());
+        }
+    }
+
+    fn effective_for(&self, entitlement: Entitlement) -> String {
+        let stored = self.stored();
+        effective_theme_id(&stored, themes::is_free(&stored), entitlement).to_string()
+    }
+
+    /// Installs nothing when the effective theme is the one already installed.
+    fn reinstall(&self, entitlement: Entitlement) {
+        let mut installed = lock(&self.installed);
+        let effective = self.effective_for(entitlement);
+        if installed.as_deref() != Some(effective.as_str()) {
+            themes::apply(&effective);
+            *installed = Some(effective);
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Reads and writes only the device's preference store, so it serves with no server connected.
 pub struct AppSettingsController {
     core: ControllerCore<AppFailure>,
     load_preferences: LoadPreferences,
     update_appearance: UpdateAppearance,
+    update_theme: UpdateTheme,
     update_poll_prefs: UpdatePollPrefs,
+    theme: Arc<ThemeSelection>,
     pub appearance: RwSignal<AppearancePrefs>,
     pub poll: RwSignal<PollPrefs>,
     pub loaded: RwSignal<bool>,
@@ -598,14 +677,24 @@ pub struct AppSettingsController {
 }
 
 impl AppSettingsController {
-    pub fn new(preferences: Arc<dyn PreferencesRepository + Send + Sync>) -> Self {
+    /// The appearance is seeded with the selection's theme, so the signal names it before the first load.
+    pub fn new(
+        preferences: Arc<dyn PreferencesRepository + Send + Sync>,
+        theme: Arc<ThemeSelection>,
+    ) -> Self {
         let defaults = Preferences::defaults();
+        let appearance = AppearancePrefs {
+            theme_id: theme.stored(),
+            ..defaults.appearance
+        };
         Self {
             core: ControllerCore::new(),
             load_preferences: LoadPreferences::new(Arc::clone(&preferences)),
             update_appearance: UpdateAppearance::new(Arc::clone(&preferences)),
+            update_theme: UpdateTheme::new(Arc::clone(&preferences)),
             update_poll_prefs: UpdatePollPrefs::new(preferences),
-            appearance: RwSignal::new(defaults.appearance),
+            theme,
+            appearance: RwSignal::new(appearance),
             poll: RwSignal::new(defaults.poll),
             loaded: RwSignal::new(false),
             restoring: RwSignal::new(false),
@@ -629,6 +718,7 @@ impl AppSettingsController {
         self.loaded.set(true);
     }
 
+    /// Never changes the theme: the store keeps its own, whatever `prefs.theme_id` says.
     pub async fn set_appearance(&self, prefs: AppearancePrefs) {
         if let Ok(stored) = self
             .core
@@ -637,6 +727,22 @@ impl AppSettingsController {
         {
             self.appearance.set(stored);
         }
+    }
+
+    /// Persists the choice as given; what installs is what the entitlement allows.
+    pub async fn set_theme(&self, id: String) {
+        if let Ok(stored) = self
+            .core
+            .run(&self.update_theme, id, RunOptions::default())
+            .await
+        {
+            self.theme.select(&stored);
+            self.appearance.update(|prefs| prefs.theme_id = stored);
+        }
+    }
+
+    pub fn effective_theme_id(&self) -> String {
+        self.theme.effective()
     }
 
     pub async fn set_poll_prefs(&self, prefs: PollPrefs) {
@@ -673,6 +779,7 @@ mod tests {
         MockCredentialService, MockSavedServersRepository,
     };
     use crate::features::connect::domain::entities::TrustMode;
+    use crate::features::pro::data::repositories::MockEntitlementRepository;
     use crate::features::settings::data::repositories::mock_auth_tokens_repository::MOCK_TODAY;
     use crate::features::settings::data::repositories::{
         MockAuthTokensRepository, MockPreferencesRepository,
@@ -798,7 +905,13 @@ mod tests {
     }
 
     fn app_controller() -> AppSettingsController {
-        AppSettingsController::new(Arc::new(MockPreferencesRepository::seeded()))
+        let pro = Arc::new(ProController::new(Arc::new(
+            MockEntitlementRepository::free(),
+        )));
+        AppSettingsController::new(
+            Arc::new(MockPreferencesRepository::seeded()),
+            ThemeSelection::install(Preferences::defaults().appearance.theme_id, pro),
+        )
     }
 
     #[test]

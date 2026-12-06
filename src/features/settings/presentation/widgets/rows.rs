@@ -9,7 +9,9 @@ use frust::authoring::{
     LayoutCtx, PaintCtx, PaintScene, Point, SemanticsCtx, Size, View, Widget, build_child,
     rebuild_child, route_event_single, teardown_child,
 };
-use frust::icons::{CHEVRON_RIGHT, CLOSE, FORMAT_SIZE, LOCK, NOTIFICATIONS, REFRESH, SETTINGS};
+use frust::icons::{
+    CHEVRON_RIGHT, CLOSE, FORMAT_SIZE, LOCK, NOTIFICATIONS, PALETTE, REFRESH, SETTINGS,
+};
 use frust::{
     Align, Alignment, AnyView, Axis, ButtonStyle, CrossAxisAlignment, EdgeInsets, Either,
     FlexChild, FlexView, GestureDetector, IconSource, Padding, SizedBox, ViewSeq, any, button,
@@ -30,7 +32,7 @@ pub(in super::super) const SCROLL_PAD_BOTTOM: f64 = spacing::HERO;
 pub(super) const GROUP_PAD_TOP: f64 = spacing::XL;
 pub(super) const GROUP_PAD_BOTTOM: f64 = spacing::SM;
 /// `.set-row{padding:11px 16px; gap:12px}` — also `.token-item`'s padding.
-pub(super) const ROW_PAD_X: f64 = spacing::XL;
+pub(in super::super) const ROW_PAD_X: f64 = spacing::XL;
 pub(super) const ROW_PAD_Y: f64 = 11.0;
 pub(super) const ROW_GAP: f64 = spacing::BASE;
 /// `.set-ic{width:28px;height:28px}`; the vector is sized above the mock's 12px to match weight.
@@ -246,6 +248,10 @@ pub(in super::super) enum RowAction {
     GettingStarted,
     /// Server settings' `auth tokens` row, which pushes the tokens page.
     AuthTokens,
+    /// App settings' `theme` row, which pushes the theme page.
+    Theme,
+    /// App settings' `theme credits` row, which pushes the notices page.
+    ThemeCredits,
 }
 
 /// A settings screen whose rows answer a tap; each matches every [`RowAction`] it can host.
@@ -403,6 +409,7 @@ fn trailing_slot<S: 'static>(action: RowAction, colors: &Palette) -> Option<impl
 pub(super) const MARK_TOKENS: RowMark = RowMark::Text("#");
 pub(super) const MARK_CREDENTIAL: RowMark = RowMark::Vector(LOCK);
 pub(super) const MARK_FORGET: RowMark = RowMark::Vector(CLOSE);
+pub(super) const MARK_THEME: RowMark = RowMark::Vector(PALETTE);
 pub(super) const MARK_FONT_FAMILY: RowMark = RowMark::Text("abc");
 /// Not the mock's literal `12`, which would go stale when the size changes.
 pub(super) const MARK_FONT_SIZE: RowMark = RowMark::Vector(FORMAT_SIZE);
@@ -412,6 +419,7 @@ pub(super) const MARK_BELL: RowMark = RowMark::Vector(NOTIFICATIONS);
 pub(super) const MARK_APP_SETTINGS: RowMark = RowMark::Vector(SETTINGS);
 pub(super) const MARK_VERSION: RowMark = RowMark::Text("i");
 pub(super) const MARK_GETTING_STARTED: RowMark = RowMark::Text("?");
+pub(super) const MARK_THEME_CREDITS: RowMark = RowMark::Text("c");
 
 #[cfg(test)]
 mod tests {
@@ -531,6 +539,7 @@ mod tests {
             MARK_APP_SETTINGS,
             MARK_VERSION,
             MARK_GETTING_STARTED,
+            MARK_THEME_CREDITS,
         ] {
             let RowMark::Text(glyph) = mark else {
                 continue;

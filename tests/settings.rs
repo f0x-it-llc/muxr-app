@@ -45,32 +45,45 @@ use muxr::features::pro::domain::entities::{
 };
 use muxr::features::pro::domain::repositories::EntitlementRepository;
 use muxr::features::pro::presentation::controller::ProController;
+use muxr::features::pro::presentation::widgets::upgrade_sheet::ALL_THEMES_COPY;
 use muxr::features::pro::presentation::{NOT_NOW_LABEL, NOTHING_TO_RESTORE_TOAST, RESTORE_LABEL};
-use muxr::features::settings::data::repositories::MockAuthTokensRepository;
 use muxr::features::settings::data::repositories::mock_auth_tokens_repository::MOCK_MINTED_SECRET_PREFIX;
+use muxr::features::settings::data::repositories::{
+    MockAuthTokensRepository, MockPreferencesRepository,
+};
 use muxr::features::settings::di::{
     SharedAuthTokensRepository, expect_auth_tokens_repository, expect_preferences_repository,
+    expect_theme_selection,
 };
 use muxr::features::settings::domain::entities::{
-    AppearancePrefs, AuthToken, CreateTokenRequest, MintedToken, TokenScope,
+    AppearancePrefs, AuthToken, CreateTokenRequest, CursorStyle, DEFAULT_THEME_ID, MintedToken,
+    Preferences, TokenScope,
 };
-use muxr::features::settings::domain::repositories::AuthTokensRepository;
+use muxr::features::settings::domain::repositories::{AuthTokensRepository, PreferencesRepository};
 use muxr::features::settings::presentation::app_pages::app_settings_page;
-use muxr::features::settings::presentation::controller::{EpochFence, SavedServersController};
+use muxr::features::settings::presentation::controller::{
+    AppSettingsController, EpochFence, SavedServersController, ThemeSelection,
+};
 use muxr::features::settings::presentation::pages::settings_page;
 use muxr::features::settings::presentation::scramble::{
     TIMELINE_MS, advance_animation_clock_for_tests, set_animation_clock_for_tests,
 };
+use muxr::features::settings::presentation::theme_credits_page::{
+    community_themes, credit_families, theme_credits_page,
+};
+use muxr::features::settings::presentation::theme_page::{CHECKING_PRO_TOAST, theme_page};
 use muxr::features::settings::presentation::token_pages::{open_new_token, tokens_page};
 use muxr::features::settings::presentation::widgets::{
-    CONNECTED_META, CREDENTIAL_CHIP, DELETE_LABEL, FORGET_SERVER_LABEL, NEW_TOKEN_ACTION,
-    NO_MATCH_LABEL, PLAN_LABEL, PRO_GROUP_LABEL, SAVED_CREDENTIAL_LABEL, SERVERS_GROUP_LABEL,
-    SHEET_FOOTNOTE, SWITCH_LABEL, THIS_DEVICE_PREFIX, THIS_SERVER_CHIP, TokenMenu,
-    set_copy_name_sink_for_tests, token_actions_label,
+    CONNECTED_META, CREDENTIAL_CHIP, CURRENT_THEME_VALUE, DARK_TAB, DELETE_LABEL,
+    FORGET_SERVER_LABEL, LIGHT_TAB, NEW_TOKEN_ACTION, NO_MATCH_LABEL, PLAN_LABEL, PRO_GROUP_LABEL,
+    PRO_TAG_LABEL, SAVED_CREDENTIAL_LABEL, SERVERS_GROUP_LABEL, SHEET_FOOTNOTE, SWITCH_LABEL,
+    THEME_LABEL, THIS_DEVICE_PREFIX, THIS_SERVER_CHIP, TokenMenu, set_copy_name_sink_for_tests,
+    token_actions_label,
 };
 use muxr::fonts::catalog::{CatalogStatus, FontState};
 use muxr::fonts::source::FontSource;
 use muxr::routes::{APP_SETTINGS_ROUTE, TOKENS_ROUTE, app_nav, install_app_router};
+use muxr::ui::themes::{MUXR_DARK_ID, MUXR_LIGHT_ID, ThemeMode, all as all_themes};
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
 
@@ -83,6 +96,10 @@ use support::{
 };
 
 const SURFACE: Size = Size::new(800.0, 1700.0);
+/// Tall enough to lay every theme row of either tab inside the viewport.
+/// Tall enough to lay the family list and the whole notice inside the viewport.
+const CREDITS_SURFACE: Size = Size::new(800.0, 40000.0);
+const THEME_SURFACE: Size = Size::new(800.0, 7200.0);
 
 const SCRIM_POINT: Point = Point::new(4.0, 4.0);
 const PANEL_PADDING: f64 = 20.0;
@@ -165,6 +182,8 @@ enum Page {
     Server,
     Tokens,
     App,
+    Theme,
+    ThemeCredits,
 }
 
 struct Harness {
@@ -173,6 +192,7 @@ struct Harness {
     logic: Logic,
     state: AppState,
     tcx: TextContext,
+    surface: Size,
 }
 
 impl Harness {
@@ -208,6 +228,8 @@ impl Harness {
                 Page::Server => any(settings_page(screen_nav)),
                 Page::Tokens => any(tokens_page(screen_nav)),
                 Page::App => any(app_settings_page(screen_nav)),
+                Page::Theme => any(theme_page(screen_nav)),
+                Page::ThemeCredits => any(theme_credits_page()),
             };
             any(Stack(vec![
                 screen,
@@ -225,6 +247,11 @@ impl Harness {
             logic,
             state,
             tcx: TextContext::new(),
+            surface: match page {
+                Page::Theme => THEME_SURFACE,
+                Page::ThemeCredits => CREDITS_SURFACE,
+                Page::Server | Page::Tokens | Page::App => SURFACE,
+            },
         };
         harness.frame();
         harness
@@ -271,7 +298,7 @@ impl Harness {
             &mut self.logic,
             &mut self.state,
             &mut self.tcx,
-            SURFACE,
+            self.surface,
         )
     }
 
@@ -281,7 +308,7 @@ impl Harness {
             &mut self.logic,
             &mut self.state,
             &mut self.tcx,
-            SURFACE,
+            self.surface,
         )
     }
 
@@ -2770,6 +2797,7 @@ fn with_vault_credential(page: Page, unlocked: bool, pro: bool) -> Harness {
     match page {
         Page::Server | Page::Tokens => harness.await_tokens(),
         Page::App => await_label(&mut harness, CRED_LABEL),
+        Page::Theme | Page::ThemeCredits => {}
     }
     if pro {
         pump_until(
@@ -4835,4 +4863,802 @@ fn a_settings_tap_while_a_dock_unlock_is_in_flight_raises_no_prompt() {
     assert!(!keyring.is_unlocked());
     assert!(app_toasts().pending_untracked().is_empty(), "silent");
     drop(dock_ticket);
+}
+
+struct ThemeRig {
+    entitlement: Arc<MockEntitlementRepository>,
+    pro: Arc<ProController>,
+    prefs: Arc<MockPreferencesRepository>,
+    selection: Arc<ThemeSelection>,
+    controller: AppSettingsController,
+}
+
+impl ThemeRig {
+    fn launch(stored: &str, entitlement: MockEntitlementRepository) -> Self {
+        let entitlement = Arc::new(entitlement);
+        let pro = Arc::new(ProController::new(
+            Arc::clone(&entitlement) as SharedEntitlementRepository
+        ));
+        let prefs = Arc::new(MockPreferencesRepository::seeded());
+        block_on_theme(prefs.save_theme_id(stored.to_string())).expect("the launch's stored theme");
+        let selection = ThemeSelection::install(stored.to_string(), Arc::clone(&pro));
+        let controller = AppSettingsController::new(
+            Arc::clone(&prefs) as Arc<dyn PreferencesRepository + Send + Sync>,
+            Arc::clone(&selection),
+        );
+        Self {
+            entitlement,
+            pro,
+            prefs,
+            selection,
+            controller,
+        }
+    }
+
+    fn stored_theme(&self) -> String {
+        self.prefs.snapshot().appearance.theme_id
+    }
+
+    fn settle_entitlement(&self, entitlement: Entitlement) {
+        self.entitlement.set_entitlement(entitlement);
+        block_on_theme(self.pro.refresh());
+    }
+}
+
+fn block_on_theme<T>(fut: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a current-thread runtime")
+        .block_on(fut)
+}
+
+#[test]
+fn the_default_theme_preference_is_the_catalogues_default_theme() {
+    assert_eq!(DEFAULT_THEME_ID, muxr::ui::themes::DEFAULT_THEME_ID);
+    assert_eq!(
+        Preferences::defaults().appearance.theme_id,
+        muxr::ui::themes::DEFAULT_THEME_ID
+    );
+}
+
+#[test]
+fn set_theme_persists_the_choice_and_reads_it_back() {
+    let rig = ThemeRig::launch(DEFAULT_THEME_ID, MockEntitlementRepository::free());
+
+    block_on_theme(rig.controller.set_theme("gruvbox-dark".to_string()));
+
+    assert_eq!(rig.stored_theme(), "gruvbox-dark");
+    assert_eq!(
+        rig.controller.appearance_untracked().theme_id,
+        "gruvbox-dark"
+    );
+    let remounted = AppSettingsController::new(
+        Arc::clone(&rig.prefs) as Arc<dyn PreferencesRepository + Send + Sync>,
+        Arc::clone(&rig.selection),
+    );
+    block_on_theme(remounted.refresh());
+    assert_eq!(remounted.appearance_untracked().theme_id, "gruvbox-dark");
+    assert_eq!(remounted.effective_theme_id(), "gruvbox-dark");
+    assert_eq!(rig.selection.installed().as_deref(), Some("gruvbox-dark"));
+}
+
+#[test]
+fn a_free_install_choosing_a_pro_theme_keeps_the_choice_but_gets_muxr_dark() {
+    let rig = ThemeRig::launch(DEFAULT_THEME_ID, MockEntitlementRepository::free());
+
+    block_on_theme(rig.controller.set_theme("dracula".to_string()));
+
+    assert_eq!(rig.controller.effective_theme_id(), "muxr-dark");
+    assert_eq!(rig.selection.installed().as_deref(), Some("muxr-dark"));
+    assert_eq!(
+        rig.stored_theme(),
+        "dracula",
+        "the choice is never rewritten"
+    );
+    assert_eq!(rig.controller.appearance_untracked().theme_id, "dracula");
+}
+
+#[test]
+fn a_launch_installs_the_stored_theme_the_cached_entitlement_allows() {
+    let free = ThemeRig::launch("dracula", MockEntitlementRepository::free());
+    assert_eq!(free.selection.installed().as_deref(), Some("muxr-dark"));
+
+    let pro = ThemeRig::launch("dracula", MockEntitlementRepository::pro());
+    assert_eq!(pro.selection.installed().as_deref(), Some("dracula"));
+}
+
+#[test]
+fn a_purchase_unlocks_a_stored_pro_theme_and_a_refund_falls_back_to_muxr_dark() {
+    let rig = ThemeRig::launch("dracula", MockEntitlementRepository::free());
+
+    rig.settle_entitlement(Entitlement::Pro);
+    assert_eq!(rig.selection.installed().as_deref(), Some("dracula"));
+
+    rig.settle_entitlement(Entitlement::Free);
+    assert_eq!(rig.selection.installed().as_deref(), Some("muxr-dark"));
+    assert_eq!(rig.selection.stored(), "dracula");
+}
+
+#[test]
+fn an_unsettled_purchase_keeps_a_stored_pro_theme_locked() {
+    let rig = ThemeRig::launch("dracula", MockEntitlementRepository::free());
+
+    rig.settle_entitlement(Entitlement::Pending);
+
+    assert_eq!(rig.controller.effective_theme_id(), "muxr-dark");
+}
+
+#[test]
+fn a_font_change_carries_the_chosen_theme_along() {
+    let rig = ThemeRig::launch("gruvbox-dark", MockEntitlementRepository::free());
+
+    let next = AppearancePrefs {
+        font_size_px: 14,
+        ..rig.controller.appearance_untracked()
+    };
+    block_on_theme(rig.controller.set_appearance(next));
+
+    assert_eq!(rig.stored_theme(), "gruvbox-dark");
+    assert_eq!(rig.selection.installed().as_deref(), Some("gruvbox-dark"));
+}
+
+type AppearanceEdit = fn(AppearancePrefs) -> AppearancePrefs;
+
+const APPEARANCE_EDITS: [(&str, AppearanceEdit); 3] = [
+    ("font size", |prefs| AppearancePrefs {
+        font_size_px: 14,
+        ..prefs
+    }),
+    ("cursor style", |prefs| AppearancePrefs {
+        cursor_style: CursorStyle::Bar,
+        ..prefs
+    }),
+    ("font family", |prefs| AppearancePrefs {
+        font_family: "Space Mono".to_string(),
+        ..prefs
+    }),
+];
+
+impl ThemeRig {
+    fn second_controller(&self) -> AppSettingsController {
+        AppSettingsController::new(
+            Arc::clone(&self.prefs) as Arc<dyn PreferencesRepository + Send + Sync>,
+            Arc::clone(&self.selection),
+        )
+    }
+}
+
+#[test]
+fn an_appearance_edit_from_a_stale_controller_keeps_the_theme_another_controller_chose() {
+    for (edited, edit) in APPEARANCE_EDITS {
+        let rig = ThemeRig::launch(DEFAULT_THEME_ID, MockEntitlementRepository::free());
+        let picker = rig.second_controller();
+        block_on_theme(rig.controller.refresh());
+
+        block_on_theme(picker.set_theme("gruvbox-dark".to_string()));
+        let next = edit(rig.controller.appearance_untracked());
+        block_on_theme(rig.controller.set_appearance(next));
+
+        assert_eq!(
+            rig.prefs.snapshot().appearance,
+            AppearancePrefs {
+                theme_id: "gruvbox-dark".to_string(),
+                ..edit(Preferences::defaults().appearance)
+            },
+            "the {edited} is saved and the stored theme is the picker's"
+        );
+        assert_eq!(
+            rig.selection.installed().as_deref(),
+            Some("gruvbox-dark"),
+            "{edited}"
+        );
+        assert_eq!(
+            rig.controller.effective_theme_id(),
+            "gruvbox-dark",
+            "{edited}"
+        );
+        assert_eq!(
+            rig.controller.appearance_untracked().theme_id,
+            "gruvbox-dark",
+            "the {edited} writer's signal holds the stored theme"
+        );
+    }
+}
+
+#[test]
+fn a_theme_pick_from_a_stale_controller_keeps_the_fonts_and_cursor_another_controller_saved() {
+    let rig = ThemeRig::launch(DEFAULT_THEME_ID, MockEntitlementRepository::free());
+    let picker = rig.second_controller();
+    block_on_theme(rig.controller.refresh());
+    block_on_theme(picker.refresh());
+
+    let edited = APPEARANCE_EDITS
+        .iter()
+        .fold(rig.controller.appearance_untracked(), |prefs, (_, edit)| {
+            edit(prefs)
+        });
+    block_on_theme(rig.controller.set_appearance(edited.clone()));
+    block_on_theme(picker.set_theme("gruvbox-dark".to_string()));
+
+    assert_eq!(
+        rig.prefs.snapshot().appearance,
+        AppearancePrefs {
+            theme_id: "gruvbox-dark".to_string(),
+            ..edited
+        }
+    );
+    assert_eq!(rig.selection.installed().as_deref(), Some("gruvbox-dark"));
+    assert_eq!(picker.appearance_untracked().theme_id, "gruvbox-dark");
+}
+
+#[test]
+fn the_composition_root_publishes_the_theme_selection_at_the_default() {
+    let _g = serial();
+    let _ambient = setup();
+    let _state = MuxrApp.init();
+
+    let selection = muxr::features::settings::di::expect_theme_selection();
+    assert_eq!(selection.stored(), DEFAULT_THEME_ID);
+    assert_eq!(selection.installed().as_deref(), Some(DEFAULT_THEME_ID));
+}
+
+impl Harness {
+    fn theme() -> Self {
+        Self::theme_seeded(|| {})
+    }
+
+    fn theme_seeded(seed: impl FnOnce()) -> Self {
+        let mut harness = Self::mount_page(Page::Theme, seed);
+        harness.await_preferences();
+        harness
+    }
+}
+
+/// A theme picker node: a family heading or a theme row, in tree order.
+#[derive(Debug, PartialEq)]
+enum Listed {
+    Family(String),
+    Theme(String),
+}
+
+fn theme_listing(h: &Harness) -> Vec<Listed> {
+    h.root
+        .semantics()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let label = node.label()?.to_string();
+            match node.role() {
+                Role::Heading => Some(Listed::Family(label)),
+                Role::Button => Some(Listed::Theme(label)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn theme_row_value(h: &Harness, name: &str) -> String {
+    h.root
+        .semantics()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Button && node.label() == Some(name))
+        .map(|(_, node)| node.value().unwrap_or_default().to_string())
+        .unwrap_or_else(|| panic!("no theme row {name:?}: {:?}", theme_listing(h)))
+}
+
+fn row_marks(h: &Harness, name: &str) -> Vec<String> {
+    theme_row_value(h, name)
+        .split(", ")
+        .filter(|mark| !mark.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn wears_pro_tag(h: &Harness, name: &str) -> bool {
+    row_marks(h, name).iter().any(|mark| mark == PRO_TAG_LABEL)
+}
+
+fn is_current(h: &Harness, name: &str) -> bool {
+    row_marks(h, name)
+        .iter()
+        .any(|mark| mark == CURRENT_THEME_VALUE)
+}
+
+fn selected_tab(h: &Harness) -> Vec<String> {
+    h.root
+        .semantics()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Tab && node.is_selected() == Some(true))
+        .filter_map(|(_, node)| node.label().map(str::to_string))
+        .collect()
+}
+
+fn stored_theme_id() -> String {
+    let repository = expect_preferences_repository();
+    block_on_theme(async move {
+        repository
+            .load_preferences()
+            .await
+            .expect("the mock store never fails a load")
+            .appearance
+            .theme_id
+    })
+}
+
+fn installed_theme_id() -> Option<String> {
+    expect_theme_selection().installed()
+}
+
+/// Stores a choice through the app's own selection, as an earlier visit to the picker would.
+fn choose_theme(id: &str) {
+    let controller =
+        AppSettingsController::new(expect_preferences_repository(), expect_theme_selection());
+    block_on_theme(controller.set_theme(id.to_string()));
+}
+
+fn grant_pro_at_launch() {
+    set_store_entitlement(Entitlement::Pro);
+}
+
+fn set_store_entitlement(entitlement: Entitlement) {
+    mock_entitlement()
+        .expect("tests/support opted this process into the mock")
+        .set_entitlement(entitlement);
+}
+
+fn refresh_entitlement(h: &mut Harness, entitlement: Entitlement) {
+    set_store_entitlement(entitlement);
+    let pro = expect_pro_controller();
+    spawn_local(async move { pro.refresh().await });
+    await_entitlement(h, entitlement);
+}
+
+fn await_entitlement(h: &mut Harness, entitlement: Entitlement) {
+    pump_until(h, "the entitlement refresh to land", || {
+        let pro = expect_pro_controller();
+        pro.entitlement.get_untracked() == entitlement && pro.resolved.get_untracked()
+    });
+    h.settle();
+}
+
+/// By role: a family heading can carry the same name as its one theme, as Dracula's does.
+fn tap_theme(h: &mut Harness, name: &str) {
+    let row = h
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Button && node.label() == Some(name))
+        .and_then(|(_, node)| node.bounds())
+        .unwrap_or_else(|| panic!("no theme row {name:?}: {:?}", theme_listing(h)));
+    h.tap(Point::new((row.x0 + row.x1) / 2.0, (row.y0 + row.y1) / 2.0));
+    h.pump_once();
+    h.settle();
+}
+
+fn tap_tab(h: &mut Harness, label: &str) {
+    select_segment(h, label);
+    h.settle();
+}
+
+fn await_installed(h: &mut Harness, id: &str) {
+    pump_until(h, "the theme to install", || {
+        installed_theme_id().as_deref() == Some(id)
+    });
+    h.settle();
+}
+
+fn position_of(values: &[String], wanted: &str) -> usize {
+    values
+        .iter()
+        .position(|v| v == wanted)
+        .unwrap_or_else(|| panic!("{wanted:?} is not on screen: {values:?}"))
+}
+
+#[test]
+fn the_appearance_group_opens_with_the_theme_row_naming_the_installed_theme() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::app();
+
+    let values = node_values(&h.root);
+    let group = position_of(&values, "TERMINAL");
+    assert_eq!(
+        values.get(group + 1).map(String::as_str),
+        Some(THEME_LABEL),
+        "{values:?}"
+    );
+    assert_eq!(
+        values.get(group + 2).map(String::as_str),
+        Some("Muxr Dark"),
+        "{values:?}"
+    );
+    assert!(
+        group + 2 < position_of(&values, "font family"),
+        "{values:?}"
+    );
+}
+
+#[test]
+fn the_theme_row_names_the_effective_theme_once_the_stored_one_is_locked() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::app_seeded(grant_pro_at_launch);
+    await_entitlement(&mut h, Entitlement::Pro);
+    choose_theme("dracula");
+    h.pump_until_values("the theme row to name Dracula", |values| {
+        values.iter().any(|v| v == "Dracula")
+    });
+
+    refresh_entitlement(&mut h, Entitlement::Free);
+
+    let values = node_values(&h.root);
+    assert!(
+        values.iter().any(|v| v == "Muxr Dark") && !values.iter().any(|v| v == "Dracula"),
+        "{values:?}"
+    );
+    assert_eq!(stored_theme_id(), "dracula", "the choice itself is kept");
+}
+
+#[test]
+fn the_theme_page_lists_every_theme_once_under_its_own_tab_and_family_with_muxr_first() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::theme();
+    let catalogue = all_themes();
+
+    for (tab, mode) in [(DARK_TAB, ThemeMode::Dark), (LIGHT_TAB, ThemeMode::Light)] {
+        tap_tab(&mut h, tab);
+        assert_eq!(selected_tab(&h), vec![tab.to_string()]);
+        let listing = theme_listing(&h);
+        assert_eq!(
+            listing.first(),
+            Some(&Listed::Family("Muxr".to_string())),
+            "{tab}"
+        );
+
+        let mut heading: Option<String> = None;
+        let mut families: Vec<String> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for entry in &listing {
+            match entry {
+                Listed::Family(family) => {
+                    families.push(family.clone());
+                    heading = Some(family.clone());
+                }
+                Listed::Theme(name) => {
+                    let info = catalogue
+                        .iter()
+                        .find(|info| info.name == name)
+                        .unwrap_or_else(|| panic!("{name} is not in the catalogue"));
+                    assert_eq!(info.mode, mode, "{name} sits on the {tab} tab");
+                    assert_eq!(heading.as_deref(), Some(info.family), "{name}'s heading");
+                    names.push(name.clone());
+                }
+            }
+        }
+
+        let mut catalogue_families: Vec<String> = Vec::new();
+        for info in catalogue.iter().filter(|info| info.mode == mode) {
+            if !catalogue_families
+                .iter()
+                .any(|family| family == info.family)
+            {
+                catalogue_families.push(info.family.to_string());
+            }
+        }
+        assert_eq!(
+            families, catalogue_families,
+            "{tab}: one heading per family"
+        );
+        let mut expected: Vec<String> = catalogue
+            .iter()
+            .filter(|info| info.mode == mode)
+            .map(|info| info.name.to_string())
+            .collect();
+        expected.sort();
+        names.sort();
+        assert_eq!(names, expected, "{tab}: every theme of the mode, once");
+    }
+}
+
+#[test]
+fn the_theme_page_opens_on_the_tab_of_the_installed_theme() {
+    let _g = serial();
+    let _ambient = setup();
+    let dark = Harness::theme();
+    assert_eq!(selected_tab(&dark), vec![DARK_TAB.to_string()]);
+    drop(dark);
+
+    let light = Harness::theme_seeded(|| choose_theme(MUXR_LIGHT_ID));
+    assert_eq!(installed_theme_id().as_deref(), Some(MUXR_LIGHT_ID));
+    assert_eq!(selected_tab(&light), vec![LIGHT_TAB.to_string()]);
+    assert!(is_current(&light, "Muxr Light"));
+}
+
+#[test]
+fn tapping_a_free_theme_persists_and_installs_it_and_the_page_stays_open() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::theme();
+    assert!(is_current(&h, "Muxr Dark"));
+
+    tap_theme(&mut h, "Gruvbox Dark");
+    await_installed(&mut h, "gruvbox-dark");
+
+    assert_eq!(stored_theme_id(), "gruvbox-dark");
+    assert_eq!(h.depth(), 1, "the page stays open");
+    assert!(is_current(&h, "Gruvbox Dark"));
+    assert!(!is_current(&h, "Muxr Dark"), "one check mark");
+}
+
+#[test]
+fn the_chosen_tab_survives_the_rebuilds_an_install_and_an_entitlement_change_trigger() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::theme();
+
+    tap_tab(&mut h, LIGHT_TAB);
+    tap_theme(&mut h, "Muxr Light");
+    await_installed(&mut h, MUXR_LIGHT_ID);
+    assert_eq!(selected_tab(&h), vec![LIGHT_TAB.to_string()]);
+
+    tap_tab(&mut h, DARK_TAB);
+    tap_theme(&mut h, "Gruvbox Dark");
+    await_installed(&mut h, "gruvbox-dark");
+    tap_tab(&mut h, LIGHT_TAB);
+    refresh_entitlement(&mut h, Entitlement::Pro);
+
+    assert_eq!(
+        selected_tab(&h),
+        vec![LIGHT_TAB.to_string()],
+        "the light tab holds although the installed theme is dark"
+    );
+}
+
+#[test]
+fn on_a_free_entitlement_a_locked_theme_wears_the_pro_tag_and_its_tap_opens_the_themes_paywall() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::theme();
+    await_entitlement(&mut h, Entitlement::Free);
+
+    assert!(wears_pro_tag(&h, "Dracula"));
+    assert!(wears_pro_tag(&h, "Catppuccin Mocha"));
+    assert!(
+        !wears_pro_tag(&h, "Gruvbox Dark"),
+        "a free theme is never tagged"
+    );
+    assert!(!wears_pro_tag(&h, "Muxr Dark"));
+
+    tap_theme(&mut h, "Dracula");
+
+    assert_eq!(h.depth(), 2, "the paywall is pushed");
+    let values = node_values(&h.root);
+    assert!(
+        position_of(&values, ALL_THEMES_COPY) < position_of(&values, "Multiple servers"),
+        "raised for themes, so all themes leads: {values:?}"
+    );
+    assert_eq!(stored_theme_id(), MUXR_DARK_ID, "nothing was chosen");
+    assert_eq!(installed_theme_id().as_deref(), Some(MUXR_DARK_ID));
+}
+
+#[test]
+fn a_purchase_from_the_theme_paywall_lifts_the_tags_but_installs_nothing_until_the_next_tap() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::theme();
+    await_entitlement(&mut h, Entitlement::Free);
+    tap_theme(&mut h, "Dracula");
+    h.pump_until_shown("the offer", |h| {
+        node_labels(&h.root)
+            .iter()
+            .any(|l| l.starts_with("Upgrade"))
+    });
+
+    let upgrade = node_labels(&h.root)
+        .into_iter()
+        .find(|l| l.starts_with("Upgrade"))
+        .expect("the offer's button");
+    h.tap_label(&upgrade);
+    pump_until(&mut h, "the purchase to grant Pro", || {
+        expect_pro_controller().entitlement.get_untracked() == Entitlement::Pro
+    });
+    h.flush();
+
+    assert_eq!(h.depth(), 1, "the paywall closed");
+    assert!(!wears_pro_tag(&h, "Dracula"));
+    assert_eq!(
+        stored_theme_id(),
+        MUXR_DARK_ID,
+        "the purchase picked nothing"
+    );
+    assert_eq!(installed_theme_id().as_deref(), Some(MUXR_DARK_ID));
+
+    tap_theme(&mut h, "Dracula");
+    await_installed(&mut h, "dracula");
+    assert_eq!(stored_theme_id(), "dracula");
+}
+
+#[test]
+fn with_pro_no_theme_wears_the_tag_and_a_pro_theme_installs_on_tap() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::theme_seeded(grant_pro_at_launch);
+    await_entitlement(&mut h, Entitlement::Pro);
+
+    for mode_tab in [DARK_TAB, LIGHT_TAB] {
+        tap_tab(&mut h, mode_tab);
+        let tagged: Vec<String> = theme_listing(&h)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Listed::Theme(name) => Some(name),
+                Listed::Family(_) => None,
+            })
+            .filter(|name| wears_pro_tag(&h, name))
+            .collect();
+        assert!(tagged.is_empty(), "{mode_tab}: {tagged:?}");
+    }
+
+    tap_tab(&mut h, DARK_TAB);
+    tap_theme(&mut h, "Dracula");
+    await_installed(&mut h, "dracula");
+
+    assert_eq!(h.depth(), 1, "no paywall");
+    assert_eq!(stored_theme_id(), "dracula");
+    assert!(is_current(&h, "Dracula"));
+}
+
+#[test]
+fn a_stored_pro_theme_on_a_free_entitlement_keeps_its_tag_while_the_check_sits_on_muxr_dark() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::theme_seeded(grant_pro_at_launch);
+    await_entitlement(&mut h, Entitlement::Pro);
+    tap_theme(&mut h, "Dracula");
+    await_installed(&mut h, "dracula");
+
+    refresh_entitlement(&mut h, Entitlement::Free);
+
+    assert_eq!(stored_theme_id(), "dracula");
+    assert_eq!(installed_theme_id().as_deref(), Some(MUXR_DARK_ID));
+    assert!(is_current(&h, "Muxr Dark"));
+    assert!(!is_current(&h, "Dracula"));
+    assert!(wears_pro_tag(&h, "Dracula"));
+}
+
+#[test]
+fn a_locked_tap_while_the_store_has_not_answered_asks_again_instead_of_upselling() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::theme();
+    await_entitlement(&mut h, Entitlement::Free);
+    let store = mock_entitlement().expect("tests/support opted this process into the mock");
+    expect_pro_controller().resolved.set(false);
+    store.fail_next_refresh(AppFailure::Network("store unreachable".to_string()));
+    h.settle();
+    let asked = store.refresh_calls();
+    app_toasts().clear();
+
+    assert!(wears_pro_tag(&h, "Dracula"), "unusable, so still tagged");
+    tap_theme(&mut h, "Dracula");
+    pump_until(&mut h, "the store to be asked again", || {
+        store.refresh_calls() > asked
+    });
+    h.settle();
+
+    assert_eq!(h.depth(), 1, "no paywall while the entitlement is unknown");
+    assert_eq!(store.refresh_calls(), asked + 1);
+    assert!(
+        !expect_pro_controller().resolved.get_untracked(),
+        "the store failed again"
+    );
+    assert!(
+        app_toasts()
+            .pending_untracked()
+            .iter()
+            .any(|toast| toast == CHECKING_PRO_TOAST),
+        "{:?}",
+        app_toasts().pending_untracked()
+    );
+    assert_eq!(stored_theme_id(), MUXR_DARK_ID);
+    assert_eq!(installed_theme_id().as_deref(), Some(MUXR_DARK_ID));
+}
+
+fn credits() -> Harness {
+    Harness::mount_page(Page::ThemeCredits, || {})
+}
+
+#[test]
+fn the_theme_credits_row_counts_the_community_themes_and_leaves_out_muxrs_own() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::app();
+
+    let community = all_themes()
+        .iter()
+        .filter(|info| info.family != "Muxr")
+        .count();
+    assert!(community > 0);
+    assert_eq!(community_themes().len(), community);
+    let values = node_values(&h.root);
+    assert_eq!(
+        value_after(&values, "theme credits"),
+        format!("{community} themes, open-source licences"),
+        "{values:?}"
+    );
+}
+
+#[test]
+fn tapping_the_theme_credits_row_pushes_the_notices_page() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::app();
+
+    h.tap_value("theme credits");
+    h.settle();
+
+    assert_eq!(h.depth(), 2, "the notices are pushed as their own page");
+}
+
+#[test]
+fn the_theme_credits_page_lists_every_community_family_with_its_licence_and_host() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = credits();
+
+    let values = node_values(&h.root);
+    let families = credit_families();
+    assert!(!families.is_empty());
+    for family in &families {
+        assert_eq!(
+            value_after(&values, family.name),
+            format!("{} \u{b7} {}", family.licence, family.hosts),
+            "{}",
+            family.name
+        );
+    }
+    assert!(!values.iter().any(|v| v == "Muxr"), "{values:?}");
+}
+
+#[test]
+fn the_theme_credits_page_prints_the_bundled_licence_texts_without_fence_markers() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = credits();
+
+    let values = node_values(&h.root);
+    for wanted in ["MIT License", "Apache License"] {
+        assert!(
+            values.iter().any(|v| v.contains(wanted)),
+            "{wanted:?} is shown among {} values",
+            values.len()
+        );
+    }
+    assert!(!values.iter().any(|v| v.lines().any(|line| line == "```")));
+}
+
+#[test]
+fn the_theme_credits_page_shows_the_notice_headings_as_headings() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = credits();
+
+    let headings: Vec<String> = h
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Heading)
+        .filter_map(|(_, node)| node.label().map(str::to_string))
+        .collect();
+    for wanted in ["Theme credits", "Licence texts"] {
+        assert!(
+            headings.iter().any(|h| h == wanted),
+            "{wanted}: {headings:?}"
+        );
+    }
 }

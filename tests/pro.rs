@@ -22,18 +22,22 @@ use muxr::features::pro::di::{
     expect_pro_controller, mock_entitlement,
 };
 use muxr::features::pro::domain::entities::{
-    Entitlement, ProFeature, PurchaseOutcome, ServerLimitVerdict, row_is_beyond_free_tier,
+    Entitlement, FALLBACK_THEME_ID, ProFeature, PurchaseOutcome, ServerLimitVerdict,
+    effective_theme_id, row_is_beyond_free_tier,
 };
 use muxr::features::pro::domain::repositories::MonitorTeaserStore;
 use muxr::features::pro::domain::use_cases::check_server_limit;
 use muxr::features::pro::domain::use_cases::check_server_limit::check_new_server_limit;
 use muxr::features::pro::presentation::controller::{ProController, RestoreOutcome};
-use muxr::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
+use muxr::features::pro::presentation::widgets::upgrade_sheet::{
+    ALL_THEMES_COPY, show_upgrade_sheet_for,
+};
 use muxr::features::pro::presentation::widgets::{
     NOT_NOW_LABEL, NOTHING_TO_RESTORE_TOAST, PENDING_TOAST, RESTORE_LABEL, UNAVAILABLE_COPY,
     UPGRADE_SHEET_TITLE,
 };
 use muxr::features::pro::presentation::{ServerLimitContext, UpgradeContext, show_upgrade_sheet};
+use muxr::ui::themes::{DEFAULT_THEME_ID, is_free};
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
 
@@ -1169,4 +1173,124 @@ fn a_dismissed_teaser_reads_dismissed_from_a_fresh_store_over_the_same_backing()
 
     let relaunched = MockMonitorTeaserStore::sharing_backing_with(&first);
     assert!(relaunched.is_dismissed());
+}
+
+const MULTIPLE_SERVERS: &str = "Multiple servers";
+const SERVER_MONITOR: &str = "Server monitor";
+
+fn benefit_order(values: &[String]) -> [usize; 3] {
+    [ALL_THEMES_COPY, MULTIPLE_SERVERS, SERVER_MONITOR].map(|label| position_of(values, label))
+}
+
+#[test]
+fn opened_for_themes_the_sheet_lists_all_three_benefits_with_all_themes_first() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut sheet = Sheet::mount();
+
+    sheet.open_for(ProFeature::Themes);
+
+    let values = sheet.values();
+    let [themes, servers, monitor] = benefit_order(&values);
+    assert!(themes < servers && themes < monitor, "{values:?}");
+    assert!(
+        values
+            .iter()
+            .any(|v| v == "every colour scheme, dark and light"),
+        "{values:?}"
+    );
+}
+
+#[test]
+fn opened_for_the_monitor_the_sheet_still_leads_with_it_and_lists_themes_too() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut sheet = Sheet::mount();
+
+    sheet.open_for(ProFeature::ServerMonitor);
+
+    let values = sheet.values();
+    let [themes, _, monitor] = benefit_order(&values);
+    assert!(monitor < themes, "{values:?}");
+}
+
+#[test]
+fn opened_for_multiple_servers_the_sheet_still_leads_with_it_and_lists_themes_too() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut sheet = Sheet::mount();
+
+    sheet.open(Vec::new());
+
+    let values = sheet.values();
+    let [themes, servers, _] = benefit_order(&values);
+    assert!(servers < themes, "{values:?}");
+}
+
+#[test]
+fn themes_are_a_pro_feature_that_follows_the_entitlement() {
+    let (mock, controller) = controller();
+    assert!(!controller.can_use_untracked(ProFeature::Themes));
+
+    mock.set_entitlement(Entitlement::Pro);
+    block_on(controller.refresh());
+    assert!(controller.can_use_untracked(ProFeature::Themes));
+}
+
+#[test]
+fn the_theme_fallback_is_the_catalogues_default_theme() {
+    assert_eq!(FALLBACK_THEME_ID, DEFAULT_THEME_ID);
+}
+
+#[test]
+fn the_rule_reads_the_catalogues_own_free_list() {
+    assert_eq!(
+        effective_theme_id("gruvbox-dark", is_free("gruvbox-dark"), Entitlement::Free),
+        "gruvbox-dark"
+    );
+    assert_eq!(
+        effective_theme_id("dracula", is_free("dracula"), Entitlement::Free),
+        DEFAULT_THEME_ID
+    );
+}
+
+#[test]
+fn an_entitlement_listener_hears_each_change_once_and_never_a_repeat() {
+    let (mock, controller) = controller();
+    let heard: Arc<Mutex<Vec<Entitlement>>> = Arc::default();
+    let sink = Arc::clone(&heard);
+    controller.on_entitlement_change(move |entitlement| {
+        sink.lock().expect("listener log").push(entitlement);
+    });
+
+    block_on(controller.refresh());
+    assert!(
+        heard.lock().expect("listener log").is_empty(),
+        "Free to Free is no change"
+    );
+
+    mock.set_entitlement(Entitlement::Pro);
+    block_on(controller.refresh());
+    block_on(controller.refresh());
+    mock.set_entitlement(Entitlement::Free);
+    block_on(controller.refresh());
+
+    assert_eq!(
+        *heard.lock().expect("listener log"),
+        vec![Entitlement::Pro, Entitlement::Free]
+    );
+}
+
+#[test]
+fn a_landed_purchase_is_heard_by_the_entitlement_listener() {
+    let (_mock, controller) = controller();
+    let heard: Arc<Mutex<Vec<Entitlement>>> = Arc::default();
+    let sink = Arc::clone(&heard);
+    controller.on_entitlement_change(move |entitlement| {
+        sink.lock().expect("listener log").push(entitlement);
+    });
+
+    assert_eq!(block_on(controller.purchase()), PurchaseOutcome::Purchased);
+
+    assert_eq!(*heard.lock().expect("listener log"), vec![Entitlement::Pro]);
 }

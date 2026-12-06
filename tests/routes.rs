@@ -6,11 +6,14 @@ use frust_core::RenderRoot;
 use frust_text::TextContext;
 
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
-use muxr::routes::{APP_SETTINGS_ROUTE, Nav, TOKENS_ROUTE, app_nav};
+use muxr::routes::{
+    APP_SETTINGS_ROUTE, BarLeading, BarTitle, Nav, THEME_CREDITS_ROUTE, THEME_ROUTE, TOKENS_ROUTE,
+    app_nav, route_meta,
+};
 use muxr::{AppState, MuxrApp};
 
 mod support;
-use support::{frame, node_labels, node_values, serial, settle, setup};
+use support::{frame, node_centers_by_value, node_labels, node_values, serial, settle, setup, tap};
 
 type Root = RenderRoot<AppState, AnyView<AppState>>;
 
@@ -437,5 +440,122 @@ fn the_tokens_page_pushed_from_server_settings_wears_its_bar_and_pops_back_to_it
     assert!(
         values.iter().any(|v| v == "server settings") && !values.iter().any(|v| v == "New token"),
         "back landed on server settings: {values:?}"
+    );
+}
+
+#[test]
+fn the_theme_page_is_titled_backed_and_unguarded_with_no_bar_action() {
+    let meta = route_meta(THEME_ROUTE).expect("a shell route");
+    assert_eq!(meta.title, BarTitle::Fixed("theme"));
+    assert_eq!(meta.leading, BarLeading::Back);
+    assert_eq!(meta.action, None);
+    assert!(!meta.guarded);
+}
+
+#[test]
+fn the_theme_page_resolves_with_no_server_connected() {
+    let _g = serial();
+    let _ambient = setup();
+    let state = MuxrApp.init();
+
+    assert_eq!(resolved_path(&state, THEME_ROUTE), THEME_ROUTE);
+}
+
+#[test]
+fn the_theme_row_in_app_settings_pushes_the_theme_page_and_back_returns_there() {
+    let _g = serial();
+    let _ambient = setup();
+
+    let mut root: Root = RenderRoot::new();
+    let mut state = MuxrApp.init();
+    let mut logic = |s: &mut AppState| AnyView::new(MuxrApp.build(s));
+    let mut tcx = TextContext::new();
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    app_nav().push(APP_SETTINGS_ROUTE);
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+
+    let row = node_centers_by_value(&root, "theme")
+        .first()
+        .copied()
+        .unwrap_or_else(|| panic!("no theme row: {:?}", shown(&root)));
+    tap(&mut root, &mut state, row);
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+
+    let values = shown(&root);
+    assert!(
+        values.iter().any(|v| v == "theme")
+            && values.iter().any(|v| v == "dark")
+            && values.iter().any(|v| v == "light")
+            && !values.iter().any(|v| v == "font family"),
+        "the bar's title and the page's tabs, over app settings: {values:?}"
+    );
+
+    app_nav().pop();
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+
+    let values = shown(&root);
+    assert!(
+        values.iter().any(|v| v == "font family") && !values.iter().any(|v| v == "light"),
+        "back landed on app settings: {values:?}"
+    );
+}
+
+#[test]
+fn the_theme_credits_page_is_titled_backed_and_unguarded_with_no_bar_action() {
+    let meta = route_meta(THEME_CREDITS_ROUTE).expect("a shell route");
+    assert_eq!(meta.title, BarTitle::Fixed("theme credits"));
+    assert_eq!(meta.leading, BarLeading::Back);
+    assert_eq!(meta.action, None);
+    assert!(!meta.guarded);
+}
+
+#[test]
+fn the_theme_credits_page_resolves_with_no_server_connected() {
+    let _g = serial();
+    let _ambient = setup();
+    let state = MuxrApp.init();
+
+    assert_eq!(
+        resolved_path(&state, THEME_CREDITS_ROUTE),
+        THEME_CREDITS_ROUTE
+    );
+}
+
+#[test]
+fn the_theme_credits_route_opens_the_notices_over_app_settings_and_back_returns_there() {
+    let _g = serial();
+    let _ambient = setup();
+
+    let mut root: Root = RenderRoot::new();
+    let mut state = MuxrApp.init();
+    let mut logic = |s: &mut AppState| AnyView::new(MuxrApp.build(s));
+    let mut tcx = TextContext::new();
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    app_nav().push(APP_SETTINGS_ROUTE);
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+
+    app_nav().push(THEME_CREDITS_ROUTE);
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+
+    let values = shown(&root);
+    assert!(
+        values.iter().any(|v| v == "Licence texts"),
+        "the notices page opened over app settings: {values:?}"
+    );
+    assert!(!values.iter().any(|v| v == "font family"), "{values:?}");
+
+    app_nav().pop();
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+
+    let values = shown(&root);
+    assert!(
+        values.iter().any(|v| v == "font family") && !values.iter().any(|v| v == "Licence texts"),
+        "back landed on app settings: {values:?}"
     );
 }

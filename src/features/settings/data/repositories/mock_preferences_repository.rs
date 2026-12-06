@@ -80,8 +80,24 @@ impl PreferencesRepository for MockPreferencesRepository {
     async fn save_appearance(&self, prefs: AppearancePrefs) -> Result<AppearancePrefs, AppFailure> {
         clean_signals::time::sleep(MOCK_LATENCY).await;
         validate_appearance(&prefs)?;
-        self.lock().appearance = prefs.clone();
-        Ok(prefs)
+        let mut stored = self.lock();
+        stored.appearance = AppearancePrefs {
+            theme_id: stored.appearance.theme_id.clone(),
+            ..prefs
+        };
+        Ok(stored.appearance.clone())
+    }
+
+    /// An empty id is refused; an id the catalogue does not know is kept.
+    async fn save_theme_id(&self, id: String) -> Result<String, AppFailure> {
+        clean_signals::time::sleep(MOCK_LATENCY).await;
+        if id.trim().is_empty() {
+            return Err(AppFailure::Internal(
+                "save_theme_id: empty theme".to_string(),
+            ));
+        }
+        self.lock().appearance.theme_id.clone_from(&id);
+        Ok(id)
     }
 
     async fn save_poll_prefs(&self, prefs: PollPrefs) -> Result<PollPrefs, AppFailure> {
@@ -119,6 +135,7 @@ mod tests {
             font_family: "Space Mono".to_string(),
             font_size_px: 14,
             cursor_style: CursorStyle::Bar,
+            theme_id: Preferences::defaults().appearance.theme_id,
         };
 
         let stored = block_on(repo.save_appearance(next.clone())).expect("save");
@@ -127,6 +144,49 @@ mod tests {
         let loaded = block_on(repo.load_preferences()).expect("load");
         assert_eq!(loaded.appearance, next);
         assert_eq!(loaded.poll, Preferences::defaults().poll);
+    }
+
+    #[test]
+    fn an_appearance_save_keeps_the_stored_theme_whatever_theme_it_carries() {
+        let repo = MockPreferencesRepository::seeded();
+        block_on(repo.save_theme_id("gruvbox-dark".to_string())).expect("theme saved");
+        let stale = AppearancePrefs {
+            font_size_px: 14,
+            theme_id: "muxr-dark".to_string(),
+            ..Preferences::defaults().appearance
+        };
+
+        let stored = block_on(repo.save_appearance(stale)).expect("save");
+
+        assert_eq!(
+            stored.theme_id, "gruvbox-dark",
+            "the returned theme is the stored one"
+        );
+        assert_eq!(repo.snapshot().appearance.theme_id, "gruvbox-dark");
+        assert_eq!(repo.snapshot().appearance.font_size_px, 14);
+    }
+
+    #[test]
+    fn a_theme_save_round_trips_and_leaves_the_fonts_and_cursor_alone() {
+        let repo = MockPreferencesRepository::seeded();
+        let fonts = AppearancePrefs {
+            font_family: "Space Mono".to_string(),
+            font_size_px: 14,
+            cursor_style: CursorStyle::Bar,
+            ..Preferences::defaults().appearance
+        };
+        block_on(repo.save_appearance(fonts.clone())).expect("fonts saved");
+
+        let stored = block_on(repo.save_theme_id("retired-scheme".to_string())).expect("save");
+
+        assert_eq!(stored, "retired-scheme", "an unknown id is kept as given");
+        assert_eq!(
+            block_on(repo.load_preferences()).expect("load").appearance,
+            AppearancePrefs {
+                theme_id: "retired-scheme".to_string(),
+                ..fonts
+            }
+        );
     }
 
     #[test]
@@ -182,6 +242,11 @@ mod tests {
         };
         assert!(matches!(
             block_on(repo.save_appearance(bad_size)).expect_err("rejected"),
+            AppFailure::Internal(_)
+        ));
+
+        assert!(matches!(
+            block_on(repo.save_theme_id(String::new())).expect_err("rejected"),
             AppFailure::Internal(_)
         ));
 

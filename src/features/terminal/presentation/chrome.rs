@@ -18,7 +18,10 @@ use frust::{
 };
 
 use crate::features::terminal::domain::entities::{TermLine, TermLineKind};
+use crate::ui::palette::active_theme;
 use crate::ui::topbar::BAR_HEIGHT;
+
+use super::widgets::card::CardInk;
 
 use crate::ui::paint::{HAIRLINE, RADIUS_FULL};
 
@@ -146,7 +149,7 @@ pub(super) fn expand_button<State: 'static, F: Fn(&mut State) + 'static>(
         mark: mark.into(),
         label: label.into(),
         fill: Color::TRANSPARENT,
-        ink: Color::WHITE,
+        ink: CardInk::from_theme(&active_theme()).out,
         border: Color::TRANSPARENT,
         on: false,
         on_press: Rc::new(on_press),

@@ -8,6 +8,7 @@ use frust_glyph::GlyphInk;
 
 use crate::features::terminal::domain::entities::TermLine;
 use crate::ui::palette::active_theme;
+use crate::ui::themes::TerminalColors;
 
 use super::super::chrome::term_body;
 use super::util::line_styles;
@@ -44,7 +45,12 @@ impl CardInk {
             .copied()
             .unwrap_or_else(GlyphInk::default_ink);
         let (r, g, b) = TERMINAL_BORDER_RGB;
-        let hairline = Color::from_rgb8(r, g, b);
+        // A scheme card may be light, where the cream hairline would vanish.
+        let hairline = if theme.extension::<TerminalColors>().is_some() {
+            ink.terminal_fg
+        } else {
+            Color::from_rgb8(r, g, b)
+        };
         CardInk {
             card: ink.terminal_bg,
             head: ink.terminal_head,
@@ -100,6 +106,22 @@ mod tests {
         assert_eq!((r, g, b), (0xff, 0xee, 0xd2));
         assert_eq!(colors.card_border.components[3], TERMINAL_BORDER_ALPHA);
         assert_eq!(colors.expand_fill.components[3], EXPAND_FILL_ALPHA);
+    }
+
+    #[test]
+    fn a_light_community_theme_draws_its_hairline_from_the_ink_foreground() {
+        use crate::ui::themes::theme_for;
+        let theme = theme_for("gruvbox-light", frust_glyph::baseline());
+        let ink = theme.extension::<GlyphInk>().copied().expect("GlyphInk");
+        let colors = CardInk::from_theme(&theme);
+        assert_eq!(
+            colors.card_border,
+            ink.terminal_fg.with_alpha(TERMINAL_BORDER_ALPHA)
+        );
+        assert_eq!(
+            colors.expand_fill,
+            ink.terminal_fg.with_alpha(EXPAND_FILL_ALPHA)
+        );
     }
 
     #[test]

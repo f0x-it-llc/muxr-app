@@ -152,13 +152,17 @@ fn jetbrains_type_scale(scale: TypeScale) -> TypeScale {
     }
 }
 
-/// Forces the baseline theme with JetBrains Mono on every slot; call after [`register_bundled_fonts`].
+/// The Glyph baseline with JetBrains Mono on every slot: the base every colour theme is derived over.
 /// Only the bundled face is app-wide; a downloaded font is terminal-only.
-pub fn apply_app_wide_theme() {
-    let theme = Theme::builder(frust_glyph::baseline())
+pub fn base_theme() -> Theme {
+    Theme::builder(frust_glyph::baseline())
         .map_type_scale(jetbrains_type_scale)
-        .build();
-    set_app_theme(theme);
+        .build()
+}
+
+/// Forces [`base_theme`]; call after [`register_bundled_fonts`].
+pub fn apply_app_wide_theme() {
+    set_app_theme(base_theme());
 }
 
 #[cfg(test)]

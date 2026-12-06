@@ -24,15 +24,20 @@ use crate::features::pro::presentation::controller::{ProController, RestoreOutco
 use crate::features::pro::presentation::{
     NOTHING_TO_RESTORE_TOAST, PENDING_TOAST, UNAVAILABLE_COPY, UpgradeContext, show_upgrade_sheet,
 };
-use crate::features::settings::di::{expect_auth_tokens_repository, expect_preferences_repository};
+use crate::features::settings::di::{
+    expect_auth_tokens_repository, expect_preferences_repository, expect_theme_selection,
+};
 use crate::features::settings::domain::entities::{
     AppearancePrefs, CursorStyle, PollPrefs, font_size_label, refresh_label,
 };
 use crate::responsive::Responsive;
-use crate::routes::{Nav, PageMark, SETTINGS_ROUTE, add_server_location, app_nav};
+use crate::routes::{
+    Nav, PageMark, SETTINGS_ROUTE, THEME_CREDITS_ROUTE, THEME_ROUTE, add_server_location, app_nav,
+};
 use crate::ui::dialogs::confirm_dialog;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::{SheetHandle, show_sheet};
+use crate::ui::themes;
 use crate::ui::toasts::app_toasts;
 
 use super::controller::{
@@ -100,7 +105,7 @@ impl Component for AppSettingsScreen {
 
     fn init(&self) -> AppSettingsState {
         let controller = use_controller::<AppSettingsController, AppFailure>(|| {
-            AppSettingsController::new(expect_preferences_repository())
+            AppSettingsController::new(expect_preferences_repository(), expect_theme_selection())
         });
 
         use_failure_listener(controller.core().failures(), |failure: AppFailure| {
@@ -137,6 +142,10 @@ impl Component for AppSettingsScreen {
         let connected = state.actions.servers.connected_endpoint();
         state.reread_servers_on_change(connected.clone());
 
+        let theme_name = themes::find(&state.actions.controller.effective_theme_id())
+            .or_else(|| themes::find(themes::MUXR_DARK_ID))
+            .map(|info| info.name)
+            .unwrap_or_default();
         let theme = active_theme();
         let colors = Palette::from_theme(&theme);
         let responsive = Responsive::of(use_context::<WindowMetrics>());
@@ -145,7 +154,7 @@ impl Component for AppSettingsScreen {
             (
                 CardColumn::Left,
                 "terminal",
-                widgets::appearance_rows(&appearance, &colors),
+                widgets::appearance_rows(&appearance, theme_name, &colors),
             ),
             (
                 CardColumn::Left,
@@ -219,6 +228,8 @@ impl RowHost for AppSettingsState {
             RowAction::Picker(kind) => self.actions.open_picker(kind),
             RowAction::UpgradeSheet => self.actions.open_upgrade_sheet(),
             RowAction::GettingStarted => open_getting_started(&self.actions.overlays),
+            RowAction::Theme => self.actions.servers.app_nav.push(THEME_ROUTE),
+            RowAction::ThemeCredits => self.actions.servers.app_nav.push(THEME_CREDITS_ROUTE),
             // Unreachable: this screen renders no such row, and an inert row carries no gesture.
             RowAction::Static | RowAction::AppSettings | RowAction::AuthTokens => {}
         }
