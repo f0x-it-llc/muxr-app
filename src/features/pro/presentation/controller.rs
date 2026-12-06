@@ -2,8 +2,8 @@
 //! the launch refresh overwrites it (so a refund propagates) and a failed one leaves it alone, so an unreachable
 //! store never downgrades a paying install. `busy` is single-flight: buying and restoring share it.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use clean_signals::{ControllerCore, Failure, NoParams, RunOptions};
 use frust::{Get, GetUntracked, RwSignal, Set};
@@ -29,6 +29,8 @@ pub enum RestoreOutcome {
     Busy,
 }
 
+type EntitlementListener = Arc<dyn Fn(Entitlement) + Send + Sync>;
+
 pub struct ProController {
     core: ControllerCore<AppFailure>,
     refresh_entitlement: RefreshEntitlement,
@@ -45,6 +47,7 @@ pub struct ProController {
     pub busy: RwSignal<bool>,
     pub last_outcome: RwSignal<Option<PurchaseOutcome>>,
     refreshing: AtomicBool,
+    listeners: Mutex<Vec<EntitlementListener>>,
 }
 
 fn quietly() -> RunOptions<AppFailure> {
@@ -75,11 +78,34 @@ impl ProController {
             busy: RwSignal::new(false),
             last_outcome: RwSignal::new(None),
             refreshing: AtomicBool::new(false),
+            listeners: Mutex::new(Vec::new()),
         }
     }
 
     pub fn core(&self) -> &ControllerCore<AppFailure> {
         &self.core
+    }
+
+    /// Runs after the signal is set, and only when the entitlement actually changed.
+    pub fn on_entitlement_change(&self, listener: impl Fn(Entitlement) + Send + Sync + 'static) {
+        self.lock_listeners().push(Arc::new(listener));
+    }
+
+    fn lock_listeners(&self) -> std::sync::MutexGuard<'_, Vec<EntitlementListener>> {
+        self.listeners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn publish(&self, entitlement: Entitlement) {
+        let changed = self.entitlement.get_untracked() != entitlement;
+        self.entitlement.set(entitlement);
+        if changed {
+            let listeners = self.lock_listeners().clone();
+            for listener in listeners {
+                listener(entitlement);
+            }
+        }
     }
 
     /// Never user-initiated, so a failure is logged, not announced.
@@ -92,7 +118,7 @@ impl ProController {
         self.refreshing.store(false, Ordering::SeqCst);
         match answer {
             Ok(entitlement) => {
-                self.entitlement.set(entitlement);
+                self.publish(entitlement);
                 self.resolved.set(true);
             }
             Err(failure) => log::warn!("pro: entitlement refresh failed: {failure}"),
@@ -138,11 +164,11 @@ impl ProController {
         };
         match outcome {
             PurchaseOutcome::Purchased => {
-                self.entitlement.set(Entitlement::Pro);
+                self.publish(Entitlement::Pro);
                 self.resolved.set(true);
             }
             PurchaseOutcome::Pending => {
-                self.entitlement.set(Entitlement::Pending);
+                self.publish(Entitlement::Pending);
                 self.resolved.set(true);
             }
             _ => {}
@@ -164,7 +190,7 @@ impl ProController {
             .await
         {
             Ok(RestoreResult::Found(entitlement)) => {
-                self.entitlement.set(entitlement);
+                self.publish(entitlement);
                 self.resolved.set(true);
                 match entitlement {
                     Entitlement::Pro => RestoreOutcome::Restored,

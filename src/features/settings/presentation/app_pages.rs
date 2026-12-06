@@ -24,7 +24,9 @@ use crate::features::pro::presentation::controller::{ProController, RestoreOutco
 use crate::features::pro::presentation::{
     NOTHING_TO_RESTORE_TOAST, PENDING_TOAST, UNAVAILABLE_COPY, UpgradeContext, show_upgrade_sheet,
 };
-use crate::features::settings::di::{expect_auth_tokens_repository, expect_preferences_repository};
+use crate::features::settings::di::{
+    expect_auth_tokens_repository, expect_preferences_repository, expect_theme_selection,
+};
 use crate::features::settings::domain::entities::{
     AppearancePrefs, CursorStyle, PollPrefs, font_size_label, refresh_label,
 };
@@ -100,7 +102,7 @@ impl Component for AppSettingsScreen {
 
     fn init(&self) -> AppSettingsState {
         let controller = use_controller::<AppSettingsController, AppFailure>(|| {
-            AppSettingsController::new(expect_preferences_repository())
+            AppSettingsController::new(expect_preferences_repository(), expect_theme_selection())
         });
 
         use_failure_listener(controller.core().failures(), |failure: AppFailure| {

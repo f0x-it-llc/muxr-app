@@ -17,6 +17,7 @@ const KEY_FONT_SIZE: &str = "pref_font_size";
 const KEY_CURSOR_STYLE: &str = "pref_cursor_style";
 const KEY_BELL_NOTIFICATIONS: &str = "pref_bell_notifications";
 const KEY_FONT_FAMILY: &str = "pref_font_family";
+const KEY_THEME_ID: &str = "pref_theme_id";
 
 /// A zero period would spin the sessions poll.
 const MIN_LAYOUT_REFRESH_SECS: u32 = 1;
@@ -31,6 +32,19 @@ impl PrefsRepository {
             store: SharedPreferences::standard()?,
         })
     }
+
+    /// Synchronous, so a launch can install the chosen theme before the first frame.
+    pub fn stored_theme_id(&self) -> String {
+        read_theme_id(&self.store)
+    }
+}
+
+/// A missing or blank value is the default; an id the catalogue does not know is kept as stored.
+fn read_theme_id(store: &SharedPreferences) -> String {
+    store
+        .get_string(KEY_THEME_ID)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| Preferences::defaults().appearance.theme_id)
 }
 
 fn font_size_bounds() -> (u32, u32) {
@@ -55,18 +69,19 @@ fn clamp_appearance(prefs: AppearancePrefs) -> AppearancePrefs {
     let (min, max) = font_size_bounds();
     let defaults = Preferences::defaults();
     AppearancePrefs {
-        font_family: sane_family(prefs.font_family, defaults.appearance.font_family),
+        font_family: non_blank(prefs.font_family, defaults.appearance.font_family),
         font_size_px: prefs.font_size_px.clamp(min, max),
         cursor_style: prefs.cursor_style,
+        theme_id: non_blank(prefs.theme_id, defaults.appearance.theme_id),
     }
 }
 
-/// The only font-family validation: installed faces are a runtime fact this layer cannot know.
-fn sane_family(family: String, fallback: String) -> String {
-    if family.trim().is_empty() {
+/// The only font-family and theme validation: installed faces and the catalogue are not this layer's to know.
+fn non_blank(value: String, fallback: String) -> String {
+    if value.trim().is_empty() {
         fallback
     } else {
-        family
+        value
     }
 }
 
@@ -74,6 +89,21 @@ fn clamp_poll(prefs: PollPrefs) -> PollPrefs {
     PollPrefs {
         layout_refresh_secs: prefs.layout_refresh_secs.max(MIN_LAYOUT_REFRESH_SECS),
         bell_notifications: prefs.bell_notifications,
+    }
+}
+
+fn write_appearance(store: &SharedPreferences, prefs: AppearancePrefs) {
+    if let Err(err) = store.set_string(KEY_FONT_FAMILY, prefs.font_family) {
+        log::warn!("preferences: failed to persist font family: {err}");
+    }
+    if let Err(err) = store.set_i64(KEY_FONT_SIZE, i64::from(prefs.font_size_px)) {
+        log::warn!("preferences: failed to persist font size: {err}");
+    }
+    if let Err(err) = store.set_string(KEY_CURSOR_STYLE, cursor_style_to_key(prefs.cursor_style)) {
+        log::warn!("preferences: failed to persist cursor style: {err}");
+    }
+    if let Err(err) = store.set_string(KEY_THEME_ID, prefs.theme_id) {
+        log::warn!("preferences: failed to persist theme: {err}");
     }
 }
 
@@ -103,6 +133,8 @@ impl PreferencesRepository for PrefsRepository {
             .and_then(|value| cursor_style_from_key(&value))
             .unwrap_or(defaults.appearance.cursor_style);
 
+        let theme_id = read_theme_id(&self.store);
+
         let layout_refresh_secs = self
             .store
             .get_i64(KEY_LAYOUT_REFRESH_SECONDS)
@@ -120,6 +152,7 @@ impl PreferencesRepository for PrefsRepository {
                 font_family,
                 font_size_px,
                 cursor_style,
+                theme_id,
             },
             poll: PollPrefs {
                 layout_refresh_secs,
@@ -133,20 +166,7 @@ impl PreferencesRepository for PrefsRepository {
         let clamped = clamp_appearance(prefs);
         let store = self.store.clone();
         let persisted = clamped.clone();
-        spawn_blocking(move || {
-            if let Err(err) = store.set_string(KEY_FONT_FAMILY, persisted.font_family) {
-                log::warn!("preferences: failed to persist font family: {err}");
-            }
-            if let Err(err) = store.set_i64(KEY_FONT_SIZE, i64::from(persisted.font_size_px)) {
-                log::warn!("preferences: failed to persist font size: {err}");
-            }
-            if let Err(err) = store.set_string(
-                KEY_CURSOR_STYLE,
-                cursor_style_to_key(persisted.cursor_style),
-            ) {
-                log::warn!("preferences: failed to persist cursor style: {err}");
-            }
-        });
+        spawn_blocking(move || write_appearance(&store, persisted));
         Ok(clamped)
     }
 
@@ -171,7 +191,9 @@ impl PreferencesRepository for PrefsRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::settings::domain::entities::{FONT_SIZE_MAX_PX, FONT_SIZE_MIN_PX};
+    use crate::features::settings::domain::entities::{
+        DEFAULT_THEME_ID, FONT_SIZE_MAX_PX, FONT_SIZE_MIN_PX,
+    };
 
     #[test]
     fn font_size_bounds_are_the_domains_own_min_and_max() {
@@ -198,6 +220,7 @@ mod tests {
             font_family: "FiraCode Nerd Font Mono".to_string(),
             font_size_px: 72,
             cursor_style: CursorStyle::Bar,
+            theme_id: DEFAULT_THEME_ID.to_string(),
         });
         assert_eq!(
             clamped.font_family, "FiraCode Nerd Font Mono",
@@ -216,6 +239,7 @@ mod tests {
             font_family: "JetBrains Mono".to_string(),
             font_size_px: 30,
             cursor_style: CursorStyle::Block,
+            theme_id: DEFAULT_THEME_ID.to_string(),
         });
         assert_eq!(
             over_clamped.font_size_px, FONT_SIZE_MAX_PX,
@@ -226,6 +250,7 @@ mod tests {
             font_family: "JetBrains Mono".to_string(),
             font_size_px: 6,
             cursor_style: CursorStyle::Block,
+            theme_id: DEFAULT_THEME_ID.to_string(),
         });
         assert_eq!(
             under_clamped.font_size_px, FONT_SIZE_MIN_PX,
@@ -240,6 +265,7 @@ mod tests {
                 font_family: blank.to_string(),
                 font_size_px: 11,
                 cursor_style: CursorStyle::Underline,
+                theme_id: DEFAULT_THEME_ID.to_string(),
             });
             assert_eq!(
                 clamped.font_family,
@@ -247,6 +273,88 @@ mod tests {
             );
             assert_eq!(clamped.font_size_px, 11);
         }
+    }
+
+    fn over(store: &SharedPreferences) -> PrefsRepository {
+        PrefsRepository {
+            store: store.clone(),
+        }
+    }
+
+    fn loaded_theme_id(store: &SharedPreferences) -> String {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a current-thread runtime")
+            .block_on(over(store).load_preferences())
+            .expect("loading never fails")
+            .appearance
+            .theme_id
+    }
+
+    #[test]
+    fn a_saved_theme_reads_back_through_the_load_and_the_launch_read() {
+        let store = SharedPreferences::in_memory();
+        write_appearance(
+            &store,
+            AppearancePrefs {
+                theme_id: "dracula".to_string(),
+                ..Preferences::defaults().appearance
+            },
+        );
+
+        assert_eq!(store.get_string(KEY_THEME_ID).as_deref(), Some("dracula"));
+        assert_eq!(loaded_theme_id(&store), "dracula");
+        assert_eq!(over(&store).stored_theme_id(), "dracula");
+    }
+
+    #[test]
+    fn a_missing_or_blank_theme_reads_as_the_default() {
+        let missing = SharedPreferences::in_memory();
+        assert_eq!(loaded_theme_id(&missing), DEFAULT_THEME_ID);
+        assert_eq!(over(&missing).stored_theme_id(), DEFAULT_THEME_ID);
+
+        for blank in ["", "  "] {
+            let store = SharedPreferences::in_memory();
+            store
+                .set_string(KEY_THEME_ID, blank)
+                .expect("in-memory write");
+            assert_eq!(loaded_theme_id(&store), DEFAULT_THEME_ID, "{blank:?}");
+            assert_eq!(
+                over(&store).stored_theme_id(),
+                DEFAULT_THEME_ID,
+                "{blank:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_theme_is_kept_as_stored() {
+        let store = SharedPreferences::in_memory();
+        store
+            .set_string(KEY_THEME_ID, "retired-scheme")
+            .expect("in-memory write");
+
+        assert_eq!(loaded_theme_id(&store), "retired-scheme");
+        assert_eq!(
+            store.get_string(KEY_THEME_ID).as_deref(),
+            Some("retired-scheme"),
+            "reading never rewrites it"
+        );
+    }
+
+    #[test]
+    fn clamp_appearance_keeps_an_unknown_theme_and_defaults_a_blank_one() {
+        let unknown = clamp_appearance(AppearancePrefs {
+            theme_id: "retired-scheme".to_string(),
+            ..Preferences::defaults().appearance
+        });
+        assert_eq!(unknown.theme_id, "retired-scheme");
+
+        let blank = clamp_appearance(AppearancePrefs {
+            theme_id: " ".to_string(),
+            ..Preferences::defaults().appearance
+        });
+        assert_eq!(blank.theme_id, DEFAULT_THEME_ID);
     }
 
     #[test]

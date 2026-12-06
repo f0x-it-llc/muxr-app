@@ -40,11 +40,16 @@ impl Default for MockPreferencesRepository {
     }
 }
 
-/// Only an empty font family is refused; faces are a runtime fact.
+/// Only an empty font family or theme is refused; faces are a runtime fact, and an unknown theme is kept.
 fn validate_appearance(prefs: &AppearancePrefs) -> Result<(), AppFailure> {
     if prefs.font_family.trim().is_empty() {
         return Err(AppFailure::Internal(
             "save_appearance: empty font family".to_string(),
+        ));
+    }
+    if prefs.theme_id.trim().is_empty() {
+        return Err(AppFailure::Internal(
+            "save_appearance: empty theme".to_string(),
         ));
     }
     if !AppearancePrefs::FONT_SIZES_PX.contains(&prefs.font_size_px) {
@@ -119,6 +124,7 @@ mod tests {
             font_family: "Space Mono".to_string(),
             font_size_px: 14,
             cursor_style: CursorStyle::Bar,
+            theme_id: "dracula".to_string(),
         };
 
         let stored = block_on(repo.save_appearance(next.clone())).expect("save");
@@ -182,6 +188,15 @@ mod tests {
         };
         assert!(matches!(
             block_on(repo.save_appearance(bad_size)).expect_err("rejected"),
+            AppFailure::Internal(_)
+        ));
+
+        let no_theme = AppearancePrefs {
+            theme_id: String::new(),
+            ..Preferences::defaults().appearance
+        };
+        assert!(matches!(
+            block_on(repo.save_appearance(no_theme)).expect_err("rejected"),
             AppFailure::Internal(_)
         ));
 

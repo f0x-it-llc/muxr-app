@@ -77,6 +77,7 @@ impl Preferences {
                 font_family: DEFAULT_FONT_FAMILY.to_string(),
                 font_size_px: DEFAULT_FONT_SIZE_PX,
                 cursor_style: CursorStyle::Block,
+                theme_id: DEFAULT_THEME_ID.to_string(),
             },
             poll: PollPrefs {
                 layout_refresh_secs: DEFAULT_REFRESH_SECS,
@@ -89,12 +90,16 @@ impl Preferences {
 const DEFAULT_FONT_FAMILY: &str = "JetBrains Mono";
 const DEFAULT_FONT_SIZE_PX: u32 = 12;
 const DEFAULT_REFRESH_SECS: u32 = 3;
+/// Muxr Dark, spelled out because the theme catalogue is not framework-free.
+pub const DEFAULT_THEME_ID: &str = "muxr-dark";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppearancePrefs {
     pub font_family: String,
     pub font_size_px: u32,
     pub cursor_style: CursorStyle,
+    /// Kept as stored even when no catalogue entry or entitlement covers it.
+    pub theme_id: String,
 }
 
 pub const FONT_SIZE_MIN_PX: u32 = 10;
@@ -217,6 +222,7 @@ mod tests {
         assert_eq!(prefs.appearance.font_family, "JetBrains Mono");
         assert_eq!(prefs.appearance.font_size_label(), "12px");
         assert_eq!(prefs.appearance.cursor_style.label(), "block");
+        assert_eq!(prefs.appearance.theme_id, "muxr-dark");
         assert_eq!(prefs.poll.layout_refresh_label(), "every 3s");
         assert!(prefs.poll.bell_notifications);
     }

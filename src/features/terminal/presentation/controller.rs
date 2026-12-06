@@ -5743,6 +5743,7 @@ mod tests {
             font_family: fonts::DEFAULT_TERMINAL_FAMILY.to_string(),
             font_size_px: 12,
             cursor_style: SettingsCursorStyle::Block,
+            theme_id: "muxr-dark".to_string(),
         }));
 
         block_on(c.refresh_appearance());
@@ -5769,6 +5770,7 @@ mod tests {
             font_family: "Space Mono".to_string(),
             font_size_px: 12,
             cursor_style: SettingsCursorStyle::Block,
+            theme_id: "muxr-dark".to_string(),
         }));
 
         block_on(c.refresh_appearance());
@@ -5787,6 +5789,7 @@ mod tests {
             font_family: "Space Mono".to_string(),
             font_size_px: 12,
             cursor_style: SettingsCursorStyle::Block,
+            theme_id: "muxr-dark".to_string(),
         }));
 
         block_on(c.refresh_appearance());

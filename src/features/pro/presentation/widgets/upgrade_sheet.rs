@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use frust::authoring::text::TextStyle;
-use frust::icons::{LINK, PANE_MARK};
+use frust::icons::{LINK, PALETTE, PANE_MARK};
 use frust::{
     AnyView, Axis, ButtonStyle, CrossAxisAlignment, EitherOf3, FlexChild, FlexView, Get,
     GetUntracked, IconSource, NavigatorController, SizedBox, Theme, View, any, button, column,
@@ -36,6 +36,8 @@ const SUBTITLE_COPY: &str = "One-time purchase. Yours on this account for good."
 const MULTIPLE_SERVERS_COPY: &str = "Multiple servers";
 const SERVER_MONITOR_COPY: &str = "Server monitor";
 const SERVER_MONITOR_DETAIL_COPY: &str = "cpu, memory, disks, network and processes, live";
+pub const ALL_THEMES_COPY: &str = "All themes";
+const ALL_THEMES_DETAIL_COPY: &str = "every colour scheme, dark and light";
 const ALREADY_PRO_COPY: &str = "You're on Muxr Pro.";
 
 const TITLE_GAP: f64 = spacing::XS;
@@ -87,7 +89,7 @@ pub fn show_upgrade_sheet_for(
     feature: ProFeature,
     mut context: UpgradeContext,
 ) {
-    if feature == ProFeature::ServerMonitor {
+    if feature != ProFeature::MultipleServers {
         context.server_limit = None;
     }
     if pro.offer.get_untracked().is_none() {
@@ -146,10 +148,23 @@ fn upgrade_sheet_body(
     stretch_column(children)
 }
 
-fn benefit_order(feature: ProFeature) -> [ProFeature; 2] {
+fn benefit_order(feature: ProFeature) -> [ProFeature; 3] {
     match feature {
-        ProFeature::ServerMonitor => [ProFeature::ServerMonitor, ProFeature::MultipleServers],
-        ProFeature::MultipleServers => [ProFeature::MultipleServers, ProFeature::ServerMonitor],
+        ProFeature::ServerMonitor => [
+            ProFeature::ServerMonitor,
+            ProFeature::MultipleServers,
+            ProFeature::Themes,
+        ],
+        ProFeature::MultipleServers => [
+            ProFeature::MultipleServers,
+            ProFeature::ServerMonitor,
+            ProFeature::Themes,
+        ],
+        ProFeature::Themes => [
+            ProFeature::Themes,
+            ProFeature::MultipleServers,
+            ProFeature::ServerMonitor,
+        ],
     }
 }
 
@@ -161,24 +176,37 @@ fn benefit_view(benefit: ProFeature, theme: &Theme, colors: &Palette) -> AnyView
             &theme.type_scale.body_medium,
             colors,
         )),
-        ProFeature::ServerMonitor => any(monitor_benefit_row(theme, colors)),
+        ProFeature::ServerMonitor => any(detailed_benefit_row(
+            SERVER_MONITOR_COPY,
+            SERVER_MONITOR_DETAIL_COPY,
+            PANE_MARK,
+            theme,
+            colors,
+        )),
+        ProFeature::Themes => any(detailed_benefit_row(
+            ALL_THEMES_COPY,
+            ALL_THEMES_DETAIL_COPY,
+            PALETTE,
+            theme,
+            colors,
+        )),
     }
 }
 
-fn monitor_benefit_row(theme: &Theme, colors: &Palette) -> impl View<AppState> {
+fn detailed_benefit_row(
+    label: &'static str,
+    detail: &'static str,
+    mark: IconSource,
+    theme: &Theme,
+    colors: &Palette,
+) -> impl View<AppState> {
     row()
-        .child(icon(PANE_MARK).size(BENEFIT_MARK).color(colors.amber))
+        .child(icon(mark).size(BENEFIT_MARK).color(colors.amber))
         .child(SizedBox::<AppState>(Some(BENEFIT_MARK_GAP), None))
         .child(
             column()
-                .child(
-                    text(SERVER_MONITOR_COPY)
-                        .style(inked(&theme.type_scale.body_medium, colors.fg)),
-                )
-                .child(
-                    text(SERVER_MONITOR_DETAIL_COPY)
-                        .style(inked(&theme.type_scale.body_small, colors.fg_dim)),
-                ),
+                .child(text(label).style(inked(&theme.type_scale.body_medium, colors.fg)))
+                .child(text(detail).style(inked(&theme.type_scale.body_small, colors.fg_dim))),
         )
         .cross_axis(CrossAxisAlignment::Center)
 }
