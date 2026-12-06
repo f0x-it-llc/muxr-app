@@ -19,7 +19,7 @@ pub(super) use cards::{CardColumn, ServerCards, card_grid, server_tablet_scrolle
 pub(super) use font_picker::{
     FONT_META_BUILT_IN, FONT_META_DOWNLOADED, FontPicker, FontRow, font_picker_sheet,
 };
-pub use groups::THEME_LABEL;
+pub use groups::{THEME_CREDITS_LABEL, THEME_LABEL};
 pub(super) use groups::{
     about_rows, app_settings_rows, appearance_rows, forget_server_row, poll_rows,
     saved_credential_row, tokens_row,
@@ -29,7 +29,7 @@ pub(super) use misc::{DISCONNECT_COPY, DISCONNECT_LABEL, disconnect_button};
 pub(super) use pickers::{Picker, PickerKind, picker_sheet};
 pub(super) use pro::pro_rows;
 pub use pro::{PLAN_LABEL, PRO_GROUP_LABEL, PRO_TAG_LABEL};
-pub(super) use rows::{RowAction, RowHost, group_label, page_tone, phone_scroller};
+pub(super) use rows::{ROW_PAD_X, RowAction, RowHost, group_label, page_tone, phone_scroller};
 pub use saved_servers::{CONNECTED_META, CREDENTIAL_CHIP, SERVERS_GROUP_LABEL, THIS_SERVER_CHIP};
 pub(super) use saved_servers::{no_saved_servers_row, saved_server_item};
 pub use server_sheet::{

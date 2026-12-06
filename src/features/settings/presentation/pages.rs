@@ -527,7 +527,8 @@ impl RowHost for SettingsState {
             | RowAction::Picker(_)
             | RowAction::UpgradeSheet
             | RowAction::GettingStarted
-            | RowAction::Theme => {}
+            | RowAction::Theme
+            | RowAction::ThemeCredits => {}
         }
     }
 }
