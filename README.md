@@ -19,10 +19,10 @@ and others) run in, so you can watch and steer them from your phone. It needs
 - Pairs with a server by scanning a QR code.
 - Saves servers and switches between them without leaving the app.
 - Browses the sessions on a server and opens, creates and manages them.
-- Shows a terminal with a key bar and a tree of spaces, tabs and panes, driven by touch gestures.
+- Shows a terminal with a key rail on phones, a key bar on tablets and a tree of spaces, tabs and panes, driven by touch gestures.
 - Uses a tablet layout with a pane rail beside the terminal.
 - Groups sessions by multiplexer on the Sessions screen, with an info sheet for each session's layout, clients, agents and panes.
-- Offers a key rail on phones: esc, ctrl, alt and tab, an arrow nub for arrows and navigation keys, and a panel of tab and pane actions.
+- Fills the phone rail with esc, ctrl, alt and tab, an arrow nub for arrows and navigation keys, and a panel of tab and pane actions.
 - Sends hardware keyboard keys to the terminal: arrows, Home, End, Page Up, Page Down, Insert, Delete and F1 to F12, with Ctrl, Alt and Shift.
 - Lists the coding agents running on herdr: blocked, done, working or idle.
 - Supports read-only tokens, for a device that should watch without typing.
