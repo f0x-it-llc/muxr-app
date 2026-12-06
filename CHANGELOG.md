@@ -3,13 +3,30 @@
 What changed in each release of the Muxr app for iPhone, iPad and Android.
 Versions are the store versions, and dates are release dates.
 
-## Unreleased
+## 1.0.4 - Unreleased
 
 ### Added
 
-- The app works with tmux sessions, on a muxrd with the tmux backend.
-- The app works with rex sessions, on a muxrd with the rex backend.
+- tmux sessions, on a muxrd with the tmux backend (muxrd 0.5.6 or later).
+- rex sessions, on a muxrd with the rex backend (muxrd 0.5.7 or later).
 - Themes: 97 colour schemes, dark and light, on Android and iOS. Pick one in app settings under theme; the app and an attached terminal change at once, and the choice is kept across launches. Muxr Dark, Muxr Light and Gruvbox Dark are free, and every other theme needs Muxr Pro. The `theme credits` page in app settings and `assets/themes/NOTICE.md` credit the theme authors.
+- Server monitor (Muxr Pro): a vitals row on Sessions with cpu, memory and the fullest disk, and a monitor screen with cpu, memory, disks, network and processes. It needs muxrd 0.5.6 or later with monitoring turned on in muxrctl or muxrd's config.
+- Server monitor: a cpu page with per-core use and history.
+- Server monitor: a process list with filter and sort, and a process sheet to Terminate, Kill or send other signals (not with a read-only token).
+- Without Muxr Pro the vitals row is a teaser that can be dismissed.
+- Hardware keyboards: arrows, Home, End, Page Up, Page Down, Insert, Delete, F1 to F12 and their Ctrl, Alt and Shift forms reach the terminal.
+- Split right and split down from the terminal, on a muxrd that supports it (0.5.7 or later).
+
+### Changed
+
+- Sessions are grouped by multiplexer in cards that collapse, and each session is one row. An info button opens the session's layout, clients, agents and a pane map, with attach, view-only attach, rename and kill. Backend version chips sit under the app bar. On tablets the list and the selected session sit side by side.
+- Terminal on phones: the key bar is now a key rail with esc, ctrl, alt and tab, each with swipe-up alternates; an arrow nub (drag for arrows, hold for Home, Page Up, Page Down, End and Delete); a context key; and a panel with tabs and pane actions (split, zoom, float, next pane, rename, detach, close). Zoom and float are hidden on backends that show one pane at a time.
+- The Muxr Pro sheet lists the server monitor and all themes beside multiple servers.
+- The Connect screen names tmux and rex.
+
+### Fixed
+
+- When the store cannot be reached, the monitor shows "Couldn't check Muxr Pro" with a retry instead of the upgrade sheet.
 
 ## 1.0.3 - 2026-11-27
 
