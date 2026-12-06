@@ -67,6 +67,8 @@ pub(crate) mod spec {
     pub(crate) const RAIN_TRAIL_ALPHA: f64 = 0.75;
     /// `rgba(255,238,200,…)`: no theme token fits the near-white head.
     pub(crate) const RAIN_HEAD_COLOR: Color = Color::from_rgb8(0xff, 0xee, 0xc8);
+    /// How far a non-Muxr-Dark head leans from `on_surface` toward the accent.
+    pub(crate) const RAIN_HEAD_ACCENT_MIX: f32 = 0.25;
     /// `--amber`, used only when no theme is threaded.
     pub(crate) const AMBER_FALLBACK: Color = Color::from_rgb8(0xff, 0xb6, 0x27);
     pub(crate) const ON_AMBER_FALLBACK: Color = Color::from_rgb8(0x24, 0x1a, 0x04);
@@ -225,6 +227,28 @@ pub(crate) fn accent_ink(theme: Option<&Theme>) -> Color {
     theme.map_or(spec::AMBER_FALLBACK, |theme| theme.scheme().primary)
 }
 
+/// The rain's head: Muxr Dark keeps the design's cream; any other theme gets its page's
+/// highest-contrast ink (`on_surface`) leaning toward the accent, so it never goes cream on light.
+pub(crate) fn rain_head_color(theme: Option<&Theme>) -> Color {
+    let Some(theme) = theme else {
+        return spec::RAIN_HEAD_COLOR;
+    };
+    if is_muxr_dark(theme) {
+        return spec::RAIN_HEAD_COLOR;
+    }
+    let scheme = theme.scheme();
+    let (ink, accent) = (scheme.on_surface.components, scheme.primary.components);
+    Color::new(std::array::from_fn(|i| {
+        ink[i] + (accent[i] - ink[i]) * spec::RAIN_HEAD_ACCENT_MIX
+    }))
+}
+
+/// Muxr Dark is the baseline dark scheme untouched.
+pub(crate) fn is_muxr_dark(theme: &Theme) -> bool {
+    theme.brightness == frust::Brightness::Dark
+        && theme.scheme() == frust_glyph::baseline().scheme()
+}
+
 pub(crate) fn with_alpha(color: Color, alpha: f64) -> Color {
     let c = color.components;
     Color::new([c[0], c[1], c[2], alpha.clamp(0.0, 1.0) as f32])
@@ -290,6 +314,22 @@ impl SplashRng {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rain_head_is_cream_on_muxr_dark_and_themed_elsewhere() {
+        let base = frust_glyph::baseline();
+        let dark = crate::ui::themes::theme_for("muxr-dark", base.clone());
+        assert_eq!(rain_head_color(Some(&dark)), spec::RAIN_HEAD_COLOR);
+        assert_eq!(rain_head_color(None), spec::RAIN_HEAD_COLOR);
+        let light = crate::ui::themes::theme_for("gruvbox-light", base);
+        let head = rain_head_color(Some(&light));
+        assert_ne!(head, spec::RAIN_HEAD_COLOR);
+        let page = light.scheme().surface_container_low;
+        assert!(
+            crate::ui::themes::contrast(head, page) > 3.0,
+            "legible on a light page"
+        );
+    }
 
     #[test]
     fn the_same_seed_replays_the_same_sequence() {
