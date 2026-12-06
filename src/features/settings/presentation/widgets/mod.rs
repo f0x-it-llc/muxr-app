@@ -12,12 +12,14 @@ mod pro;
 mod rows;
 mod saved_servers;
 mod server_sheet;
+mod theme_row;
 mod tokens;
 
 pub(super) use cards::{CardColumn, ServerCards, card_grid, server_tablet_scroller};
 pub(super) use font_picker::{
     FONT_META_BUILT_IN, FONT_META_DOWNLOADED, FontPicker, FontRow, font_picker_sheet,
 };
+pub use groups::THEME_LABEL;
 pub(super) use groups::{
     about_rows, app_settings_rows, appearance_rows, forget_server_row, poll_rows,
     saved_credential_row, tokens_row,
@@ -26,7 +28,7 @@ pub(super) use identity::identity_card;
 pub(super) use misc::{DISCONNECT_COPY, DISCONNECT_LABEL, disconnect_button};
 pub(super) use pickers::{Picker, PickerKind, picker_sheet};
 pub(super) use pro::pro_rows;
-pub use pro::{PLAN_LABEL, PRO_GROUP_LABEL};
+pub use pro::{PLAN_LABEL, PRO_GROUP_LABEL, PRO_TAG_LABEL};
 pub(super) use rows::{RowAction, RowHost, group_label, page_tone, phone_scroller};
 pub use saved_servers::{CONNECTED_META, CREDENTIAL_CHIP, SERVERS_GROUP_LABEL, THIS_SERVER_CHIP};
 pub(super) use saved_servers::{no_saved_servers_row, saved_server_item};
@@ -34,6 +36,8 @@ pub use server_sheet::{
     DELETE_LABEL, FORGET_SERVER_LABEL, SAVED_CREDENTIAL_LABEL, SHEET_FOOTNOTE, SWITCH_LABEL,
 };
 pub(super) use server_sheet::{ServerSheetActions, SheetAction, server_sheet};
+pub use theme_row::{CURRENT_THEME_VALUE, DARK_TAB, LIGHT_TAB};
+pub(super) use theme_row::{ThemeRow, family_header, theme_row, theme_tabs};
 pub use tokens::{
     FILTER_PLACEHOLDER, NEW_TOKEN_ACTION, NO_MATCH_LABEL, THIS_DEVICE_PREFIX, TokenMenu,
     set_copy_name_sink_for_tests, token_actions_label,

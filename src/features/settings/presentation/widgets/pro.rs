@@ -9,6 +9,8 @@ use super::rows::{RowAction, RowMark, ValueTone, button_row, settings_row};
 
 pub const PRO_GROUP_LABEL: &str = "muxr pro";
 pub const PLAN_LABEL: &str = "plan";
+/// The tag on a theme this entitlement cannot install.
+pub const PRO_TAG_LABEL: &str = "Pro";
 const RESTORE_LABEL: &str = "Restore purchases";
 const RESTORE_SUBTITLE: &str = "for a purchase made on another device";
 const RESTORING_SUBTITLE: &str = "restoring\u{2026}";
