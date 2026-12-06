@@ -22,7 +22,11 @@ pub trait AuthTokensRepository {
 pub trait PreferencesRepository {
     async fn load_preferences(&self) -> Result<Preferences, AppFailure>;
 
+    /// Writes the font and cursor fields only; the returned value carries the stored theme, never the argument's.
     async fn save_appearance(&self, prefs: AppearancePrefs) -> Result<AppearancePrefs, AppFailure>;
+
+    /// Writes the theme alone, so a stale copy of the other appearance fields can never ride along.
+    async fn save_theme_id(&self, id: String) -> Result<String, AppFailure>;
 
     async fn save_poll_prefs(&self, prefs: PollPrefs) -> Result<PollPrefs, AppFailure>;
 }

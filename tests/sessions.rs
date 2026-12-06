@@ -2052,6 +2052,10 @@ impl PreferencesRepository for FailingPreferencesRepo {
         unreachable!("not exercised by the cadence tests")
     }
 
+    async fn save_theme_id(&self, _id: String) -> Result<String, AppFailure> {
+        unreachable!("not exercised by the cadence tests")
+    }
+
     async fn save_poll_prefs(&self, _prefs: PollPrefs) -> Result<PollPrefs, AppFailure> {
         unreachable!("not exercised by the cadence tests")
     }
@@ -3221,6 +3225,10 @@ impl PreferencesRepository for FastPollPreferences {
         &self,
         _prefs: AppearancePrefs,
     ) -> Result<AppearancePrefs, AppFailure> {
+        unreachable!("not exercised by the pause test")
+    }
+
+    async fn save_theme_id(&self, _id: String) -> Result<String, AppFailure> {
         unreachable!("not exercised by the pause test")
     }
 
