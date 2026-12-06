@@ -62,6 +62,7 @@ jni = "0.22"
 [build-dependencies]
 protox = "0.9"
 tonic-prost-build = "0.14"
+toml = "0.8"
 
 [dev-dependencies]
 frust-core = { version = "0.6.8", features = ["test-support"] }
