@@ -259,13 +259,12 @@ mod tests {
         }
         let light = palette_of("catppuccin-latte");
         let dark_ink = Palette::from_theme(&theme_for("gruvbox-dark", frust_glyph::baseline()));
+        // A `None` ring leaves the monogram in the brand colour.
         assert_eq!(kind_mark("gemini", &dark_ink).ring, None);
         assert_eq!(
             kind_mark("cursor", &light).ring.map(|ring| ring.border),
             Some(light.outline)
         );
-        // Above the floor nothing overrides the brand colour as the monogram ink.
-        assert_eq!(kind_mark("gemini", &dark_ink).ring, None);
     }
 
     #[test]
