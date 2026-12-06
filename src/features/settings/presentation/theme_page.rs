@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::{
-    Component, Get, GetUntracked, NavigatorController, View, WindowMetrics, any, component,
-    spawn_local, use_context,
+    Component, Get, NavigatorController, View, WindowMetrics, any, component, spawn_local,
+    use_context,
 };
 
 use crate::AppState;
@@ -150,13 +150,7 @@ impl ThemeState {
 
     fn install(&self, id: &'static str) {
         let controller = Arc::clone(&self.controller);
-        spawn_local(async move {
-            // The write carries the rest of the appearance, so it must start from the stored one.
-            if !controller.loaded.get_untracked() {
-                controller.refresh().await;
-            }
-            controller.set_theme(id.to_string()).await;
-        });
+        spawn_local(async move { controller.set_theme(id.to_string()).await });
     }
 }
 

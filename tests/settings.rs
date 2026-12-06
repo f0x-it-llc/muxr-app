@@ -56,8 +56,8 @@ use muxr::features::settings::di::{
     expect_theme_selection,
 };
 use muxr::features::settings::domain::entities::{
-    AppearancePrefs, AuthToken, CreateTokenRequest, DEFAULT_THEME_ID, MintedToken, Preferences,
-    TokenScope,
+    AppearancePrefs, AuthToken, CreateTokenRequest, CursorStyle, DEFAULT_THEME_ID, MintedToken,
+    Preferences, TokenScope,
 };
 use muxr::features::settings::domain::repositories::{AuthTokensRepository, PreferencesRepository};
 use muxr::features::settings::presentation::app_pages::app_settings_page;
@@ -4880,6 +4880,7 @@ impl ThemeRig {
             Arc::clone(&entitlement) as SharedEntitlementRepository
         ));
         let prefs = Arc::new(MockPreferencesRepository::seeded());
+        block_on_theme(prefs.save_theme_id(stored.to_string())).expect("the launch's stored theme");
         let selection = ThemeSelection::install(stored.to_string(), Arc::clone(&pro));
         let controller = AppSettingsController::new(
             Arc::clone(&prefs) as Arc<dyn PreferencesRepository + Send + Sync>,
@@ -5000,6 +5001,95 @@ fn a_font_change_carries_the_chosen_theme_along() {
 
     assert_eq!(rig.stored_theme(), "gruvbox-dark");
     assert_eq!(rig.selection.installed().as_deref(), Some("gruvbox-dark"));
+}
+
+type AppearanceEdit = fn(AppearancePrefs) -> AppearancePrefs;
+
+const APPEARANCE_EDITS: [(&str, AppearanceEdit); 3] = [
+    ("font size", |prefs| AppearancePrefs {
+        font_size_px: 14,
+        ..prefs
+    }),
+    ("cursor style", |prefs| AppearancePrefs {
+        cursor_style: CursorStyle::Bar,
+        ..prefs
+    }),
+    ("font family", |prefs| AppearancePrefs {
+        font_family: "Space Mono".to_string(),
+        ..prefs
+    }),
+];
+
+impl ThemeRig {
+    fn second_controller(&self) -> AppSettingsController {
+        AppSettingsController::new(
+            Arc::clone(&self.prefs) as Arc<dyn PreferencesRepository + Send + Sync>,
+            Arc::clone(&self.selection),
+        )
+    }
+}
+
+#[test]
+fn an_appearance_edit_from_a_stale_controller_keeps_the_theme_another_controller_chose() {
+    for (edited, edit) in APPEARANCE_EDITS {
+        let rig = ThemeRig::launch(DEFAULT_THEME_ID, MockEntitlementRepository::free());
+        let picker = rig.second_controller();
+        block_on_theme(rig.controller.refresh());
+
+        block_on_theme(picker.set_theme("gruvbox-dark".to_string()));
+        let next = edit(rig.controller.appearance_untracked());
+        block_on_theme(rig.controller.set_appearance(next));
+
+        assert_eq!(
+            rig.prefs.snapshot().appearance,
+            AppearancePrefs {
+                theme_id: "gruvbox-dark".to_string(),
+                ..edit(Preferences::defaults().appearance)
+            },
+            "the {edited} is saved and the stored theme is the picker's"
+        );
+        assert_eq!(
+            rig.selection.installed().as_deref(),
+            Some("gruvbox-dark"),
+            "{edited}"
+        );
+        assert_eq!(
+            rig.controller.effective_theme_id(),
+            "gruvbox-dark",
+            "{edited}"
+        );
+        assert_eq!(
+            rig.controller.appearance_untracked().theme_id,
+            "gruvbox-dark",
+            "the {edited} writer's signal holds the stored theme"
+        );
+    }
+}
+
+#[test]
+fn a_theme_pick_from_a_stale_controller_keeps_the_fonts_and_cursor_another_controller_saved() {
+    let rig = ThemeRig::launch(DEFAULT_THEME_ID, MockEntitlementRepository::free());
+    let picker = rig.second_controller();
+    block_on_theme(rig.controller.refresh());
+    block_on_theme(picker.refresh());
+
+    let edited = APPEARANCE_EDITS
+        .iter()
+        .fold(rig.controller.appearance_untracked(), |prefs, (_, edit)| {
+            edit(prefs)
+        });
+    block_on_theme(rig.controller.set_appearance(edited.clone()));
+    block_on_theme(picker.set_theme("gruvbox-dark".to_string()));
+
+    assert_eq!(
+        rig.prefs.snapshot().appearance,
+        AppearancePrefs {
+            theme_id: "gruvbox-dark".to_string(),
+            ..edited
+        }
+    );
+    assert_eq!(rig.selection.installed().as_deref(), Some("gruvbox-dark"));
+    assert_eq!(picker.appearance_untracked().theme_id, "gruvbox-dark");
 }
 
 #[test]

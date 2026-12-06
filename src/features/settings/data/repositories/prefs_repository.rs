@@ -102,7 +102,10 @@ fn write_appearance(store: &SharedPreferences, prefs: AppearancePrefs) {
     if let Err(err) = store.set_string(KEY_CURSOR_STYLE, cursor_style_to_key(prefs.cursor_style)) {
         log::warn!("preferences: failed to persist cursor style: {err}");
     }
-    if let Err(err) = store.set_string(KEY_THEME_ID, prefs.theme_id) {
+}
+
+fn write_theme_id(store: &SharedPreferences, id: String) {
+    if let Err(err) = store.set_string(KEY_THEME_ID, id) {
         log::warn!("preferences: failed to persist theme: {err}");
     }
 }
@@ -163,11 +166,22 @@ impl PreferencesRepository for PrefsRepository {
 
     // Savers return the clamped value synchronously and persist via `spawn_blocking`; write failures are logged, not surfaced.
     async fn save_appearance(&self, prefs: AppearancePrefs) -> Result<AppearancePrefs, AppFailure> {
-        let clamped = clamp_appearance(prefs);
+        let saved = AppearancePrefs {
+            theme_id: read_theme_id(&self.store),
+            ..clamp_appearance(prefs)
+        };
         let store = self.store.clone();
-        let persisted = clamped.clone();
+        let persisted = saved.clone();
         spawn_blocking(move || write_appearance(&store, persisted));
-        Ok(clamped)
+        Ok(saved)
+    }
+
+    async fn save_theme_id(&self, id: String) -> Result<String, AppFailure> {
+        let saved = non_blank(id, Preferences::defaults().appearance.theme_id);
+        let store = self.store.clone();
+        let persisted = saved.clone();
+        spawn_blocking(move || write_theme_id(&store, persisted));
+        Ok(saved)
     }
 
     async fn save_poll_prefs(&self, prefs: PollPrefs) -> Result<PollPrefs, AppFailure> {
@@ -294,13 +308,7 @@ mod tests {
     #[test]
     fn a_saved_theme_reads_back_through_the_load_and_the_launch_read() {
         let store = SharedPreferences::in_memory();
-        write_appearance(
-            &store,
-            AppearancePrefs {
-                theme_id: "dracula".to_string(),
-                ..Preferences::defaults().appearance
-            },
-        );
+        write_theme_id(&store, "dracula".to_string());
 
         assert_eq!(store.get_string(KEY_THEME_ID).as_deref(), Some("dracula"));
         assert_eq!(loaded_theme_id(&store), "dracula");
@@ -339,6 +347,87 @@ mod tests {
             store.get_string(KEY_THEME_ID).as_deref(),
             Some("retired-scheme"),
             "reading never rewrites it"
+        );
+    }
+
+    /// The savers persist on `frust::spawn_blocking`'s pool, which needs the reactive runtime.
+    fn save_through_the_repository<T>(save: impl std::future::Future<Output = T>) -> T {
+        frust_reactive::ReactiveRuntime::init(std::sync::Arc::new(|| {}));
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a current-thread runtime")
+            .block_on(save)
+    }
+
+    fn await_write(what: &str, landed: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !landed() {
+            assert!(std::time::Instant::now() < deadline, "{what} never landed");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn an_appearance_save_carrying_another_theme_leaves_the_stored_theme_untouched() {
+        let store = SharedPreferences::in_memory();
+        store
+            .set_string(KEY_THEME_ID, "gruvbox-dark")
+            .expect("in-memory write");
+
+        let saved = save_through_the_repository(over(&store).save_appearance(AppearancePrefs {
+            font_family: "Space Mono".to_string(),
+            font_size_px: 14,
+            cursor_style: CursorStyle::Bar,
+            theme_id: DEFAULT_THEME_ID.to_string(),
+        }))
+        .expect("saving never fails");
+        await_write("the cursor style", || {
+            store.get_string(KEY_CURSOR_STYLE).as_deref() == Some(CursorStyle::Bar.label())
+        });
+
+        assert_eq!(
+            saved.theme_id, "gruvbox-dark",
+            "the returned theme is the stored one"
+        );
+        assert_eq!(
+            store.get_string(KEY_THEME_ID).as_deref(),
+            Some("gruvbox-dark")
+        );
+        assert_eq!(
+            store.get_string(KEY_FONT_FAMILY).as_deref(),
+            Some("Space Mono")
+        );
+        assert_eq!(store.get_i64(KEY_FONT_SIZE), Some(14));
+    }
+
+    #[test]
+    fn a_theme_save_leaves_the_font_and_cursor_keys_untouched() {
+        let store = SharedPreferences::in_memory();
+        write_appearance(
+            &store,
+            AppearancePrefs {
+                font_family: "Space Mono".to_string(),
+                font_size_px: 14,
+                cursor_style: CursorStyle::Bar,
+                ..Preferences::defaults().appearance
+            },
+        );
+
+        let saved = save_through_the_repository(over(&store).save_theme_id("dracula".to_string()))
+            .expect("saving never fails");
+        await_write("the theme", || {
+            store.get_string(KEY_THEME_ID).as_deref() == Some("dracula")
+        });
+
+        assert_eq!(saved, "dracula");
+        assert_eq!(
+            store.get_string(KEY_FONT_FAMILY).as_deref(),
+            Some("Space Mono")
+        );
+        assert_eq!(store.get_i64(KEY_FONT_SIZE), Some(14));
+        assert_eq!(
+            store.get_string(KEY_CURSOR_STYLE).as_deref(),
+            Some(CursorStyle::Bar.label())
         );
     }
 

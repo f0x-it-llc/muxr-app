@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use clean_signals::{ControllerCore, NoParams, RunOptions};
-use frust::{Get, GetUntracked, RwSignal, Set, spawn_local};
+use frust::{Get, GetUntracked, RwSignal, Set, Update, spawn_local};
 use zeroize::Zeroizing;
 
 use crate::connection::ConnectionController;
@@ -26,6 +26,7 @@ use crate::features::settings::domain::repositories::{
 };
 use crate::features::settings::domain::use_cases::{
     CreateToken, ListTokens, LoadPreferences, RevokeToken, UpdateAppearance, UpdatePollPrefs,
+    UpdateTheme,
 };
 use crate::ui::themes;
 use crate::ui::toasts::app_toasts;
@@ -665,6 +666,7 @@ pub struct AppSettingsController {
     core: ControllerCore<AppFailure>,
     load_preferences: LoadPreferences,
     update_appearance: UpdateAppearance,
+    update_theme: UpdateTheme,
     update_poll_prefs: UpdatePollPrefs,
     theme: Arc<ThemeSelection>,
     pub appearance: RwSignal<AppearancePrefs>,
@@ -675,7 +677,7 @@ pub struct AppSettingsController {
 }
 
 impl AppSettingsController {
-    /// The appearance is seeded with the selection's theme, so a write before the first load keeps it.
+    /// The appearance is seeded with the selection's theme, so the signal names it before the first load.
     pub fn new(
         preferences: Arc<dyn PreferencesRepository + Send + Sync>,
         theme: Arc<ThemeSelection>,
@@ -689,6 +691,7 @@ impl AppSettingsController {
             core: ControllerCore::new(),
             load_preferences: LoadPreferences::new(Arc::clone(&preferences)),
             update_appearance: UpdateAppearance::new(Arc::clone(&preferences)),
+            update_theme: UpdateTheme::new(Arc::clone(&preferences)),
             update_poll_prefs: UpdatePollPrefs::new(preferences),
             theme,
             appearance: RwSignal::new(appearance),
@@ -715,24 +718,27 @@ impl AppSettingsController {
         self.loaded.set(true);
     }
 
+    /// Never changes the theme: the store keeps its own, whatever `prefs.theme_id` says.
     pub async fn set_appearance(&self, prefs: AppearancePrefs) {
         if let Ok(stored) = self
             .core
             .run(&self.update_appearance, prefs, RunOptions::default())
             .await
         {
-            self.theme.select(&stored.theme_id);
             self.appearance.set(stored);
         }
     }
 
     /// Persists the choice as given; what installs is what the entitlement allows.
     pub async fn set_theme(&self, id: String) {
-        let next = AppearancePrefs {
-            theme_id: id,
-            ..self.appearance_untracked()
-        };
-        self.set_appearance(next).await;
+        if let Ok(stored) = self
+            .core
+            .run(&self.update_theme, id, RunOptions::default())
+            .await
+        {
+            self.theme.select(&stored);
+            self.appearance.update(|prefs| prefs.theme_id = stored);
+        }
     }
 
     pub fn effective_theme_id(&self) -> String {
