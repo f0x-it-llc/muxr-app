@@ -7,12 +7,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use frust::{provide_context, use_context};
 
 use crate::connection::expect_connection_controller;
+use crate::features::pro::presentation::controller::ProController;
 use crate::features::settings::data::repositories::{
     GrpcAuthTokensRepository, MockAuthTokensRepository, MockPreferencesRepository, PrefsRepository,
 };
+use crate::features::settings::domain::entities::Preferences;
 use crate::features::settings::domain::repositories::{
     AuthTokensRepository, PreferencesRepository,
 };
+use crate::features::settings::presentation::controller::ThemeSelection;
 
 static USE_MOCK_AUTH_TOKENS_FOR_TESTS: AtomicBool = AtomicBool::new(false);
 
@@ -34,6 +37,26 @@ pub type SharedPreferencesRepository = Arc<dyn PreferencesRepository + Send + Sy
 pub fn provide() {
     provide_context(platform_auth_tokens_repository());
     provide_context(platform_preferences_repository());
+}
+
+/// Runs where the Pro controller is resolved and its cached entitlement not yet refreshed, so the
+/// first frame is already in the chosen theme.
+pub fn provide_theme_selection(pro: Arc<ProController>) {
+    provide_context(ThemeSelection::install(stored_theme_id_at_launch(), pro));
+}
+
+/// The test seam's store starts at the defaults; an unopenable store leaves the default theme.
+fn stored_theme_id_at_launch() -> String {
+    if USE_MOCK_PREFERENCES_FOR_TESTS.load(Ordering::Relaxed) {
+        return Preferences::defaults().appearance.theme_id;
+    }
+    match PrefsRepository::standard() {
+        Ok(repository) => repository.stored_theme_id(),
+        Err(err) => {
+            log::warn!("preferences: the stored theme is unreadable, keeping the default: {err}");
+            Preferences::defaults().appearance.theme_id
+        }
+    }
 }
 
 fn platform_auth_tokens_repository() -> SharedAuthTokensRepository {
@@ -60,6 +83,13 @@ fn platform_preferences_repository() -> SharedPreferencesRepository {
 pub fn expect_auth_tokens_repository() -> SharedAuthTokensRepository {
     use_context::<SharedAuthTokensRepository>().expect(
         "expect_auth_tokens_repository: features::settings::di::provide() must run first \
+         (MuxrApp::init calls it)",
+    )
+}
+
+pub fn expect_theme_selection() -> Arc<ThemeSelection> {
+    use_context::<Arc<ThemeSelection>>().expect(
+        "expect_theme_selection: features::settings::di::provide_theme_selection() must run first \
          (MuxrApp::init calls it)",
     )
 }

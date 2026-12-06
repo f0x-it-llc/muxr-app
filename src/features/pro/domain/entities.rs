@@ -32,13 +32,26 @@ impl Entitlement {
 pub enum ProFeature {
     MultipleServers,
     ServerMonitor,
+    Themes,
 }
 
 impl ProFeature {
     pub fn requires_pro(self) -> bool {
         match self {
-            ProFeature::MultipleServers | ProFeature::ServerMonitor => true,
+            ProFeature::MultipleServers | ProFeature::ServerMonitor | ProFeature::Themes => true,
         }
+    }
+}
+
+/// What a theme choice falls back to when the entitlement does not cover it.
+pub const FALLBACK_THEME_ID: &str = "muxr-dark";
+
+/// The theme to install for a stored choice; the stored choice itself is never rewritten. `Pending` counts as free.
+pub fn effective_theme_id(stored: &str, is_free_theme: bool, entitlement: Entitlement) -> &str {
+    if is_free_theme || entitlement.is_pro() {
+        stored
+    } else {
+        FALLBACK_THEME_ID
     }
 }
 
@@ -163,6 +176,38 @@ mod tests {
     fn the_multiple_servers_feature_is_gated() {
         assert!(ProFeature::MultipleServers.requires_pro());
         assert!(ProFeature::ServerMonitor.requires_pro());
+        assert!(ProFeature::Themes.requires_pro());
+    }
+
+    #[test]
+    fn a_free_theme_is_installed_whatever_the_entitlement() {
+        for entitlement in [Entitlement::Free, Entitlement::Pending, Entitlement::Pro] {
+            assert_eq!(
+                effective_theme_id("gruvbox-dark", true, entitlement),
+                "gruvbox-dark",
+                "{entitlement:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pro_theme_is_installed_only_for_pro() {
+        assert_eq!(
+            effective_theme_id("dracula", false, Entitlement::Pro),
+            "dracula"
+        );
+        assert_eq!(
+            effective_theme_id("dracula", false, Entitlement::Free),
+            FALLBACK_THEME_ID
+        );
+    }
+
+    #[test]
+    fn a_pending_purchase_falls_back_from_a_pro_theme_exactly_as_free() {
+        assert_eq!(
+            effective_theme_id("dracula", false, Entitlement::Pending),
+            effective_theme_id("dracula", false, Entitlement::Free)
+        );
     }
 
     #[test]

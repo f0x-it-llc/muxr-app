@@ -176,6 +176,7 @@ impl Component for MuxrApp {
         // Resolved outside the future: its poller has no reactive owner, so a deferred lookup
         // panics. Only restore failures need this bridge; purchases report through their outcome.
         let pro = features::pro::di::expect_pro_controller();
+        features::settings::di::provide_theme_selection(std::sync::Arc::clone(&pro));
 
         pro.core()
             .failures()

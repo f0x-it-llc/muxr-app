@@ -46,17 +46,22 @@ use muxr::features::pro::domain::entities::{
 use muxr::features::pro::domain::repositories::EntitlementRepository;
 use muxr::features::pro::presentation::controller::ProController;
 use muxr::features::pro::presentation::{NOT_NOW_LABEL, NOTHING_TO_RESTORE_TOAST, RESTORE_LABEL};
-use muxr::features::settings::data::repositories::MockAuthTokensRepository;
 use muxr::features::settings::data::repositories::mock_auth_tokens_repository::MOCK_MINTED_SECRET_PREFIX;
+use muxr::features::settings::data::repositories::{
+    MockAuthTokensRepository, MockPreferencesRepository,
+};
 use muxr::features::settings::di::{
     SharedAuthTokensRepository, expect_auth_tokens_repository, expect_preferences_repository,
 };
 use muxr::features::settings::domain::entities::{
-    AppearancePrefs, AuthToken, CreateTokenRequest, MintedToken, TokenScope,
+    AppearancePrefs, AuthToken, CreateTokenRequest, DEFAULT_THEME_ID, MintedToken, Preferences,
+    TokenScope,
 };
-use muxr::features::settings::domain::repositories::AuthTokensRepository;
+use muxr::features::settings::domain::repositories::{AuthTokensRepository, PreferencesRepository};
 use muxr::features::settings::presentation::app_pages::app_settings_page;
-use muxr::features::settings::presentation::controller::{EpochFence, SavedServersController};
+use muxr::features::settings::presentation::controller::{
+    AppSettingsController, EpochFence, SavedServersController, ThemeSelection,
+};
 use muxr::features::settings::presentation::pages::settings_page;
 use muxr::features::settings::presentation::scramble::{
     TIMELINE_MS, advance_animation_clock_for_tests, set_animation_clock_for_tests,
@@ -4835,4 +4840,152 @@ fn a_settings_tap_while_a_dock_unlock_is_in_flight_raises_no_prompt() {
     assert!(!keyring.is_unlocked());
     assert!(app_toasts().pending_untracked().is_empty(), "silent");
     drop(dock_ticket);
+}
+
+struct ThemeRig {
+    entitlement: Arc<MockEntitlementRepository>,
+    pro: Arc<ProController>,
+    prefs: Arc<MockPreferencesRepository>,
+    selection: Arc<ThemeSelection>,
+    controller: AppSettingsController,
+}
+
+impl ThemeRig {
+    fn launch(stored: &str, entitlement: MockEntitlementRepository) -> Self {
+        let entitlement = Arc::new(entitlement);
+        let pro = Arc::new(ProController::new(
+            Arc::clone(&entitlement) as SharedEntitlementRepository
+        ));
+        let prefs = Arc::new(MockPreferencesRepository::seeded());
+        let selection = ThemeSelection::install(stored.to_string(), Arc::clone(&pro));
+        let controller = AppSettingsController::new(
+            Arc::clone(&prefs) as Arc<dyn PreferencesRepository + Send + Sync>,
+            Arc::clone(&selection),
+        );
+        Self {
+            entitlement,
+            pro,
+            prefs,
+            selection,
+            controller,
+        }
+    }
+
+    fn stored_theme(&self) -> String {
+        self.prefs.snapshot().appearance.theme_id
+    }
+
+    fn settle_entitlement(&self, entitlement: Entitlement) {
+        self.entitlement.set_entitlement(entitlement);
+        block_on_theme(self.pro.refresh());
+    }
+}
+
+fn block_on_theme<T>(fut: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a current-thread runtime")
+        .block_on(fut)
+}
+
+#[test]
+fn the_default_theme_preference_is_the_catalogues_default_theme() {
+    assert_eq!(DEFAULT_THEME_ID, muxr::ui::themes::DEFAULT_THEME_ID);
+    assert_eq!(
+        Preferences::defaults().appearance.theme_id,
+        muxr::ui::themes::DEFAULT_THEME_ID
+    );
+}
+
+#[test]
+fn set_theme_persists_the_choice_and_reads_it_back() {
+    let rig = ThemeRig::launch(DEFAULT_THEME_ID, MockEntitlementRepository::free());
+
+    block_on_theme(rig.controller.set_theme("gruvbox-dark".to_string()));
+
+    assert_eq!(rig.stored_theme(), "gruvbox-dark");
+    assert_eq!(
+        rig.controller.appearance_untracked().theme_id,
+        "gruvbox-dark"
+    );
+    let remounted = AppSettingsController::new(
+        Arc::clone(&rig.prefs) as Arc<dyn PreferencesRepository + Send + Sync>,
+        Arc::clone(&rig.selection),
+    );
+    block_on_theme(remounted.refresh());
+    assert_eq!(remounted.appearance_untracked().theme_id, "gruvbox-dark");
+    assert_eq!(remounted.effective_theme_id(), "gruvbox-dark");
+    assert_eq!(rig.selection.installed().as_deref(), Some("gruvbox-dark"));
+}
+
+#[test]
+fn a_free_install_choosing_a_pro_theme_keeps_the_choice_but_gets_muxr_dark() {
+    let rig = ThemeRig::launch(DEFAULT_THEME_ID, MockEntitlementRepository::free());
+
+    block_on_theme(rig.controller.set_theme("dracula".to_string()));
+
+    assert_eq!(rig.controller.effective_theme_id(), "muxr-dark");
+    assert_eq!(rig.selection.installed().as_deref(), Some("muxr-dark"));
+    assert_eq!(
+        rig.stored_theme(),
+        "dracula",
+        "the choice is never rewritten"
+    );
+    assert_eq!(rig.controller.appearance_untracked().theme_id, "dracula");
+}
+
+#[test]
+fn a_launch_installs_the_stored_theme_the_cached_entitlement_allows() {
+    let free = ThemeRig::launch("dracula", MockEntitlementRepository::free());
+    assert_eq!(free.selection.installed().as_deref(), Some("muxr-dark"));
+
+    let pro = ThemeRig::launch("dracula", MockEntitlementRepository::pro());
+    assert_eq!(pro.selection.installed().as_deref(), Some("dracula"));
+}
+
+#[test]
+fn a_purchase_unlocks_a_stored_pro_theme_and_a_refund_falls_back_to_muxr_dark() {
+    let rig = ThemeRig::launch("dracula", MockEntitlementRepository::free());
+
+    rig.settle_entitlement(Entitlement::Pro);
+    assert_eq!(rig.selection.installed().as_deref(), Some("dracula"));
+
+    rig.settle_entitlement(Entitlement::Free);
+    assert_eq!(rig.selection.installed().as_deref(), Some("muxr-dark"));
+    assert_eq!(rig.selection.stored(), "dracula");
+}
+
+#[test]
+fn an_unsettled_purchase_keeps_a_stored_pro_theme_locked() {
+    let rig = ThemeRig::launch("dracula", MockEntitlementRepository::free());
+
+    rig.settle_entitlement(Entitlement::Pending);
+
+    assert_eq!(rig.controller.effective_theme_id(), "muxr-dark");
+}
+
+#[test]
+fn a_font_change_carries_the_chosen_theme_along() {
+    let rig = ThemeRig::launch("gruvbox-dark", MockEntitlementRepository::free());
+
+    let next = AppearancePrefs {
+        font_size_px: 14,
+        ..rig.controller.appearance_untracked()
+    };
+    block_on_theme(rig.controller.set_appearance(next));
+
+    assert_eq!(rig.stored_theme(), "gruvbox-dark");
+    assert_eq!(rig.selection.installed().as_deref(), Some("gruvbox-dark"));
+}
+
+#[test]
+fn the_composition_root_publishes_the_theme_selection_at_the_default() {
+    let _g = serial();
+    let _ambient = setup();
+    let _state = MuxrApp.init();
+
+    let selection = muxr::features::settings::di::expect_theme_selection();
+    assert_eq!(selection.stored(), DEFAULT_THEME_ID);
+    assert_eq!(selection.installed().as_deref(), Some(DEFAULT_THEME_ID));
 }
