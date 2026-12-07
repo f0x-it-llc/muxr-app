@@ -3,6 +3,14 @@
 What changed in each release of the Muxr app for iPhone, iPad and Android.
 Versions are the store versions, and dates are release dates.
 
+## 1.0.5 - Unreleased
+
+### Fixed
+
+- Terminal: backspace on the on-screen keyboard now deletes text the keyboard did not type itself: a command recalled from history, an accepted shell suggestion, and text typed from another device.
+- Terminal: picking a word from the keyboard's suggestions replaces the typed word correctly, and deleting an emoji no longer removes the character before it.
+- Terminal: after pinching a pane to fullscreen, a tap brings up the keyboard and the pane stays fullscreen.
+
 ## 1.0.4 - Unreleased
 
 ### Added
