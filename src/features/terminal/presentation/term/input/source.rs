@@ -1,6 +1,6 @@
 //! [`KeystrokeSource`]: diffs IME snapshots against a rolling mirror window and guards desync.
-//! The window re-anchors on demand, never to empty, and is sound only because both bridges apply
-//! the republished state synchronously inside the round trip that delivered the keystroke.
+//! The window re-anchors from typed history, front-padded with [`MIRROR_FILLER`], never to empty;
+//! sound only because both bridges apply the republished state inside the keystroke's round trip.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -21,11 +21,18 @@ pub const MIRROR_CAP: usize = 96;
 /// One past the cap, since `reanchor_if_needed` fires on `len > MIRROR_CAP`; more would reallocate.
 const MIRROR_STORE_CAP: usize = MIRROR_CAP + 1;
 
-/// The gap to [`MIRROR_CAP`] is how many characters may be typed between platform `restartInput`s.
+/// The gap to [`MIRROR_CAP`] is how many characters may be typed between platform `restartInput`s;
+/// the gap to [`MIRROR_FLOOR`] is how many backspaces may land between two re-pads.
 pub const MIRROR_TAIL: usize = 24;
 
-/// Never zero: a delete is only observable as a shortening.
+/// The window is never shorter: a delete is only observable as a shortening, so filler makes up
+/// what typed history cannot.
 pub const MIRROR_FLOOR: usize = 4;
+
+/// Pads the window's front so a soft backspace has something to remove. Not user text: it is
+/// tracked by length and never counted as buffered. The one content test is the replay guard's,
+/// which cannot tell a stale buffer's filler from a line's own leading spaces and trims both.
+pub const MIRROR_FILLER: char = ' ';
 
 /// Past it, the oldest typing cannot be backspaced into.
 pub const HISTORY_CAP: usize = 256;
@@ -34,7 +41,10 @@ pub const HISTORY_CAP: usize = 256;
 pub const MAX_PENDING_BACKSPACES: usize = 4;
 
 /// UTF-16 units one snapshot may delete before it reads as a desync. Two or three collapsed deletes
-/// of a surrogate pair (6) is the genuine ceiling; 8 keeps headroom below [`MIRROR_TAIL`].
+/// of a surrogate pair (6) is the genuine ceiling; 8 keeps headroom below [`MIRROR_TAIL`]. The diff
+/// deletes the whole tail after the first difference, so a keyboard replacement that changes a
+/// character more than this many units before the window's end is refused: nothing is sent and
+/// the window is re-published.
 pub const MAX_SNAPSHOT_DELETE: usize = 8;
 
 /// 2: an emoji panel commits a surrogate pair for one tap.
@@ -178,14 +188,20 @@ impl ComposingEcho {
 /// Shared behind `Rc<RefCell<_>>` by the grid and key bar so both emit through one latch. Buffers
 /// are `Zeroizing` and rewritten in place; the unbounded composing echo is zeroize-then-push.
 pub struct KeystrokeSource {
-    /// The diff baseline; always a suffix of `history`.
+    /// The diff baseline: `filler` units of [`MIRROR_FILLER`], then a suffix of `history`.
     mirror: Zeroizing<String>,
+    filler: usize,
     history: Zeroizing<String>,
+    /// The platform's own selection over the window, echoed by `published` so a range the
+    /// keyboard selects before a replacement is still selected when it deletes. `None` is a
+    /// caret at the end; every window the source builds itself drops it.
+    selection: Option<(i32, i32)>,
     /// Echoed verbatim by `published` so the paint-pass republish cannot destroy the composition.
     composing: Option<ComposingEcho>,
     /// Armed by every scrub, spent by the next adding snapshot let through, re-armed by `desync`.
     baseline_dropped: bool,
-    /// Keyed digest and UTF-16 length of the dropped baseline, never plaintext.
+    /// Keyed digest and UTF-16 length of the dropped baseline past its leading spaces, never
+    /// plaintext.
     dropped: Option<(u64, usize)>,
     /// Per-instance seed, so a digest is meaningless outside this source.
     replay_seed: RandomState,
@@ -207,9 +223,11 @@ impl KeystrokeSource {
     /// Reserved at steady-state capacity (3 bytes per UTF-16 unit), since growth frees plaintext.
     /// History gets one unit more: an outward clamp can leave `HISTORY_CAP + 1` units.
     pub fn new() -> Self {
-        Self {
+        let mut source = Self {
             mirror: Zeroizing::new(String::with_capacity(MIRROR_STORE_CAP * 3)),
+            filler: 0,
             history: Zeroizing::new(String::with_capacity((HISTORY_CAP + 1) * 3)),
+            selection: None,
             composing: None,
             baseline_dropped: false,
             dropped: None,
@@ -219,7 +237,9 @@ impl KeystrokeSource {
             revision: 0,
             reconciles: 0,
             emitted: 0,
-        }
+        };
+        source.refill();
+        source
     }
 
     /// While composing, the platform's own snapshot, so re-publishing is a no-op on both bridges.
@@ -228,10 +248,11 @@ impl KeystrokeSource {
             return echo.state();
         }
         let end = i32::try_from(len_utf16(&self.mirror)).unwrap_or(i32::MAX);
+        let (selection_base, selection_extent) = self.selection.unwrap_or((end, end));
         EditingState {
             text: self.mirror.as_str().to_owned(),
-            selection_base: end,
-            selection_extent: end,
+            selection_base,
+            selection_extent,
             composing_base: -1,
             composing_extent: -1,
         }
@@ -247,11 +268,22 @@ impl KeystrokeSource {
         &self.mirror
     }
 
-    /// An upper bound (the mirror is also inside history); `0` means nothing is retained.
+    /// An upper bound (the mirror is also inside history) that leaves filler out; `0` means
+    /// nothing is retained.
     pub fn buffered_units(&self) -> usize {
-        len_utf16(&self.mirror)
+        len_utf16(self.typed())
             + len_utf16(&self.history)
             + self.composing.as_ref().map_or(0, ComposingEcho::units)
+    }
+
+    /// The leading [`MIRROR_FILLER`] units of the published window.
+    pub fn filler_units(&self) -> usize {
+        self.filler
+    }
+
+    /// The window past its filler; filler is ASCII, so its unit count is its byte count.
+    fn typed(&self) -> &str {
+        &self.mirror[self.filler..]
     }
 
     pub fn reconciles(&self) -> u64 {
@@ -270,17 +302,16 @@ impl KeystrokeSource {
         self.composing.is_some()
     }
 
-    /// Zeroizes each buffer's whole capacity without reallocating, and arms the post-scrub guard.
-    /// The latch survives: not a secret, and a paint-pass blur must not write the key bar's signal.
+    /// Zeroizes each buffer's whole capacity without reallocating, re-pads the window with filler
+    /// and arms the post-scrub guard. The latch survives: not a secret, and a paint-pass blur must
+    /// not write the key bar's signal.
     pub fn scrub(&mut self) {
-        let units = len_utf16(&self.mirror);
-        self.dropped = if units >= MIN_REPLAY_DIGEST_UNITS {
-            Some((self.digest(&self.mirror), units))
-        } else {
-            None
-        };
+        let line = self.typed().trim_start_matches(MIRROR_FILLER);
+        let units = len_utf16(line);
+        self.dropped = (units >= MIN_REPLAY_DIGEST_UNITS).then(|| (self.digest(line), units));
         self.mirror.zeroize();
         self.history.zeroize();
+        self.refill();
         self.composing = None;
         self.pending_backspaces = 0;
         self.baseline_dropped = true;
@@ -298,6 +329,7 @@ impl KeystrokeSource {
     /// unchanged; idempotent, so it cannot livelock.
     fn desync(&mut self) -> Emission {
         self.pending_backspaces = 0;
+        self.selection = None;
         self.baseline_dropped = true;
         self.reconciles += 1;
         self.revision += 1;
@@ -313,13 +345,14 @@ impl KeystrokeSource {
         self.replay_seed.hash_one(text)
     }
 
-    /// A prefix test, so the stale line plus typing during the window (`"hunter2x"`) is caught too;
-    /// sound because `utf16_prefix` rounds inward.
+    /// Compared past leading spaces, the form `scrub` digests, so no split of a stale buffer's
+    /// spaces between filler and line decides the match. A prefix test, so the line plus typing
+    /// during the window (`"hunter2x"`) is caught too; sound because `utf16_prefix` rounds inward.
     fn is_replay(&self, added: &str) -> bool {
         let Some((digest, units)) = self.dropped else {
             return false;
         };
-        let head = utf16_prefix(added, units);
+        let head = utf16_prefix(added.trim_start_matches(MIRROR_FILLER), units);
         len_utf16(head) == units && self.digest(head) == digest
     }
 
@@ -368,38 +401,57 @@ impl KeystrokeSource {
     }
 
     /// Rewrites both buffers in place and stores only the clamped suffix, so no plaintext
-    /// escapes a scrub. History is clamped before the push so `head` cannot underflow.
+    /// escapes a scrub. History is clamped before the push so `head` cannot underflow. Filler
+    /// survives only as the leading run the snapshot kept in common, and is clamped away first.
     fn set_mirror(&mut self, next: &str) {
         let kept = utf16_suffix(next, MIRROR_STORE_CAP);
-        let head = self.history.len() - self.mirror.len();
+        let clamped = len_utf16(next) - len_utf16(kept);
+        let common = next
+            .chars()
+            .take(self.filler)
+            .take_while(|&ch| ch == MIRROR_FILLER)
+            .count();
+        let filler = common.saturating_sub(clamped);
+        let typed = &kept[filler..];
+        let head = self.history.len() - self.typed().len();
         self.history.truncate(head);
         clamp_front(
             &mut self.history,
-            HISTORY_CAP.saturating_sub(len_utf16(kept)),
+            HISTORY_CAP.saturating_sub(len_utf16(typed)),
         );
-        self.history.push_str(kept);
+        self.history.push_str(typed);
         self.mirror.zeroize();
         self.mirror.push_str(kept);
+        self.filler = filler;
+        self.selection = None;
     }
 
-    /// The shrink case needs history to refill from, else every snapshot would republish.
-    fn reanchor_if_needed(&mut self) -> bool {
-        let len = len_utf16(&self.mirror);
-        let over = len > MIRROR_CAP;
-        let under = len < MIRROR_FLOOR;
-        if !over && !under {
-            return false;
-        }
+    /// The newest typed history, with filler making up any shortfall to [`MIRROR_TAIL`].
+    fn refill(&mut self) {
         // A byte range, so the refill copies between scrubbed buffers with no temporary.
         let start = self.history.len() - utf16_suffix(&self.history, MIRROR_TAIL).len();
-        if !over && len_utf16(&self.history[start..]) <= len {
-            return false;
-        }
+        let pad = MIRROR_TAIL.saturating_sub(len_utf16(&self.history[start..]));
         self.mirror.zeroize();
+        self.mirror.extend(std::iter::repeat_n(MIRROR_FILLER, pad));
         self.mirror.push_str(&self.history[start..]);
+        self.filler = pad;
+        self.selection = None;
+    }
+
+    /// Costs one platform `restartInput`, so the caller must publish.
+    fn reanchor(&mut self) -> bool {
+        self.refill();
         self.reconciles += 1;
         self.revision += 1;
         true
+    }
+
+    fn reanchor_if_needed(&mut self) -> bool {
+        let len = len_utf16(&self.mirror);
+        if (MIRROR_FLOOR..=MIRROR_CAP).contains(&len) {
+            return false;
+        }
+        self.reanchor()
     }
 
     /// Order: a live composition only reports and leaves the post-scrub shot armed; then the desync
@@ -422,9 +474,10 @@ impl KeystrokeSource {
         }
         self.composing = None;
 
-        let (removed, added) = diff(&self.mirror, &state.text);
+        let rewrite = diff(&self.mirror, &state.text);
+        let (removed, erased) = (rewrite.units, rewrite.chars);
         // Owned here so its drop scrubs it.
-        let added = Zeroizing::new(added);
+        let added = Zeroizing::new(rewrite.retyped);
 
         if !added.is_empty() {
             // The platform may still hold the dropped line (Return on iOS, none on Android) and
@@ -438,14 +491,21 @@ impl KeystrokeSource {
             }
         }
 
-        if removed > MAX_SNAPSHOT_DELETE {
+        // Past the cap a removal confined to filler is a word delete with no text to protect: one
+        // backspace and a re-pad. Up to the cap it is collapsed taps, one delete each.
+        let filler_run =
+            removed > MAX_SNAPSHOT_DELETE && added.is_empty() && self.typed().is_empty();
+        if removed > MAX_SNAPSHOT_DELETE && !filler_run {
             return self.desync();
         }
 
-        let mut backspaces = removed;
+        // Counted in characters: a shell erases one per delete, and a key backspace echoes as one
+        // character gone however many units it spanned.
+        let mut backspaces = if filler_run { 1 } else { erased };
         if backspaces > 0 {
-            let consumed = backspaces.min(self.pending_backspaces);
-            backspaces -= consumed;
+            let echoed = if filler_run { removed } else { backspaces };
+            let consumed = echoed.min(self.pending_backspaces);
+            backspaces = backspaces.saturating_sub(consumed);
             self.pending_backspaces -= consumed;
         } else {
             self.pending_backspaces = 0;
@@ -468,9 +528,21 @@ impl KeystrokeSource {
 
         let reconciled = if carries_return(&added) {
             self.submit_line()
+        } else if filler_run {
+            self.reanchor()
         } else {
             self.set_mirror(&state.text);
-            self.reanchor_if_needed()
+            let reanchored = self.reanchor_if_needed();
+            // Only a window stored whole is the platform's own text, so only then are its
+            // offsets ours.
+            if !reanchored && self.mirror.as_str() == state.text {
+                let len = i32::try_from(len_utf16(&state.text)).unwrap_or(i32::MAX);
+                self.selection = Some((
+                    clamp_index(state.selection_base, len),
+                    clamp_index(state.selection_extent, len),
+                ));
+            }
+            reanchored
         };
         Emission {
             bytes,
@@ -654,10 +726,69 @@ mod tests {
     use super::super::harness::{held, hex, locked, press, snapshot, type_text};
     use super::*;
 
+    /// What the platform holds once it applied the window: the current filler, then `text`.
+    fn filled(source: &KeystrokeSource, text: &str) -> EditingState {
+        snapshot(&format!("{}{text}", &source.mirror[..source.filler]))
+    }
+
+    fn pad(units: usize) -> String {
+        MIRROR_FILLER.to_string().repeat(units)
+    }
+
+    /// iOS selects the mistyped span before it replaces it. A reply that collapsed the range made
+    /// the keyboard delete one character and retype against a line it no longer matched.
+    #[test]
+    fn a_range_the_keyboard_selects_survives_the_reply_so_its_replacement_lands() {
+        let mut source = KeystrokeSource::new();
+        let mut line = String::new();
+        for typed in ["h", "he", "hek", "hekl"] {
+            let state = filled(&source, typed);
+            shell_line(&mut line, &source.on_snapshot(&state).bytes);
+        }
+        let mut selecting = filled(&source, "hekl");
+        let end = selecting.selection_extent;
+        selecting.selection_base = end - 2;
+        let emission = source.on_snapshot(&selecting);
+        assert!(emission.bytes.is_empty() && !emission.reconciled);
+        let reply = source.published();
+        assert_eq!(
+            (reply.selection_base, reply.selection_extent),
+            (end - 2, end)
+        );
+        let deleted = filled(&source, "he");
+        shell_line(&mut line, &source.on_snapshot(&deleted).bytes);
+        let caret = source.published();
+        assert_eq!(caret.selection_base, caret.selection_extent);
+        let replaced = filled(&source, "help ");
+        shell_line(&mut line, &source.on_snapshot(&replaced).bytes);
+        assert_eq!(line, "help ");
+    }
+
+    /// A window the source builds itself has no platform offsets to echo.
+    #[test]
+    fn a_rebuilt_window_publishes_a_caret_at_its_end() {
+        let mut source = KeystrokeSource::new();
+        let mut selecting = filled(&source, "ab");
+        source.on_snapshot(&selecting.clone());
+        selecting.selection_base -= 1;
+        source.on_snapshot(&selecting);
+        source.scrub();
+        let reply = source.published();
+        let end = i32::try_from(len_utf16(&reply.text)).unwrap();
+        assert_eq!((reply.selection_base, reply.selection_extent), (end, end));
+    }
+
+    /// One soft backspace: the published window less its last character.
+    fn backspace(source: &mut KeystrokeSource) -> Emission {
+        let window = source.mirror().to_string();
+        let end = window.char_indices().next_back().map_or(0, |(at, _)| at);
+        source.on_snapshot(&snapshot(&window[..end]))
+    }
+
     #[test]
     fn one_appended_character_emits_one_byte() {
         let mut source = KeystrokeSource::new();
-        let emission = source.on_snapshot(&snapshot("a"));
+        let emission = source.on_snapshot(&filled(&source, "a"));
         assert_eq!(emission.bytes, b"a");
         assert_eq!(emission.class, InputClass::Text);
         assert!(!emission.reconciled, "no re-anchor this early");
@@ -666,7 +797,7 @@ mod tests {
     #[test]
     fn a_swipe_typed_word_arrives_as_one_contiguous_burst() {
         let mut source = KeystrokeSource::new();
-        let emission = source.on_snapshot(&snapshot("hello"));
+        let emission = source.on_snapshot(&filled(&source, "hello"));
         assert_eq!(emission.bytes, b"hello");
         assert_eq!(emission.class, InputClass::Text);
     }
@@ -682,33 +813,138 @@ mod tests {
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "abc");
 
-        let one = source.on_snapshot(&snapshot("ab"));
+        let one = source.on_snapshot(&filled(&source, "ab"));
         assert_eq!(hex(&one.bytes), "7f");
         assert_eq!(one.class, InputClass::Backspace);
 
         // The platform collapsed two deletes into one snapshot.
-        let run = source.on_snapshot(&snapshot(""));
+        let run = source.on_snapshot(&filled(&source, ""));
         assert_eq!(hex(&run.bytes), "7f7f");
     }
 
     #[test]
-    fn a_replaced_span_emits_the_backspaces_then_the_bytes() {
+    fn a_replaced_span_rewrites_the_tail_from_the_first_difference() {
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "abc");
-        let emission = source.on_snapshot(&snapshot("axyc"));
-        assert_eq!(hex(&emission.bytes), "7f7879", "one delete, then 'xy'");
+        let emission = source.on_snapshot(&filled(&source, "axyc"));
+        assert_eq!(
+            hex(&emission.bytes),
+            "7f7f787963",
+            "two deletes, then 'xyc'"
+        );
+        assert_eq!(emission.class, InputClass::Text);
+    }
+
+    /// A shell that edits only at its end, as a line editor does: each 0x7f erases one character,
+    /// whatever its width; every other byte is accumulated and decoded as UTF-8.
+    fn shell_line(line: &mut String, bytes: &[u8]) {
+        fn flush(line: &mut String, pending: &mut Vec<u8>) {
+            line.push_str(std::str::from_utf8(pending).expect("emitted bytes are UTF-8"));
+            pending.clear();
+        }
+        let mut pending = Vec::new();
+        for &byte in bytes {
+            if byte == BACKSPACE_BYTE {
+                flush(line, &mut pending);
+                line.pop();
+            } else {
+                pending.push(byte);
+            }
+        }
+        flush(line, &mut pending);
+    }
+
+    fn typed_then_replaced(typed: &str, next: &str) -> (String, Emission) {
+        let mut source = KeystrokeSource::new();
+        let mut line = String::new();
+        shell_line(&mut line, &type_text(&mut source, typed));
+        let emission = source.on_snapshot(&filled(&source, next));
+        shell_line(&mut line, &emission.bytes);
+        (line, emission)
+    }
+
+    #[test]
+    fn a_suggestion_replacing_a_misspelt_word_leaves_the_shell_line_equal_to_the_window() {
+        let (line, emission) = typed_then_replaced("hekp", "help");
+        assert_eq!(line, "help");
+        assert_eq!(hex(&emission.bytes), "7f7f6c70");
+    }
+
+    #[test]
+    fn a_replacement_at_the_start_the_middle_and_the_end_of_a_word_rewrites_the_line() {
+        for (typed, next) in [("xelp", "help"), ("hxlp", "help"), ("helx", "help")] {
+            let (line, _) = typed_then_replaced(typed, next);
+            assert_eq!(line, next, "{typed} to {next}");
+        }
+    }
+
+    #[test]
+    fn typing_after_a_replacement_continues_from_the_rewritten_line() {
+        let mut source = KeystrokeSource::new();
+        let mut line = String::new();
+        shell_line(&mut line, &type_text(&mut source, "hekp"));
+        shell_line(
+            &mut line,
+            &source.on_snapshot(&filled(&source, "help")).bytes,
+        );
+        shell_line(
+            &mut line,
+            &source.on_snapshot(&filled(&source, "help ")).bytes,
+        );
+        shell_line(
+            &mut line,
+            &source.on_snapshot(&filled(&source, "help me")).bytes,
+        );
+        assert_eq!(line, "help me");
+    }
+
+    #[test]
+    fn a_replacement_that_also_changes_the_length_rewrites_the_line() {
+        let (line, _) = typed_then_replaced("teh", "the ");
+        assert_eq!(line, "the ");
+    }
+
+    #[test]
+    fn a_wide_character_before_the_changed_span_is_kept_whole() {
+        let (line, emission) = typed_then_replaced("\u{1f600}ab", "\u{1f600}xb");
+        assert_eq!(line, "\u{1f600}xb", "the pair survives the rewrite");
+        assert_eq!(
+            hex(&emission.bytes),
+            "7f7f7862",
+            "two deletes for 'ab', then 'xb'"
+        );
+
+        let (line, wide) = typed_then_replaced("a\u{1f600}b", "a\u{1f601}b");
+        assert_eq!(line, "a\u{1f601}b", "'a' survives: the pair is one delete");
+        assert_eq!(
+            hex(&wide.bytes),
+            format!("{}{}", "7f".repeat(2), hex("\u{1f601}b".as_bytes())),
+            "one delete for 'b', one for the pair, then the new tail"
+        );
+    }
+
+    #[test]
+    fn a_rewrite_one_over_the_delete_cap_is_a_desync_with_no_bytes() {
+        let mut source = KeystrokeSource::new();
+        let typed = format!("x{}", "a".repeat(MAX_SNAPSHOT_DELETE));
+        type_text(&mut source, &typed);
+        let next = format!("y{}", "a".repeat(MAX_SNAPSHOT_DELETE));
+        let emission = source.on_snapshot(&filled(&source, &next));
+        assert!(emission.bytes.is_empty());
+        assert_eq!(emission.class, InputClass::Desync);
+        assert!(emission.reconciled, "the window is published back");
     }
 
     #[test]
     fn ios_delivers_return_as_a_literal_newline_and_it_emits_cr() {
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "ls");
-        let emission = source.on_snapshot(&snapshot("ls\n"));
+        let emission = source.on_snapshot(&filled(&source, "ls\n"));
         assert_eq!(hex(&emission.bytes), "0d", "CR, never LF");
         assert_eq!(emission.class, InputClass::Enter);
 
-        assert!(emission.reconciled, "the window re-anchors, to empty");
-        assert_eq!(source.mirror(), "", "no `\\n` is left in the mirror");
+        assert!(emission.reconciled, "the window re-anchors, to filler");
+        assert_eq!(source.typed(), "", "no `\\n` is left in the mirror");
         assert_eq!(source.buffered_units(), 0, "…and none in history either");
     }
 
@@ -716,7 +952,7 @@ mod tests {
     fn the_keystroke_after_a_return_diffs_against_an_empty_baseline() {
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "ls");
-        source.on_snapshot(&snapshot("ls\n"));
+        source.on_snapshot(&filled(&source, "ls\n"));
 
         // The platform reconciled to the empty mirror inside the same round trip.
         assert_eq!(
@@ -724,13 +960,13 @@ mod tests {
             "78",
             "one byte, not `lsx`"
         );
-        assert_eq!(source.mirror(), "x");
+        assert_eq!(source.typed(), "x");
     }
 
     #[test]
     fn a_multi_line_paste_sends_every_return_and_still_leaves_no_newline() {
         let mut source = KeystrokeSource::new();
-        let emission = source.on_snapshot(&snapshot("a\nb"));
+        let emission = source.on_snapshot(&filled(&source, "a\nb"));
         assert_eq!(hex(&emission.bytes), "610d62", "'a', CR, 'b'");
         assert!(emission.reconciled);
         assert_eq!(source.buffered_units(), 0, "the whole paste is dropped");
@@ -778,13 +1014,13 @@ mod tests {
     fn a_stale_snapshot_after_a_return_replays_nothing_to_the_host() {
         let mut source = KeystrokeSource::new();
         assert_eq!(hex(&type_text(&mut source, "ls")), "6c73");
-        let submitted = source.on_snapshot(&snapshot("ls\n"));
+        let submitted = source.on_snapshot(&filled(&source, "ls\n"));
         assert_eq!(hex(&submitted.bytes), "0d", "the Return went out");
-        assert_eq!(source.mirror(), "", "…and guard 1 dropped the baseline");
+        assert_eq!(source.typed(), "", "…and guard 1 dropped the baseline");
         let sent = source.emitted();
 
         // The platform's stale buffer, not `source.mirror()`, which would hide the replay.
-        let stale = source.on_snapshot(&snapshot("ls\n"));
+        let stale = source.on_snapshot(&filled(&source, "ls\n"));
         assert!(
             stale.bytes.is_empty(),
             "NOTHING is re-emitted, got {}",
@@ -795,8 +1031,8 @@ mod tests {
         assert_eq!(source.emitted(), sent, "not one byte reached the session");
         assert_eq!(
             source.published().text,
-            "",
-            "the empty baseline is what the platform is pulled back to"
+            pad(MIRROR_TAIL),
+            "the filler baseline is what the platform is pulled back to"
         );
     }
 
@@ -811,10 +1047,10 @@ mod tests {
                 .bytes),
             "0d"
         );
-        assert_eq!(source.mirror(), "", "…leaving an empty baseline, armed");
+        assert_eq!(source.typed(), "", "…leaving a filler baseline, armed");
         let sent = source.emitted();
 
-        let stale = source.on_snapshot(&snapshot("sudo -i"));
+        let stale = source.on_snapshot(&filled(&source, "sudo -i"));
         assert!(
             stale.bytes.is_empty(),
             "a missing newline is no excuse, got {}",
@@ -825,8 +1061,8 @@ mod tests {
         assert_eq!(source.emitted(), sent, "not one byte reached the session");
         assert_eq!(
             source.published().text,
-            "",
-            "the empty baseline is what the platform is pulled back to"
+            pad(MIRROR_TAIL),
+            "the filler baseline is what the platform is pulled back to"
         );
     }
 
@@ -836,14 +1072,14 @@ mod tests {
         let mut source = KeystrokeSource::new();
         assert_eq!(hex(&type_text(&mut source, "sudo -i")), "7375646f202d69");
         assert_eq!(
-            hex(&source.on_snapshot(&snapshot("sudo -i\r")).bytes),
+            hex(&source.on_snapshot(&filled(&source, "sudo -i\r")).bytes),
             "0d",
             "the Return went out"
         );
-        assert_eq!(source.mirror(), "", "…leaving an empty baseline, armed");
+        assert_eq!(source.typed(), "", "…leaving a filler baseline, armed");
         let sent = source.emitted();
 
-        let stale = source.on_snapshot(&snapshot("sudo -i\r"));
+        let stale = source.on_snapshot(&filled(&source, "sudo -i\r"));
         assert!(
             stale.bytes.is_empty(),
             "no replay from the iOS shape either"
@@ -864,13 +1100,16 @@ mod tests {
         for (first, expected) in cases {
             let mut source = KeystrokeSource::new();
             assert_eq!(hex(&type_text(&mut source, "ls")), "6c73");
-            assert_eq!(hex(&source.on_snapshot(&snapshot("ls\n")).bytes), "0d");
-            assert_eq!(source.mirror(), "", "armed, on an empty baseline");
+            assert_eq!(
+                hex(&source.on_snapshot(&filled(&source, "ls\n")).bytes),
+                "0d"
+            );
+            assert_eq!(source.typed(), "", "armed, on a filler baseline");
 
-            let emission = source.on_snapshot(&snapshot(first));
+            let emission = source.on_snapshot(&filled(&source, first));
             assert_eq!(hex(&emission.bytes), expected, "{first:?} must land");
             assert_eq!(emission.class, InputClass::Text);
-            assert_eq!(source.mirror(), first, "…and become the new baseline");
+            assert_eq!(source.typed(), first, "…and become the new baseline");
         }
     }
 
@@ -879,16 +1118,19 @@ mod tests {
         // Gboard's `finishComposingText()` re-sends the mirror unchanged without spending the shot.
         let mut source = KeystrokeSource::new();
         assert_eq!(hex(&type_text(&mut source, "ls")), "6c73");
-        assert_eq!(hex(&source.on_snapshot(&snapshot("ls\n")).bytes), "0d");
-        assert_eq!(source.mirror(), "", "the baseline was dropped");
+        assert_eq!(
+            hex(&source.on_snapshot(&filled(&source, "ls\n")).bytes),
+            "0d"
+        );
+        assert_eq!(source.typed(), "", "the baseline was dropped");
         let sent = source.emitted();
 
-        let no_op = source.on_snapshot(&snapshot(""));
+        let no_op = source.on_snapshot(&filled(&source, ""));
         assert!(no_op.bytes.is_empty());
         assert_eq!(no_op.class, InputClass::None);
         assert_eq!(source.emitted(), sent, "a positive precondition: no-op");
 
-        let stale = source.on_snapshot(&snapshot("ls -la"));
+        let stale = source.on_snapshot(&filled(&source, "ls -la"));
         assert!(
             stale.bytes.is_empty(),
             "the shot was spent on a no-op, got {}",
@@ -933,17 +1175,17 @@ mod tests {
     fn the_stale_guard_is_one_shot_and_never_suppresses_ordinary_typing() {
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "ls");
-        source.on_snapshot(&snapshot("ls\n"));
+        source.on_snapshot(&filled(&source, "ls\n"));
 
         assert_eq!(
             hex(&type_text(&mut source, "x")),
             "78",
             "typing still lands"
         );
-        let second = source.on_snapshot(&snapshot("x\n"));
+        let second = source.on_snapshot(&filled(&source, "x\n"));
         assert_eq!(hex(&second.bytes), "0d", "the next line still submits");
         assert_eq!(second.class, InputClass::Enter);
-        let stale = source.on_snapshot(&snapshot("x\n"));
+        let stale = source.on_snapshot(&filled(&source, "x\n"));
         assert!(stale.bytes.is_empty());
         assert_eq!(stale.class, InputClass::Desync);
     }
@@ -952,9 +1194,12 @@ mod tests {
     fn a_return_and_nothing_else_is_let_through_after_a_return() {
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "ls");
-        assert_eq!(hex(&source.on_snapshot(&snapshot("ls\n")).bytes), "0d");
+        assert_eq!(
+            hex(&source.on_snapshot(&filled(&source, "ls\n")).bytes),
+            "0d"
+        );
 
-        let blank = source.on_snapshot(&snapshot("\n"));
+        let blank = source.on_snapshot(&filled(&source, "\n"));
         assert_eq!(hex(&blank.bytes), "0d", "the blank line still submits");
         assert_eq!(blank.class, InputClass::Enter);
         assert_eq!(source.buffered_units(), 0, "and still keeps nothing");
@@ -971,11 +1216,11 @@ mod tests {
                 .bytes),
             "0d"
         );
-        assert_eq!(source.mirror(), "", "armed, on an empty baseline");
+        assert_eq!(source.typed(), "", "armed, on a filler baseline");
         let sent = source.emitted();
 
         for round in 1..=2 {
-            let stale = source.on_snapshot(&snapshot("sudo -i"));
+            let stale = source.on_snapshot(&filled(&source, "sudo -i"));
             assert!(
                 stale.bytes.is_empty(),
                 "round {round} replayed {}",
@@ -991,8 +1236,8 @@ mod tests {
         }
         assert_eq!(
             source.published().text,
-            "",
-            "the empty baseline is still what the platform is pulled back to"
+            pad(MIRROR_TAIL),
+            "the filler baseline is still what the platform is pulled back to"
         );
 
         assert_eq!(hex(&type_text(&mut source, "x")), "78");
@@ -1011,14 +1256,14 @@ mod tests {
         );
 
         let over = &typed[..typed.len() - (MAX_SNAPSHOT_DELETE + 1)];
-        let refused = source.on_snapshot(&snapshot(over));
+        let refused = source.on_snapshot(&filled(&source, over));
         assert_eq!(refused.class, InputClass::Desync);
-        assert_eq!(source.mirror(), typed, "the baseline does not move");
+        assert_eq!(source.typed(), typed, "the baseline does not move");
 
         // A bulk add is what a bridge one frame behind reports.
         let mut bulk = typed.clone();
         bulk.push_str("wholly different text");
-        let after = source.on_snapshot(&snapshot(&bulk));
+        let after = source.on_snapshot(&filled(&source, &bulk));
         assert!(
             after.bytes.is_empty(),
             "the frame after a desync was unguarded: {}",
@@ -1041,14 +1286,14 @@ mod tests {
                 .bytes),
             "0d"
         );
-        assert_eq!(source.mirror(), "", "armed, on an empty baseline");
+        assert_eq!(source.typed(), "", "armed, on a filler baseline");
         assert!(
             is_one_commit("hunter2"),
             "the shape rule admits it — the content rule is what must not"
         );
         let sent = source.emitted();
 
-        let stale = source.on_snapshot(&snapshot("hunter2"));
+        let stale = source.on_snapshot(&filled(&source, "hunter2"));
         assert!(
             stale.bytes.is_empty(),
             "the password replayed to the host: {}",
@@ -1057,7 +1302,7 @@ mod tests {
         assert_eq!(stale.class, InputClass::Desync);
         assert!(stale.reconciled, "…and the caller re-publishes");
         assert_eq!(source.emitted(), sent, "not one byte reached the session");
-        assert_eq!(source.published().text, "");
+        assert_eq!(source.published().text, pad(MIRROR_TAIL));
     }
 
     #[test]
@@ -1078,7 +1323,7 @@ mod tests {
         );
         let sent = source.emitted();
 
-        let stale = source.on_snapshot(&snapshot("hunter2x"));
+        let stale = source.on_snapshot(&filled(&source, "hunter2x"));
         assert!(
             stale.bytes.is_empty(),
             "replay-plus-suffix emitted {}",
@@ -1105,14 +1350,14 @@ mod tests {
             "a positive precondition: the digest really is armed"
         );
 
-        let emission = source.on_snapshot(&snapshot("status"));
+        let emission = source.on_snapshot(&filled(&source, "status"));
         assert_eq!(
             hex(&emission.bytes),
             "737461747573",
             "a genuine swipe word must still land"
         );
         assert_eq!(emission.class, InputClass::Text);
-        assert_eq!(source.mirror(), "status", "…and become the new baseline");
+        assert_eq!(source.typed(), "status", "…and become the new baseline");
         assert!(
             source.dropped.is_none(),
             "the spent shot takes the dropped line's fingerprint with it"
@@ -1150,7 +1395,7 @@ mod tests {
         }
         assert_eq!(first.digest(line), first_digest);
         assert_eq!(first.buffered_units(), 0);
-        assert_eq!(first.published().text, "");
+        assert_eq!(first.published().text, pad(MIRROR_TAIL));
     }
 
     #[test]
@@ -1177,7 +1422,7 @@ mod tests {
             "`htop` is past the bound, so its digest is kept"
         );
         assert!(is_one_commit("htop"), "a positive precondition: bare word");
-        let stale = source.on_snapshot(&snapshot("htop"));
+        let stale = source.on_snapshot(&filled(&source, "htop"));
         assert!(stale.bytes.is_empty(), "got {}", hex(&stale.bytes));
         assert_eq!(stale.class, InputClass::Desync);
 
@@ -1194,7 +1439,7 @@ mod tests {
         type_text(&mut source, "secret");
         source.scrub();
 
-        let stale = source.on_snapshot(&snapshot("secret\n"));
+        let stale = source.on_snapshot(&filled(&source, "secret\n"));
         assert!(stale.bytes.is_empty(), "no replay after a blur either");
         assert_eq!(stale.class, InputClass::Desync);
     }
@@ -1207,14 +1452,14 @@ mod tests {
         type_text(&mut source, typed);
         let before = source.emitted();
 
-        let emission = source.on_snapshot(&snapshot("something else entirely"));
+        let emission = source.on_snapshot(&filled(&source, "something else entirely"));
         assert!(emission.bytes.is_empty(), "NOTHING is emitted");
         assert_eq!(emission.class, InputClass::Desync);
         assert!(emission.reconciled, "…and the caller re-publishes");
         assert_eq!(source.emitted(), before, "not one byte reached the session");
         assert_eq!(
             source.published().text,
-            typed,
+            format!("{}{typed}", pad(MIRROR_TAIL)),
             "the re-published state is the mirror the source still believes in"
         );
     }
@@ -1226,7 +1471,7 @@ mod tests {
         type_text(&mut source, &typed);
 
         let keep = typed.len() - MAX_SNAPSHOT_DELETE;
-        let emission = source.on_snapshot(&snapshot(&typed[..keep]));
+        let emission = source.on_snapshot(&filled(&source, &typed[..keep]));
         assert_eq!(emission.bytes.len(), MAX_SNAPSHOT_DELETE);
         assert_eq!(emission.class, InputClass::Backspace);
 
@@ -1251,7 +1496,11 @@ mod tests {
 
         assert_eq!(source.buffered_units(), 0, "nothing retained");
         assert!(!source.is_composing());
-        assert_eq!(source.published().text, "", "and nothing left to publish");
+        assert_eq!(
+            source.published().text,
+            pad(MIRROR_TAIL),
+            "and nothing left to publish"
+        );
         assert_eq!(hex(&type_text(&mut source, "z")), "7a");
     }
 
@@ -1275,7 +1524,7 @@ mod tests {
             0,
             "the echo goes with the buffers, and its `Zeroizing` drop scrubs it"
         );
-        assert_eq!(source.published().text, "");
+        assert_eq!(source.published().text, pad(MIRROR_TAIL));
     }
 
     #[test]
@@ -1292,7 +1541,7 @@ mod tests {
 
         source.on_composition_end();
         assert_eq!(
-            hex(&source.on_snapshot(&snapshot("\u{4f60}")).bytes),
+            hex(&source.on_snapshot(&filled(&source, "\u{4f60}")).bytes),
             "e4bda0"
         );
     }
@@ -1305,9 +1554,9 @@ mod tests {
 
         let key = source.on_key(&Key::Named(NamedKey::Backspace), Modifiers::default());
         assert_eq!(hex(&key.bytes), "7f");
-        let echo = source.on_snapshot(&snapshot("a"));
+        let echo = source.on_snapshot(&filled(&source, "a"));
         assert!(echo.bytes.is_empty(), "the echo is swallowed, not doubled");
-        assert_eq!(source.mirror(), "a", "…but the mirror still follows it");
+        assert_eq!(source.typed(), "a", "…but the mirror still follows it");
     }
 
     #[test]
@@ -1315,7 +1564,7 @@ mod tests {
         // iOS's shape: no key event at all.
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "ab");
-        assert_eq!(hex(&source.on_snapshot(&snapshot("a")).bytes), "7f");
+        assert_eq!(hex(&source.on_snapshot(&filled(&source, "a")).bytes), "7f");
     }
 
     #[test]
@@ -1323,43 +1572,54 @@ mod tests {
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "ab");
         source.on_key(&Key::Named(NamedKey::Backspace), Modifiers::default());
-        assert_eq!(hex(&source.on_snapshot(&snapshot("abc")).bytes), "63");
-        assert_eq!(hex(&source.on_snapshot(&snapshot("ab")).bytes), "7f");
+        assert_eq!(
+            hex(&source.on_snapshot(&filled(&source, "abc")).bytes),
+            "63"
+        );
+        assert_eq!(hex(&source.on_snapshot(&filled(&source, "ab")).bytes), "7f");
     }
 
     #[test]
     fn a_surrogate_pair_emits_its_utf8_and_is_never_split() {
         let mut source = KeystrokeSource::new();
-        let emission = source.on_snapshot(&snapshot("a\u{1f600}"));
+        let emission = source.on_snapshot(&filled(&source, "a\u{1f600}"));
         assert_eq!(hex(&emission.bytes), "61f09f9880");
-        let deleted = source.on_snapshot(&snapshot("a"));
-        assert_eq!(hex(&deleted.bytes), "7f7f");
+        let deleted = source.on_snapshot(&filled(&source, "a"));
+        assert_eq!(
+            hex(&deleted.bytes),
+            "7f",
+            "one character, so one delete: a shell erases the pair whole"
+        );
     }
 
     #[test]
     fn quotes_and_dashes_are_never_transformed() {
         let mut source = KeystrokeSource::new();
-        assert_eq!(hex(&source.on_snapshot(&snapshot("\"")).bytes), "22");
+        assert_eq!(hex(&source.on_snapshot(&filled(&source, "\"")).bytes), "22");
         let mut source = KeystrokeSource::new();
-        assert_eq!(hex(&source.on_snapshot(&snapshot("--")).bytes), "2d2d");
+        assert_eq!(
+            hex(&source.on_snapshot(&filled(&source, "--")).bytes),
+            "2d2d"
+        );
     }
 
     #[test]
     fn a_composing_range_is_reported_and_never_committed() {
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "a");
+        let end = (MIRROR_TAIL + 3) as i32;
         let composing = EditingState {
-            text: "ani".to_string(),
-            selection_base: 3,
-            selection_extent: 3,
-            composing_base: 1,
-            composing_extent: 3,
+            text: format!("{}ani", pad(MIRROR_TAIL)),
+            selection_base: end,
+            selection_extent: end,
+            composing_base: end - 2,
+            composing_extent: end,
         };
         let emission = source.on_snapshot(&composing);
         assert!(emission.bytes.is_empty(), "marked text is not committed");
         assert_eq!(emission.class, InputClass::Composing);
         assert!(!emission.reconciled, "and it must NEVER re-publish");
-        assert_eq!(source.mirror(), "a", "the baseline does not move");
+        assert_eq!(source.typed(), "a", "the baseline does not move");
         assert_eq!(
             source.published(),
             composing,
@@ -1367,7 +1627,7 @@ mod tests {
              paint-pass republish cannot destroy it"
         );
 
-        let committed = source.on_snapshot(&snapshot("a\u{4f60}"));
+        let committed = source.on_snapshot(&filled(&source, "a\u{4f60}"));
         assert_eq!(hex(&committed.bytes), "e4bda0");
     }
 
@@ -1389,7 +1649,7 @@ mod tests {
         assert_eq!(published.selection_extent, 2);
 
         let inverted = EditingState {
-            text: "ab".to_string(),
+            text: format!("{}ab", pad(MIRROR_TAIL)),
             selection_base: -1,
             selection_extent: -1,
             composing_base: 2,
@@ -1405,7 +1665,7 @@ mod tests {
     fn an_unchanged_snapshot_is_our_own_echo_and_emits_nothing() {
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "ab");
-        let emission = source.on_snapshot(&snapshot("ab"));
+        let emission = source.on_snapshot(&filled(&source, "ab"));
         assert!(emission.bytes.is_empty());
         assert_eq!(emission.class, InputClass::None);
         assert!(emission.is_empty());
@@ -1416,9 +1676,10 @@ mod tests {
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "abc");
         let published = source.published();
-        assert_eq!(published.text, "abc");
-        assert_eq!(published.selection_base, 3);
-        assert_eq!(published.selection_extent, 3);
+        let end = (MIRROR_TAIL + 3) as i32;
+        assert_eq!(published.text, format!("{}abc", pad(MIRROR_TAIL)));
+        assert_eq!(published.selection_base, end);
+        assert_eq!(published.selection_extent, end);
         assert_eq!(published.composing_base, -1);
         assert_eq!(published.composing_extent, -1);
     }
@@ -1475,7 +1736,7 @@ mod tests {
         // Called directly: the re-anchor after it would hide the oversized store.
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "abc");
-        assert_eq!(source.mirror(), "abc", "a positive precondition");
+        assert_eq!(source.typed(), "abc", "a positive precondition");
         let (mirror_capacity, history_capacity) =
             (source.mirror.capacity(), source.history.capacity());
 
@@ -1498,7 +1759,7 @@ mod tests {
             "neither buffer reallocated, so no plaintext was freed unscrubbed"
         );
         assert!(
-            source.history.ends_with(source.mirror()),
+            source.history.ends_with(source.typed()),
             "the accounting invariant holds: the mirror is a suffix of history"
         );
 
@@ -1511,7 +1772,7 @@ mod tests {
     fn an_oversized_paste_emits_every_byte_before_it_is_clamped_away() {
         let mut source = KeystrokeSource::new();
         let pasted = "s".repeat(MIRROR_CAP * 4);
-        let emission = source.on_snapshot(&snapshot(&pasted));
+        let emission = source.on_snapshot(&filled(&source, &pasted));
         assert_eq!(emission.bytes.len(), pasted.len(), "every byte was sent");
         assert!(emission.reconciled, "…and the window re-anchored");
         assert_eq!(len_utf16(source.mirror()), MIRROR_TAIL);
@@ -1520,7 +1781,7 @@ mod tests {
     #[test]
     fn a_re_anchor_reports_itself_so_the_caller_republishes() {
         let mut source = KeystrokeSource::new();
-        let mut buffer = String::new();
+        let mut buffer = source.mirror().to_string();
         let mut reported = 0usize;
         for _ in 0..(MIRROR_CAP + 8) {
             buffer.push('x');
@@ -1536,8 +1797,8 @@ mod tests {
     #[test]
     fn a_re_anchor_publishes_the_trimmed_tail_of_what_was_typed() {
         let mut source = KeystrokeSource::new();
-        // One unit past the cap, so the trim is the last thing to fire.
-        let typed: String = (0..=MIRROR_CAP)
+        // With the fresh filler, one unit past the cap, so the trim is the last thing to fire.
+        let typed: String = (0..=MIRROR_CAP - MIRROR_TAIL)
             .map(|i| char::from(b'a' + (i % 26) as u8))
             .collect();
         type_text(&mut source, &typed);
@@ -1557,13 +1818,16 @@ mod tests {
     }
 
     #[test]
-    fn there_is_no_sentinel_character_in_the_published_state() {
+    fn the_only_invented_text_in_the_published_state_is_leading_filler() {
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "ls -la");
-        assert_eq!(source.published().text, "ls -la");
+        assert_eq!(
+            source.published().text,
+            format!("{}ls -la", pad(MIRROR_TAIL))
+        );
         assert!(
             !source.published().text.contains('\u{200b}'),
-            "no invented character ever enters the mirror"
+            "no sentinel character ever enters the mirror"
         );
     }
 
@@ -1576,7 +1840,7 @@ mod tests {
             InputClass::Enter,
             "a lone newline commit is Return"
         );
-        assert_eq!(source.mirror(), "", "desktop has no mirror to move");
+        assert_eq!(source.typed(), "", "desktop has no mirror to move");
     }
 
     #[test]
@@ -1588,7 +1852,7 @@ mod tests {
         assert_eq!(source.published().text, "ni", "echoed verbatim");
         source.on_composition_end();
         assert!(!source.is_composing());
-        assert_eq!(source.published().text, "");
+        assert_eq!(source.published().text, pad(MIRROR_TAIL));
     }
 
     #[test]
@@ -1638,7 +1902,7 @@ mod tests {
         let emission = source.on_key(&Key::Named(NamedKey::ArrowLeft), Modifiers::default());
         assert_eq!(hex(&emission.bytes), "1b5b44");
         assert_eq!(emission.class, InputClass::Sequence);
-        assert_eq!(source.mirror(), "ab");
+        assert_eq!(source.typed(), "ab");
     }
 
     #[test]
@@ -1729,7 +1993,7 @@ mod tests {
         assert_eq!(emission, Emission::inert(InputClass::None));
         assert_eq!(source.latch(), ModifierLatch::CTRL, "still armed");
         assert_eq!(source.revision(), revision);
-        assert_eq!(source.mirror(), "");
+        assert_eq!(source.typed(), "");
 
         assert_eq!(press(&mut source, NamedKey::ArrowLeft, meta), "1b5b44");
         let shifted = Modifiers {
@@ -1818,8 +2082,403 @@ mod tests {
             assert_eq!(emission.echo, Some(echo));
         }
         assert_eq!(source.on_bar_key(BarKey::Fn).echo, None);
-        assert_eq!(source.on_snapshot(&snapshot("a")).echo, None);
+        assert_eq!(source.on_snapshot(&filled(&source, "a")).echo, None);
         let key = source.on_key(&Key::Named(NamedKey::Tab), Modifiers::default());
         assert_eq!(key.echo, None);
+    }
+
+    fn assert_floor(source: &KeystrokeSource) {
+        let units = len_utf16(&source.published().text);
+        assert!(units >= MIRROR_FLOOR, "the window fell to {units} units");
+    }
+
+    #[test]
+    fn a_fresh_source_publishes_a_filler_window_that_one_backspace_shortens() {
+        let mut source = KeystrokeSource::new();
+        let published = source.published();
+        assert_eq!(published.text, pad(MIRROR_TAIL));
+        assert_eq!(
+            published.selection_base, MIRROR_TAIL as i32,
+            "caret at the end"
+        );
+        assert_eq!(source.filler_units(), MIRROR_TAIL);
+
+        let emission = backspace(&mut source);
+        assert_eq!(hex(&emission.bytes), "7f");
+        assert_eq!(emission.class, InputClass::Backspace);
+        assert!(!emission.reconciled, "no re-pad above the floor");
+        assert_eq!(source.filler_units(), MIRROR_TAIL - 1);
+    }
+
+    #[test]
+    fn a_backspace_right_after_a_return_still_emits_on_either_platform() {
+        for android in [false, true] {
+            let mut source = KeystrokeSource::new();
+            type_text(&mut source, "ls -la");
+            let enter = if android {
+                source.on_key(&Key::Named(NamedKey::Enter), Modifiers::default())
+            } else {
+                source.on_snapshot(&filled(&source, "ls -la\n"))
+            };
+            assert_eq!(hex(&enter.bytes), "0d");
+            assert_eq!(source.published().text, pad(MIRROR_TAIL));
+            assert_eq!(
+                hex(&backspace(&mut source).bytes),
+                "7f",
+                "android {android}"
+            );
+
+            let mut source = KeystrokeSource::new();
+            type_text(&mut source, "ls");
+            source.on_key(&Key::Named(NamedKey::Enter), Modifiers::default());
+            let run: Vec<u8> = (0..10).flat_map(|_| backspace(&mut source).bytes).collect();
+            assert_eq!(
+                hex(&run),
+                "7f".repeat(10),
+                "ten in a row, android {android}"
+            );
+        }
+    }
+
+    #[test]
+    fn backspaces_over_a_recalled_history_line_each_emit() {
+        let mut source = KeystrokeSource::new();
+        assert_eq!(hex(&type_text(&mut source, "gi")), "6769");
+        assert_eq!(
+            press(&mut source, NamedKey::ArrowUp, Modifiers::default()),
+            "1b5b41"
+        );
+        let run: Vec<u8> = (0..5).flat_map(|_| backspace(&mut source).bytes).collect();
+        assert_eq!(hex(&run), "7f".repeat(5));
+    }
+
+    #[test]
+    fn deleting_past_the_typed_text_runs_on_into_filler() {
+        let mut source = KeystrokeSource::new();
+        type_text(&mut source, "abc");
+        for round in 1..=5 {
+            assert_eq!(hex(&backspace(&mut source).bytes), "7f", "delete {round}");
+            assert_floor(&source);
+        }
+        assert_eq!(source.typed(), "");
+        assert_eq!(source.buffered_units(), 0);
+    }
+
+    #[test]
+    fn thirty_backspaces_in_a_row_re_pad_at_most_twice() {
+        let mut source = KeystrokeSource::new();
+        let mut sent = Vec::new();
+        for _ in 0..30 {
+            let emission = backspace(&mut source);
+            assert_eq!(emission.class, InputClass::Backspace);
+            sent.extend(emission.bytes);
+            assert_floor(&source);
+        }
+        assert_eq!(hex(&sent), "7f".repeat(30));
+        assert!(
+            (1..=2).contains(&source.reconciles()),
+            "{} re-pads for thirty backspaces",
+            source.reconciles()
+        );
+        assert!(
+            source.reconciles() as usize <= 30 / (MIRROR_TAIL - MIRROR_FLOOR),
+            "no more than one re-pad per {} deletes",
+            MIRROR_TAIL - MIRROR_FLOOR
+        );
+    }
+
+    #[test]
+    fn a_word_delete_of_the_whole_filler_run_is_one_backspace_not_a_desync() {
+        let mut source = KeystrokeSource::new();
+        let emission = source.on_snapshot(&snapshot(""));
+        assert_eq!(hex(&emission.bytes), "7f");
+        assert_eq!(emission.class, InputClass::Backspace);
+        assert!(
+            emission.reconciled,
+            "the window is re-padded and re-published"
+        );
+        assert_eq!(source.published().text, pad(MIRROR_TAIL));
+
+        let partial = source.on_snapshot(&snapshot(&pad(MIRROR_TAIL - MAX_SNAPSHOT_DELETE - 1)));
+        assert_eq!(
+            hex(&partial.bytes),
+            "7f",
+            "a run past the cap is one delete"
+        );
+        assert!(partial.reconciled, "…and a re-pad");
+        assert_eq!(source.published().text, pad(MIRROR_TAIL));
+
+        // Android: the key event arms the echo the shortening then spends.
+        let key = source.on_key(&Key::Named(NamedKey::Backspace), Modifiers::default());
+        assert_eq!(hex(&key.bytes), "7f");
+        assert!(
+            source.on_snapshot(&snapshot("")).bytes.is_empty(),
+            "not doubled"
+        );
+    }
+
+    #[test]
+    fn collapsed_backspaces_over_filler_are_one_delete_each_up_to_the_cap() {
+        for removed in [2, 3, MAX_SNAPSHOT_DELETE] {
+            let mut source = KeystrokeSource::new();
+            let emission = source.on_snapshot(&snapshot(&pad(MIRROR_TAIL - removed)));
+            assert_eq!(
+                hex(&emission.bytes),
+                "7f".repeat(removed),
+                "{removed} taps collapsed into one snapshot are {removed} deletes"
+            );
+            assert_eq!(emission.class, InputClass::Backspace);
+            assert!(
+                source.filler_units() >= MIRROR_FLOOR,
+                "the window keeps its floor ({removed})"
+            );
+            assert_eq!(hex(&backspace(&mut source).bytes), "7f");
+        }
+    }
+
+    #[test]
+    fn a_wide_character_is_one_delete_from_the_keyboard_and_from_a_key() {
+        let mut source = KeystrokeSource::new();
+        let mut line = String::new();
+        shell_line(&mut line, &type_text(&mut source, "a\u{1f600}"));
+        let soft = source.on_snapshot(&filled(&source, "a"));
+        shell_line(&mut line, &soft.bytes);
+        assert_eq!(
+            hex(&soft.bytes),
+            "7f",
+            "two units, one character, one delete"
+        );
+        assert_eq!(line, "a");
+
+        // Android: the key goes out first, and the shortening that echoes it adds nothing.
+        shell_line(&mut line, &type_text(&mut source, "\u{1f600}"));
+        let key = source.on_key(&Key::Named(NamedKey::Backspace), Modifiers::default());
+        shell_line(&mut line, &key.bytes);
+        let echo = source.on_snapshot(&filled(&source, "a"));
+        assert!(
+            echo.bytes.is_empty(),
+            "the echo of the key is not a second delete"
+        );
+        assert_eq!(line, "a");
+    }
+
+    #[test]
+    fn two_collapsed_key_backspaces_over_filler_are_not_doubled() {
+        let mut source = KeystrokeSource::new();
+        let keys: Vec<u8> = (0..2)
+            .flat_map(|_| {
+                source
+                    .on_key(&Key::Named(NamedKey::Backspace), Modifiers::default())
+                    .bytes
+            })
+            .collect();
+        assert_eq!(hex(&keys), "7f7f");
+        let echo = source.on_snapshot(&snapshot(&pad(MIRROR_TAIL - 2)));
+        assert!(echo.bytes.is_empty(), "both deletes already went out");
+        assert_eq!(
+            hex(&backspace(&mut source).bytes),
+            "7f",
+            "and none is left armed"
+        );
+    }
+
+    #[test]
+    fn a_word_delete_that_reaches_typed_text_keeps_the_desync_rule() {
+        let mut source = KeystrokeSource::new();
+        type_text(&mut source, "abc");
+        let emission = source.on_snapshot(&snapshot(""));
+        assert!(emission.bytes.is_empty());
+        assert_eq!(emission.class, InputClass::Desync);
+        assert_eq!(source.typed(), "abc", "the baseline does not move");
+    }
+
+    #[test]
+    fn a_typed_space_after_filler_is_typed_text() {
+        let mut source = KeystrokeSource::new();
+        let space = source.on_snapshot(&filled(&source, " "));
+        assert_eq!(hex(&space.bytes), "20");
+        assert_eq!(space.class, InputClass::Text);
+        assert!(
+            source.buffered_units() > 0,
+            "a typed space is retained typing"
+        );
+        assert_eq!(source.filler_units(), MIRROR_TAIL, "…and not filler");
+        assert_eq!(source.typed(), " ");
+
+        assert_eq!(hex(&backspace(&mut source).bytes), "7f");
+        assert_eq!(source.buffered_units(), 0);
+        assert_eq!(source.filler_units(), MIRROR_TAIL);
+    }
+
+    #[test]
+    fn typed_history_refills_the_window_before_any_filler_does() {
+        let mut source = KeystrokeSource::new();
+        let typed = "abcdefghij".repeat(12);
+        type_text(&mut source, &typed);
+        assert_eq!(
+            source.filler_units(),
+            0,
+            "the over-cap re-anchor drops filler first"
+        );
+
+        for round in 1..=typed.len() + 10 {
+            assert_eq!(hex(&backspace(&mut source).bytes), "7f", "delete {round}");
+            assert_floor(&source);
+            if source.filler_units() > 0 {
+                assert_eq!(
+                    source.history.as_str(),
+                    source.typed(),
+                    "filler only once the window shows all of history (delete {round})"
+                );
+            }
+        }
+        assert_eq!(source.buffered_units(), 0);
+    }
+
+    #[test]
+    fn a_stale_line_is_refused_whatever_filler_stands_in_front_of_it() {
+        let line = "sudo -i";
+        let shapes = [
+            line.to_string(),
+            format!("{}{line}", pad(MIRROR_TAIL)),
+            format!("{}{line}", pad(MIRROR_TAIL - 4)),
+            format!("{}{line}x", pad(MIRROR_TAIL)),
+            format!("{}{line}\n", pad(MIRROR_TAIL)),
+            format!("{}{}{line}", pad(MIRROR_TAIL), pad(MIRROR_TAIL)),
+        ];
+        for stale in &shapes {
+            for android in [false, true] {
+                let mut source = KeystrokeSource::new();
+                type_text(&mut source, line);
+                if android {
+                    source.on_key(&Key::Named(NamedKey::Enter), Modifiers::default());
+                } else {
+                    source.on_snapshot(&filled(&source, &format!("{line}\n")));
+                }
+                let sent = source.emitted();
+
+                for round in 1..=2 {
+                    let replay = source.on_snapshot(&snapshot(stale));
+                    assert!(
+                        replay.bytes.is_empty(),
+                        "{stale:?} round {round} replayed {}",
+                        hex(&replay.bytes)
+                    );
+                    assert_eq!(replay.class, InputClass::Desync, "{stale:?}");
+                    assert!(replay.reconciled, "{stale:?} must re-publish");
+                    assert_eq!(source.published().text, pad(MIRROR_TAIL));
+                }
+                assert_eq!(
+                    source.emitted(),
+                    sent,
+                    "{stale:?}: bytes reached the session"
+                );
+                assert_eq!(hex(&type_text(&mut source, "x")), "78", "{stale:?}");
+            }
+        }
+    }
+
+    /// A source whose window held `filler` units when `line` was typed, then submitted.
+    fn submitted_with_filler(line: &str, filler: usize, android: bool) -> KeystrokeSource {
+        let mut source = KeystrokeSource::new();
+        while source.filler_units() > filler {
+            backspace(&mut source);
+        }
+        assert_eq!(source.filler_units(), filler, "a positive precondition");
+        type_text(&mut source, line);
+        assert_eq!(source.typed(), line, "the line's own spaces are typed text");
+        let enter = if android {
+            source.on_key(&Key::Named(NamedKey::Enter), Modifiers::default())
+        } else {
+            source.on_snapshot(&filled(&source, &format!("{line}\n")))
+        };
+        assert_eq!(hex(&enter.bytes), "0d");
+        source
+    }
+
+    #[test]
+    fn a_stale_line_that_starts_with_spaces_is_refused_at_any_split_of_its_spaces() {
+        for line in [" hunter2", "   hunter2", " htop", "  sudo -i"] {
+            for filler in [MIRROR_TAIL, MIRROR_TAIL - 1, MIRROR_FLOOR] {
+                for android in [false, true] {
+                    let tails: &[&str] = if android { &["", "x"] } else { &["\n", "x\n"] };
+                    for tail in tails {
+                        for front in 0..=MIRROR_TAIL + filler {
+                            let mut source = submitted_with_filler(line, filler, android);
+                            let sent = source.emitted();
+                            let stale = format!("{}{line}{tail}", pad(front));
+                            for round in 1..=2 {
+                                let replay = source.on_snapshot(&snapshot(&stale));
+                                assert!(
+                                    replay.bytes.is_empty(),
+                                    "{stale:?} after filler {filler}, round {round}, replayed {}",
+                                    hex(&replay.bytes)
+                                );
+                                assert_eq!(replay.class, InputClass::Desync, "{stale:?}");
+                                assert!(replay.reconciled, "{stale:?} must re-publish");
+                                assert_eq!(source.published().text, pad(MIRROR_TAIL));
+                            }
+                            assert_eq!(source.emitted(), sent, "{stale:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_android_trace_one_backspace_then_a_spaced_line_does_not_retype_it() {
+        let mut source = KeystrokeSource::new();
+        type_text(&mut source, "ls");
+        source.on_key(&Key::Named(NamedKey::Enter), Modifiers::default());
+        assert_eq!(hex(&backspace(&mut source).bytes), "7f");
+        assert_eq!(source.filler_units(), MIRROR_TAIL - 1);
+        assert_eq!(hex(&type_text(&mut source, " hunter2")), "2068756e74657232");
+        let stale = source.published().text;
+        source.on_key(&Key::Named(NamedKey::Enter), Modifiers::default());
+        let sent = source.emitted();
+
+        assert!(
+            is_one_commit("hunter2"),
+            "a positive precondition: by shape the filler-matched remainder is one commit"
+        );
+        let replay = source.on_snapshot(&snapshot(&stale));
+        assert!(replay.bytes.is_empty(), "retyped {}", hex(&replay.bytes));
+        assert_eq!(replay.class, InputClass::Desync);
+        assert_eq!(source.emitted(), sent);
+        assert_eq!(
+            source.dropped.map(|(_, units)| units),
+            Some(len_utf16("hunter2")),
+            "only a digest and a length are kept, past the leading space"
+        );
+    }
+
+    #[test]
+    fn a_genuine_first_keystroke_after_a_spaced_line_still_lands() {
+        for filler in [MIRROR_TAIL, MIRROR_TAIL - 1, MIRROR_FLOOR] {
+            for android in [false, true] {
+                for first in ["x", " ", "status", "htop", "hunter"] {
+                    let mut source = submitted_with_filler(" hunter2", filler, android);
+                    let emission = source.on_snapshot(&filled(&source, first));
+                    assert_eq!(
+                        emission.bytes,
+                        first.as_bytes(),
+                        "{first:?} after filler {filler}, android {android}"
+                    );
+                    assert_eq!(emission.class, InputClass::Text);
+                    assert_eq!(source.typed(), first);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_buffered_on_a_fresh_source_or_after_a_scrub() {
+        let mut source = KeystrokeSource::new();
+        assert_eq!(source.buffered_units(), 0);
+        type_text(&mut source, "hunter2");
+        source.scrub();
+        assert_eq!(source.buffered_units(), 0);
+        assert_eq!(source.published().text, pad(MIRROR_TAIL));
     }
 }

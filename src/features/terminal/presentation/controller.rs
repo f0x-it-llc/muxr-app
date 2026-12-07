@@ -104,6 +104,8 @@ pub struct TerminalController {
     move_in_flight: AtomicBool,
     /// Its own slot: a pinch neither waits on nor blocks a create or move.
     fullscreen_toggle_in_flight: AtomicBool,
+    /// What the last toggle should leave its tab showing, until a published layout agrees.
+    fullscreen_expected: Mutex<Option<FullscreenExpectation>>,
     /// Non-zero while a focus-moving verb is in flight; [`apply_attach_target`](Self::apply_attach_target) defers meanwhile.
     focus_verbs_in_flight: AtomicUsize,
     attach_settled: AtomicBool,
@@ -151,6 +153,24 @@ const APPEARANCE_POLL_INTERVAL: Duration = Duration::from_secs(3);
 
 /// The wire has no layout-changed signal; no tighter, since RPCs share the attach stream's HTTP/2 connection.
 const LAYOUT_POLL_INTERVAL: Duration = Duration::from_secs(3);
+
+/// Outlives the slowest confirming read, the next poll, by a margin.
+const FULLSCREEN_SETTLE_LIMIT: Duration = Duration::from_secs(LAYOUT_POLL_INTERVAL.as_secs() + 2);
+
+/// The one extra read after a toggle whose first layout read still disagreed.
+const FULLSCREEN_RECHECK: Duration = Duration::from_millis(300);
+
+#[derive(Clone, Debug)]
+struct FullscreenExpectation {
+    tab_key: String,
+    fullscreen: bool,
+    until: Instant,
+}
+
+/// The tab flag or any pane flag: zellij's per-pane flag is a union over attached clients.
+pub fn tab_shows_fullscreen(tab: &TabEntry) -> bool {
+    tab.fullscreen_active || tab.panes.iter().any(|pane| pane.is_fullscreen)
+}
 
 /// A full relist under a live agents stream, as a safety net.
 const AGENTS_SAFETY_RELIST: Duration = Duration::from_secs(30);
@@ -370,6 +390,7 @@ impl TerminalController {
             create_in_flight: AtomicBool::new(false),
             move_in_flight: AtomicBool::new(false),
             fullscreen_toggle_in_flight: AtomicBool::new(false),
+            fullscreen_expected: Mutex::new(None),
             focus_verbs_in_flight: AtomicUsize::new(0),
             attach_settled: AtomicBool::new(false),
             settle_generation: AtomicU64::new(0),
@@ -848,8 +869,9 @@ impl TerminalController {
         }
     }
 
+    /// Refused while a fullscreen toggle is in flight: focusing a hidden pane leaves fullscreen.
     pub async fn focus_pane_from_tap(&self, pane_id: u32, is_plugin: bool) -> bool {
-        if self.refuse_without_pane() {
+        if self.fullscreen_toggle_in_flight.load(Ordering::SeqCst) || self.refuse_without_pane() {
             return false;
         }
         let tab_key = self.active_tab.get_untracked();
@@ -1228,8 +1250,12 @@ impl TerminalController {
             .await;
     }
 
-    /// [`tell`](Self::tell), not [`tell_move`](Self::tell_move): a fullscreen toggle leaves the
-    /// resume view's tab in place. A pane-attached backend never reaches the RPC.
+    /// [`tell_move`](Self::tell_move): the server focuses the pane before toggling, so a pending
+    /// attach target waits out the toggle and is superseded once it lands. The resume view's tab
+    /// stays in place. Records the expected state every fullscreen-dependent gesture reads through
+    /// [`effective_tab_entry`](Self::effective_tab_entry); a toggle that does not land restores
+    /// the expectation it found, and a first read that disagrees gets one more after
+    /// [`FULLSCREEN_RECHECK`].
     pub async fn toggle_pane_fullscreen_from_pinch(&self, pane_id: u32, is_plugin: bool) -> bool {
         if self.is_pane_attached() || self.refuse_without_pane() {
             return false;
@@ -1237,13 +1263,120 @@ impl TerminalController {
         let Some(_claim) = self.claim_fullscreen_toggle() else {
             return false;
         };
+        let before = self.live_fullscreen_expectation();
+        self.expect_fullscreen_flip(pane_id, is_plugin);
+        let written = self.fullscreen_expectation_deadline();
         let landed = self
-            .tell(self.terminal.toggle_pane_fullscreen(pane_id, is_plugin))
+            .tell_move(self.terminal.toggle_pane_fullscreen(pane_id, is_plugin))
             .await;
-        if landed {
-            self.reload_tabs().await;
+        if !landed {
+            // Only this call's own expectation is undone: a layout published meanwhile may have
+            // settled the slot, and the earlier expectation with it.
+            if self.fullscreen_expectation_deadline() == written {
+                *lock(&self.fullscreen_expected) = before;
+            }
+            return false;
         }
-        landed
+        self.reload_tabs().await;
+        if self.has_pending_fullscreen_expectation() {
+            clean_signals::time::sleep(FULLSCREEN_RECHECK).await;
+            if self.has_pending_fullscreen_expectation() {
+                self.reload_tabs_quiet().await;
+            }
+        }
+        true
+    }
+
+    /// Identifies the expectation in the slot without expiring it.
+    fn fullscreen_expectation_deadline(&self) -> Option<Instant> {
+        lock(&self.fullscreen_expected)
+            .as_ref()
+            .map(|expectation| expectation.until)
+    }
+
+    /// The new expectation is the opposite of the state gestures currently see for the addressed
+    /// tab.
+    fn expect_fullscreen_flip(&self, pane_id: u32, is_plugin: bool) {
+        let addressed = |pane: &PaneEntry| pane.id == pane_id && pane.is_plugin == is_plugin;
+        let Some(tab) = self
+            .tabs
+            .try_get_untracked()
+            .and_then(|tabs| tabs.into_iter().find(|tab| tab.panes.iter().any(addressed)))
+        else {
+            return;
+        };
+        let showing = tab_shows_fullscreen(&self.with_expectation(tab.clone()));
+        *lock(&self.fullscreen_expected) = Some(FullscreenExpectation {
+            tab_key: tab.key,
+            fullscreen: !showing,
+            until: Instant::now() + FULLSCREEN_SETTLE_LIMIT,
+        });
+    }
+
+    /// Locks once, drops an overdue expectation and returns the one still standing.
+    fn live_fullscreen_expectation(&self) -> Option<FullscreenExpectation> {
+        let mut expected = lock(&self.fullscreen_expected);
+        if expected
+            .as_ref()
+            .is_some_and(|expectation| Instant::now() >= expectation.until)
+        {
+            *expected = None;
+        }
+        expected.clone()
+    }
+
+    fn has_pending_fullscreen_expectation(&self) -> bool {
+        self.live_fullscreen_expectation().is_some()
+    }
+
+    /// The fullscreen state a pinch toggle left `tab_key` expecting; `None` once a published
+    /// layout agreed or dropped the tab, the toggle failed, or [`FULLSCREEN_SETTLE_LIMIT`] passed.
+    pub fn expected_fullscreen(&self, tab_key: &str) -> Option<bool> {
+        self.live_fullscreen_expectation()
+            .filter(|expectation| expectation.tab_key == tab_key)
+            .map(|expectation| expectation.fullscreen)
+    }
+
+    /// `tab` with an unconfirmed toggle's expected state overriding its cached fullscreen flags.
+    fn with_expectation(&self, mut tab: TabEntry) -> TabEntry {
+        if let Some(fullscreen) = self.expected_fullscreen(&tab.key) {
+            tab.fullscreen_active = fullscreen;
+            if !fullscreen {
+                for pane in &mut tab.panes {
+                    pane.is_fullscreen = false;
+                }
+            }
+        }
+        tab
+    }
+
+    /// The active tab as every fullscreen-dependent gesture (tap, pinch) reads it.
+    pub fn effective_tab_entry(&self) -> Option<TabEntry> {
+        self.active_tab_entry()
+            .map(|tab| self.with_expectation(tab))
+    }
+
+    /// Ends the expectation once a layout agrees with it or no longer holds its tab.
+    fn settle_fullscreen_expectation(&self, tabs: &[TabEntry]) {
+        let mut expected = lock(&self.fullscreen_expected);
+        let settled = expected.as_ref().is_some_and(|expectation| {
+            tabs.iter()
+                .find(|tab| tab.key == expectation.tab_key)
+                .is_none_or(|tab| tab_shows_fullscreen(tab) == expectation.fullscreen)
+        });
+        if settled {
+            *expected = None;
+        }
+    }
+
+    pub fn fullscreen_toggle_in_flight(&self) -> bool {
+        self.fullscreen_toggle_in_flight.load(Ordering::SeqCst)
+    }
+
+    /// Holds the single-flight claim until dropped, as a toggle in flight does.
+    #[doc(hidden)]
+    pub fn hold_fullscreen_toggle_for_tests(&self) -> Option<impl Drop + '_> {
+        self.claim_fullscreen_toggle()
     }
 
     pub async fn reload_tabs(&self) {
@@ -1594,6 +1727,7 @@ impl TerminalController {
     /// The one commit point for every layout fetch. Read-compare-then-write: `tabs` is tracked for
     /// the mount's life, so an unconditional `set` rebuilds forever on an idle session.
     fn publish_tabs(&self, tabs: Vec<TabEntry>, seed: Seed) {
+        self.settle_fullscreen_expectation(&tabs);
         let Some((unchanged, resting)) = self
             .tabs
             .try_with_untracked(|current| (*current == tabs, rest_tab_key(current)))
@@ -4204,6 +4338,202 @@ mod tests {
         let calls = repository.calls();
         assert_eq!(&calls[after_load..], ["toggle_pane_fullscreen(11,false)"]);
         assert_eq!(*failures.lock().unwrap_or_else(PoisonError::into_inner), 1);
+    }
+
+    fn fullscreen_tab(index: u32, key: &str, pane_id: u32) -> TabEntry {
+        let mut tab = recorded_tab(index, key, true);
+        tab.fullscreen_active = true;
+        for pane in &mut tab.panes {
+            pane.is_fullscreen = pane.id == pane_id;
+        }
+        tab
+    }
+
+    fn answer_alpha_fullscreen(repository: &RecordingRepository, pane_id: u32) {
+        repository.answer_tabs_with(vec![
+            fullscreen_tab(1, "alpha", pane_id),
+            recorded_tab(2, "beta", false),
+        ]);
+    }
+
+    fn tap_tab_fullscreen(c: &TerminalController) -> bool {
+        tab_shows_fullscreen(&c.effective_tab_entry().expect("an active tab"))
+    }
+
+    #[test]
+    fn an_enter_toggle_read_back_pre_fullscreen_expects_fullscreen_and_reads_once_more() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        let after_load = repository.calls().len();
+
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(11, false)));
+
+        assert_eq!(
+            &repository.calls()[after_load..],
+            ["toggle_pane_fullscreen(11,false)", "list_tabs", "list_tabs"],
+            "the reload, then exactly one recheck"
+        );
+        assert_eq!(c.expected_fullscreen("alpha"), Some(true));
+        assert_eq!(c.expected_fullscreen("beta"), None);
+        assert!(!tab_shows_fullscreen(
+            &c.active_tab_entry().expect("an active tab")
+        ));
+        assert!(tap_tab_fullscreen(&c), "the tap reads the expectation");
+    }
+
+    #[test]
+    fn a_toggle_whose_first_read_agrees_ends_the_expectation_without_a_recheck() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        answer_alpha_fullscreen(&repository, 10);
+        let after_load = repository.calls().len();
+
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+
+        assert_eq!(
+            &repository.calls()[after_load..],
+            ["toggle_pane_fullscreen(10,false)", "list_tabs"]
+        );
+        assert_eq!(c.expected_fullscreen("alpha"), None);
+        assert!(tap_tab_fullscreen(&c), "now the snapshot itself says so");
+    }
+
+    #[test]
+    fn a_later_layout_that_agrees_ends_the_expectation() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+        assert_eq!(c.expected_fullscreen("alpha"), Some(true));
+
+        answer_alpha_fullscreen(&repository, 10);
+        block_on(c.reload_tabs());
+
+        assert_eq!(c.expected_fullscreen("alpha"), None);
+        assert_eq!(c.effective_tab_entry(), c.active_tab_entry());
+    }
+
+    #[test]
+    fn a_refused_toggle_leaves_no_expectation_and_keeps_the_attach_target() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        repository.refuse("toggle_pane_fullscreen");
+        c.set_attach_target(Some(1), Some(21));
+
+        assert!(!block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+
+        assert_eq!(c.expected_fullscreen("alpha"), None);
+        assert!(!tap_tab_fullscreen(&c));
+        assert!(c.pending_attach_target_for_tests().is_some());
+    }
+
+    #[test]
+    fn the_settle_limit_ends_an_unconfirmed_expectation() {
+        assert!(FULLSCREEN_SETTLE_LIMIT > LAYOUT_POLL_INTERVAL);
+        let (c, _repository) = recorded(SEEDED_DEV_ID);
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+        assert!(tap_tab_fullscreen(&c));
+
+        lock(&c.fullscreen_expected)
+            .as_mut()
+            .expect("an unconfirmed expectation")
+            .until = Instant::now();
+
+        assert_eq!(c.expected_fullscreen("alpha"), None);
+        assert!(!tap_tab_fullscreen(&c), "back to the snapshot");
+    }
+
+    #[test]
+    fn a_leave_toggle_over_a_stale_fullscreen_snapshot_lets_taps_focus_again() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        answer_alpha_fullscreen(&repository, 10);
+        block_on(c.reload_tabs());
+        assert!(tap_tab_fullscreen(&c));
+
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+
+        assert_eq!(c.expected_fullscreen("alpha"), Some(false));
+        assert!(!tap_tab_fullscreen(&c), "no tab flag and no pane flag");
+    }
+
+    fn expectation_deadline(c: &TerminalController) -> Instant {
+        lock(&c.fullscreen_expected)
+            .as_ref()
+            .expect("an unconfirmed expectation")
+            .until
+    }
+
+    #[test]
+    fn a_failed_toggle_leaves_an_earlier_unconfirmed_expectation_untouched() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+        assert_eq!(c.expected_fullscreen("alpha"), Some(true));
+        let deadline = expectation_deadline(&c);
+
+        repository.refuse("toggle_pane_fullscreen");
+        assert!(!block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+
+        assert_eq!(c.expected_fullscreen("alpha"), Some(true));
+        assert_eq!(
+            expectation_deadline(&c),
+            deadline,
+            "the deadline is restored"
+        );
+        assert!(tap_tab_fullscreen(&c), "a tap still reads fullscreen");
+    }
+
+    #[test]
+    fn a_second_toggle_on_a_stale_snapshot_is_sent_against_the_effective_state() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+        assert!(tap_tab_fullscreen(&c));
+        let after_first = repository.calls().len();
+
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+
+        let calls = repository.calls();
+        assert!(
+            calls[after_first..].contains(&"toggle_pane_fullscreen(10,false)".to_string()),
+            "the exit toggle goes out, got {:?}",
+            &calls[after_first..]
+        );
+        assert!(
+            !tap_tab_fullscreen(&c),
+            "the exit expectation is the opposite"
+        );
+    }
+
+    #[test]
+    fn a_published_layout_without_the_expected_tab_ends_the_expectation() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+        assert_eq!(c.expected_fullscreen("alpha"), Some(true));
+
+        repository.answer_tabs_with(vec![recorded_tab(2, "beta", true)]);
+        block_on(c.reload_tabs());
+
+        assert_eq!(c.expected_fullscreen("alpha"), None);
+        assert!(lock(&c.fullscreen_expected).is_none());
+    }
+
+    #[test]
+    fn a_tap_focus_while_a_toggle_is_in_flight_sends_nothing() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        let after_load = repository.calls().len();
+        let claim = c.claim_fullscreen_toggle().expect("no toggle in flight");
+
+        assert!(!block_on(c.focus_pane_from_tap(11, false)));
+        assert_eq!(repository.calls().len(), after_load);
+
+        drop(claim);
+        assert!(block_on(c.focus_pane_from_tap(11, false)));
+    }
+
+    #[test]
+    fn a_landed_toggle_supersedes_a_pending_attach_target_so_its_reload_moves_nothing() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        c.set_attach_target(Some(1), Some(21));
+
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+
+        assert_eq!(repository.actions(), ["toggle_pane_fullscreen(10,false)"]);
+        assert_eq!(c.pending_attach_target_for_tests(), None);
+        assert_eq!(focused_pane(&c, "alpha"), Some(10));
     }
 
     fn count_failures(c: &TerminalController) -> Arc<Mutex<u32>> {

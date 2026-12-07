@@ -39,7 +39,7 @@ use crate::ui::topbar::{BAR_HEIGHT, icon_button};
 
 use super::actions::{AfterCommit, rail_view};
 use super::chrome::WRAP_PAD;
-use super::controller::{LiveSession, TerminalController};
+use super::controller::{LiveSession, TerminalController, tab_shows_fullscreen};
 use super::keybar;
 use super::keyrail::{KeyRail, key_rail};
 use super::term;
@@ -299,8 +299,12 @@ impl Component for TerminalScreen {
                 let controller = Arc::clone(&controller);
                 let missed = Rc::new(Cell::new(false));
                 let sink: term::ContentTapSink = Rc::new(move |col: u32, row: u32| {
+                    // A toggle in flight owns the layout: focusing now would leave fullscreen.
+                    if controller.fullscreen_toggle_in_flight() {
+                        return true;
+                    }
                     let resolved = controller
-                        .active_tab_entry()
+                        .effective_tab_entry()
                         .and_then(|tab| resolve_tap_action(&tab, col, row));
                     let Some((pane_id, is_plugin)) = resolved else {
                         // An empty or stale layout snapshot misses every tap, so the first miss of a mount re-reads
@@ -363,7 +367,7 @@ impl Component for TerminalScreen {
                         let Some(cell) = selection.cell_at(focal) else {
                             return;
                         };
-                        let Some(tab) = controller.active_tab_entry() else {
+                        let Some(tab) = controller.effective_tab_entry() else {
                             return;
                         };
                         let Some((pane_id, is_plugin)) =
@@ -572,16 +576,17 @@ fn active_title(tabs: &[TabEntry], active: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Fullscreen wins, then floating beats tiled, but only while the floating layer is visible: a
-/// hidden floating pane never captures a tap or pinch. The wire carries no z-order, so the
-/// topmost pane is the last in wire order.
+/// Subtracts rather than adds, so server-supplied geometry cannot overflow.
+fn pane_contains(pane: &PaneEntry, col: u32, row: u32) -> bool {
+    col.checked_sub(pane.x).is_some_and(|dx| dx < pane.cols)
+        && row.checked_sub(pane.y).is_some_and(|dy| dy < pane.rows)
+}
+
+/// Floating beats tiled, but only while the floating layer is visible: a hidden floating pane
+/// never captures a tap or pinch. The wire carries no z-order, so the topmost pane is the last
+/// in wire order.
 fn resolve_tapped_pane(tab: &TabEntry, col: u32, row: u32) -> Option<&PaneEntry> {
-    if let Some(fullscreen) = tab.panes.iter().find(|pane| pane.is_fullscreen) {
-        return Some(fullscreen);
-    }
-    let contains = |pane: &&PaneEntry| {
-        col >= pane.x && col < pane.x + pane.cols && row >= pane.y && row < pane.y + pane.rows
-    };
+    let contains = |pane: &&PaneEntry| pane_contains(pane, col, row);
     tab.panes
         .iter()
         .filter(|pane| pane.floating && tab.floating_panes_visible)
@@ -599,14 +604,16 @@ fn tiled_pane_at(tab: &TabEntry, col: u32, row: u32) -> Option<&PaneEntry> {
     tab.panes
         .iter()
         .filter(|pane| !pane.floating)
-        .rfind(|pane| {
-            col >= pane.x && col < pane.x + pane.cols && row >= pane.y && row < pane.y + pane.rows
-        })
+        .rfind(|pane| pane_contains(pane, col, row))
 }
 
 /// `Some` focuses without raising the keyboard and `None` raises it, so tapping an unfocused
-/// pane twice focuses, then types.
+/// pane twice focuses, then types. A fullscreen tab never moves focus: the panes it hides keep
+/// their old rects, and focusing one would leave fullscreen.
 fn resolve_tap_action(tab: &TabEntry, col: u32, row: u32) -> Option<(u32, bool)> {
+    if tab_shows_fullscreen(tab) {
+        return None;
+    }
     let pane = resolve_tapped_pane(tab, col, row)?;
     if pane.focused {
         return None;
@@ -623,7 +630,7 @@ fn resolve_pinch_target(
     col: u32,
     row: u32,
 ) -> Option<(u32, bool)> {
-    let fullscreen = tab.fullscreen_active || tab.panes.iter().any(|pane| pane.is_fullscreen);
+    let fullscreen = tab_shows_fullscreen(tab);
     let focused_tiled = || tab.panes.iter().find(|pane| pane.focused && !pane.floating);
     let pane = match intent {
         term::PinchIntent::EnterFullscreen => {
@@ -1363,13 +1370,62 @@ mod tests {
     }
 
     #[test]
-    fn a_fullscreen_pane_claims_every_tap_regardless_of_where_it_landed() {
+    fn a_fullscreen_pane_never_takes_focus_from_a_tap_wherever_it_landed() {
         let mut fullscreen = pane_at(20, 0, 0, 10, 10);
         fullscreen.is_fullscreen = true;
         let tab = tab_with(vec![pane_at(10, 40, 40, 10, 10), fullscreen]);
-        // Neither cell is inside the fullscreen pane's own (tiny) rect.
-        assert_eq!(resolve_tapped_pane(&tab, 0, 0).map(|p| p.id), Some(20));
-        assert_eq!(resolve_tapped_pane(&tab, 45, 45).map(|p| p.id), Some(20));
+        assert_eq!(resolve_tap_action(&tab, 0, 0), None);
+        assert_eq!(resolve_tap_action(&tab, 45, 45), None);
+    }
+
+    #[test]
+    fn the_tab_flag_alone_keeps_every_tap_off_focus_on_any_panes_rect() {
+        let mut tab = two_panes();
+        tab.panes[0].focused = false;
+        tab.panes[1].focused = true;
+        tab.fullscreen_active = true;
+        for (col, row) in [(5, 5), (45, 5), (90, 30)] {
+            assert_eq!(resolve_tap_action(&tab, col, row), None, "({col},{row})");
+        }
+    }
+
+    #[test]
+    fn a_union_flag_on_the_hidden_pane_first_in_wire_order_never_takes_focus() {
+        let mut tab = two_panes();
+        tab.panes[0].focused = false;
+        tab.panes[0].is_fullscreen = true;
+        tab.panes[1].focused = true;
+        tab.panes[1].is_fullscreen = true;
+        assert_eq!(resolve_tap_action(&tab, 5, 5), None);
+        assert_eq!(resolve_tap_action(&tab, 45, 5), None);
+    }
+
+    #[test]
+    fn outside_fullscreen_a_tap_still_focuses_the_pane_under_it() {
+        let tab = two_panes();
+        assert_eq!(resolve_tap_action(&tab, 45, 5), Some((11, false)));
+        assert_eq!(resolve_tap_action(&tab, 5, 5), None, "already focused");
+    }
+
+    #[test]
+    fn hit_tests_survive_geometry_at_the_top_of_u32() {
+        let edge = pane_at(30, u32::MAX, u32::MAX, u32::MAX, u32::MAX);
+        let tab = tab_with(vec![pane_at(10, 0, 0, 40, 24), edge]);
+        assert_eq!(
+            resolve_tapped_pane(&tab, u32::MAX, u32::MAX).map(|p| p.id),
+            Some(30)
+        );
+        assert_eq!(resolve_tapped_pane(&tab, 5, 5).map(|p| p.id), Some(10));
+        assert_eq!(resolve_tapped_pane(&tab, u32::MAX - 1, u32::MAX), None);
+        assert_eq!(
+            tiled_pane_at(&tab, u32::MAX, u32::MAX).map(|p| p.id),
+            Some(30)
+        );
+        assert_eq!(tiled_pane_at(&tab, u32::MAX, 5), None);
+        assert_eq!(
+            resolve_tap_action(&tab, u32::MAX, u32::MAX),
+            Some((30, false))
+        );
     }
 
     #[test]

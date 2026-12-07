@@ -1,5 +1,5 @@
 //! Terminal keystroke input: diffs platform IME snapshots back into terminal bytes.
-//! Every emitted byte is a substring of text the platform reported; no sentinel is primed.
+//! Every emitted byte derives from text the platform reported; only backspace filler is primed.
 //! Buffers are `Zeroizing`; `KeystrokeSource::scrub` drops them when text stops being live.
 
 mod bytes;
@@ -20,6 +20,6 @@ pub use bytes::{
 pub use latch::{LatchState, Modifier, ModifierLatch, apply_latch, ctrl_target, single_unit};
 pub use source::{
     Emission, HISTORY_CAP, InputClass, KeystrokeSource, MAX_PENDING_BACKSPACES, MAX_POST_SCRUB_ADD,
-    MAX_SNAPSHOT_DELETE, MIRROR_CAP, MIRROR_FLOOR, MIRROR_TAIL,
+    MAX_SNAPSHOT_DELETE, MIRROR_CAP, MIRROR_FILLER, MIRROR_FLOOR, MIRROR_TAIL,
 };
 pub use utf16::{diff, len_utf16, utf16_suffix};

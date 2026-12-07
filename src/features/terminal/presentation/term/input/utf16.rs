@@ -47,8 +47,20 @@ pub(super) fn clamp_index(index: i32, len: i32) -> i32 {
     if index < 0 { -1 } else { index.min(len) }
 }
 
-/// Character-aligned `(removed UTF-16 units, added)`; `added` is user text for a `Zeroizing`.
-pub fn diff(old: &str, new: &str) -> (usize, String) {
+/// What rewrites a line's tail from the first difference: the old tail goes, the new one is typed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TailRewrite {
+    /// UTF-16 units of the old tail: what the platform window lost.
+    pub units: usize,
+    /// Characters of the old tail: a shell erases one per delete, whatever its width.
+    pub chars: usize,
+    /// User text for a `Zeroizing`.
+    pub retyped: String,
+}
+
+/// Character-aligned: only the common prefix is cancelled, which is what a shell that edits only at
+/// its end needs.
+pub fn diff(old: &str, new: &str) -> TailRewrite {
     let mut prefix = 0usize;
     for (a, b) in old.chars().zip(new.chars()) {
         if a != b {
@@ -56,21 +68,12 @@ pub fn diff(old: &str, new: &str) -> (usize, String) {
         }
         prefix += a.len_utf8();
     }
-
-    let mut suffix = 0usize;
-    let (old_rest, new_rest) = (&old[prefix..], &new[prefix..]);
-    let mut old_back = old_rest.chars().rev();
-    let mut new_back = new_rest.chars().rev();
-    loop {
-        match (old_back.next(), new_back.next()) {
-            (Some(a), Some(b)) if a == b => suffix += a.len_utf8(),
-            _ => break,
-        }
+    let tail = &old[prefix..];
+    TailRewrite {
+        units: len_utf16(tail),
+        chars: tail.chars().count(),
+        retyped: new[prefix..].to_string(),
     }
-
-    let removed = &old[prefix..old.len() - suffix];
-    let added = &new[prefix..new.len() - suffix];
-    (len_utf16(removed), added.to_string())
 }
 
 #[cfg(test)]
@@ -107,12 +110,38 @@ mod tests {
     }
 
     #[test]
-    fn diff_cancels_the_common_prefix_and_suffix() {
-        assert_eq!(diff("", "a"), (0, "a".to_string()));
-        assert_eq!(diff("ab", "abc"), (0, "c".to_string()));
-        assert_eq!(diff("abc", "ab"), (1, String::new()));
-        assert_eq!(diff("abc", "axc"), (1, "x".to_string()));
-        assert_eq!(diff("abc", "abc"), (0, String::new()));
-        assert_eq!(diff("a\u{1f600}", "a"), (2, String::new()));
+    fn diff_cancels_only_the_common_prefix() {
+        let rewrite = |units, chars, retyped: &str| TailRewrite {
+            units,
+            chars,
+            retyped: retyped.to_string(),
+        };
+        assert_eq!(diff("", "a"), rewrite(0, 0, "a"));
+        assert_eq!(diff("ab", "abc"), rewrite(0, 0, "c"));
+        assert_eq!(diff("abc", "ab"), rewrite(1, 1, ""));
+        assert_eq!(diff("abc", "axc"), rewrite(2, 2, "xc"));
+        assert_eq!(diff("hekp", "help"), rewrite(2, 2, "lp"));
+        assert_eq!(diff("abc", "abc"), rewrite(0, 0, ""));
+        assert_eq!(diff("a\u{1f600}b", "a\u{1f600}c"), rewrite(1, 1, "c"));
+    }
+
+    #[test]
+    fn diff_counts_a_wide_character_as_two_units_and_one_character() {
+        assert_eq!(
+            diff("a\u{1f600}", "a"),
+            TailRewrite {
+                units: 2,
+                chars: 1,
+                retyped: String::new()
+            }
+        );
+        assert_eq!(
+            diff("\u{1f600}a", "\u{1f601}a"),
+            TailRewrite {
+                units: 3,
+                chars: 2,
+                retyped: "\u{1f601}a".to_string()
+            }
+        );
     }
 }
