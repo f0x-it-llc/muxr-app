@@ -653,6 +653,25 @@ fn a_whole_buffer_replacement_emits_nothing_and_re_publishes() {
 }
 
 #[test]
+fn a_mid_word_replacement_reaches_the_session_as_a_tail_rewrite() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.type_text("hekp");
+    mounted.drain();
+
+    // The keyboard suggestion replaces the whole word in one snapshot.
+    mounted.apply("help");
+    assert_eq!(
+        mounted.drain_hex(),
+        "7f7f6c70",
+        "the tail from the first difference is deleted and retyped"
+    );
+    assert_eq!(mounted.mirror(), "help");
+}
+
+#[test]
 fn a_backspace_reaches_the_session_exactly_once_on_either_platform() {
     let _serial = serial();
     let _owner = setup();

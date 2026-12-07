@@ -47,7 +47,9 @@ pub(super) fn clamp_index(index: i32, len: i32) -> i32 {
     if index < 0 { -1 } else { index.min(len) }
 }
 
-/// Character-aligned `(removed UTF-16 units, added)`; `added` is user text for a `Zeroizing`.
+/// Character-aligned `(deleted UTF-16 units, retyped)` that rewrites the line's tail: only the common
+/// prefix is cancelled, so `deleted` is the whole old tail and `retyped` the whole new tail, which is
+/// what a shell that edits only at its end needs. `retyped` is user text for a `Zeroizing`.
 pub fn diff(old: &str, new: &str) -> (usize, String) {
     let mut prefix = 0usize;
     for (a, b) in old.chars().zip(new.chars()) {
@@ -56,21 +58,7 @@ pub fn diff(old: &str, new: &str) -> (usize, String) {
         }
         prefix += a.len_utf8();
     }
-
-    let mut suffix = 0usize;
-    let (old_rest, new_rest) = (&old[prefix..], &new[prefix..]);
-    let mut old_back = old_rest.chars().rev();
-    let mut new_back = new_rest.chars().rev();
-    loop {
-        match (old_back.next(), new_back.next()) {
-            (Some(a), Some(b)) if a == b => suffix += a.len_utf8(),
-            _ => break,
-        }
-    }
-
-    let removed = &old[prefix..old.len() - suffix];
-    let added = &new[prefix..new.len() - suffix];
-    (len_utf16(removed), added.to_string())
+    (len_utf16(&old[prefix..]), new[prefix..].to_string())
 }
 
 #[cfg(test)]
@@ -107,12 +95,18 @@ mod tests {
     }
 
     #[test]
-    fn diff_cancels_the_common_prefix_and_suffix() {
+    fn diff_cancels_only_the_common_prefix() {
         assert_eq!(diff("", "a"), (0, "a".to_string()));
         assert_eq!(diff("ab", "abc"), (0, "c".to_string()));
         assert_eq!(diff("abc", "ab"), (1, String::new()));
-        assert_eq!(diff("abc", "axc"), (1, "x".to_string()));
+        assert_eq!(diff("abc", "axc"), (2, "xc".to_string()));
+        assert_eq!(diff("hekp", "help"), (2, "lp".to_string()));
         assert_eq!(diff("abc", "abc"), (0, String::new()));
         assert_eq!(diff("a\u{1f600}", "a"), (2, String::new()));
+        assert_eq!(diff("a\u{1f600}b", "a\u{1f600}c"), (1, "c".to_string()));
+        assert_eq!(
+            diff("\u{1f600}a", "\u{1f601}a"),
+            (3, "\u{1f601}a".to_string())
+        );
     }
 }

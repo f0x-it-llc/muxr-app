@@ -692,11 +692,112 @@ mod tests {
     }
 
     #[test]
-    fn a_replaced_span_emits_the_backspaces_then_the_bytes() {
+    fn a_replaced_span_rewrites_the_tail_from_the_first_difference() {
         let mut source = KeystrokeSource::new();
         type_text(&mut source, "abc");
         let emission = source.on_snapshot(&snapshot("axyc"));
-        assert_eq!(hex(&emission.bytes), "7f7879", "one delete, then 'xy'");
+        assert_eq!(
+            hex(&emission.bytes),
+            "7f7f787963",
+            "two deletes, then 'xyc'"
+        );
+        assert_eq!(emission.class, InputClass::Text);
+    }
+
+    /// A shell that edits only at its end, modelled on the source's own convention: each 0x7f removes
+    /// one UTF-16 unit (see [`MAX_SNAPSHOT_DELETE`]), so a removed non-BMP character costs two. Every
+    /// other byte is accumulated and decoded as UTF-8, then appended as UTF-16 units.
+    fn shell_line(line: &mut Vec<u16>, bytes: &[u8]) {
+        fn flush(line: &mut Vec<u16>, pending: &mut Vec<u8>) {
+            let text = String::from_utf8(std::mem::take(pending)).expect("emitted bytes are UTF-8");
+            line.extend(text.encode_utf16());
+        }
+        let mut pending = Vec::new();
+        for &byte in bytes {
+            if byte == BACKSPACE_BYTE {
+                flush(line, &mut pending);
+                line.pop();
+            } else {
+                pending.push(byte);
+            }
+        }
+        flush(line, &mut pending);
+    }
+
+    fn line_text(line: &[u16]) -> String {
+        String::from_utf16(line).expect("the line holds no lone surrogate")
+    }
+
+    fn typed_then_replaced(typed: &str, next: &str) -> (String, Emission) {
+        let mut source = KeystrokeSource::new();
+        let mut line = Vec::new();
+        shell_line(&mut line, &type_text(&mut source, typed));
+        let emission = source.on_snapshot(&snapshot(next));
+        shell_line(&mut line, &emission.bytes);
+        (line_text(&line), emission)
+    }
+
+    #[test]
+    fn a_suggestion_replacing_a_misspelt_word_leaves_the_shell_line_equal_to_the_window() {
+        let (line, emission) = typed_then_replaced("hekp", "help");
+        assert_eq!(line, "help");
+        assert_eq!(hex(&emission.bytes), "7f7f6c70");
+    }
+
+    #[test]
+    fn a_replacement_at_the_start_the_middle_and_the_end_of_a_word_rewrites_the_line() {
+        for (typed, next) in [("xelp", "help"), ("hxlp", "help"), ("helx", "help")] {
+            let (line, _) = typed_then_replaced(typed, next);
+            assert_eq!(line, next, "{typed} to {next}");
+        }
+    }
+
+    #[test]
+    fn typing_after_a_replacement_continues_from_the_rewritten_line() {
+        let mut source = KeystrokeSource::new();
+        let mut line = Vec::new();
+        shell_line(&mut line, &type_text(&mut source, "hekp"));
+        shell_line(&mut line, &source.on_snapshot(&snapshot("help")).bytes);
+        shell_line(&mut line, &source.on_snapshot(&snapshot("help ")).bytes);
+        shell_line(&mut line, &source.on_snapshot(&snapshot("help me")).bytes);
+        assert_eq!(line_text(&line), "help me");
+    }
+
+    #[test]
+    fn a_replacement_that_also_changes_the_length_rewrites_the_line() {
+        let (line, _) = typed_then_replaced("teh", "the ");
+        assert_eq!(line, "the ");
+    }
+
+    #[test]
+    fn a_wide_character_before_the_changed_span_is_kept_whole() {
+        let (line, emission) = typed_then_replaced("\u{1f600}ab", "\u{1f600}xb");
+        assert_eq!(line, "\u{1f600}xb", "the pair survives the rewrite");
+        assert_eq!(
+            hex(&emission.bytes),
+            "7f7f7862",
+            "two deletes for 'ab', then 'xb'"
+        );
+
+        let (line, wide) = typed_then_replaced("a\u{1f600}b", "a\u{1f601}b");
+        assert_eq!(line, "a\u{1f601}b");
+        assert_eq!(
+            hex(&wide.bytes),
+            format!("{}{}", "7f".repeat(3), hex("\u{1f601}b".as_bytes())),
+            "'b' and the pair's two units are deleted, then the new tail"
+        );
+    }
+
+    #[test]
+    fn a_rewrite_one_over_the_delete_cap_is_a_desync_with_no_bytes() {
+        let mut source = KeystrokeSource::new();
+        let typed = format!("x{}", "a".repeat(MAX_SNAPSHOT_DELETE));
+        type_text(&mut source, &typed);
+        let next = format!("y{}", "a".repeat(MAX_SNAPSHOT_DELETE));
+        let emission = source.on_snapshot(&snapshot(&next));
+        assert!(emission.bytes.is_empty());
+        assert_eq!(emission.class, InputClass::Desync);
+        assert!(emission.reconciled, "the window is published back");
     }
 
     #[test]
