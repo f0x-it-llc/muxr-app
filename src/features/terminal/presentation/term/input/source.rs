@@ -192,6 +192,10 @@ pub struct KeystrokeSource {
     mirror: Zeroizing<String>,
     filler: usize,
     history: Zeroizing<String>,
+    /// The platform's own selection over the window, echoed by `published` so a range the
+    /// keyboard selects before a replacement is still selected when it deletes. `None` is a
+    /// caret at the end; every window the source builds itself drops it.
+    selection: Option<(i32, i32)>,
     /// Echoed verbatim by `published` so the paint-pass republish cannot destroy the composition.
     composing: Option<ComposingEcho>,
     /// Armed by every scrub, spent by the next adding snapshot let through, re-armed by `desync`.
@@ -223,6 +227,7 @@ impl KeystrokeSource {
             mirror: Zeroizing::new(String::with_capacity(MIRROR_STORE_CAP * 3)),
             filler: 0,
             history: Zeroizing::new(String::with_capacity((HISTORY_CAP + 1) * 3)),
+            selection: None,
             composing: None,
             baseline_dropped: false,
             dropped: None,
@@ -243,10 +248,11 @@ impl KeystrokeSource {
             return echo.state();
         }
         let end = i32::try_from(len_utf16(&self.mirror)).unwrap_or(i32::MAX);
+        let (selection_base, selection_extent) = self.selection.unwrap_or((end, end));
         EditingState {
             text: self.mirror.as_str().to_owned(),
-            selection_base: end,
-            selection_extent: end,
+            selection_base,
+            selection_extent,
             composing_base: -1,
             composing_extent: -1,
         }
@@ -323,6 +329,7 @@ impl KeystrokeSource {
     /// unchanged; idempotent, so it cannot livelock.
     fn desync(&mut self) -> Emission {
         self.pending_backspaces = 0;
+        self.selection = None;
         self.baseline_dropped = true;
         self.reconciles += 1;
         self.revision += 1;
@@ -416,6 +423,7 @@ impl KeystrokeSource {
         self.mirror.zeroize();
         self.mirror.push_str(kept);
         self.filler = filler;
+        self.selection = None;
     }
 
     /// The newest typed history, with filler making up any shortfall to [`MIRROR_TAIL`].
@@ -427,6 +435,7 @@ impl KeystrokeSource {
         self.mirror.extend(std::iter::repeat_n(MIRROR_FILLER, pad));
         self.mirror.push_str(&self.history[start..]);
         self.filler = pad;
+        self.selection = None;
     }
 
     /// Costs one platform `restartInput`, so the caller must publish.
@@ -523,7 +532,17 @@ impl KeystrokeSource {
             self.reanchor()
         } else {
             self.set_mirror(&state.text);
-            self.reanchor_if_needed()
+            let reanchored = self.reanchor_if_needed();
+            // Only a window stored whole is the platform's own text, so only then are its
+            // offsets ours.
+            if !reanchored && self.mirror.as_str() == state.text {
+                let len = i32::try_from(len_utf16(&state.text)).unwrap_or(i32::MAX);
+                self.selection = Some((
+                    clamp_index(state.selection_base, len),
+                    clamp_index(state.selection_extent, len),
+                ));
+            }
+            reanchored
         };
         Emission {
             bytes,
@@ -714,6 +733,49 @@ mod tests {
 
     fn pad(units: usize) -> String {
         MIRROR_FILLER.to_string().repeat(units)
+    }
+
+    /// iOS selects the mistyped span before it replaces it. A reply that collapsed the range made
+    /// the keyboard delete one character and retype against a line it no longer matched.
+    #[test]
+    fn a_range_the_keyboard_selects_survives_the_reply_so_its_replacement_lands() {
+        let mut source = KeystrokeSource::new();
+        let mut line = String::new();
+        for typed in ["h", "he", "hek", "hekl"] {
+            let state = filled(&source, typed);
+            shell_line(&mut line, &source.on_snapshot(&state).bytes);
+        }
+        let mut selecting = filled(&source, "hekl");
+        let end = selecting.selection_extent;
+        selecting.selection_base = end - 2;
+        let emission = source.on_snapshot(&selecting);
+        assert!(emission.bytes.is_empty() && !emission.reconciled);
+        let reply = source.published();
+        assert_eq!(
+            (reply.selection_base, reply.selection_extent),
+            (end - 2, end)
+        );
+        let deleted = filled(&source, "he");
+        shell_line(&mut line, &source.on_snapshot(&deleted).bytes);
+        let caret = source.published();
+        assert_eq!(caret.selection_base, caret.selection_extent);
+        let replaced = filled(&source, "help ");
+        shell_line(&mut line, &source.on_snapshot(&replaced).bytes);
+        assert_eq!(line, "help ");
+    }
+
+    /// A window the source builds itself has no platform offsets to echo.
+    #[test]
+    fn a_rebuilt_window_publishes_a_caret_at_its_end() {
+        let mut source = KeystrokeSource::new();
+        let mut selecting = filled(&source, "ab");
+        source.on_snapshot(&selecting.clone());
+        selecting.selection_base -= 1;
+        source.on_snapshot(&selecting);
+        source.scrub();
+        let reply = source.published();
+        let end = i32::try_from(len_utf16(&reply.text)).unwrap();
+        assert_eq!((reply.selection_base, reply.selection_extent), (end, end));
     }
 
     /// One soft backspace: the published window less its last character.
