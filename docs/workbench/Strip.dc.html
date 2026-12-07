@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Server strip</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<nav aria-label="Servers and modes" style="position:absolute;inset:0;width:56px;box-sizing:border-box;background:#0a0c11;border-right:1px solid rgba(242,234,217,.07);display:flex;flex-direction:column;align-items:center;gap:10px;padding:14px 0 12px;font-family:'JetBrains Mono',ui-monospace,monospace;color:#f2ead9">
+  <button aria-label="muxr" style="width:40px;height:34px;border:0;background:transparent;display:flex;align-items:center;justify-content:center;padding:0;margin-bottom:6px">
+    <span aria-hidden="true" style="display:grid;grid-template-columns:repeat(2,9px);gap:3px"><span style="width:9px;height:9px;background:#ffb627;border-radius:2px"></span><span style="width:9px;height:9px;background:#ffb627;border-radius:2px"></span><span style="width:9px;height:9px;background:#ffb627;border-radius:2px"></span><span style="width:9px;height:9px;background:#ffb627;border-radius:2px"></span></span>
+  </button>
+
+  <sc-if value="{{ live }}" hint-placeholder-val="{{ true }}">
+    <button aria-label="precision, connected, 1 agent needs you" style="width:40px;height:40px;border-radius:10px;border:1px solid rgba(255,182,39,.36);background:#1e2330;color:#ffb627;font-family:inherit;font-weight:700;font-size:14px;position:relative;padding:0">P<span style="position:absolute;right:-3px;bottom:-3px;width:10px;height:10px;border-radius:50%;background:#5fd88f;border:2px solid #0a0c11"></span><span style="position:absolute;right:-5px;top:-5px;min-width:16px;height:16px;border-radius:8px;background:#f5c860;color:#10131a;font-size:9px;display:flex;align-items:center;justify-content:center">◆</span></button>
+    <button aria-label="backend, last seen 5 minutes ago, tap to connect" style="width:40px;height:40px;border-radius:10px;border:1px solid transparent;background:#161a23;color:#a39c88;font-family:inherit;font-weight:700;font-size:14px;position:relative;padding:0">B<span style="position:absolute;right:-3px;bottom:-3px;width:10px;height:10px;border-radius:50%;background:#0a0c11;border:2px solid #6b6556;box-sizing:border-box"></span></button>
+    <button aria-label="laptop, locked, tap to unlock" style="width:40px;height:40px;border-radius:10px;border:1px solid transparent;background:#161a23;color:#6b6556;font-family:inherit;font-weight:700;font-size:14px;position:relative;padding:0">L<svg style="position:absolute;right:-4px;bottom:-4px" width="14" height="14" viewBox="0 0 24 24" fill="#0a0c11" stroke="#a39c88" stroke-width="2.4" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none"/></svg></button>
+  </sc-if>
+  <sc-if value="{{ connect }}" hint-placeholder-val="{{ false }}">
+    <button aria-label="precision, locked" style="width:40px;height:40px;border-radius:10px;border:1px solid transparent;background:#161a23;color:#a39c88;font-family:inherit;font-weight:700;font-size:14px;position:relative;padding:0">P<svg style="position:absolute;right:-4px;bottom:-4px" width="14" height="14" viewBox="0 0 24 24" fill="#0a0c11" stroke="#a39c88" stroke-width="2.4" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none"/></svg></button>
+    <button aria-label="backend, locked" style="width:40px;height:40px;border-radius:10px;border:1px solid transparent;background:#161a23;color:#a39c88;font-family:inherit;font-weight:700;font-size:14px;position:relative;padding:0">B<svg style="position:absolute;right:-4px;bottom:-4px" width="14" height="14" viewBox="0 0 24 24" fill="#0a0c11" stroke="#a39c88" stroke-width="2.4" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none"/></svg></button>
+    <button aria-label="laptop, locked" style="width:40px;height:40px;border-radius:10px;border:1px solid transparent;background:#161a23;color:#a39c88;font-family:inherit;font-weight:700;font-size:14px;position:relative;padding:0">L<svg style="position:absolute;right:-4px;bottom:-4px" width="14" height="14" viewBox="0 0 24 24" fill="#0a0c11" stroke="#a39c88" stroke-width="2.4" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none"/></svg></button>
+  </sc-if>
+  <button aria-label="Add server" style="width:40px;height:40px;border-radius:10px;border:1px dashed rgba(242,234,217,.22);background:transparent;color:#a39c88;display:flex;align-items:center;justify-content:center;padding:0"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+
+  <div style="flex:1"></div>
+
+  <sc-if value="{{ live }}" hint-placeholder-val="{{ true }}">
+    <button aria-label="Sessions" style="{{ sSessions }}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h13"/></svg></button>
+    <button aria-label="Map, view all" style="{{ sMap }}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
+    <button aria-label="Monitor" style="{{ sMonitor }}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></button>
+  </sc-if>
+  <button aria-label="Settings" style="{{ sSettings }}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg></button>
+</nav>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"mode":{"editor":"enum","options":["sessions","map","monitor","settings","none"],"default":"sessions"},"connect":{"editor":"boolean","default":false},"$preview":{"width":56,"height":834}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const mode = this.props.mode ?? 'sessions';
+    const connect = this.props.connect ?? false;
+    const base = 'width:40px;height:40px;border-radius:10px;border:0;display:flex;align-items:center;justify-content:center;padding:0;';
+    const on = base + 'background:rgba(255,182,39,.14);color:#ffb627;';
+    const off = base + 'background:transparent;color:#a39c88;';
+    return {
+      live: !connect, connect,
+      sSessions: mode === 'sessions' ? on : off,
+      sMap: mode === 'map' ? on : off,
+      sMonitor: mode === 'monitor' ? on : off,
+      sSettings: mode === 'settings' ? on : off,
+    };
+  }
+}
+</script>
+</body>
+</html>

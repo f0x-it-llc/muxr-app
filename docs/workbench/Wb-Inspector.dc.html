@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Session inspector and new session</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#ffb627}a:hover{color:#ffd27a}
+.fs{position:relative;border:1px solid rgba(242,234,217,.12);border-radius:12px;padding:16px 12px 10px}
+.lg{position:absolute;top:-8px;left:10px;padding:0 6px;background:#161a23;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:#948d78}
+.row{display:flex;align-items:center;gap:8px;height:28px;font-size:12px}
+.btn{height:40px;border-radius:9px;font-family:inherit;font-size:12.5px}
+</style>
+</helmet>
+<div style="width:1194px;height:834px;display:flex;position:relative;background:#10131a;color:#f2ead9;font-family:'JetBrains Mono',ui-monospace,monospace;overflow:hidden"><div style="width:56px;flex-shrink:0;position:relative"><dc-import name="Strip" mode="sessions" connect="{{ false }}" hint-size="56px,100%"></dc-import></div><div style="width:272px;flex-shrink:0;position:relative"><dc-import name="Nav" hint-size="272px,100%"></dc-import></div><main style="flex:1;min-width:0;display:flex;flex-direction:column"><div style="height:40px;flex-shrink:0;position:relative"><dc-import name="TabBar" rail="expanded" read-only="{{ false }}" inspector="{{ true }}" hint-size="100%,40px"></dc-import></div><div style="flex:1;min-height:0;position:relative"><dc-import name="SessionView" dim="{{ false }}" hint-size="100%,100%"></dc-import></div><div style="height:28px;flex-shrink:0;position:relative"><dc-import name="StatusLine" read-only="{{ false }}" keys="{{ false }}" state="live" hint-size="100%,28px"></dc-import></div></main>
+<aside aria-label="Session inspector: dev" style="position:absolute;right:0;top:40px;bottom:28px;width:360px;background:#161a23;border-left:1px solid rgba(242,234,217,.12);box-shadow:-20px 0 50px rgba(0,0,0,.45);display:flex;flex-direction:column">
+  <div style="display:flex;align-items:center;gap:10px;padding:14px 14px 10px">
+    <span style="width:28px;height:28px;border-radius:7px;background:rgba(95,216,143,.14);color:#5fd88f;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center">D</span>
+    <div style="display:flex;flex-direction:column;gap:2px;flex:1"><span style="font-size:15px;font-weight:700">dev</span><span style="font-size:11px;color:#a39c88">zellij 0.45.1 · started 3h ago</span></div>
+    <span style="font-size:10.5px;padding:3px 8px;border-radius:999px;background:rgba(95,216,143,.11);color:#5fd88f">running</span>
+    <button aria-label="Close inspector" style="width:32px;height:32px;border:0;background:transparent;color:#a39c88;font-size:16px">×</button>
+  </div>
+  <div style="flex:1;min-height:0;overflow:hidden;padding:8px 14px;display:flex;flex-direction:column;gap:18px">
+    <div class="fs"><span class="lg">layout · 4 tabs · 9 panes</span>
+      <div class="row" style="color:#a39c88"><span style="width:16px;color:#948d78">1</span><span style="flex:1">editor</span><span style="font-size:10.5px">3 panes</span></div>
+      <div class="row" style="color:#ffb627"><span style="width:16px">2</span><span style="flex:1">agent</span><span style="font-size:10.5px">focused tab</span></div>
+      <div style="display:flex;gap:3px;height:70px;margin:2px 0 6px 24px">
+        <div style="flex:1.45;border-radius:4px;border:1.5px solid #ffb627;background:rgba(255,182,39,.12);font-size:10px;color:#ffb627;padding:4px 6px">claude</div>
+        <div style="flex:1;display:flex;flex-direction:column;gap:3px"><div style="flex:1.25;border-radius:4px;background:#1e2330;font-size:10px;color:#a39c88;padding:3px 6px">cargo test</div><div style="flex:1;border-radius:4px;background:#1e2330;font-size:10px;color:#a39c88;padding:3px 6px">journalctl</div></div>
+      </div>
+      <div class="row" style="color:#a39c88"><span style="width:16px;color:#948d78">3</span><span style="flex:1">tests</span><span style="font-size:10.5px">1 pane</span></div>
+      <div class="row" style="color:#a39c88"><span style="width:16px;color:#948d78">4</span><span style="flex:1">logs</span><span style="font-size:10.5px;color:#ffb627">bell · 2 panes</span></div>
+    </div>
+    <div class="fs"><span class="lg">agents · 2</span>
+      <div class="row"><span style="color:#f5c860">◆</span><span style="flex:1">claude · agent › pane 1</span><span style="font-size:10.5px;color:#f5c860">needs you</span></div>
+      <div class="row"><span style="color:#5ec8d8">●</span><span style="flex:1">claude · tests › pane 1</span><span style="font-size:10.5px;color:#5ec8d8">working</span></div>
+    </div>
+    <div class="fs"><span class="lg">clients · 2</span>
+      <div class="row"><span style="flex:1">ed-ipad</span><span style="font-size:10.5px;color:#a39c88">this device · 118×40</span></div>
+      <div class="row"><span style="flex:1">ed-laptop</span><span style="font-size:10.5px;color:#a39c88">zellij client · 212×58</span></div>
+    </div>
+  </div>
+  <div style="display:flex;gap:8px;padding:12px 14px;border-top:1px solid rgba(242,234,217,.07)">
+    <button class="btn" style="flex:1;border:1px solid rgba(242,234,217,.18);background:#1e2330;color:#f2ead9">rename…</button>
+    <button class="btn" style="flex:1;border:1px solid rgba(242,234,217,.18);background:transparent;color:#f2ead9">detach</button>
+    <button class="btn" style="flex:1;border:1px solid rgba(255,107,107,.4);background:transparent;color:#ff8a8a">kill…</button>
+  </div>
+</aside>
+<div role="dialog" aria-label="New tmux session" style="position:absolute;left:300px;top:476px;width:320px;border-radius:14px;background:#1e2330;border:1px solid rgba(242,234,217,.18);box-shadow:0 24px 60px rgba(0,0,0,.6);padding:16px;display:flex;flex-direction:column;gap:12px">
+  <div style="font-size:14px;font-weight:700">New session</div>
+  <label style="display:flex;flex-direction:column;gap:6px;font-size:10px;letter-spacing:.12em;color:#948d78">NAME
+    <input value="dev-2" style="height:40px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,182,39,.45);background:#10131a;color:#f2ead9;font-family:inherit;font-size:13px;letter-spacing:0">
+  </label>
+  <div style="display:flex;flex-direction:column;gap:6px;font-size:10px;letter-spacing:.12em;color:#948d78">MULTIPLEXER
+    <div role="radiogroup" aria-label="Multiplexer" style="display:flex;padding:3px;border-radius:9px;background:#10131a;border:1px solid rgba(242,234,217,.09);letter-spacing:0">
+      <button role="radio" style="flex:1;height:32px;border-radius:6px;border:0;background:transparent;color:#a39c88;font-family:inherit;font-size:12px">zellij</button>
+      <button role="radio" aria-checked="true" style="flex:1;height:32px;border-radius:6px;border:0;background:#272d3d;color:#ffb627;font-family:inherit;font-size:12px">tmux</button>
+      <button role="radio" style="flex:1;height:32px;border-radius:6px;border:0;background:transparent;color:#a39c88;font-family:inherit;font-size:12px">rex</button>
+    </div>
+  </div>
+  <div style="display:flex;gap:8px;justify-content:flex-end">
+    <button class="btn" style="padding:0 16px;border:1px solid rgba(242,234,217,.18);background:transparent;color:#f2ead9">cancel</button>
+    <button class="btn" style="padding:0 18px;border:0;background:#ffb627;color:#10131a;font-weight:700">create &amp; attach</button>
+  </div>
+</div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1194,"height":834}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Navigator</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<aside aria-label="Navigator" style="position:absolute;inset:0;width:272px;box-sizing:border-box;background:#161a23;border-right:1px solid rgba(242,234,217,.07);display:flex;flex-direction:column;font-family:'JetBrains Mono',ui-monospace,monospace;color:#f2ead9;overflow:hidden">
+  <button aria-label="precision server menu" style="display:flex;flex-direction:column;gap:3px;padding:14px 16px 8px;border:0;background:transparent;color:inherit;font-family:inherit;text-align:left">
+    <span style="display:flex;align-items:center;gap:8px;font-size:15px;font-weight:700"><span style="width:8px;height:8px;border-radius:50%;background:#5fd88f"></span>precision<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#a39c88" stroke-width="2.4" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg><span style="flex:1"></span><span style="font-size:10px;font-weight:500;padding:2px 7px;border-radius:999px;background:rgba(245,200,96,.13);color:#f5c860">insecure</span></span>
+    <span style="font-size:11px;color:#948d78">muxrd 0.5.7 · 32ms</span>
+  </button>
+  <div style="display:flex;flex-wrap:wrap;gap:4px;padding:0 16px 10px;font-size:10px;color:#a39c88">
+    <span style="padding:2px 6px;border-radius:4px;background:#10131a">zellij 0.45.1</span><span style="padding:2px 6px;border-radius:4px;background:#10131a">herdr 0.9.5</span><span style="padding:2px 6px;border-radius:4px;background:#10131a">tmux 3.5a</span><span style="padding:2px 6px;border-radius:4px;background:#10131a">rex</span>
+  </div>
+  <div style="padding:0 12px 10px">
+    <div style="display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border-radius:8px;background:#10131a;border:1px solid rgba(242,234,217,.09)">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#948d78" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input aria-label="Filter sessions, tabs and panes" placeholder="sessions, tabs, panes…" style="flex:1;min-width:0;background:transparent;border:0;outline:0;color:#f2ead9;font-family:inherit;font-size:12px">
+      <span style="font-size:10px;padding:2px 6px;border-radius:4px;border:1px solid rgba(242,234,217,.18);color:#a39c88">⌘P</span>
+    </div>
+  </div>
+  <div role="tablist" aria-label="Navigator view" style="display:flex;margin:0 12px 8px;padding:3px;border-radius:9px;background:#10131a;border:1px solid rgba(242,234,217,.09)">
+    <button role="tab" aria-selected="true" style="flex:1;height:28px;border-radius:6px;border:0;background:#1e2330;color:#ffb627;font-family:inherit;font-size:11.5px">sessions 7</button>
+    <button role="tab" style="flex:1;height:28px;border-radius:6px;border:0;background:transparent;color:#a39c88;font-family:inherit;font-size:11.5px">agents <span style="color:#f5c860">◆1</span> <span style="color:#5ec8d8">●3</span></button>
+  </div>
+
+  <div style="flex:1;min-height:0;overflow:hidden;padding:0 8px;display:flex;flex-direction:column;gap:1px">
+    <div style="display:flex;align-items:center;gap:6px;height:30px;padding:0 6px 0 10px;font-size:10px;letter-spacing:.12em;color:#948d78"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>ZELLIJ<span style="flex:1"></span><button aria-label="New zellij session" style="width:28px;height:28px;border:0;border-radius:6px;background:transparent;color:#ffb627;font-size:16px;font-family:inherit">+</button></div>
+    <a href="#" style="display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:8px;background:#1e2330;color:#f2ead9;text-decoration:none;font-size:13px"><span style="width:20px;height:20px;border-radius:5px;background:rgba(95,216,143,.14);color:#5fd88f;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center">D</span><span style="flex:1;font-weight:500">dev</span><span style="font-size:11px;color:#f5c860">◆</span><span style="font-size:11px;color:#5ec8d8">●</span></a>
+    <div style="display:flex;flex-direction:column;gap:1px;margin:2px 0 4px 20px;padding-left:10px;border-left:1px solid rgba(242,234,217,.1);font-size:12px">
+      <a href="#" style="display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:6px;color:#a39c88;text-decoration:none"><span style="color:#948d78">1</span><span style="flex:1">editor</span><span style="font-size:10px;color:#948d78">3 panes</span></a>
+      <a href="#" style="display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:6px;background:rgba(255,182,39,.12);color:#ffb627;text-decoration:none"><span>2</span><span style="flex:1">agent</span><span style="font-size:10px;color:#f5c860">◆ needs you</span></a>
+      <a href="#" style="display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:6px;color:#a39c88;text-decoration:none"><span style="color:#948d78">3</span><span style="flex:1">tests</span><span style="font-size:10px;color:#5ec8d8">● working</span></a>
+      <a href="#" style="display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:6px;color:#a39c88;text-decoration:none"><span style="color:#948d78">4</span><span style="flex:1">logs</span><span style="width:6px;height:6px;border-radius:50%;background:#ffb627"></span></a>
+      <button style="display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:#948d78;font-family:inherit;font-size:12px">+ new tab</button>
+    </div>
+    <a href="#" style="display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:8px;color:#a39c88;text-decoration:none;font-size:13px"><span style="width:20px;height:20px;border-radius:5px;background:#10131a;color:#948d78;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center">J</span><span style="flex:1">jumping-peach</span><span style="font-size:10px;color:#948d78">saved</span></a>
+    <a href="#" style="display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:8px;color:#a39c88;text-decoration:none;font-size:13px"><span style="width:20px;height:20px;border-radius:5px;background:#10131a;color:#948d78;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center">U</span><span style="flex:1">update</span><span style="font-size:10px;color:#948d78">saved</span></a>
+
+    <div style="display:flex;align-items:center;gap:6px;height:30px;padding:0 6px 0 10px;margin-top:4px;font-size:10px;letter-spacing:.12em;color:#948d78"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>HERDR<span style="flex:1"></span><span style="letter-spacing:0">one session</span></div>
+    <a href="#" style="display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:8px;color:#f2ead9;text-decoration:none;font-size:13px"><span style="width:20px;height:20px;border-radius:5px;background:rgba(95,216,143,.14);color:#5fd88f;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center">H</span><span style="flex:1">herdr</span><span style="font-size:11px;color:#5ec8d8">●2</span><span style="font-size:11px;color:#5fd88f">✓1</span></a>
+
+    <div style="display:flex;align-items:center;gap:6px;height:30px;padding:0 6px 0 10px;margin-top:4px;font-size:10px;letter-spacing:.12em;color:#948d78"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>TMUX<span style="flex:1"></span><button aria-label="New tmux session" style="width:28px;height:28px;border:0;border-radius:6px;background:transparent;color:#ffb627;font-size:16px;font-family:inherit">+</button></div>
+    <a href="#" style="display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:8px;color:#f2ead9;text-decoration:none;font-size:13px"><span style="width:20px;height:20px;border-radius:5px;background:rgba(95,216,143,.14);color:#5fd88f;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center">D</span><span style="flex:1">dev-work</span></a>
+
+    <div style="display:flex;align-items:center;gap:6px;height:30px;padding:0 6px 0 10px;margin-top:4px;font-size:10px;letter-spacing:.12em;color:#948d78"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>REX<span style="flex:1"></span><button aria-label="New rex session" style="width:28px;height:28px;border:0;border-radius:6px;background:transparent;color:#ffb627;font-size:16px;font-family:inherit">+</button></div>
+    <a href="#" style="display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:8px;color:#f2ead9;text-decoration:none;font-size:13px"><span style="width:20px;height:20px;border-radius:5px;background:rgba(95,216,143,.14);color:#5fd88f;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center">S</span><span style="flex:1">session-1</span><span style="font-size:11px;color:#5fd88f">✓1</span></a>
+  </div>
+
+  <button aria-label="Server vitals, open monitor" style="border:0;border-top:1px solid rgba(242,234,217,.07);background:transparent;padding:12px 16px;display:flex;flex-direction:column;gap:7px;font-family:inherit;font-size:11px;color:#f2ead9">
+    <span style="display:flex;align-items:center;gap:8px;width:100%"><span style="width:34px;color:#948d78;text-align:left">cpu</span><span style="flex:1;height:4px;border-radius:2px;background:#272d3d;display:flex"><span style="width:8%;height:4px;border-radius:2px;background:#5fd88f"></span></span><span style="width:30px;text-align:right">5%</span></span>
+    <span style="display:flex;align-items:center;gap:8px;width:100%"><span style="width:34px;color:#948d78;text-align:left">mem</span><span style="flex:1;height:4px;border-radius:2px;background:#272d3d;display:flex"><span style="width:13%;height:4px;border-radius:2px;background:#5fd88f"></span></span><span style="width:30px;text-align:right">13%</span></span>
+    <span style="display:flex;align-items:center;gap:8px;width:100%"><span style="width:34px;color:#948d78;text-align:left">disk</span><span style="flex:1;height:4px;border-radius:2px;background:#272d3d;display:flex"><span style="width:60%;height:4px;border-radius:2px;background:#f5c860"></span></span><span style="width:30px;text-align:right">60%</span></span>
+  </button>
+</aside>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":272,"height":834}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

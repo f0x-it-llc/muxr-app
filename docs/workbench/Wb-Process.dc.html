@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Process inspector and signals</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#ffb627}a:hover{color:#ffd27a}
+.kv{display:flex;gap:10px;font-size:12px;line-height:24px}.kv span:first-child{width:86px;color:#948d78;flex-shrink:0}
+.sg{height:44px;border-radius:9px;border:1px solid rgba(242,234,217,.18);background:#1e2330;color:#f2ead9;font-family:inherit;font-size:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px}
+.sg small{font-size:9.5px;color:#948d78}
+</style>
+</helmet>
+<div style="width:1194px;height:834px;position:relative;overflow:hidden;background:#10131a;color:#f2ead9;font-family:'JetBrains Mono',ui-monospace,monospace"><div style="position:absolute;inset:0"><dc-import name="Wb-Monitor" hint-size="1194px,834px"></dc-import></div><div aria-hidden="true" style="position:absolute;left:56px;top:52px;right:0;bottom:0;background:rgba(5,6,8,.35)"></div>
+<aside aria-label="Process cargo, pid 48213" style="position:absolute;right:0;top:52px;bottom:0;width:400px;background:#161a23;border-left:1px solid rgba(242,234,217,.12);box-shadow:-20px 0 50px rgba(0,0,0,.45);display:flex;flex-direction:column;gap:14px;padding:16px">
+  <div style="display:flex;align-items:center;gap:10px"><span style="font-size:16px;font-weight:700">cargo</span><span style="font-size:10.5px;padding:3px 8px;border-radius:999px;background:rgba(95,216,143,.11);color:#5fd88f">running</span><span style="flex:1"></span><button aria-label="Close" style="width:32px;height:32px;border:0;background:transparent;color:#a39c88;font-size:16px">×</button></div>
+  <div>
+    <div class="kv"><span>pid</span><span>48213 · 17 threads</span></div>
+    <div class="kv"><span>parent</span><span>zsh (47120)</span></div>
+    <div class="kv"><span>user</span><span>ed</span></div>
+    <div class="kv"><span>started</span><span>14:02 · cpu time 4m 12s</span></div>
+    <div class="kv"><span>cpu · mem</span><span style="color:#5fd88f">61.4% · 1.9 GB</span></div>
+  </div>
+  <div style="padding:10px 12px;border-radius:8px;background:#0c0f15;font-size:12px;color:#c9c2ae;line-height:18px">cargo build --release -p muxr</div>
+  <svg role="img" aria-label="process cpu, last 60 seconds" width="368" height="56" viewBox="0 0 368 56" preserveAspectRatio="none"><path d="M0 28H368" stroke="rgba(242,234,217,.07)"/><polyline points="0,40 30,22 60,18 90,25 120,12 150,16 180,20 210,9 240,14 270,22 300,15 330,19 368,17" fill="none" stroke="#5fd88f" stroke-width="1.6"/></svg>
+  <div style="font-size:10px;letter-spacing:.12em;color:#948d78">SEND A SIGNAL</div>
+  <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">
+    <button class="sg" style="border-color:rgba(255,182,39,.55);background:rgba(255,182,39,.12);color:#ffb627">Terminate<small>SIGTERM</small></button>
+    <button class="sg" style="color:#ff8a8a;border-color:rgba(255,107,107,.4);background:transparent">Kill<small>SIGKILL</small></button>
+    <button class="sg">Interrupt<small>SIGINT</small></button>
+    <button class="sg">Hang up<small>SIGHUP</small></button>
+    <button class="sg">Pause<small>SIGSTOP</small></button>
+    <button class="sg">other<small>signals ›</small></button>
+  </div>
+  <div role="alertdialog" aria-label="Terminate cargo?" style="margin-top:auto;border-radius:12px;border:1px solid rgba(255,182,39,.45);background:#1e2330;padding:14px;display:flex;flex-direction:column;gap:10px">
+    <div style="font-size:14px;font-weight:700">Terminate cargo?</div>
+    <div style="font-size:12px;color:#a39c88;line-height:18px">SIGTERM asks pid 48213 on precision to exit. The process can save its work first.</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end"><button style="height:40px;padding:0 16px;border-radius:9px;border:1px solid rgba(242,234,217,.18);background:transparent;color:#f2ead9;font-family:inherit;font-size:12.5px">cancel</button><button style="height:40px;padding:0 18px;border-radius:9px;border:0;background:#ffb627;color:#10131a;font-family:inherit;font-size:12.5px;font-weight:700">Terminate</button></div>
+  </div>
+</aside></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1194,"height":834}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

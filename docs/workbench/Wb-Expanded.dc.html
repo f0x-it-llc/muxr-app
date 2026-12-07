@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench — rail expanded</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#ffb627}a:hover{color:#ffd27a}
+
+</style>
+</helmet>
+<div style="width:1194px;height:834px;display:flex;position:relative;background:#10131a;color:#f2ead9;font-family:'JetBrains Mono',ui-monospace,monospace;overflow:hidden"><div style="width:56px;flex-shrink:0;position:relative"><dc-import name="Strip" mode="sessions" connect="{{ false }}" hint-size="56px,100%"></dc-import></div><div style="width:272px;flex-shrink:0;position:relative"><dc-import name="Nav" hint-size="272px,100%"></dc-import></div><main style="flex:1;min-width:0;display:flex;flex-direction:column"><div style="height:40px;flex-shrink:0;position:relative"><dc-import name="TabBar" rail="expanded" read-only="{{ false }}" inspector="{{ false }}" hint-size="100%,40px"></dc-import></div><div style="flex:1;min-height:0;position:relative"><dc-import name="SessionView" dim="{{ false }}" hint-size="100%,100%"></dc-import></div><div style="height:28px;flex-shrink:0;position:relative"><dc-import name="StatusLine" read-only="{{ false }}" keys="{{ false }}" state="live" hint-size="100%,28px"></dc-import></div></main></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1194,"height":834}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

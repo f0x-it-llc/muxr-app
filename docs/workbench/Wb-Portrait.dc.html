@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Portrait — navigator as drawer</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#ffb627}a:hover{color:#ffd27a}
+
+</style>
+</helmet>
+<div style="width:834px;height:1194px;display:flex;position:relative;background:#10131a;color:#f2ead9;font-family:'JetBrains Mono',ui-monospace,monospace;overflow:hidden"><main style="flex:1;min-width:0;display:flex;flex-direction:column"><div style="height:40px;flex-shrink:0;position:relative"><dc-import name="TabBar" rail="hidden" read-only="{{ false }}" inspector="{{ false }}" compact="{{ true }}" hint-size="100%,40px"></dc-import></div><div style="flex:1;min-height:0;position:relative"><dc-import name="SessionView" dim="{{ false }}" hint-size="100%,100%"></dc-import></div><div style="height:28px;flex-shrink:0;position:relative"><dc-import name="StatusLine" read-only="{{ false }}" keys="{{ false }}" state="live" hint-size="100%,28px"></dc-import></div></main><div aria-hidden="true" style="position:absolute;inset:0;background:rgba(5,6,8,.55)"></div>
+<div style="position:absolute;left:0;top:0;bottom:0;display:flex;box-shadow:20px 0 60px rgba(0,0,0,.55)"><div style="width:56px;flex-shrink:0;position:relative"><dc-import name="Strip" mode="sessions" connect="{{ false }}" hint-size="56px,100%"></dc-import></div><div style="width:272px;flex-shrink:0;position:relative"><dc-import name="Nav" hint-size="272px,100%"></dc-import></div></div>
+<div style="position:absolute;left:340px;top:50%;margin-top:-20px;font-size:11px;color:#a39c88;display:flex;align-items:center;gap:8px"><span style="width:5px;height:40px;border-radius:3px;background:rgba(255,182,39,.45)"></span>tap outside or swipe left to close</div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":834,"height":1194}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

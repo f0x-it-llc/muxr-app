@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench — navigator collapsed</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#ffb627}a:hover{color:#ffd27a}
+
+</style>
+</helmet>
+<div style="width:1194px;height:834px;display:flex;position:relative;background:#10131a;color:#f2ead9;font-family:'JetBrains Mono',ui-monospace,monospace;overflow:hidden"><div style="width:56px;flex-shrink:0;position:relative"><dc-import name="Strip" mode="sessions" connect="{{ false }}" hint-size="56px,100%"></dc-import></div><main style="flex:1;min-width:0;display:flex;flex-direction:column"><div style="height:40px;flex-shrink:0;position:relative"><dc-import name="TabBar" rail="strip" read-only="{{ false }}" inspector="{{ false }}" hint-size="100%,40px"></dc-import></div><div style="flex:1;min-height:0;position:relative"><dc-import name="SessionView" dim="{{ false }}" hint-size="100%,100%"></dc-import></div><div style="height:28px;flex-shrink:0;position:relative"><dc-import name="StatusLine" read-only="{{ false }}" keys="{{ false }}" state="live" hint-size="100%,28px"></dc-import></div></main>
+<div role="dialog" aria-label="backend server" style="position:absolute;left:64px;top:92px;width:270px;border-radius:12px;background:#1e2330;border:1px solid rgba(242,234,217,.18);box-shadow:0 20px 50px rgba(0,0,0,.55);padding:14px;display:flex;flex-direction:column;gap:10px;font-size:12px">
+  <div style="display:flex;align-items:center;gap:8px"><span style="width:8px;height:8px;border-radius:50%;border:2px solid #6b6556;box-sizing:border-box"></span><span style="font-size:14px;font-weight:700">backend</span><span style="flex:1"></span><span style="font-size:10.5px;color:#a39c88">system TLS</span></div>
+  <div style="color:#a39c88;font-size:11px">last seen 5 minutes ago · muxrd 0.5.6</div>
+  <div style="display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:8px;background:#10131a;font-size:11.5px">
+    <div style="display:flex;gap:8px"><span style="color:#5ec8d8">Z</span>api-server<span style="flex:1"></span><span style="color:#5ec8d8">●1</span></div>
+    <div style="display:flex;gap:8px"><span style="color:#5fd88f">T</span>ci-runner<span style="flex:1"></span><span style="color:#948d78">2 tabs</span></div>
+    <div style="font-size:10.5px;color:#948d78;margin-top:2px">snapshot from the last connection</div>
+  </div>
+  <div style="display:flex;gap:6px">
+    <button style="flex:1;height:38px;border-radius:8px;border:0;background:#ffb627;color:#10131a;font-family:inherit;font-weight:700;font-size:12px">switch to backend</button>
+    <button aria-label="backend settings" style="width:38px;height:38px;border-radius:8px;border:1px solid rgba(242,234,217,.18);background:transparent;color:#a39c88;font-family:inherit">⋯</button>
+  </div>
+  <div style="font-size:10.5px;color:#948d78">precision disconnects; its sessions keep running.</div>
+</div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1194,"height":834}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
