@@ -11,7 +11,7 @@ Versions are the store versions, and dates are release dates.
 - Terminal: picking a word from the keyboard's suggestions replaces the typed word correctly, and deleting an emoji no longer removes the character before it.
 - Terminal: after pinching a pane to fullscreen, a tap brings up the keyboard and the pane stays fullscreen.
 
-## 1.0.4 - Unreleased
+## 1.0.4 - 2026-12-08
 
 ### Added
 
