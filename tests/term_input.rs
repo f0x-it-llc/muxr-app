@@ -626,6 +626,65 @@ fn a_word_shaped_stale_line_replays_nothing_on_any_frame_of_the_window() {
 }
 
 #[test]
+fn a_line_that_starts_with_a_space_is_not_retyped_after_one_backspace_on_android() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+
+    mounted.type_text("ls");
+    mounted.key(Key::Named(NamedKey::Enter));
+    assert_eq!(mounted.drain_hex(), "6c730d");
+    mounted.backspace(true);
+    assert_eq!(mounted.drain_hex(), "7f");
+    assert_eq!(mounted.filler_units(), MIRROR_TAIL - 1);
+
+    mounted.type_text(" hunter2");
+    assert_eq!(
+        mounted.drain_hex(),
+        "2068756e74657232",
+        "the line was typed"
+    );
+    let stale = mounted.mirror();
+    mounted.key(Key::Named(NamedKey::Enter));
+    assert_eq!(mounted.drain_hex(), "0d", "…and the Return went out");
+
+    for round in 1..=2 {
+        mounted.apply(&stale);
+        assert!(
+            mounted.drain().is_empty(),
+            "round {round} retyped the submitted line"
+        );
+        assert_eq!(mounted.mirror(), pad(MIRROR_TAIL), "round {round}");
+    }
+
+    mounted.type_text(" ");
+    assert_eq!(mounted.drain_hex(), "20", "a genuine space still lands");
+}
+
+#[test]
+fn a_word_delete_over_filler_reaches_the_session_as_one_backspace_at_any_filler_length() {
+    let _serial = serial();
+    let _owner = setup();
+    for filler in [MIRROR_TAIL, 8, 5] {
+        let mut mounted = Mounted::new();
+        mounted.tap(IN_GRID);
+        while mounted.filler_units() > filler {
+            mounted.backspace(false);
+        }
+        mounted.drain();
+
+        mounted.apply("");
+        assert_eq!(mounted.drain_hex(), "7f", "filler {filler}");
+        assert_eq!(
+            mounted.mirror(),
+            pad(MIRROR_TAIL),
+            "filler {filler} re-pads"
+        );
+    }
+}
+
+#[test]
 fn a_blur_scrubs_a_live_composition_too() {
     let _serial = serial();
     let _owner = setup();

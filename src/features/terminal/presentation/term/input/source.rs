@@ -30,7 +30,8 @@ pub const MIRROR_TAIL: usize = 24;
 pub const MIRROR_FLOOR: usize = 4;
 
 /// Pads the window's front so a soft backspace has something to remove. Not user text: it is
-/// tracked by length, never told from a typed space by content, and never counted as buffered.
+/// tracked by length and never counted as buffered. The one content test is the replay guard's,
+/// which cannot tell a stale buffer's filler from a line's own leading spaces and trims both.
 pub const MIRROR_FILLER: char = ' ';
 
 /// Past it, the oldest typing cannot be backspaced into.
@@ -40,7 +41,10 @@ pub const HISTORY_CAP: usize = 256;
 pub const MAX_PENDING_BACKSPACES: usize = 4;
 
 /// UTF-16 units one snapshot may delete before it reads as a desync. Two or three collapsed deletes
-/// of a surrogate pair (6) is the genuine ceiling; 8 keeps headroom below [`MIRROR_TAIL`].
+/// of a surrogate pair (6) is the genuine ceiling; 8 keeps headroom below [`MIRROR_TAIL`]. The diff
+/// deletes the whole tail after the first difference, so a keyboard replacement that changes a
+/// character more than this many units before the window's end is refused: nothing is sent and
+/// the window is re-published.
 pub const MAX_SNAPSHOT_DELETE: usize = 8;
 
 /// 2: an emoji panel commits a surrogate pair for one tap.
@@ -192,7 +196,8 @@ pub struct KeystrokeSource {
     composing: Option<ComposingEcho>,
     /// Armed by every scrub, spent by the next adding snapshot let through, re-armed by `desync`.
     baseline_dropped: bool,
-    /// Keyed digest and UTF-16 length of the dropped baseline, never plaintext.
+    /// Keyed digest and UTF-16 length of the dropped baseline past its leading spaces, never
+    /// plaintext.
     dropped: Option<(u64, usize)>,
     /// Per-instance seed, so a digest is meaningless outside this source.
     replay_seed: RandomState,
@@ -295,12 +300,9 @@ impl KeystrokeSource {
     /// and arms the post-scrub guard. The latch survives: not a secret, and a paint-pass blur must
     /// not write the key bar's signal.
     pub fn scrub(&mut self) {
-        let units = len_utf16(self.typed());
-        self.dropped = if units >= MIN_REPLAY_DIGEST_UNITS {
-            Some((self.digest(self.typed()), units))
-        } else {
-            None
-        };
+        let line = self.typed().trim_start_matches(MIRROR_FILLER);
+        let units = len_utf16(line);
+        self.dropped = (units >= MIN_REPLAY_DIGEST_UNITS).then(|| (self.digest(line), units));
         self.mirror.zeroize();
         self.history.zeroize();
         self.refill();
@@ -336,19 +338,15 @@ impl KeystrokeSource {
         self.replay_seed.hash_one(text)
     }
 
-    /// A prefix test, so the stale line plus typing during the window (`"hunter2x"`) is caught too;
-    /// sound because `utf16_prefix` rounds inward. Tried past any leading filler as well, which a
-    /// stale old window carries in front of its line.
+    /// Compared past leading spaces, the form `scrub` digests, so no split of a stale buffer's
+    /// spaces between filler and line decides the match. A prefix test, so the line plus typing
+    /// during the window (`"hunter2x"`) is caught too; sound because `utf16_prefix` rounds inward.
     fn is_replay(&self, added: &str) -> bool {
         let Some((digest, units)) = self.dropped else {
             return false;
         };
-        [added, added.trim_start_matches(MIRROR_FILLER)]
-            .into_iter()
-            .any(|candidate| {
-                let head = utf16_prefix(candidate, units);
-                len_utf16(head) == units && self.digest(head) == digest
-            })
+        let head = utf16_prefix(added.trim_start_matches(MIRROR_FILLER), units);
+        len_utf16(head) == units && self.digest(head) == digest
     }
 
     /// Rewrites the echo in place so a composing keystroke leaves no plaintext copy.
@@ -483,17 +481,18 @@ impl KeystrokeSource {
             }
         }
 
-        // A word delete over a window of filler alone carries no text to protect: one backspace.
-        let filler_run =
-            removed > MAX_SNAPSHOT_DELETE && added.is_empty() && self.typed().is_empty();
+        // A removal of two or more units confined to filler is a word delete with no text to
+        // protect: one backspace and a re-pad, whatever the filler length.
+        let filler_run = removed > 1 && added.is_empty() && self.typed().is_empty();
         if removed > MAX_SNAPSHOT_DELETE && !filler_run {
             return self.desync();
         }
 
         let mut backspaces = if filler_run { 1 } else { removed };
         if backspaces > 0 {
-            let consumed = backspaces.min(self.pending_backspaces);
-            backspaces -= consumed;
+            let echoed = if filler_run { removed } else { backspaces };
+            let consumed = echoed.min(self.pending_backspaces);
+            backspaces = backspaces.saturating_sub(consumed);
             self.pending_backspaces -= consumed;
         } else {
             self.pending_backspaces = 0;
@@ -987,7 +986,7 @@ mod tests {
                 .bytes),
             "0d"
         );
-        assert_eq!(source.typed(), "", "…leaving an filler baseline, armed");
+        assert_eq!(source.typed(), "", "…leaving a filler baseline, armed");
         let sent = source.emitted();
 
         let stale = source.on_snapshot(&filled(&source, "sudo -i"));
@@ -1016,7 +1015,7 @@ mod tests {
             "0d",
             "the Return went out"
         );
-        assert_eq!(source.typed(), "", "…leaving an filler baseline, armed");
+        assert_eq!(source.typed(), "", "…leaving a filler baseline, armed");
         let sent = source.emitted();
 
         let stale = source.on_snapshot(&filled(&source, "sudo -i\r"));
@@ -1044,7 +1043,7 @@ mod tests {
                 hex(&source.on_snapshot(&filled(&source, "ls\n")).bytes),
                 "0d"
             );
-            assert_eq!(source.typed(), "", "armed, on an filler baseline");
+            assert_eq!(source.typed(), "", "armed, on a filler baseline");
 
             let emission = source.on_snapshot(&filled(&source, first));
             assert_eq!(hex(&emission.bytes), expected, "{first:?} must land");
@@ -1156,7 +1155,7 @@ mod tests {
                 .bytes),
             "0d"
         );
-        assert_eq!(source.typed(), "", "armed, on an filler baseline");
+        assert_eq!(source.typed(), "", "armed, on a filler baseline");
         let sent = source.emitted();
 
         for round in 1..=2 {
@@ -1226,7 +1225,7 @@ mod tests {
                 .bytes),
             "0d"
         );
-        assert_eq!(source.typed(), "", "armed, on an filler baseline");
+        assert_eq!(source.typed(), "", "armed, on a filler baseline");
         assert!(
             is_one_commit("hunter2"),
             "the shape rule admits it — the content rule is what must not"
@@ -2135,13 +2134,16 @@ mod tests {
         );
         assert_eq!(source.published().text, pad(MIRROR_TAIL));
 
-        let partial = source.on_snapshot(&snapshot(&pad(MIRROR_TAIL - MAX_SNAPSHOT_DELETE - 1)));
-        assert_eq!(
-            hex(&partial.bytes),
-            "7f",
-            "any run past the cap is one delete"
-        );
-        assert_eq!(source.published().text, pad(MIRROR_TAIL));
+        for removed in [2, MAX_SNAPSHOT_DELETE, MAX_SNAPSHOT_DELETE + 1] {
+            let partial = source.on_snapshot(&snapshot(&pad(MIRROR_TAIL - removed)));
+            assert_eq!(
+                hex(&partial.bytes),
+                "7f",
+                "a run of {removed} filler units is one delete"
+            );
+            assert!(partial.reconciled, "…and a re-pad ({removed})");
+            assert_eq!(source.published().text, pad(MIRROR_TAIL));
+        }
 
         // Android: the key event arms the echo the shortening then spends.
         let key = source.on_key(&Key::Named(NamedKey::Backspace), Modifiers::default());
@@ -2149,6 +2151,60 @@ mod tests {
         assert!(
             source.on_snapshot(&snapshot("")).bytes.is_empty(),
             "not doubled"
+        );
+    }
+
+    #[test]
+    fn the_same_word_delete_emits_one_backspace_at_any_filler_length() {
+        for filler in [MIRROR_TAIL, 8, 5] {
+            for android in [false, true] {
+                let mut source = KeystrokeSource::new();
+                while source.filler_units() > filler {
+                    assert_eq!(hex(&backspace(&mut source).bytes), "7f");
+                }
+                assert_eq!(source.filler_units(), filler, "a positive precondition");
+
+                let mut sent = Vec::new();
+                if android {
+                    sent.extend(
+                        source
+                            .on_key(&Key::Named(NamedKey::Backspace), Modifiers::default())
+                            .bytes,
+                    );
+                }
+                let delete = source.on_snapshot(&snapshot(""));
+                sent.extend(delete.bytes);
+                assert_eq!(hex(&sent), "7f", "filler {filler}, android {android}");
+                assert_eq!(delete.class, InputClass::Backspace);
+                assert!(delete.reconciled, "filler {filler}: the window re-pads");
+                assert_eq!(source.published().text, pad(MIRROR_TAIL));
+
+                assert_eq!(
+                    hex(&backspace(&mut source).bytes),
+                    "7f",
+                    "no echo is left armed to swallow the next delete ({filler}, {android})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn two_collapsed_key_backspaces_over_filler_are_not_doubled() {
+        let mut source = KeystrokeSource::new();
+        let keys: Vec<u8> = (0..2)
+            .flat_map(|_| {
+                source
+                    .on_key(&Key::Named(NamedKey::Backspace), Modifiers::default())
+                    .bytes
+            })
+            .collect();
+        assert_eq!(hex(&keys), "7f7f");
+        let echo = source.on_snapshot(&snapshot(&pad(MIRROR_TAIL - 2)));
+        assert!(echo.bytes.is_empty(), "both deletes already went out");
+        assert_eq!(
+            hex(&backspace(&mut source).bytes),
+            "7f",
+            "and none is left armed"
         );
     }
 
@@ -2244,6 +2300,100 @@ mod tests {
                     "{stale:?}: bytes reached the session"
                 );
                 assert_eq!(hex(&type_text(&mut source, "x")), "78", "{stale:?}");
+            }
+        }
+    }
+
+    /// A source whose window held `filler` units when `line` was typed, then submitted.
+    fn submitted_with_filler(line: &str, filler: usize, android: bool) -> KeystrokeSource {
+        let mut source = KeystrokeSource::new();
+        while source.filler_units() > filler {
+            backspace(&mut source);
+        }
+        assert_eq!(source.filler_units(), filler, "a positive precondition");
+        type_text(&mut source, line);
+        assert_eq!(source.typed(), line, "the line's own spaces are typed text");
+        let enter = if android {
+            source.on_key(&Key::Named(NamedKey::Enter), Modifiers::default())
+        } else {
+            source.on_snapshot(&filled(&source, &format!("{line}\n")))
+        };
+        assert_eq!(hex(&enter.bytes), "0d");
+        source
+    }
+
+    #[test]
+    fn a_stale_line_that_starts_with_spaces_is_refused_at_any_split_of_its_spaces() {
+        for line in [" hunter2", "   hunter2", " htop", "  sudo -i"] {
+            for filler in [MIRROR_TAIL, MIRROR_TAIL - 1, MIRROR_FLOOR] {
+                for android in [false, true] {
+                    let tails: &[&str] = if android { &["", "x"] } else { &["\n", "x\n"] };
+                    for tail in tails {
+                        for front in 0..=MIRROR_TAIL + filler {
+                            let mut source = submitted_with_filler(line, filler, android);
+                            let sent = source.emitted();
+                            let stale = format!("{}{line}{tail}", pad(front));
+                            for round in 1..=2 {
+                                let replay = source.on_snapshot(&snapshot(&stale));
+                                assert!(
+                                    replay.bytes.is_empty(),
+                                    "{stale:?} after filler {filler}, round {round}, replayed {}",
+                                    hex(&replay.bytes)
+                                );
+                                assert_eq!(replay.class, InputClass::Desync, "{stale:?}");
+                                assert!(replay.reconciled, "{stale:?} must re-publish");
+                                assert_eq!(source.published().text, pad(MIRROR_TAIL));
+                            }
+                            assert_eq!(source.emitted(), sent, "{stale:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_android_trace_one_backspace_then_a_spaced_line_does_not_retype_it() {
+        let mut source = KeystrokeSource::new();
+        type_text(&mut source, "ls");
+        source.on_key(&Key::Named(NamedKey::Enter), Modifiers::default());
+        assert_eq!(hex(&backspace(&mut source).bytes), "7f");
+        assert_eq!(source.filler_units(), MIRROR_TAIL - 1);
+        assert_eq!(hex(&type_text(&mut source, " hunter2")), "2068756e74657232");
+        let stale = source.published().text;
+        source.on_key(&Key::Named(NamedKey::Enter), Modifiers::default());
+        let sent = source.emitted();
+
+        assert!(
+            is_one_commit("hunter2"),
+            "a positive precondition: by shape the filler-matched remainder is one commit"
+        );
+        let replay = source.on_snapshot(&snapshot(&stale));
+        assert!(replay.bytes.is_empty(), "retyped {}", hex(&replay.bytes));
+        assert_eq!(replay.class, InputClass::Desync);
+        assert_eq!(source.emitted(), sent);
+        assert_eq!(
+            source.dropped.map(|(_, units)| units),
+            Some(len_utf16("hunter2")),
+            "only a digest and a length are kept, past the leading space"
+        );
+    }
+
+    #[test]
+    fn a_genuine_first_keystroke_after_a_spaced_line_still_lands() {
+        for filler in [MIRROR_TAIL, MIRROR_TAIL - 1, MIRROR_FLOOR] {
+            for android in [false, true] {
+                for first in ["x", " ", "status", "htop", "hunter"] {
+                    let mut source = submitted_with_filler(" hunter2", filler, android);
+                    let emission = source.on_snapshot(&filled(&source, first));
+                    assert_eq!(
+                        emission.bytes,
+                        first.as_bytes(),
+                        "{first:?} after filler {filler}, android {android}"
+                    );
+                    assert_eq!(emission.class, InputClass::Text);
+                    assert_eq!(source.typed(), first);
+                }
             }
         }
     }
