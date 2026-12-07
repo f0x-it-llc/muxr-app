@@ -29,6 +29,7 @@ use muxr::features::terminal::presentation::keyrail::{
     FIRST_REPEAT, GROUP_HEIGHT, KEY_SIZE, KeyRail, NUB_HINT, NUB_SLOT, PILL_HEIGHT, PILL_LIFT,
     POP_HEIGHT, POP_WIDTH, RAIL_HEIGHT, ROW_LIFT, RailSlot, SWIPE_THRESHOLD, key_rail,
 };
+use muxr::features::terminal::presentation::term::input::{MIRROR_FILLER, MIRROR_TAIL};
 use muxr::features::terminal::presentation::term::{
     BarKey, Emission, InputSeam, LatchState, Modifier, ModifierLatch, RailKey, SharedEmulator,
     SharedFeed, TerminalEmulator, TerminalPalette, echo_label, pump_wake, terminal_grid,
@@ -51,6 +52,10 @@ const TABLET: Size = Size::new(1024.0, 720.0);
 const LABEL: &str = "dev \u{b7} zsh";
 
 const IN_GRID: Point = Point::new(120.0, 120.0);
+
+fn pad(units: usize) -> String {
+    MIRROR_FILLER.to_string().repeat(units)
+}
 
 struct TermScreen {
     seam: InputSeam,
@@ -255,12 +260,37 @@ impl Mounted {
         }
     }
 
+    /// What the platform holds once it applied the window: the current filler, then `text`.
+    fn apply_line(&mut self, text: &str) {
+        let filled = format!("{}{text}", pad(self.filler_units()));
+        self.apply(&filled);
+    }
+
+    /// One soft backspace; Android also delivers the key event, iOS the shortening alone.
+    fn backspace(&mut self, android: bool) {
+        if android {
+            self.key(Key::Named(NamedKey::Backspace));
+        }
+        let mut shorter = self.mirror();
+        shorter.pop();
+        self.apply(&shorter);
+    }
+
     fn published(&self) -> EditingState {
         self.seam.published()
     }
 
     fn mirror(&self) -> String {
         self.published().text
+    }
+
+    fn filler_units(&self) -> usize {
+        self.seam.source.borrow().filler_units()
+    }
+
+    /// The published window past its filler.
+    fn line(&self) -> String {
+        self.mirror()[self.filler_units()..].to_string()
     }
 
     fn key(&mut self, key: Key) {
@@ -398,11 +428,15 @@ fn tapping_the_grid_publishes_a_terminal_ime_surface() {
         "the hint that switches off autocorrect, smart quotes/dashes and \
          autocapitalization platform-side"
     );
-    assert_eq!(ime.editing.text, "", "a fresh source publishes nothing yet");
+    assert_eq!(
+        ime.editing.text,
+        pad(MIRROR_TAIL),
+        "a fresh source publishes filler alone"
+    );
 }
 
 #[test]
-fn the_published_state_never_carries_an_invented_character() {
+fn the_published_state_invents_nothing_but_leading_filler() {
     let _serial = serial();
     let _owner = setup();
     let mut mounted = Mounted::new();
@@ -410,10 +444,10 @@ fn the_published_state_never_carries_an_invented_character() {
     mounted.type_text("ls -la");
 
     let published = mounted.published();
-    assert_eq!(published.text, "ls -la");
+    assert_eq!(published.text, format!("{}ls -la", pad(MIRROR_TAIL)));
     assert!(
         !published.text.contains('\u{200b}'),
-        "no sentinel: every character in the mirror is one the user typed"
+        "no sentinel: past the filler, every character is one the user typed"
     );
     assert_eq!(published.composing_base, -1);
 }
@@ -442,7 +476,7 @@ fn a_swipe_typed_word_arrives_as_one_contiguous_burst() {
     let mut mounted = Mounted::new();
     mounted.tap(IN_GRID);
 
-    mounted.apply("status");
+    mounted.apply_line("status");
     assert_eq!(mounted.drain_hex(), "737461747573");
 }
 
@@ -489,7 +523,8 @@ fn a_return_leaves_no_newline_behind_and_the_next_key_starts_clean() {
         "no newline survives a Return: {:?}",
         mounted.mirror()
     );
-    assert_eq!(mounted.mirror(), "", "…because nothing survives one");
+    assert_eq!(mounted.line(), "", "…because nothing survives one");
+    assert_eq!(mounted.mirror(), pad(MIRROR_TAIL), "only filler is left");
     assert_eq!(mounted.buffered_units(), 0);
 
     mounted.type_text("x");
@@ -509,18 +544,18 @@ fn a_stale_post_return_snapshot_never_replays_the_submitted_line() {
 
     mounted.type_text("ls\n");
     assert_eq!(mounted.drain_hex(), "6c730d", "`ls`, then CR");
-    assert_eq!(mounted.mirror(), "", "the baseline was dropped");
+    assert_eq!(mounted.line(), "", "the baseline was dropped");
 
-    // Built raw from the platform's stale buffer, not from `mirror()`, which would hide the replay.
-    mounted.apply("ls\n");
+    // Built from the platform's stale buffer, not from `mirror()`, which would hide the replay.
+    mounted.apply_line("ls\n");
     assert!(
         mounted.drain().is_empty(),
         "a stale snapshot replays NOTHING to the session"
     );
     assert_eq!(
         mounted.mirror(),
-        "",
-        "…and the empty baseline is re-published, pulling the platform back"
+        pad(MIRROR_TAIL),
+        "…and the filler baseline is re-published, pulling the platform back"
     );
 
     mounted.type_text("x");
@@ -541,17 +576,17 @@ fn a_stale_android_snapshot_carries_no_newline_and_still_replays_nothing() {
     assert_eq!(mounted.drain_hex(), "7375646f202d69", "the line was typed");
     mounted.key(Key::Named(NamedKey::Enter));
     assert_eq!(mounted.drain_hex(), "0d", "…and the Return went out");
-    assert_eq!(mounted.mirror(), "", "leaving an empty baseline");
+    assert_eq!(mounted.line(), "", "leaving a filler baseline");
 
-    mounted.apply("sudo -i");
+    mounted.apply_line("sudo -i");
     assert!(
         mounted.drain().is_empty(),
         "a stale line replays NOTHING, newline or no newline"
     );
     assert_eq!(
         mounted.mirror(),
-        "",
-        "…and the empty baseline is re-published, pulling the platform back"
+        pad(MIRROR_TAIL),
+        "…and the filler baseline is re-published, pulling the platform back"
     );
 
     mounted.type_text("x");
@@ -570,19 +605,19 @@ fn a_word_shaped_stale_line_replays_nothing_on_any_frame_of_the_window() {
     assert_eq!(mounted.drain_hex(), "68756e74657232", "the line was typed");
     mounted.key(Key::Named(NamedKey::Enter));
     assert_eq!(mounted.drain_hex(), "0d", "…and the Return went out");
-    assert_eq!(mounted.mirror(), "", "leaving an empty baseline");
+    assert_eq!(mounted.line(), "", "leaving a filler baseline");
 
     // Twice: the same stale buffer can be polled on several frames.
     for round in 1..=2 {
-        mounted.apply("hunter2");
+        mounted.apply_line("hunter2");
         assert!(
             mounted.drain().is_empty(),
             "round {round} replayed the password to the session"
         );
         assert_eq!(
             mounted.mirror(),
-            "",
-            "round {round}: the empty baseline is what is re-published"
+            pad(MIRROR_TAIL),
+            "round {round}: the filler baseline is what is re-published"
         );
     }
 
@@ -599,20 +634,21 @@ fn a_blur_scrubs_a_live_composition_too() {
     mounted.set_bar(true);
 
     // A composing snapshot carries the whole platform mirror, so it counts as retained typing.
+    let end = (MIRROR_TAIL + 7) as i32;
     mounted.root.event(
         &mut mounted.state,
         &InputEvent::Ime(ImeEvent::ApplyEditingState(EditingState {
-            text: "hunter2".to_string(),
-            selection_base: 7,
-            selection_extent: 7,
-            composing_base: 0,
-            composing_extent: 7,
+            text: format!("{}hunter2", pad(MIRROR_TAIL)),
+            selection_base: end,
+            selection_extent: end,
+            composing_base: MIRROR_TAIL as i32,
+            composing_extent: end,
         })),
     );
     assert!(mounted.drain().is_empty(), "marked text is not committed");
     assert_eq!(
         mounted.published().text,
-        "hunter2",
+        format!("{}hunter2", pad(MIRROR_TAIL)),
         "it is live and echoed verbatim"
     );
     assert!(mounted.buffered_units() > 0, "…and buffered while it is");
@@ -623,7 +659,7 @@ fn a_blur_scrubs_a_live_composition_too() {
         0,
         "a blurred session keeps none of the composition either"
     );
-    assert_eq!(mounted.published().text, "");
+    assert_eq!(mounted.published().text, pad(MIRROR_TAIL));
 }
 
 #[test]
@@ -636,13 +672,13 @@ fn a_whole_buffer_replacement_emits_nothing_and_re_publishes() {
     mounted.drain();
 
     // What dictation, a replace-span rewrite or a bridge one frame behind look like.
-    mounted.apply("wholly different text");
+    mounted.apply_line("wholly different text");
     assert!(
         mounted.drain().is_empty(),
         "an oversized single edit is a desync, not intent: nothing is emitted"
     );
     assert_eq!(
-        mounted.mirror(),
+        mounted.line(),
         "rm -rf /tmp/x",
         "the mirror the source believes in is re-published, pulling the \
          platform back into step"
@@ -662,13 +698,13 @@ fn a_mid_word_replacement_reaches_the_session_as_a_tail_rewrite() {
     mounted.drain();
 
     // The keyboard suggestion replaces the whole word in one snapshot.
-    mounted.apply("help");
+    mounted.apply_line("help");
     assert_eq!(
         mounted.drain_hex(),
         "7f7f6c70",
         "the tail from the first difference is deleted and retyped"
     );
-    assert_eq!(mounted.mirror(), "help");
+    assert_eq!(mounted.line(), "help");
 }
 
 #[test]
@@ -682,12 +718,34 @@ fn a_backspace_reaches_the_session_exactly_once_on_either_platform() {
 
     // Android: the key event and the echoed shortening.
     mounted.key(Key::Named(NamedKey::Backspace));
-    mounted.apply("a");
+    mounted.apply_line("a");
     assert_eq!(mounted.drain_hex(), "7f", "one byte, not two");
 
     // iOS: the shortening alone.
-    mounted.apply("");
+    mounted.apply_line("");
     assert_eq!(mounted.drain_hex(), "7f");
+}
+
+#[test]
+fn a_backspace_right_after_mount_and_right_after_enter_reaches_the_session_once() {
+    let _serial = serial();
+    let _owner = setup();
+    for android in [false, true] {
+        let mut mounted = Mounted::new();
+        mounted.tap(IN_GRID);
+        mounted.backspace(android);
+        assert_eq!(mounted.drain_hex(), "7f", "after mount, android {android}");
+
+        mounted.type_text("ls");
+        if android {
+            mounted.key(Key::Named(NamedKey::Enter));
+        } else {
+            mounted.type_text("\n");
+        }
+        assert_eq!(mounted.drain_hex(), "6c730d");
+        mounted.backspace(android);
+        assert_eq!(mounted.drain_hex(), "7f", "after Enter, android {android}");
+    }
 }
 
 #[test]
@@ -719,12 +777,13 @@ fn a_composing_range_emits_nothing_and_leaves_the_published_state_alone() {
     mounted.type_text("a");
     mounted.drain();
 
+    let end = (MIRROR_TAIL + 3) as i32;
     let composing = EditingState {
-        text: "ani".to_string(),
-        selection_base: 3,
-        selection_extent: 3,
-        composing_base: 1,
-        composing_extent: 3,
+        text: format!("{}ani", pad(MIRROR_TAIL)),
+        selection_base: end,
+        selection_extent: end,
+        composing_base: end - 2,
+        composing_extent: end,
     };
     mounted.root.event(
         &mut mounted.state,
@@ -738,7 +797,7 @@ fn a_composing_range_emits_nothing_and_leaves_the_published_state_alone() {
          cannot destroy the platform's composition state"
     );
 
-    mounted.apply("a\u{4f60}");
+    mounted.apply_line("a\u{4f60}");
     assert_eq!(mounted.drain_hex(), "e4bda0");
 }
 
@@ -1454,7 +1513,7 @@ fn a_blur_scrubs_what_was_typed() {
         0,
         "a blurred session keeps none of it"
     );
-    assert_eq!(mounted.mirror(), "");
+    assert_eq!(mounted.line(), "");
 }
 
 #[test]
@@ -1470,11 +1529,7 @@ fn a_rail_hand_off_is_not_a_blur_and_keeps_the_line_typeable() {
     // Same session, still being typed into: scrubbing here would cost the next Backspace.
     mounted.tap_cap("Escape");
     assert_eq!(mounted.drain_hex(), "1b");
-    assert_eq!(
-        mounted.mirror(),
-        "ls -l",
-        "the baseline survives a hand-off"
-    );
+    assert_eq!(mounted.line(), "ls -l", "the baseline survives a hand-off");
 
     let mut shorter = mounted.mirror();
     shorter.pop();
@@ -2077,7 +2132,7 @@ fn a_long_line_stays_byte_correct_across_a_window_re_anchor() {
         "every keystroke reached the session, in order, across the trim"
     );
     assert!(
-        line.contains(&mounted.mirror()),
+        line.contains(&mounted.line()),
         "the republished window is a slice of what was actually typed"
     );
 

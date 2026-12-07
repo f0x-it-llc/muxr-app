@@ -281,6 +281,12 @@ impl Mounted {
         self.published().text
     }
 
+    /// The published window past its filler.
+    fn line(&self) -> String {
+        let filler = self.input.source.borrow().filler_units();
+        self.mirror()[filler..].to_string()
+    }
+
     fn buffered_units(&self) -> usize {
         self.input.source.borrow().buffered_units()
     }
@@ -674,7 +680,7 @@ fn a_clearing_tap_is_a_hand_off_not_a_departure_and_the_typed_line_survives_it()
         "sanity: the grid is focused"
     );
     mounted.type_text("ls -l");
-    assert_eq!(mounted.mirror(), "ls -l", "sanity: the line is mid-command");
+    assert_eq!(mounted.line(), "ls -l", "sanity: the line is mid-command");
     assert!(
         mounted.buffered_units() > 0,
         "sanity: the line is buffered before the dismiss"
@@ -722,7 +728,7 @@ fn a_clearing_tap_is_a_hand_off_not_a_departure_and_the_typed_line_survives_it()
          in-progress input baseline — the session is plainly still being \
          typed into"
     );
-    assert_eq!(mounted.mirror(), "ls -l", "the whole line, untouched");
+    assert_eq!(mounted.line(), "ls -l", "the whole line, untouched");
 
     // `Ime` routes along the focus path, so the grid is re-focused before the Backspace snapshot.
     mounted.event(PointerPhase::Down, focus_at);
