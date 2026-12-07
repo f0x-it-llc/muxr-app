@@ -35,9 +35,9 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     TEST_FLOATING_PANE_ID, add_test_tab, agent_watch_open_for_tests, agent_watch_opens_for_tests,
     agent_watch_stops_for_tests, clear_test_agents, clear_test_tabs, clear_verb_log_for_tests,
     delay_next_list_agents_for_tests, drop_agent_stream_for_tests, end_agent_stream_for_tests,
-    fail_next_list_agents_for_tests, open_next_agent_watch_down_for_tests,
-    push_agent_event_for_tests, seed_agents, seed_test_floating_overlay,
-    seed_test_union_fullscreen, verb_log_for_tests,
+    fail_next_list_agents_for_tests, hold_pre_toggle_tab_lists_for_tests,
+    open_next_agent_watch_down_for_tests, push_agent_event_for_tests, seed_agents,
+    seed_test_floating_overlay, seed_test_union_fullscreen, verb_log_for_tests,
 };
 use muxr::features::terminal::di::{SharedTerminalRepository, expect_terminal_repository};
 use muxr::features::terminal::domain::entities::{
@@ -1185,6 +1185,76 @@ fn a_converge_exits_the_focused_fullscreen_pane_not_a_union_flagged_sibling() {
     assert!(!log.contains(&format!("toggle_pane_fullscreen:{first}:false")));
     seed_test_union_fullscreen(&[]);
     seed_test_floating_overlay(None);
+}
+
+/// Every layout read after the spread answers the pre-fullscreen tab until the hold is released.
+#[test]
+fn a_tap_on_a_hidden_panes_old_rect_before_the_layout_catches_up_raises_the_keyboard() {
+    struct ResetSeams;
+    impl Drop for ResetSeams {
+        fn drop(&mut self) {
+            hold_pre_toggle_tab_lists_for_tests(false);
+            seed_test_floating_overlay(None);
+        }
+    }
+    let _g = serial();
+    let _ambient = setup();
+    let _reset = ResetSeams;
+    seed_test_floating_overlay(Some(false));
+    let mut h = Harness::mount();
+    h.enter_demo();
+    await_workspace(&mut h);
+    let scene = h.frame();
+    let hooks = debug_grid_hooks().expect("a live session is mounted");
+    let c = debug_controller().expect("mounted");
+    let left = focused_pane_id().expect("the mock seeds one focused pane per tab");
+    let right = left + 1;
+    let left_cell = cell_point(&scene, FOCUSED_CELL.0, FOCUSED_CELL.1);
+    let right_cell = cell_point(&scene, SIBLING_CELL.0, SIBLING_CELL.1);
+
+    h.tap(right_cell);
+    h.pump_until("the right pane's focus", |_| {
+        focused_pane_id() == Some(right)
+    });
+
+    hold_pre_toggle_tab_lists_for_tests(true);
+    let on_pinch = hooks.on_pinch.expect("zellij wires the pinch hook");
+    on_pinch(PinchIntent::EnterFullscreen, right_cell);
+    let toggled = format!("toggle_pane_fullscreen:{right}:false");
+    h.pump_until("the toggle, its reload and its recheck", |_| {
+        verb_log_for_tests().contains(&toggled) && !c.fullscreen_toggle_in_flight_for_tests()
+    });
+    let stale = c.active_tab_entry().expect("an active tab");
+    assert!(
+        !stale.fullscreen_active && stale.panes.iter().all(|pane| !pane.is_fullscreen),
+        "the published layout still predates the toggle"
+    );
+    assert_eq!(c.expected_fullscreen(&stale.key), Some(true));
+
+    clear_verb_log_for_tests();
+    h.tap(left_cell);
+    h.pump_for(Duration::from_millis(100));
+    let log = verb_log_for_tests();
+    assert!(
+        !log.iter().any(|verb| verb.starts_with("focus_pane:")),
+        "a tap never leaves fullscreen, got {log:?}"
+    );
+    assert_eq!(h.session(), (true, true), "the tap raised the keyboard");
+
+    hold_pre_toggle_tab_lists_for_tests(false);
+    let reload = Arc::clone(&c);
+    drive(Box::pin(async move { reload.reload_tabs().await }));
+    assert_eq!(c.expected_fullscreen(&stale.key), None, "the layout agreed");
+    on_pinch(PinchIntent::ExitFullscreen, right_cell);
+    h.pump_until("the restore and its reload", |_| {
+        verb_log_for_tests().contains(&toggled)
+            && !c.fullscreen_toggle_in_flight_for_tests()
+            && pane_fullscreen_flags().iter().all(|(_, flagged)| !flagged)
+    });
+
+    h.tap(left_cell);
+    h.pump_until("the left pane's focus", |_| focused_pane_id() == Some(left));
+    assert!(verb_log_for_tests().contains(&format!("focus_pane:{left}")));
 }
 
 #[test]

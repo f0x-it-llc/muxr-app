@@ -56,11 +56,29 @@ pub fn seed_test_union_focus(pane_ids: &[u32]) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = pane_ids.to_vec();
 }
 
+static HOLD_PRE_TOGGLE_TABS: AtomicBool = AtomicBool::new(false);
+static PRE_TOGGLE_TABS: Mutex<Option<Vec<TabEntry>>> = Mutex::new(None);
+
+/// While held, every `list_tabs` answers the layout as it stood before the latest fullscreen toggle.
+pub fn hold_pre_toggle_tab_lists_for_tests(held: bool) {
+    HOLD_PRE_TOGGLE_TABS.store(held, Ordering::SeqCst);
+    if !held {
+        *lock_pre_toggle_tabs() = None;
+    }
+}
+
+fn lock_pre_toggle_tabs() -> std::sync::MutexGuard<'static, Option<Vec<TabEntry>>> {
+    PRE_TOGGLE_TABS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub fn clear_test_tabs() {
     lock_test_tabs().clear();
     seed_test_floating_overlay(None);
     seed_test_union_fullscreen(&[]);
     seed_test_union_focus(&[]);
+    hold_pre_toggle_tab_lists_for_tests(false);
 }
 
 fn lock_test_tabs() -> std::sync::MutexGuard<'static, Vec<TabEntry>> {
@@ -592,6 +610,11 @@ impl TerminalRepository for MockTerminalRepository {
 
     async fn list_tabs(&self) -> Result<Vec<TabEntry>, AppFailure> {
         clean_signals::time::sleep(MOCK_LATENCY).await;
+        if HOLD_PRE_TOGGLE_TABS.load(Ordering::SeqCst)
+            && let Some(tabs) = lock_pre_toggle_tabs().clone()
+        {
+            return Ok(tabs);
+        }
         Ok(self.tabs_snapshot())
     }
 
@@ -725,6 +748,9 @@ impl TerminalRepository for MockTerminalRepository {
         clean_signals::time::sleep(MOCK_LATENCY).await;
         let unknown = || AppFailure::Internal(format!("toggle_pane_fullscreen: no pane {pane_id}"));
         let addressed = |pane: &PaneEntry| pane.id == pane_id && pane.is_plugin == is_plugin;
+        if HOLD_PRE_TOGGLE_TABS.load(Ordering::SeqCst) {
+            *lock_pre_toggle_tabs() = Some(self.tabs_snapshot());
+        }
         let space_id = self.selected_space_id().ok_or_else(unknown)?;
         let mut tabs_by_space = self.lock_tabs();
         let tabs = tabs_by_space.get_mut(&space_id).ok_or_else(unknown)?;
