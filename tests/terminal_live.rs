@@ -1222,7 +1222,7 @@ fn a_tap_on_a_hidden_panes_old_rect_before_the_layout_catches_up_raises_the_keyb
     on_pinch(PinchIntent::EnterFullscreen, right_cell);
     let toggled = format!("toggle_pane_fullscreen:{right}:false");
     h.pump_until("the toggle, its reload and its recheck", |_| {
-        verb_log_for_tests().contains(&toggled) && !c.fullscreen_toggle_in_flight_for_tests()
+        verb_log_for_tests().contains(&toggled) && !c.fullscreen_toggle_in_flight()
     });
     let stale = c.active_tab_entry().expect("an active tab");
     assert!(
@@ -1248,7 +1248,7 @@ fn a_tap_on_a_hidden_panes_old_rect_before_the_layout_catches_up_raises_the_keyb
     on_pinch(PinchIntent::ExitFullscreen, right_cell);
     h.pump_until("the restore and its reload", |_| {
         verb_log_for_tests().contains(&toggled)
-            && !c.fullscreen_toggle_in_flight_for_tests()
+            && !c.fullscreen_toggle_in_flight()
             && pane_fullscreen_flags().iter().all(|(_, flagged)| !flagged)
     });
 
@@ -1292,7 +1292,7 @@ fn pinches_read_the_expected_fullscreen_state_while_the_layout_is_stale() {
     let on_pinch = hooks.on_pinch.expect("zellij wires the pinch hook");
     on_pinch(PinchIntent::EnterFullscreen, at);
     h.pump_until("the enter toggle and its recheck", |_| {
-        toggles() == 1 && !c.fullscreen_toggle_in_flight_for_tests()
+        toggles() == 1 && !c.fullscreen_toggle_in_flight()
     });
     let stale = c.active_tab_entry().expect("an active tab");
     assert!(!stale.fullscreen_active, "the published layout is stale");
@@ -1307,7 +1307,7 @@ fn pinches_read_the_expected_fullscreen_state_while_the_layout_is_stale() {
 
     on_pinch(PinchIntent::ExitFullscreen, at);
     h.pump_until("the exit toggle", |_| {
-        toggles() == 2 && !c.fullscreen_toggle_in_flight_for_tests()
+        toggles() == 2 && !c.fullscreen_toggle_in_flight()
     });
 }
 

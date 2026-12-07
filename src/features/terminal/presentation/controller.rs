@@ -1265,11 +1265,16 @@ impl TerminalController {
         };
         let before = self.live_fullscreen_expectation();
         self.expect_fullscreen_flip(pane_id, is_plugin);
+        let written = self.fullscreen_expectation_deadline();
         let landed = self
             .tell_move(self.terminal.toggle_pane_fullscreen(pane_id, is_plugin))
             .await;
         if !landed {
-            *lock(&self.fullscreen_expected) = before;
+            // Only this call's own expectation is undone: a layout published meanwhile may have
+            // settled the slot, and the earlier expectation with it.
+            if self.fullscreen_expectation_deadline() == written {
+                *lock(&self.fullscreen_expected) = before;
+            }
             return false;
         }
         self.reload_tabs().await;
@@ -1280,6 +1285,13 @@ impl TerminalController {
             }
         }
         true
+    }
+
+    /// Identifies the expectation in the slot without expiring it.
+    fn fullscreen_expectation_deadline(&self) -> Option<Instant> {
+        lock(&self.fullscreen_expected)
+            .as_ref()
+            .map(|expectation| expectation.until)
     }
 
     /// The new expectation is the opposite of the state gestures currently see for the addressed
@@ -1365,11 +1377,6 @@ impl TerminalController {
     #[doc(hidden)]
     pub fn hold_fullscreen_toggle_for_tests(&self) -> Option<impl Drop + '_> {
         self.claim_fullscreen_toggle()
-    }
-
-    #[doc(hidden)]
-    pub fn fullscreen_toggle_in_flight_for_tests(&self) -> bool {
-        self.fullscreen_toggle_in_flight.load(Ordering::SeqCst)
     }
 
     pub async fn reload_tabs(&self) {
