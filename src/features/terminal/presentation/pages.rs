@@ -299,8 +299,12 @@ impl Component for TerminalScreen {
                 let controller = Arc::clone(&controller);
                 let missed = Rc::new(Cell::new(false));
                 let sink: term::ContentTapSink = Rc::new(move |col: u32, row: u32| {
+                    // A toggle in flight owns the layout: focusing now would leave fullscreen.
+                    if controller.fullscreen_toggle_in_flight() {
+                        return true;
+                    }
                     let resolved = controller
-                        .tap_tab_entry()
+                        .effective_tab_entry()
                         .and_then(|tab| resolve_tap_action(&tab, col, row));
                     let Some((pane_id, is_plugin)) = resolved else {
                         // An empty or stale layout snapshot misses every tap, so the first miss of a mount re-reads
@@ -363,7 +367,7 @@ impl Component for TerminalScreen {
                         let Some(cell) = selection.cell_at(focal) else {
                             return;
                         };
-                        let Some(tab) = controller.active_tab_entry() else {
+                        let Some(tab) = controller.effective_tab_entry() else {
                             return;
                         };
                         let Some((pane_id, is_plugin)) =

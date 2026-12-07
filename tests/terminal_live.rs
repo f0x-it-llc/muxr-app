@@ -1257,6 +1257,88 @@ fn a_tap_on_a_hidden_panes_old_rect_before_the_layout_catches_up_raises_the_keyb
     assert!(verb_log_for_tests().contains(&format!("focus_pane:{left}")));
 }
 
+/// Pinches read the same effective state as taps while a toggle's read-back is stale.
+#[test]
+fn pinches_read_the_expected_fullscreen_state_while_the_layout_is_stale() {
+    struct ResetSeams;
+    impl Drop for ResetSeams {
+        fn drop(&mut self) {
+            hold_pre_toggle_tab_lists_for_tests(false);
+            seed_test_floating_overlay(None);
+        }
+    }
+    let _g = serial();
+    let _ambient = setup();
+    let _reset = ResetSeams;
+    seed_test_floating_overlay(Some(false));
+    let mut h = Harness::mount();
+    h.enter_demo();
+    await_workspace(&mut h);
+    let scene = h.frame();
+    let hooks = debug_grid_hooks().expect("a live session is mounted");
+    let c = debug_controller().expect("mounted");
+    let focused = focused_pane_id().expect("the mock seeds one focused pane per tab");
+    let at = cell_point(&scene, FOCUSED_CELL.0, FOCUSED_CELL.1);
+    let toggled = format!("toggle_pane_fullscreen:{focused}:false");
+    let toggles = || {
+        verb_log_for_tests()
+            .iter()
+            .filter(|verb| **verb == toggled)
+            .count()
+    };
+
+    hold_pre_toggle_tab_lists_for_tests(true);
+    clear_verb_log_for_tests();
+    let on_pinch = hooks.on_pinch.expect("zellij wires the pinch hook");
+    on_pinch(PinchIntent::EnterFullscreen, at);
+    h.pump_until("the enter toggle and its recheck", |_| {
+        toggles() == 1 && !c.fullscreen_toggle_in_flight_for_tests()
+    });
+    let stale = c.active_tab_entry().expect("an active tab");
+    assert!(!stale.fullscreen_active, "the published layout is stale");
+
+    on_pinch(PinchIntent::EnterFullscreen, at);
+    h.pump_for(Duration::from_millis(100));
+    assert_eq!(
+        toggles(),
+        1,
+        "a spread while effectively fullscreen is refused"
+    );
+
+    on_pinch(PinchIntent::ExitFullscreen, at);
+    h.pump_until("the exit toggle", |_| {
+        toggles() == 2 && !c.fullscreen_toggle_in_flight_for_tests()
+    });
+}
+
+/// The tap decides before spawning: a toggle in flight owns the layout, and the tap is typing.
+#[test]
+fn a_tap_while_a_fullscreen_toggle_is_in_flight_raises_the_keyboard_and_requests_no_focus() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount();
+    h.enter_demo();
+    await_workspace(&mut h);
+    let scene = h.frame();
+    let c = debug_controller().expect("mounted");
+
+    let claim = c
+        .hold_fullscreen_toggle_for_tests()
+        .expect("none in flight");
+    clear_verb_log_for_tests();
+    h.tap(cell_point(&scene, SIBLING_CELL.0, SIBLING_CELL.1));
+    h.pump_for(Duration::from_millis(100));
+
+    assert!(
+        !verb_log_for_tests()
+            .iter()
+            .any(|verb| verb.starts_with("focus_pane:")),
+        "no focus is requested"
+    );
+    assert_eq!(h.session(), (true, true), "the tap raised the keyboard");
+    drop(claim);
+}
+
 #[test]
 fn a_second_tap_on_the_newly_focused_pane_raises_the_keyboard() {
     let _g = serial();

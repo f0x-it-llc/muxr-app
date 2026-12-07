@@ -1252,8 +1252,10 @@ impl TerminalController {
 
     /// [`tell_move`](Self::tell_move): the server focuses the pane before toggling, so a pending
     /// attach target waits out the toggle and is superseded once it lands. The resume view's tab
-    /// stays in place. Records the expected state for [`tap_tab_entry`](Self::tap_tab_entry); a
-    /// first read that disagrees gets one more after [`FULLSCREEN_RECHECK`].
+    /// stays in place. Records the expected state every fullscreen-dependent gesture reads through
+    /// [`effective_tab_entry`](Self::effective_tab_entry); a toggle that does not land restores
+    /// the expectation it found, and a first read that disagrees gets one more after
+    /// [`FULLSCREEN_RECHECK`].
     pub async fn toggle_pane_fullscreen_from_pinch(&self, pane_id: u32, is_plugin: bool) -> bool {
         if self.is_pane_attached() || self.refuse_without_pane() {
             return false;
@@ -1261,24 +1263,27 @@ impl TerminalController {
         let Some(_claim) = self.claim_fullscreen_toggle() else {
             return false;
         };
+        let before = self.live_fullscreen_expectation();
         self.expect_fullscreen_flip(pane_id, is_plugin);
         let landed = self
             .tell_move(self.terminal.toggle_pane_fullscreen(pane_id, is_plugin))
             .await;
         if !landed {
-            *lock(&self.fullscreen_expected) = None;
+            *lock(&self.fullscreen_expected) = before;
             return false;
         }
         self.reload_tabs().await;
-        if self.fullscreen_expectation_pending() {
+        if self.has_pending_fullscreen_expectation() {
             clean_signals::time::sleep(FULLSCREEN_RECHECK).await;
-            if self.fullscreen_expectation_pending() {
+            if self.has_pending_fullscreen_expectation() {
                 self.reload_tabs_quiet().await;
             }
         }
         true
     }
 
+    /// The new expectation is the opposite of the state gestures currently see for the addressed
+    /// tab.
     fn expect_fullscreen_flip(&self, pane_id: u32, is_plugin: bool) {
         let addressed = |pane: &PaneEntry| pane.id == pane_id && pane.is_plugin == is_plugin;
         let Some(tab) = self
@@ -1288,9 +1293,7 @@ impl TerminalController {
         else {
             return;
         };
-        let showing = self
-            .expected_fullscreen(&tab.key)
-            .unwrap_or_else(|| tab_shows_fullscreen(&tab));
+        let showing = tab_shows_fullscreen(&self.with_expectation(tab.clone()));
         *lock(&self.fullscreen_expected) = Some(FullscreenExpectation {
             tab_key: tab.key,
             fullscreen: !showing,
@@ -1298,7 +1301,8 @@ impl TerminalController {
         });
     }
 
-    fn fullscreen_expectation_pending(&self) -> bool {
+    /// Locks once, drops an overdue expectation and returns the one still standing.
+    fn live_fullscreen_expectation(&self) -> Option<FullscreenExpectation> {
         let mut expected = lock(&self.fullscreen_expected);
         if expected
             .as_ref()
@@ -1306,25 +1310,23 @@ impl TerminalController {
         {
             *expected = None;
         }
-        expected.is_some()
+        expected.clone()
+    }
+
+    fn has_pending_fullscreen_expectation(&self) -> bool {
+        self.live_fullscreen_expectation().is_some()
     }
 
     /// The fullscreen state a pinch toggle left `tab_key` expecting; `None` once a published
-    /// layout agreed, the toggle failed, or [`FULLSCREEN_SETTLE_LIMIT`] passed.
+    /// layout agreed or dropped the tab, the toggle failed, or [`FULLSCREEN_SETTLE_LIMIT`] passed.
     pub fn expected_fullscreen(&self, tab_key: &str) -> Option<bool> {
-        if !self.fullscreen_expectation_pending() {
-            return None;
-        }
-        lock(&self.fullscreen_expected)
-            .as_ref()
+        self.live_fullscreen_expectation()
             .filter(|expectation| expectation.tab_key == tab_key)
             .map(|expectation| expectation.fullscreen)
     }
 
-    /// The active tab as the content tap reads it: an unconfirmed toggle's expected state
-    /// overrides the cached fullscreen flags.
-    pub fn tap_tab_entry(&self) -> Option<TabEntry> {
-        let mut tab = self.active_tab_entry()?;
+    /// `tab` with an unconfirmed toggle's expected state overriding its cached fullscreen flags.
+    fn with_expectation(&self, mut tab: TabEntry) -> TabEntry {
         if let Some(fullscreen) = self.expected_fullscreen(&tab.key) {
             tab.fullscreen_active = fullscreen;
             if !fullscreen {
@@ -1333,20 +1335,36 @@ impl TerminalController {
                 }
             }
         }
-        Some(tab)
+        tab
     }
 
+    /// The active tab as every fullscreen-dependent gesture (tap, pinch) reads it.
+    pub fn effective_tab_entry(&self) -> Option<TabEntry> {
+        self.active_tab_entry()
+            .map(|tab| self.with_expectation(tab))
+    }
+
+    /// Ends the expectation once a layout agrees with it or no longer holds its tab.
     fn settle_fullscreen_expectation(&self, tabs: &[TabEntry]) {
         let mut expected = lock(&self.fullscreen_expected);
-        let agrees = expected.as_ref().is_some_and(|expectation| {
-            tabs.iter().any(|tab| {
-                tab.key == expectation.tab_key
-                    && tab_shows_fullscreen(tab) == expectation.fullscreen
-            })
+        let settled = expected.as_ref().is_some_and(|expectation| {
+            tabs.iter()
+                .find(|tab| tab.key == expectation.tab_key)
+                .is_none_or(|tab| tab_shows_fullscreen(tab) == expectation.fullscreen)
         });
-        if agrees {
+        if settled {
             *expected = None;
         }
+    }
+
+    pub fn fullscreen_toggle_in_flight(&self) -> bool {
+        self.fullscreen_toggle_in_flight.load(Ordering::SeqCst)
+    }
+
+    /// Holds the single-flight claim until dropped, as a toggle in flight does.
+    #[doc(hidden)]
+    pub fn hold_fullscreen_toggle_for_tests(&self) -> Option<impl Drop + '_> {
+        self.claim_fullscreen_toggle()
     }
 
     #[doc(hidden)]
@@ -4332,7 +4350,7 @@ mod tests {
     }
 
     fn tap_tab_fullscreen(c: &TerminalController) -> bool {
-        tab_shows_fullscreen(&c.tap_tab_entry().expect("an active tab"))
+        tab_shows_fullscreen(&c.effective_tab_entry().expect("an active tab"))
     }
 
     #[test]
@@ -4381,7 +4399,7 @@ mod tests {
         block_on(c.reload_tabs());
 
         assert_eq!(c.expected_fullscreen("alpha"), None);
-        assert_eq!(c.tap_tab_entry(), c.active_tab_entry());
+        assert_eq!(c.effective_tab_entry(), c.active_tab_entry());
     }
 
     #[test]
@@ -4424,6 +4442,66 @@ mod tests {
 
         assert_eq!(c.expected_fullscreen("alpha"), Some(false));
         assert!(!tap_tab_fullscreen(&c), "no tab flag and no pane flag");
+    }
+
+    fn expectation_deadline(c: &TerminalController) -> Instant {
+        lock(&c.fullscreen_expected)
+            .as_ref()
+            .expect("an unconfirmed expectation")
+            .until
+    }
+
+    #[test]
+    fn a_failed_toggle_leaves_an_earlier_unconfirmed_expectation_untouched() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+        assert_eq!(c.expected_fullscreen("alpha"), Some(true));
+        let deadline = expectation_deadline(&c);
+
+        repository.refuse("toggle_pane_fullscreen");
+        assert!(!block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+
+        assert_eq!(c.expected_fullscreen("alpha"), Some(true));
+        assert_eq!(
+            expectation_deadline(&c),
+            deadline,
+            "the deadline is restored"
+        );
+        assert!(tap_tab_fullscreen(&c), "a tap still reads fullscreen");
+    }
+
+    #[test]
+    fn a_second_toggle_on_a_stale_snapshot_is_sent_against_the_effective_state() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+        assert!(tap_tab_fullscreen(&c));
+        let after_first = repository.calls().len();
+
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+
+        let calls = repository.calls();
+        assert!(
+            calls[after_first..].contains(&"toggle_pane_fullscreen(10,false)".to_string()),
+            "the exit toggle goes out, got {:?}",
+            &calls[after_first..]
+        );
+        assert!(
+            !tap_tab_fullscreen(&c),
+            "the exit expectation is the opposite"
+        );
+    }
+
+    #[test]
+    fn a_published_layout_without_the_expected_tab_ends_the_expectation() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        assert!(block_on(c.toggle_pane_fullscreen_from_pinch(10, false)));
+        assert_eq!(c.expected_fullscreen("alpha"), Some(true));
+
+        repository.answer_tabs_with(vec![recorded_tab(2, "beta", true)]);
+        block_on(c.reload_tabs());
+
+        assert_eq!(c.expected_fullscreen("alpha"), None);
+        assert!(lock(&c.fullscreen_expected).is_none());
     }
 
     #[test]
