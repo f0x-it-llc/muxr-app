@@ -663,25 +663,28 @@ fn a_line_that_starts_with_a_space_is_not_retyped_after_one_backspace_on_android
 }
 
 #[test]
-fn a_word_delete_over_filler_reaches_the_session_as_one_backspace_at_any_filler_length() {
+fn a_word_delete_past_the_cap_over_filler_reaches_the_session_as_one_backspace() {
     let _serial = serial();
     let _owner = setup();
-    for filler in [MIRROR_TAIL, 8, 5] {
-        let mut mounted = Mounted::new();
-        mounted.tap(IN_GRID);
-        while mounted.filler_units() > filler {
-            mounted.backspace(false);
-        }
-        mounted.drain();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.drain();
 
-        mounted.apply("");
-        assert_eq!(mounted.drain_hex(), "7f", "filler {filler}");
-        assert_eq!(
-            mounted.mirror(),
-            pad(MIRROR_TAIL),
-            "filler {filler} re-pads"
-        );
-    }
+    mounted.apply("");
+    assert_eq!(mounted.drain_hex(), "7f");
+    assert_eq!(mounted.mirror(), pad(MIRROR_TAIL), "the window re-pads");
+}
+
+#[test]
+fn two_backspaces_collapsed_into_one_snapshot_over_filler_reach_the_session_as_two() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new();
+    mounted.tap(IN_GRID);
+    mounted.drain();
+
+    mounted.apply(&pad(MIRROR_TAIL - 2));
+    assert_eq!(mounted.drain_hex(), "7f7f");
 }
 
 #[test]

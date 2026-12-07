@@ -465,9 +465,10 @@ impl KeystrokeSource {
         }
         self.composing = None;
 
-        let (removed, added) = diff(&self.mirror, &state.text);
+        let rewrite = diff(&self.mirror, &state.text);
+        let (removed, erased) = (rewrite.units, rewrite.chars);
         // Owned here so its drop scrubs it.
-        let added = Zeroizing::new(added);
+        let added = Zeroizing::new(rewrite.retyped);
 
         if !added.is_empty() {
             // The platform may still hold the dropped line (Return on iOS, none on Android) and
@@ -481,14 +482,17 @@ impl KeystrokeSource {
             }
         }
 
-        // A removal of two or more units confined to filler is a word delete with no text to
-        // protect: one backspace and a re-pad, whatever the filler length.
-        let filler_run = removed > 1 && added.is_empty() && self.typed().is_empty();
+        // Past the cap a removal confined to filler is a word delete with no text to protect: one
+        // backspace and a re-pad. Up to the cap it is collapsed taps, one delete each.
+        let filler_run =
+            removed > MAX_SNAPSHOT_DELETE && added.is_empty() && self.typed().is_empty();
         if removed > MAX_SNAPSHOT_DELETE && !filler_run {
             return self.desync();
         }
 
-        let mut backspaces = if filler_run { 1 } else { removed };
+        // Counted in characters: a shell erases one per delete, and a key backspace echoes as one
+        // character gone however many units it spanned.
+        let mut backspaces = if filler_run { 1 } else { erased };
         if backspaces > 0 {
             let echoed = if filler_run { removed } else { backspaces };
             let consumed = echoed.min(self.pending_backspaces);
@@ -769,13 +773,12 @@ mod tests {
         assert_eq!(emission.class, InputClass::Text);
     }
 
-    /// A shell that edits only at its end, modelled on the source's own convention: each 0x7f removes
-    /// one UTF-16 unit (see [`MAX_SNAPSHOT_DELETE`]), so a removed non-BMP character costs two. Every
-    /// other byte is accumulated and decoded as UTF-8, then appended as UTF-16 units.
-    fn shell_line(line: &mut Vec<u16>, bytes: &[u8]) {
-        fn flush(line: &mut Vec<u16>, pending: &mut Vec<u8>) {
-            let text = String::from_utf8(std::mem::take(pending)).expect("emitted bytes are UTF-8");
-            line.extend(text.encode_utf16());
+    /// A shell that edits only at its end, as a line editor does: each 0x7f erases one character,
+    /// whatever its width; every other byte is accumulated and decoded as UTF-8.
+    fn shell_line(line: &mut String, bytes: &[u8]) {
+        fn flush(line: &mut String, pending: &mut Vec<u8>) {
+            line.push_str(std::str::from_utf8(pending).expect("emitted bytes are UTF-8"));
+            pending.clear();
         }
         let mut pending = Vec::new();
         for &byte in bytes {
@@ -789,17 +792,13 @@ mod tests {
         flush(line, &mut pending);
     }
 
-    fn line_text(line: &[u16]) -> String {
-        String::from_utf16(line).expect("the line holds no lone surrogate")
-    }
-
     fn typed_then_replaced(typed: &str, next: &str) -> (String, Emission) {
         let mut source = KeystrokeSource::new();
-        let mut line = Vec::new();
+        let mut line = String::new();
         shell_line(&mut line, &type_text(&mut source, typed));
         let emission = source.on_snapshot(&filled(&source, next));
         shell_line(&mut line, &emission.bytes);
-        (line_text(&line), emission)
+        (line, emission)
     }
 
     #[test]
@@ -820,7 +819,7 @@ mod tests {
     #[test]
     fn typing_after_a_replacement_continues_from_the_rewritten_line() {
         let mut source = KeystrokeSource::new();
-        let mut line = Vec::new();
+        let mut line = String::new();
         shell_line(&mut line, &type_text(&mut source, "hekp"));
         shell_line(
             &mut line,
@@ -834,7 +833,7 @@ mod tests {
             &mut line,
             &source.on_snapshot(&filled(&source, "help me")).bytes,
         );
-        assert_eq!(line_text(&line), "help me");
+        assert_eq!(line, "help me");
     }
 
     #[test]
@@ -854,11 +853,11 @@ mod tests {
         );
 
         let (line, wide) = typed_then_replaced("a\u{1f600}b", "a\u{1f601}b");
-        assert_eq!(line, "a\u{1f601}b");
+        assert_eq!(line, "a\u{1f601}b", "'a' survives: the pair is one delete");
         assert_eq!(
             hex(&wide.bytes),
-            format!("{}{}", "7f".repeat(3), hex("\u{1f601}b".as_bytes())),
-            "'b' and the pair's two units are deleted, then the new tail"
+            format!("{}{}", "7f".repeat(2), hex("\u{1f601}b".as_bytes())),
+            "one delete for 'b', one for the pair, then the new tail"
         );
     }
 
@@ -1524,7 +1523,11 @@ mod tests {
         let emission = source.on_snapshot(&filled(&source, "a\u{1f600}"));
         assert_eq!(hex(&emission.bytes), "61f09f9880");
         let deleted = source.on_snapshot(&filled(&source, "a"));
-        assert_eq!(hex(&deleted.bytes), "7f7f");
+        assert_eq!(
+            hex(&deleted.bytes),
+            "7f",
+            "one character, so one delete: a shell erases the pair whole"
+        );
     }
 
     #[test]
@@ -2134,16 +2137,14 @@ mod tests {
         );
         assert_eq!(source.published().text, pad(MIRROR_TAIL));
 
-        for removed in [2, MAX_SNAPSHOT_DELETE, MAX_SNAPSHOT_DELETE + 1] {
-            let partial = source.on_snapshot(&snapshot(&pad(MIRROR_TAIL - removed)));
-            assert_eq!(
-                hex(&partial.bytes),
-                "7f",
-                "a run of {removed} filler units is one delete"
-            );
-            assert!(partial.reconciled, "…and a re-pad ({removed})");
-            assert_eq!(source.published().text, pad(MIRROR_TAIL));
-        }
+        let partial = source.on_snapshot(&snapshot(&pad(MIRROR_TAIL - MAX_SNAPSHOT_DELETE - 1)));
+        assert_eq!(
+            hex(&partial.bytes),
+            "7f",
+            "a run past the cap is one delete"
+        );
+        assert!(partial.reconciled, "…and a re-pad");
+        assert_eq!(source.published().text, pad(MIRROR_TAIL));
 
         // Android: the key event arms the echo the shortening then spends.
         let key = source.on_key(&Key::Named(NamedKey::Backspace), Modifiers::default());
@@ -2155,37 +2156,48 @@ mod tests {
     }
 
     #[test]
-    fn the_same_word_delete_emits_one_backspace_at_any_filler_length() {
-        for filler in [MIRROR_TAIL, 8, 5] {
-            for android in [false, true] {
-                let mut source = KeystrokeSource::new();
-                while source.filler_units() > filler {
-                    assert_eq!(hex(&backspace(&mut source).bytes), "7f");
-                }
-                assert_eq!(source.filler_units(), filler, "a positive precondition");
-
-                let mut sent = Vec::new();
-                if android {
-                    sent.extend(
-                        source
-                            .on_key(&Key::Named(NamedKey::Backspace), Modifiers::default())
-                            .bytes,
-                    );
-                }
-                let delete = source.on_snapshot(&snapshot(""));
-                sent.extend(delete.bytes);
-                assert_eq!(hex(&sent), "7f", "filler {filler}, android {android}");
-                assert_eq!(delete.class, InputClass::Backspace);
-                assert!(delete.reconciled, "filler {filler}: the window re-pads");
-                assert_eq!(source.published().text, pad(MIRROR_TAIL));
-
-                assert_eq!(
-                    hex(&backspace(&mut source).bytes),
-                    "7f",
-                    "no echo is left armed to swallow the next delete ({filler}, {android})"
-                );
-            }
+    fn collapsed_backspaces_over_filler_are_one_delete_each_up_to_the_cap() {
+        for removed in [2, 3, MAX_SNAPSHOT_DELETE] {
+            let mut source = KeystrokeSource::new();
+            let emission = source.on_snapshot(&snapshot(&pad(MIRROR_TAIL - removed)));
+            assert_eq!(
+                hex(&emission.bytes),
+                "7f".repeat(removed),
+                "{removed} taps collapsed into one snapshot are {removed} deletes"
+            );
+            assert_eq!(emission.class, InputClass::Backspace);
+            assert!(
+                source.filler_units() >= MIRROR_FLOOR,
+                "the window keeps its floor ({removed})"
+            );
+            assert_eq!(hex(&backspace(&mut source).bytes), "7f");
         }
+    }
+
+    #[test]
+    fn a_wide_character_is_one_delete_from_the_keyboard_and_from_a_key() {
+        let mut source = KeystrokeSource::new();
+        let mut line = String::new();
+        shell_line(&mut line, &type_text(&mut source, "a\u{1f600}"));
+        let soft = source.on_snapshot(&filled(&source, "a"));
+        shell_line(&mut line, &soft.bytes);
+        assert_eq!(
+            hex(&soft.bytes),
+            "7f",
+            "two units, one character, one delete"
+        );
+        assert_eq!(line, "a");
+
+        // Android: the key goes out first, and the shortening that echoes it adds nothing.
+        shell_line(&mut line, &type_text(&mut source, "\u{1f600}"));
+        let key = source.on_key(&Key::Named(NamedKey::Backspace), Modifiers::default());
+        shell_line(&mut line, &key.bytes);
+        let echo = source.on_snapshot(&filled(&source, "a"));
+        assert!(
+            echo.bytes.is_empty(),
+            "the echo of the key is not a second delete"
+        );
+        assert_eq!(line, "a");
     }
 
     #[test]
