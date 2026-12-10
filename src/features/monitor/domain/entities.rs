@@ -191,6 +191,11 @@ pub enum ProcessSignal {
     Kill,
     Int,
     Hup,
+    Stop,
+    Cont,
+    Quit,
+    Usr1,
+    Usr2,
 }
 
 /// `Dropped`: the stream broke and a reconnect is pending; `Live`: flowing again;

@@ -62,6 +62,11 @@ pub fn signal_name(signal: ProcessSignal) -> &'static str {
         ProcessSignal::Kill => "SIGKILL",
         ProcessSignal::Int => "SIGINT",
         ProcessSignal::Hup => "SIGHUP",
+        ProcessSignal::Stop => "SIGSTOP",
+        ProcessSignal::Cont => "SIGCONT",
+        ProcessSignal::Quit => "SIGQUIT",
+        ProcessSignal::Usr1 => "SIGUSR1",
+        ProcessSignal::Usr2 => "SIGUSR2",
     }
 }
 
@@ -71,6 +76,11 @@ pub fn signal_label(signal: ProcessSignal) -> &'static str {
         ProcessSignal::Kill => "Kill",
         ProcessSignal::Int => "Interrupt",
         ProcessSignal::Hup => "Hang up",
+        ProcessSignal::Stop => "Pause",
+        ProcessSignal::Cont => "Resume",
+        ProcessSignal::Quit => "Quit",
+        ProcessSignal::Usr1 => "User signal 1",
+        ProcessSignal::Usr2 => "User signal 2",
     }
 }
 
@@ -97,6 +107,14 @@ pub fn confirm_body(signal: ProcessSignal, pid: u32, host: &str, server_version:
         }
         ProcessSignal::Hup => format!(
             "{name} tells pid {pid} on {server} that its terminal hung up; many daemons reload on it."
+        ),
+        ProcessSignal::Stop => format!("{name} pauses pid {pid} on {server} until it is resumed."),
+        ProcessSignal::Cont => format!("{name} resumes pid {pid} on {server} after a pause."),
+        ProcessSignal::Quit => {
+            format!("{name} asks pid {pid} on {server} to quit and dump core, as Ctrl-\\ would.")
+        }
+        ProcessSignal::Usr1 | ProcessSignal::Usr2 => format!(
+            "{name} sends pid {pid} on {server} a signal whose meaning the program defines."
         ),
     }
 }

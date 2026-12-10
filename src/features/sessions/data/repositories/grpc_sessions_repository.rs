@@ -11,13 +11,13 @@ use crate::connection::ConnectionController;
 use crate::failure::AppFailure;
 use crate::features::sessions::domain::entities::{
     CreateSessionParams, LayoutSummary, PaneRect, PaneSummary, RenameRequest, Session,
-    SessionAgent, SessionBackend, SessionStatus, TabSummary, ThirdMetric,
+    SessionAgent, SessionBackend, SessionClient, SessionStatus, TabSummary, ThirdMetric,
 };
 use crate::features::sessions::domain::repositories::SessionsRepository;
 use crate::net::agent_layouts::{AgentLayouts, agent_spaces, fetch_agent_layouts};
 use crate::net::proto::{
     AgentList, AgentMsg, Backend, CreateSessionReq, Empty, Layout, PaneMsg, RenameSessionReq,
-    SessionInfo, SessionRef,
+    SessionClientList, SessionClientsReq, SessionInfo, SessionRef,
 };
 use crate::net::{MuxrClient, error};
 
@@ -187,6 +187,37 @@ impl SessionsRepository for GrpcSessionsRepository {
         }
         Ok(map_agents(list, &layouts))
     }
+
+    async fn list_clients(&self, session_id: String) -> Result<Vec<SessionClient>, AppFailure> {
+        let client = self.client()?;
+        let request = SessionClientsReq {
+            session: Some(SessionRef {
+                session: session_id,
+                connection_id: String::new(),
+                space_id: String::new(),
+            }),
+        };
+        let list = client
+            .authed()
+            .list_session_clients(request)
+            .await
+            .map_err(|status| self.map_status(&client, status))?
+            .into_inner();
+        Ok(map_clients(list))
+    }
+}
+
+fn map_clients(list: SessionClientList) -> Vec<SessionClient> {
+    list.clients
+        .into_iter()
+        .map(|client| SessionClient {
+            cols: client.cols,
+            rows: client.rows,
+            read_only: client.read_only,
+            is_caller: client.is_caller,
+            attached_unix_s: client.attached_unix_s,
+        })
+        .collect()
 }
 
 /// Layout-derived counts win when the layout has a tab; otherwise the wire counts carry through with an empty preview.
@@ -521,6 +552,48 @@ mod tests {
             space_count: 0,
             agents: None,
         }
+    }
+
+    #[test]
+    fn map_clients_carries_every_field_and_an_empty_list() {
+        let wire = SessionClientList {
+            clients: vec![
+                crate::net::proto::SessionClient {
+                    cols: 120,
+                    rows: 40,
+                    read_only: false,
+                    is_caller: true,
+                    attached_unix_s: 1_700_000_000,
+                },
+                crate::net::proto::SessionClient {
+                    cols: 80,
+                    rows: 24,
+                    read_only: true,
+                    is_caller: false,
+                    attached_unix_s: 1_700_000_100,
+                },
+            ],
+        };
+        assert_eq!(
+            map_clients(wire),
+            [
+                SessionClient {
+                    cols: 120,
+                    rows: 40,
+                    read_only: false,
+                    is_caller: true,
+                    attached_unix_s: 1_700_000_000,
+                },
+                SessionClient {
+                    cols: 80,
+                    rows: 24,
+                    read_only: true,
+                    is_caller: false,
+                    attached_unix_s: 1_700_000_100,
+                },
+            ]
+        );
+        assert!(map_clients(SessionClientList { clients: vec![] }).is_empty());
     }
 
     #[test]
