@@ -40,6 +40,8 @@ pub struct AgentMark {
     pub kind: String,
     pub name: Option<String>,
     pub status: AgentStatus,
+    /// Unix second the agent entered its status; `None` when unknown.
+    pub state_since_unix_s: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +63,8 @@ pub struct AgentEntry {
     pub focused: bool,
     /// Advances whenever the agent's state changes; larger is more recent.
     pub change_seq: u64,
+    /// Unix second the agent entered its status; `None` when unknown.
+    pub state_since_unix_s: Option<u64>,
 }
 
 impl AgentEntry {
@@ -77,6 +81,18 @@ impl AgentEntry {
             .or(self.title.as_deref())
             .or(self.cwd.as_deref())
     }
+}
+
+/// A bounded plain-text snapshot of one pane, read without attaching.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaneText {
+    /// The pane's last visible lines, top to bottom, without escape sequences.
+    pub lines: Vec<String>,
+    /// The pane's size in cells; 0 when the backend did not report it.
+    pub cols: u32,
+    pub rows: u32,
+    /// Text the pane shows was left out: lines past the cap, or bytes past a line's limit.
+    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

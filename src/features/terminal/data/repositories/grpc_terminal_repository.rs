@@ -15,8 +15,8 @@ use crate::connection::ConnectionController;
 use crate::failure::AppFailure;
 use crate::features::terminal::data::feeds::grpc_feed::RECONNECT_BACKOFF;
 use crate::features::terminal::domain::entities::{
-    AgentEntry, AgentEventEntry, AgentMark, PaneEntry, ScrollStep, Space, SplitDirection, TabEntry,
-    TermLine,
+    AgentEntry, AgentEventEntry, AgentMark, PaneEntry, PaneText, ScrollStep, Space, SplitDirection,
+    TabEntry, TermLine,
 };
 use crate::features::terminal::domain::repositories::{
     AgentSink, Created, TerminalRepository, WatchEnd, WatchHandle,
@@ -26,9 +26,10 @@ use crate::net::agent_layouts::{
 };
 use crate::net::proto::{
     ActionAck, AgentEvent, AgentList, AgentMark as WireAgentMark, AgentMsg, CreateSpaceReq, Layout,
-    NewPaneReq, NewTabReq, PaneMsg, PaneTarget, RenamePaneReq, RenameSpaceReq, RenameTabReq,
-    ScrollDirection, ScrollReq, SessionRef, SpaceList, SplitDirection as WireSplitDirection,
-    SwitchSpaceReq, TabTarget, ToggleFullscreenReq, agent_event,
+    NewPaneReq, NewTabReq, PaneMsg, PaneTarget, PaneText as WirePaneText, PaneTextReq,
+    RenamePaneReq, RenameSpaceReq, RenameTabReq, ScrollDirection, ScrollReq, SessionRef, SpaceList,
+    SplitDirection as WireSplitDirection, SwitchSpaceReq, TabTarget, ToggleFullscreenReq,
+    agent_event,
 };
 use crate::net::pump::{Nap, Stop, Winner, race};
 use crate::net::{MuxrClient, error};
@@ -697,6 +698,25 @@ impl TerminalRepository for GrpcTerminalRepository {
             .into_inner();
         error::ack_result(&ack)
     }
+
+    async fn pane_text(
+        &self,
+        pane_id: u32,
+        is_plugin: bool,
+        max_lines: u32,
+    ) -> Result<PaneText, AppFailure> {
+        let session = self
+            .session_ref()
+            .ok_or_else(|| AppFailure::Internal(NO_SESSION.to_string()))?;
+        let client = self.client()?;
+        let text = client
+            .authed()
+            .get_pane_text(pane_text_request(session, pane_id, is_plugin, max_lines))
+            .await
+            .map_err(|status| self.map_status(&client, status))?
+            .into_inner();
+        map_pane_text(text)
+    }
 }
 
 /// The wire's `active` is per-connection, so each client shows its own selection.
@@ -764,7 +784,13 @@ fn map_agent_mark(mark: &WireAgentMark) -> AgentMark {
         kind: mark.kind.clone(),
         name: non_empty(&mark.name),
         status: AgentStatus::from_wire(mark.status),
+        state_since_unix_s: state_since(mark.state_since_unix_s),
     }
+}
+
+/// The wire's 0 is unknown: an older daemon, or the one read before muxrd saw the status.
+fn state_since(unix_s: u64) -> Option<u64> {
+    (unix_s != 0).then_some(unix_s)
 }
 
 /// The wire spells an absent optional string as empty.
@@ -822,6 +848,7 @@ fn map_agent(agent: AgentMsg, tab_key: String) -> AgentEntry {
         cwd: non_empty(&agent.cwd),
         focused: agent.focused,
         change_seq: agent.change_seq,
+        state_since_unix_s: state_since(agent.state_since_unix_s),
     }
 }
 
@@ -957,6 +984,35 @@ fn scroll_pane_request(
     }
 }
 
+fn pane_text_request(
+    session: SessionRef,
+    pane_id: u32,
+    is_plugin: bool,
+    max_lines: u32,
+) -> PaneTextReq {
+    PaneTextReq {
+        session: Some(session),
+        pane_id,
+        is_plugin,
+        max_lines,
+    }
+}
+
+/// A refusal (`ok: false`) fails through the same path a refused ack takes.
+fn map_pane_text(text: WirePaneText) -> Result<PaneText, AppFailure> {
+    error::ack_result(&ActionAck {
+        ok: text.ok,
+        error: text.error,
+        info: String::new(),
+    })?;
+    Ok(PaneText {
+        lines: text.lines,
+        cols: text.cols,
+        rows: text.rows,
+        truncated: text.truncated,
+    })
+}
+
 fn focused_pane(panes: &[PaneMsg]) -> Option<&PaneMsg> {
     panes
         .iter()
@@ -1042,6 +1098,7 @@ mod tests {
             kind: "claude".to_string(),
             name: String::new(),
             status: WireStatus::Blocked as i32,
+            state_since_unix_s: 0,
         });
         let mark = map_pane(&wire).agent.expect("mark");
         assert_eq!(mark.kind, "claude");
@@ -1052,6 +1109,7 @@ mod tests {
             kind: "x".to_string(),
             name: "bob".to_string(),
             status: 99,
+            state_since_unix_s: 0,
         });
         let mark = map_pane(&wire).agent.expect("mark");
         assert_eq!(mark.name.as_deref(), Some("bob"));
@@ -2262,6 +2320,84 @@ mod tests {
             ScrollStep::Down,
         );
         assert_eq!(down.direction, ScrollDirection::Down as i32);
+    }
+
+    #[test]
+    fn an_agent_stamp_maps_on_the_row_and_the_pane_mark_and_zero_reads_unknown() {
+        use crate::net::proto::AgentMark as WireMark;
+        let stamped = AgentMsg {
+            state_since_unix_s: 1_765_400_000,
+            ..agent_msg(1, 7, 1, 1)
+        };
+        assert_eq!(
+            map_agent(stamped, String::new()).state_since_unix_s,
+            Some(1_765_400_000)
+        );
+        let unknown = map_agent(agent_msg(1, 7, 1, 1), String::new());
+        assert_eq!(unknown.state_since_unix_s, None);
+
+        let mark = |state_since_unix_s| WireMark {
+            kind: "claude".to_string(),
+            state_since_unix_s,
+            ..Default::default()
+        };
+        assert_eq!(map_agent_mark(&mark(42)).state_since_unix_s, Some(42));
+        assert_eq!(map_agent_mark(&mark(0)).state_since_unix_s, None);
+    }
+
+    #[test]
+    fn pane_text_request_carries_the_bound_session_and_the_pane() {
+        let repo = repo(Some("zellij:dev"));
+        repo.bind(Some("zellij:dev".to_string()), Some("conn-1".to_string()));
+        let session = repo.session_ref().expect("bound");
+        let request = pane_text_request(session, 3, true, 12);
+        let session = request.session.expect("PaneTextReq.session is populated");
+        assert_eq!(
+            (session.session.as_str(), session.connection_id.as_str()),
+            ("zellij:dev", "conn-1")
+        );
+        assert_eq!(
+            (request.pane_id, request.is_plugin, request.max_lines),
+            (3, true, 12)
+        );
+    }
+
+    #[test]
+    fn a_pane_text_answer_maps_field_for_field_and_a_refusal_is_an_error() {
+        let wire = WirePaneText {
+            ok: true,
+            error: String::new(),
+            lines: vec!["$ cargo test".to_string(), "ok".to_string()],
+            cols: 80,
+            rows: 24,
+            truncated: true,
+        };
+        assert_eq!(
+            map_pane_text(wire),
+            Ok(PaneText {
+                lines: vec!["$ cargo test".to_string(), "ok".to_string()],
+                cols: 80,
+                rows: 24,
+                truncated: true,
+            })
+        );
+        let refused = WirePaneText {
+            ok: false,
+            error: "unsupported: herdr".to_string(),
+            ..Default::default()
+        };
+        let failure = map_pane_text(refused).expect_err("ok: false is a failure");
+        assert!(
+            matches!(failure, AppFailure::Network(ref detail) if detail.contains("unsupported:"))
+        );
+    }
+
+    #[test]
+    fn an_unbound_pane_text_read_is_an_internal_failure() {
+        assert!(matches!(
+            block_on(repo(None).pane_text(1, false, 0)),
+            Err(AppFailure::Internal(_))
+        ));
     }
 
     #[test]

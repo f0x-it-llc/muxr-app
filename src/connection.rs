@@ -32,6 +32,21 @@ pub const CAP_HOST_VITALS: &str = "host-vitals";
 /// `NewPaneReq.direction` places a tiled pane right of or below the focused one.
 pub const CAP_SPLIT_DIRECTION: &str = "split-direction";
 
+/// Gates `GetPaneText`, a bounded plain-text read of one pane without attaching.
+pub const CAP_PANE_TEXT: &str = "pane-text";
+
+/// `AgentMsg` and `AgentEvent` carry `state_since_unix_s`.
+pub const CAP_AGENT_STATE_SINCE: &str = "agent-state-since";
+
+/// Gates `ListSessionClients`.
+pub const CAP_SESSION_CLIENTS: &str = "session-clients";
+
+/// `SignalProcess` accepts STOP, CONT, QUIT, USR1 and USR2.
+pub const CAP_SIGNALS_EXTENDED: &str = "signals-extended";
+
+/// `AttachReq.view_only` is honoured.
+pub const CAP_ATTACH_VIEW_ONLY: &str = "attach-view-only";
+
 const UNKNOWN_VERSION: &str = "unknown";
 
 const MISSING_PIN: &str = "a pinned connection needs a certificate fingerprint";

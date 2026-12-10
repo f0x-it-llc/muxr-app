@@ -1529,6 +1529,7 @@ mod tests {
             kind: "claude".to_string(),
             name: None,
             status: AgentStatus::Blocked,
+            state_since_unix_s: None,
         });
         let acts = actions(false);
         let mut logic = |_state: &mut Log| {
@@ -1593,6 +1594,7 @@ mod tests {
                 kind: "codex".to_string(),
                 name: None,
                 status,
+                state_since_unix_s: None,
             });
         }
         assert_eq!(worst_status(panes.iter()), Some(AgentStatus::Done));

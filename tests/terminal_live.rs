@@ -2279,6 +2279,7 @@ fn streamed_agent(pane_id: u32, status: AgentStatus, change_seq: u64) -> AgentEn
         cwd: None,
         focused: false,
         change_seq,
+        state_since_unix_s: None,
     }
 }
 

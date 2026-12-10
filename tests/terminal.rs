@@ -3060,6 +3060,7 @@ fn agent(
         cwd: None,
         focused: false,
         change_seq,
+        state_since_unix_s: None,
     }
 }
 

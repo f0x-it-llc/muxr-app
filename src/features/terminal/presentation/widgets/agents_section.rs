@@ -288,6 +288,7 @@ mod tests {
             cwd: None,
             focused: false,
             change_seq: 1,
+            state_since_unix_s: None,
         }
     }
 

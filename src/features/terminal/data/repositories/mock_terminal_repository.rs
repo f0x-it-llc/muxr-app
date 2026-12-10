@@ -10,7 +10,8 @@ use std::time::Duration;
 use crate::agents::PREVIEW_AGENT_MARKS;
 use crate::failure::AppFailure;
 use crate::features::terminal::domain::entities::{
-    AgentEntry, AgentEventEntry, AgentMark, PaneEntry, Space, SplitDirection, TabEntry, TermLine,
+    AgentEntry, AgentEventEntry, AgentMark, PaneEntry, PaneText, Space, SplitDirection, TabEntry,
+    TermLine,
 };
 use crate::features::terminal::domain::repositories::{
     AgentSink, Created, TerminalRepository, WatchEnd, WatchHandle,
@@ -176,6 +177,7 @@ pub fn default_agents_for_preview() -> Vec<AgentEntry> {
                     cwd: Some(cwd.to_string()),
                     focused: false,
                     change_seq,
+                    state_since_unix_s: None,
                 }
             },
         )
@@ -281,10 +283,39 @@ fn mark_agents(mut tabs: Vec<TabEntry>) -> Vec<TabEntry> {
                     kind: a.kind.clone(),
                     name: a.name.clone(),
                     status: a.status,
+                    state_since_unix_s: a.state_since_unix_s,
                 });
         }
     }
     tabs
+}
+
+/// Keyed by terminal pane id; an unseeded pane reads as blank.
+static TEST_PANE_TEXT: Mutex<Option<HashMap<u32, PaneText>>> = Mutex::new(None);
+
+/// What the pane shows in full; `pane_text` cuts it to its `max_lines` the way the server does.
+pub fn seed_pane_text_for_tests(pane_id: u32, text: PaneText) {
+    lock_test_pane_text()
+        .get_or_insert_with(HashMap::new)
+        .insert(pane_id, text);
+}
+
+pub fn clear_pane_text_for_tests() {
+    *lock_test_pane_text() = None;
+}
+
+fn lock_test_pane_text() -> std::sync::MutexGuard<'static, Option<HashMap<u32, PaneText>>> {
+    TEST_PANE_TEXT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The server's line cap: 0 asks for 40, anything else is clamped to 1..=200.
+fn pane_text_cap(max_lines: u32) -> usize {
+    match max_lines {
+        0 => 40,
+        n => n.clamp(1, 200) as usize,
+    }
 }
 
 const VERB_LOG_CAP: usize = 64;
@@ -798,6 +829,30 @@ impl TerminalRepository for MockTerminalRepository {
             }
         })
     }
+
+    async fn pane_text(
+        &self,
+        pane_id: u32,
+        is_plugin: bool,
+        max_lines: u32,
+    ) -> Result<PaneText, AppFailure> {
+        clean_signals::time::sleep(MOCK_LATENCY).await;
+        if is_plugin {
+            return Err(AppFailure::Network(
+                "unsupported: a plugin pane has no text".to_string(),
+            ));
+        }
+        let mut text = lock_test_pane_text()
+            .as_ref()
+            .and_then(|seeded| seeded.get(&pane_id).cloned())
+            .unwrap_or_default();
+        let cap = pane_text_cap(max_lines);
+        if text.lines.len() > cap {
+            text.lines.drain(..text.lines.len() - cap);
+            text.truncated = true;
+        }
+        Ok(text)
+    }
 }
 
 #[cfg(test)]
@@ -836,6 +891,7 @@ mod tests {
             cwd: None,
             focused: true,
             change_seq: 1,
+            state_since_unix_s: None,
         };
         seed_agents(vec![agent.clone()]);
         assert_eq!(block_on(repo.list_agents()).expect("ok"), vec![agent]);
@@ -1354,5 +1410,34 @@ mod tests {
             ["1 logs", "2 worker"],
             "list_tabs now answers the newly-selected space"
         );
+    }
+
+    #[test]
+    fn seeded_pane_text_answers_its_last_lines_and_a_plugin_pane_is_refused() {
+        let repo = MockTerminalRepository::seeded();
+        clear_pane_text_for_tests();
+        assert_eq!(
+            block_on(repo.pane_text(7, false, 0)).expect("blank"),
+            PaneText::default()
+        );
+        seed_pane_text_for_tests(
+            7,
+            PaneText {
+                lines: vec!["one".into(), "two".into(), "three".into()],
+                cols: 80,
+                rows: 24,
+                truncated: false,
+            },
+        );
+        let text = block_on(repo.pane_text(7, false, 2)).expect("seeded");
+        assert_eq!(text.lines, vec!["two", "three"]);
+        assert_eq!((text.cols, text.rows, text.truncated), (80, 24, true));
+        let whole = block_on(repo.pane_text(7, false, 0)).expect("seeded");
+        assert_eq!((whole.lines.len(), whole.truncated), (3, false));
+        assert!(matches!(
+            block_on(repo.pane_text(7, true, 0)),
+            Err(AppFailure::Network(_))
+        ));
+        clear_pane_text_for_tests();
     }
 }

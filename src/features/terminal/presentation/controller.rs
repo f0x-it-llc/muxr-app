@@ -2564,6 +2564,8 @@ struct AttachSpec {
     resume: Arc<ResumeSlot>,
     /// So an auth expiry is fenced to the client the newest feed attached with, not whatever is live now.
     client: Arc<Mutex<Option<MuxrClient>>>,
+    /// Gate on `attach-view-only`; an older daemon ignores it.
+    view_only: bool,
 }
 
 impl LiveSession {
@@ -2582,6 +2584,7 @@ impl LiveSession {
                 auth_expired: Arc::new(AtomicBool::new(false)),
                 resume: controller.resume_slot(),
                 client: Arc::new(Mutex::new(None)),
+                view_only: false,
             };
             let (cols, rows) = emulator.borrow().size();
             let feed = spec.attach(cols, rows)?;
@@ -2743,6 +2746,7 @@ impl AttachSpec {
             rows,
             Box::new(move || flag.store(true, Ordering::Release)),
             Arc::clone(&self.resume),
+            self.view_only,
         ))
     }
 
@@ -6153,6 +6157,7 @@ mod tests {
             cwd: None,
             focused: false,
             change_seq: seq,
+            state_since_unix_s: None,
         }
     }
 

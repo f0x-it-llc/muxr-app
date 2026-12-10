@@ -24,9 +24,10 @@ use crate::net::proto::{
     ActionAck, AgentEvent, AgentList, AttachReq, Backend, BackendVersion, ClientFrame,
     CloseSpaceReq, ControlEvent, CreateSessionReq, CreateSpaceReq, CreateTokenReq, Empty, Layout,
     ListPushTargetsReq, ListPushTargetsResp, LoginRequest, LoginResponse, MouseInput, MouseKind,
-    NewPaneReq, NewTabReq, PaneTarget, RegisterPushTargetReq, RemovePushTargetReq, RenamePaneReq,
-    RenameSessionReq, RenameSpaceReq, RenameTabReq, ResizePaneReq, RevokeTokenReq, ScrollDirection,
-    ScrollReq, ServerFrame, SessionInfo, SessionList, SessionRef, SpaceList, SplitDirection,
+    NewPaneReq, NewTabReq, PaneTarget, PaneText, PaneTextReq, RegisterPushTargetReq,
+    RemovePushTargetReq, RenamePaneReq, RenameSessionReq, RenameSpaceReq, RenameTabReq,
+    ResizePaneReq, RevokeTokenReq, ScrollDirection, ScrollReq, ServerFrame, SessionClientList,
+    SessionClientsReq, SessionInfo, SessionList, SessionRef, SpaceList, SplitDirection,
     SwitchSpaceReq, TabTarget, ToggleFullscreenReq, TokenInfo, TokenList, VersionInfo,
     WriteToPaneReq, client_frame, server_frame,
 };
@@ -950,6 +951,20 @@ impl Muxr for FixtureService {
         require_bearer(&request)?;
         self.actions.record_scroll_pane(request.into_inner());
         Ok(Response::new(ack_ok()))
+    }
+
+    async fn get_pane_text(
+        &self,
+        _request: Request<PaneTextReq>,
+    ) -> Result<Response<PaneText>, Status> {
+        Err(unsupported("GetPaneText"))
+    }
+
+    async fn list_session_clients(
+        &self,
+        _request: Request<SessionClientsReq>,
+    ) -> Result<Response<SessionClientList>, Status> {
+        Err(unsupported("ListSessionClients"))
     }
 
     async fn rename_session(
