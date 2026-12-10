@@ -8,6 +8,7 @@ pub mod net;
 pub mod responsive;
 pub mod routes;
 pub mod ui;
+pub mod workbench;
 
 mod shell;
 

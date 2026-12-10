@@ -7,9 +7,10 @@ use frust_shared_preferences::{PrefsError, SharedPreferences};
 
 use crate::failure::AppFailure;
 use crate::features::settings::domain::entities::{
-    AppearancePrefs, CursorStyle, PollPrefs, Preferences,
+    AppearancePrefs, CursorStyle, PollPrefs, Preferences, WorkbenchPrefs,
 };
 use crate::features::settings::domain::repositories::PreferencesRepository;
+use crate::workbench::state::{RailMemory, RailState};
 
 // Key names match the Flutter app's preference names.
 const KEY_LAYOUT_REFRESH_SECONDS: &str = "pref_layout_refresh_seconds";
@@ -18,6 +19,9 @@ const KEY_CURSOR_STYLE: &str = "pref_cursor_style";
 const KEY_BELL_NOTIFICATIONS: &str = "pref_bell_notifications";
 const KEY_FONT_FAMILY: &str = "pref_font_family";
 const KEY_THEME_ID: &str = "pref_theme_id";
+const KEY_WORKBENCH_ENABLED: &str = "pref_workbench_enabled";
+const KEY_WORKBENCH_RAIL_LANDSCAPE: &str = "pref_workbench_rail_landscape";
+const KEY_WORKBENCH_RAIL_PORTRAIT: &str = "pref_workbench_rail_portrait";
 
 /// A zero period would spin the sessions poll.
 const MIN_LAYOUT_REFRESH_SECS: u32 = 1;
@@ -104,6 +108,58 @@ fn write_appearance(store: &SharedPreferences, prefs: AppearancePrefs) {
     }
 }
 
+fn rail_to_key(state: RailState) -> &'static str {
+    match state {
+        RailState::Expanded => "expanded",
+        RailState::Strip => "strip",
+        RailState::Hidden => "hidden",
+    }
+}
+
+fn rail_from_key(key: &str) -> Option<RailState> {
+    [RailState::Expanded, RailState::Strip, RailState::Hidden]
+        .into_iter()
+        .find(|state| rail_to_key(*state) == key)
+}
+
+/// Absent or unreadable values keep the default, field by field.
+fn read_workbench(store: &SharedPreferences) -> WorkbenchPrefs {
+    let defaults = WorkbenchPrefs::default();
+    let rail_for = |key: &str, fallback: RailState| {
+        store
+            .get_string(key)
+            .and_then(|value| rail_from_key(&value))
+            .unwrap_or(fallback)
+    };
+    WorkbenchPrefs {
+        enabled: store
+            .get_bool(KEY_WORKBENCH_ENABLED)
+            .unwrap_or(defaults.enabled),
+        rail: RailMemory::new(
+            rail_for(KEY_WORKBENCH_RAIL_LANDSCAPE, defaults.rail.landscape),
+            rail_for(KEY_WORKBENCH_RAIL_PORTRAIT, defaults.rail.portrait),
+        ),
+    }
+}
+
+fn write_workbench(store: &SharedPreferences, prefs: WorkbenchPrefs) {
+    if let Err(err) = store.set_bool(KEY_WORKBENCH_ENABLED, prefs.enabled) {
+        log::warn!("preferences: failed to persist workbench switch: {err}");
+    }
+    if let Err(err) = store.set_string(
+        KEY_WORKBENCH_RAIL_LANDSCAPE,
+        rail_to_key(prefs.rail.landscape),
+    ) {
+        log::warn!("preferences: failed to persist landscape rail: {err}");
+    }
+    if let Err(err) = store.set_string(
+        KEY_WORKBENCH_RAIL_PORTRAIT,
+        rail_to_key(prefs.rail.portrait),
+    ) {
+        log::warn!("preferences: failed to persist portrait rail: {err}");
+    }
+}
+
 fn write_theme_id(store: &SharedPreferences, id: String) {
     if let Err(err) = store.set_string(KEY_THEME_ID, id) {
         log::warn!("preferences: failed to persist theme: {err}");
@@ -161,6 +217,7 @@ impl PreferencesRepository for PrefsRepository {
                 layout_refresh_secs,
                 bell_notifications,
             },
+            workbench: read_workbench(&self.store),
         })
     }
 
@@ -199,6 +256,15 @@ impl PreferencesRepository for PrefsRepository {
             }
         });
         Ok(clamped)
+    }
+
+    async fn save_workbench_prefs(
+        &self,
+        prefs: WorkbenchPrefs,
+    ) -> Result<WorkbenchPrefs, AppFailure> {
+        let store = self.store.clone();
+        spawn_blocking(move || write_workbench(&store, prefs));
+        Ok(prefs)
     }
 }
 
@@ -444,6 +510,86 @@ mod tests {
             ..Preferences::defaults().appearance
         });
         assert_eq!(blank.theme_id, DEFAULT_THEME_ID);
+    }
+
+    #[test]
+    fn rail_keys_round_trip_for_every_state() {
+        for state in [RailState::Expanded, RailState::Strip, RailState::Hidden] {
+            assert_eq!(rail_from_key(rail_to_key(state)), Some(state));
+        }
+        assert_eq!(rail_from_key("floating"), None);
+    }
+
+    #[test]
+    fn workbench_prefs_round_trip_through_the_codec() {
+        let store = SharedPreferences::in_memory();
+        let prefs = WorkbenchPrefs {
+            enabled: true,
+            rail: RailMemory::new(RailState::Strip, RailState::Expanded),
+        };
+        write_workbench(&store, prefs);
+        assert_eq!(read_workbench(&store), prefs);
+    }
+
+    #[test]
+    fn a_store_from_the_previous_version_loads_the_workbench_defaults() {
+        let store = SharedPreferences::in_memory();
+        write_appearance(
+            &store,
+            AppearancePrefs {
+                font_size_px: 14,
+                ..Preferences::defaults().appearance
+            },
+        );
+        let loaded = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a current-thread runtime")
+            .block_on(over(&store).load_preferences())
+            .expect("loading never fails");
+
+        assert_eq!(loaded.workbench, WorkbenchPrefs::default());
+        assert_eq!(loaded.appearance.font_size_px, 14);
+    }
+
+    #[test]
+    fn an_unreadable_workbench_value_falls_back_per_field() {
+        let store = SharedPreferences::in_memory();
+        store
+            .set_string(KEY_WORKBENCH_ENABLED, "yes")
+            .expect("in-memory write");
+        store
+            .set_string(KEY_WORKBENCH_RAIL_LANDSCAPE, "floating")
+            .expect("in-memory write");
+        store
+            .set_string(KEY_WORKBENCH_RAIL_PORTRAIT, "strip")
+            .expect("in-memory write");
+
+        let read = read_workbench(&store);
+        assert!(!read.enabled);
+        assert_eq!(read.rail.landscape, RailState::Expanded);
+        assert_eq!(read.rail.portrait, RailState::Strip);
+    }
+
+    #[test]
+    fn saving_workbench_prefs_persists_through_the_repository() {
+        let store = SharedPreferences::in_memory();
+        let prefs = WorkbenchPrefs {
+            enabled: true,
+            rail: RailMemory::new(RailState::Hidden, RailState::Strip),
+        };
+        let saved = save_through_the_repository(over(&store).save_workbench_prefs(prefs))
+            .expect("saving never fails");
+        await_write("the portrait rail", || {
+            store.get_string(KEY_WORKBENCH_RAIL_PORTRAIT).as_deref() == Some("strip")
+        });
+        await_write("the switch", || {
+            store.get_bool(KEY_WORKBENCH_ENABLED) == Some(true)
+        });
+        await_write("the landscape rail", || {
+            store.get_string(KEY_WORKBENCH_RAIL_LANDSCAPE).as_deref() == Some("hidden")
+        });
+        assert_eq!(saved, prefs);
+        assert_eq!(read_workbench(&store), prefs);
     }
 
     #[test]

@@ -29,7 +29,7 @@ use crate::features::terminal::presentation::pages::terminal_page;
 
 pub(crate) const CONNECT_LOCATION: &str = "/";
 pub const SESSIONS_ROUTE: &str = "/sessions";
-const TERMINAL_ROUTE: &str = "/terminal";
+pub const TERMINAL_ROUTE: &str = "/terminal";
 pub const SETTINGS_ROUTE: &str = "/settings";
 pub const APP_SETTINGS_ROUTE: &str = "/settings/app";
 pub const TOKENS_ROUTE: &str = "/settings/tokens";

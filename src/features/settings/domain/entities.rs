@@ -2,6 +2,8 @@
 //!
 //! [`MintedToken`] is the only type that carries a secret, kept apart so `AuthToken`'s `Debug` and equality stay safe to format.
 
+use crate::workbench::state::RailMemory;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthToken {
     /// Also the token's key: tokens are never renamed and the daemon addresses one by name.
@@ -68,6 +70,7 @@ impl std::fmt::Debug for MintedToken {
 pub struct Preferences {
     pub appearance: AppearancePrefs,
     pub poll: PollPrefs,
+    pub workbench: WorkbenchPrefs,
 }
 
 impl Preferences {
@@ -83,6 +86,7 @@ impl Preferences {
                 layout_refresh_secs: DEFAULT_REFRESH_SECS,
                 bell_notifications: true,
             },
+            workbench: WorkbenchPrefs::default(),
         }
     }
 }
@@ -172,9 +176,23 @@ pub fn refresh_label(secs: u32) -> String {
     format!("every {secs}s")
 }
 
+/// The tablet workbench switch and the rail state it remembers per orientation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkbenchPrefs {
+    pub enabled: bool,
+    pub rail: RailMemory,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_workbench_is_off_by_default_with_the_default_rails() {
+        let defaults = Preferences::defaults().workbench;
+        assert!(!defaults.enabled);
+        assert_eq!(defaults.rail, RailMemory::default());
+    }
 
     #[test]
     fn a_tokens_meta_line_is_the_redesigns() {

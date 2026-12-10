@@ -1,0 +1,23 @@
+//! The tablet workbench: a persistent rail beside a stage. This module is the framework-free core;
+//! views and context wiring live elsewhere.
+
+pub mod mode;
+pub mod state;
+
+/// The workbench needs both the preference and a tablet-class window.
+pub fn workbench_enabled(prefs_enabled: bool, is_tablet: bool) -> bool {
+    prefs_enabled && is_tablet
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_workbench_needs_the_preference_and_a_tablet() {
+        assert!(workbench_enabled(true, true));
+        assert!(!workbench_enabled(true, false));
+        assert!(!workbench_enabled(false, true));
+        assert!(!workbench_enabled(false, false));
+    }
+}
