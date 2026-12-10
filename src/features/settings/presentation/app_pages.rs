@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use clean_signals_frust::{use_controller, use_failure_listener};
+use frust::icons::PANE_MARK;
 use frust::{
     AnyView, Component, Either, Get, GetUntracked, NavigatorController, Set, View, WindowMetrics,
     any, component, spawn_local, use_context,
@@ -18,7 +19,7 @@ use crate::features::connect::di::{
 };
 use crate::features::connect::domain::entities::SavedServer;
 use crate::features::connect::presentation::open_getting_started;
-use crate::features::pro::di::expect_pro_controller;
+use crate::features::pro::di::{expect_pro_controller, is_develop_build};
 use crate::features::pro::domain::entities::ServerLimitVerdict;
 use crate::features::pro::presentation::controller::{ProController, RestoreOutcome};
 use crate::features::pro::presentation::{
@@ -28,7 +29,7 @@ use crate::features::settings::di::{
     expect_auth_tokens_repository, expect_preferences_repository, expect_theme_selection,
 };
 use crate::features::settings::domain::entities::{
-    AppearancePrefs, CursorStyle, PollPrefs, font_size_label, refresh_label,
+    AppearancePrefs, CursorStyle, PollPrefs, WorkbenchPrefs, font_size_label, refresh_label,
 };
 use crate::responsive::Responsive;
 use crate::routes::{
@@ -39,6 +40,7 @@ use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::{SheetHandle, show_sheet};
 use crate::ui::themes;
 use crate::ui::toasts::app_toasts;
+use crate::workbench::presentation::{WorkbenchPrefsHandle, workbench_prefs_handle};
 
 use super::controller::{
     AppSettingsController, EpochFence, SavedServersController, saved_server_rows,
@@ -49,6 +51,8 @@ use super::widgets::{
 };
 
 const STORE_BUSY_TOAST: &str = "A store operation is already running";
+const WORKBENCH_PREVIEW_LABEL: &str = "Workbench layout (preview)";
+const WORKBENCH_PREVIEW_VALUE: &str = "develop builds, tablet windows";
 
 /// An estimate of everything outside the scroll band, not imported from `ui::sheet`'s private
 /// geometry; overestimating only shortens the band.
@@ -88,6 +92,7 @@ pub struct AppActions {
     pub controller: Arc<AppSettingsController>,
     pub pro: Arc<ProController>,
     pub servers: ServerActions,
+    pub workbench: WorkbenchPrefsHandle,
 }
 
 /// Saved-server actions, needing the device's store and keyring but no connection.
@@ -128,6 +133,7 @@ impl Component for AppSettingsScreen {
                 controller,
                 pro,
                 servers,
+                workbench: workbench_prefs_handle(),
             },
             servers_seen: None,
         }
@@ -137,6 +143,7 @@ impl Component for AppSettingsScreen {
         let appearance = state.actions.controller.appearance.get();
         let poll = state.actions.controller.poll.get();
         let restoring = state.actions.controller.restoring.get();
+        let workbench = state.actions.workbench.get();
         let entitlement = state.actions.pro.entitlement.get();
         let saved = state.actions.servers.controller.saved.get();
         let connected = state.actions.servers.connected_endpoint();
@@ -150,17 +157,24 @@ impl Component for AppSettingsScreen {
         let colors = Palette::from_theme(&theme);
         let responsive = Responsive::of(use_context::<WindowMetrics>());
 
+        let mut behaviour = widgets::poll_rows(&poll, &colors);
+        if is_develop_build() && responsive.is_tablet() {
+            behaviour.push(AppSettingsState::switch_row(
+                PANE_MARK,
+                WORKBENCH_PREVIEW_LABEL,
+                WORKBENCH_PREVIEW_VALUE,
+                workbench.enabled,
+                &colors,
+                |state: &mut AppSettingsState| state.actions.toggle_workbench(),
+            ));
+        }
         let mut groups: Vec<Group> = vec![
             (
                 CardColumn::Left,
                 "terminal",
                 widgets::appearance_rows(&appearance, theme_name, &colors),
             ),
-            (
-                CardColumn::Left,
-                "behaviour",
-                widgets::poll_rows(&poll, &colors),
-            ),
+            (CardColumn::Left, "behaviour", behaviour),
             (
                 CardColumn::Right,
                 widgets::PRO_GROUP_LABEL,
@@ -467,6 +481,22 @@ impl AppActions {
             ..current
         };
         spawn_local(async move { controller.set_poll_prefs(next).await });
+    }
+
+    /// Flips only the switch, keeping the live rail memory; the shell follows once it is stored.
+    pub fn toggle_workbench(&self) {
+        let controller = Arc::clone(&self.controller);
+        let live = self.workbench;
+        let current = live.get_untracked();
+        let next = WorkbenchPrefs {
+            enabled: !current.enabled,
+            ..current
+        };
+        spawn_local(async move {
+            if let Some(stored) = controller.set_workbench_prefs(next).await {
+                live.publish(stored);
+            }
+        });
     }
 
     pub fn restore_purchases(&self) {

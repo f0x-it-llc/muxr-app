@@ -1,0 +1,229 @@
+//! The workbench frame `shell_page` mounts on a tablet: a strip and a navigator column beside a
+//! stage hosting the inner navigator. Which columns show follows the rail state for the window's
+//! orientation, read at layout, so a rotation re-lays the frame without rebuilding the stage.
+
+use frust::authoring::{
+    BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color, EventCtx, EventResult, InputEvent,
+    LayoutCtx, PaintCtx, PaintScene, Point, SemanticsCtx, Size, View, Widget, build_child,
+    rebuild_child, route_event_single, teardown_child,
+};
+use frust::{
+    CrossAxisAlignment, GetUntracked, NavigatorController, colored_box, navigator, row, safe_area,
+    semantics,
+};
+
+use crate::AppState;
+use crate::features::servers::di::expect_servers_controller;
+use crate::features::settings::domain::entities::WorkbenchPrefs;
+use crate::responsive::Responsive;
+use crate::routes::{Nav, stage_transition};
+use crate::ui::palette::{Palette, active_theme};
+
+use super::state::{NAVIGATOR_WIDTH, Orientation, RailState, STRIP_WIDTH, effective_rail};
+
+pub const STRIP_LABEL: &str = "Servers and modes";
+pub const NAVIGATOR_LABEL: &str = "Navigator";
+
+/// No app bar, FAB or card-switcher stage: the frame replaces all three.
+pub(crate) fn workbench_page(
+    inner: &NavigatorController<AppState>,
+    nav: &Nav,
+    rule: Responsive,
+    prefs: WorkbenchPrefs,
+) -> impl View<AppState> {
+    let switcher = expect_servers_controller();
+    if switcher.open.get_untracked() {
+        switcher.close_stage();
+    }
+    let landing = nav.clone();
+    let mut pages = navigator(inner, move || landing.landing_page()).transition(stage_transition());
+    if let Some(route) = nav.landing_route() {
+        pages = pages.root_route(route);
+    }
+    let stage = frust::scaffold(nav.route_observer().observe(pages));
+
+    let rails = [Orientation::Landscape, Orientation::Portrait]
+        .map(|orientation| effective_rail(prefs.rail, orientation, rule.band));
+    let colors = Palette::from_theme(&active_theme());
+    safe_area(
+        row()
+            .child(rail_column(
+                STRIP_LABEL,
+                rails.map(strip_width),
+                true,
+                &colors,
+            ))
+            .child(rail_column(
+                NAVIGATOR_LABEL,
+                rails.map(navigator_width),
+                false,
+                &colors,
+            ))
+            .flex(1, stage)
+            .cross_axis(CrossAxisAlignment::Stretch),
+    )
+}
+
+fn strip_width(rail: RailState) -> f64 {
+    match rail {
+        RailState::Expanded | RailState::Strip => f64::from(STRIP_WIDTH),
+        RailState::Hidden => 0.0,
+    }
+}
+
+fn navigator_width(rail: RailState) -> f64 {
+    match rail {
+        RailState::Expanded => f64::from(NAVIGATOR_WIDTH),
+        RailState::Strip | RailState::Hidden => 0.0,
+    }
+}
+
+fn rail_column(
+    label: &'static str,
+    widths: [f64; 2],
+    clears_corner: bool,
+    colors: &Palette,
+) -> RailColumnView<impl View<AppState>> {
+    RailColumnView {
+        child: semantics(colored_box::<AppState>()).label(label),
+        widths,
+        clears_corner,
+        fill: colors.surface,
+    }
+}
+
+/// `widths` is `[landscape, portrait]`; a zero width hides the column from paint, input and the
+/// accessibility tree. The leading column starts its content below the top-leading window control.
+struct RailColumnView<V> {
+    child: V,
+    widths: [f64; 2],
+    clears_corner: bool,
+    fill: Color,
+}
+
+struct RailColumnWidget {
+    child: ChildPod,
+    widths: [f64; 2],
+    clears_corner: bool,
+    fill: Color,
+    shown: bool,
+}
+
+impl<State: 'static, V: View<State>> View<State> for RailColumnView<V> {
+    type Element = RailColumnWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> RailColumnWidget {
+        RailColumnWidget {
+            child: build_child(&self.child, ctx),
+            widths: self.widths,
+            clears_corner: self.clears_corner,
+            fill: self.fill,
+            shown: false,
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut RailColumnWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        let mut flags = rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
+        if prev.widths != self.widths || prev.clears_corner != self.clears_corner {
+            element.widths = self.widths;
+            element.clears_corner = self.clears_corner;
+            flags |= ChangeFlags::LAYOUT;
+        }
+        if prev.fill != self.fill {
+            element.fill = self.fill;
+            flags |= ChangeFlags::PAINT;
+        }
+        flags
+    }
+
+    fn teardown(&self, element: &mut RailColumnWidget, ctx: &mut BuildCtx<'_>) {
+        teardown_child(&self.child, &mut element.child, ctx);
+    }
+}
+
+impl Widget for RailColumnWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let window = ctx.window_size();
+        let width = match Orientation::of(window.width, window.height) {
+            Orientation::Landscape => self.widths[0],
+            Orientation::Portrait => self.widths[1],
+        };
+        self.shown = width > 0.0;
+        let height = if bc.max().height.is_finite() {
+            bc.max().height
+        } else {
+            bc.min().height
+        };
+        let top = if self.clears_corner {
+            ctx.window_insets().corner_insets.top_left.height.max(0.0)
+        } else {
+            0.0
+        };
+        let content = if self.shown {
+            Size::new(width, (height - top).max(0.0))
+        } else {
+            Size::ZERO
+        };
+        self.child
+            .layout_child(ctx, &BoxConstraints::tight(content));
+        self.child.set_origin(Point::new(0.0, top));
+        bc.constrain(Size::new(width, height))
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        if !self.shown {
+            return;
+        }
+        scene.fill_rect(ctx.origin(), ctx.size(), self.fill);
+        self.child.paint_child(ctx, scene);
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if !self.shown {
+            return EventResult::Ignored;
+        }
+        route_event_single(&mut self.child, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        if self.shown {
+            self.child.semantics_child(ctx);
+        }
+    }
+
+    fn hit_test_self(&self) -> bool {
+        self.shown
+    }
+
+    fn visit_focus_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        if self.shown {
+            visitor(&self.child);
+        }
+    }
+
+    frust::authoring::visit_children!(child);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_strip_shows_unless_the_rail_is_hidden() {
+        assert_eq!(strip_width(RailState::Expanded), 56.0);
+        assert_eq!(strip_width(RailState::Strip), 56.0);
+        assert_eq!(strip_width(RailState::Hidden), 0.0);
+    }
+
+    #[test]
+    fn the_navigator_column_shows_only_when_expanded() {
+        assert_eq!(navigator_width(RailState::Expanded), 272.0);
+        assert_eq!(navigator_width(RailState::Strip), 0.0);
+        assert_eq!(navigator_width(RailState::Hidden), 0.0);
+    }
+}

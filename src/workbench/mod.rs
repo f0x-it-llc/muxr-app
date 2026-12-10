@@ -1,7 +1,9 @@
-//! The tablet workbench: a persistent rail beside a stage. This module is the framework-free core;
-//! views and context wiring live elsewhere.
+//! The tablet workbench: a persistent rail beside a stage. `mode` and `state` are framework-free;
+//! `shell` is the frame `shell_page` mounts and `presentation` the live preference it reads.
 
 pub mod mode;
+pub mod presentation;
+pub mod shell;
 pub mod state;
 
 /// The workbench needs both the preference and a tablet-class window.

@@ -5,13 +5,14 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use frust::{
-    BackPolicy, Either, Get, GetUntracked, Location, NavigatorController, PushOptions, Resolution,
-    ResolvedPage, Route, RouteObserver, RouteParams, Router, RwSignal, Set, SizedBox,
-    TransitionSpec, View, shell_route,
+    BackPolicy, Curve, Either, Get, GetUntracked, Location, NavigatorController, PageTransition,
+    PushOptions, Resolution, ResolvedPage, Route, RouteObserver, RouteParams, Router, RwSignal,
+    Set, SizedBox, Timing, TransitionSpec, View, shell_route,
 };
 
 use crate::AppState;
@@ -220,6 +221,16 @@ pub struct BarState {
 
 pub const fn route_transition() -> TransitionSpec {
     TransitionSpec::glyph()
+}
+
+const STAGE_FADE: Duration = Duration::from_millis(120);
+
+/// The workbench stage swaps in place, so a route change fades rather than slides.
+pub const fn stage_transition() -> TransitionSpec {
+    TransitionSpec::new(
+        PageTransition::ReducedCrossfade,
+        Timing::Duration(STAGE_FADE, Curve::Linear),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -987,6 +998,14 @@ mod tests {
         assert_eq!(spec.timing, frust::Timing::ThemeDefault);
         assert!(spec.is_animated());
         assert_eq!(spec, TransitionSpec::glyph());
+    }
+
+    #[test]
+    fn the_workbench_stage_cross_fades_on_a_short_linear_clock() {
+        let spec = stage_transition();
+        assert_eq!(spec.preset, PageTransition::ReducedCrossfade);
+        assert_eq!(spec.timing, Timing::Duration(STAGE_FADE, Curve::Linear));
+        assert!(spec.is_animated());
     }
 
     #[test]

@@ -35,6 +35,9 @@ use crate::routes::{
 };
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::topbar::{BACK_LABEL, bar_icon, brand_leading};
+use crate::workbench;
+use crate::workbench::presentation::workbench_prefs;
+use crate::workbench::shell::workbench_page;
 
 const SETTINGS_LABEL: &str = "Settings";
 const PHONE_CARD_SCALE: f64 = 0.62;
@@ -69,6 +72,13 @@ pub(crate) fn shell_page(
 ) -> AnyView<AppState> // erasure: one return type for the host-wrapped shell
 {
     let rule = shell_responsive();
+    // A phone window never reads the preference store.
+    if rule.is_tablet() {
+        let prefs = workbench_prefs();
+        if workbench::workbench_enabled(prefs.enabled, rule.is_tablet()) {
+            return any(workbench_page(inner, &app_nav(), rule, prefs));
+        }
+    }
     let nav = app_nav();
     let switcher = expect_servers_controller();
     // A stage left open on another inner route would swallow its back press.

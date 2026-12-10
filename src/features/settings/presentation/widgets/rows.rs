@@ -17,6 +17,7 @@ use frust::{
     FlexChild, FlexView, GestureDetector, IconSource, Padding, SizedBox, ViewSeq, any, button,
     column, container, divider, flexible, icon, inflexible, safe_area, scroll_view, text,
 };
+use frust_glyph::toggle;
 
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
@@ -257,6 +258,21 @@ pub(in super::super) enum RowAction {
 /// A settings screen whose rows answer a tap; each matches every [`RowAction`] it can host.
 pub(in super::super) trait RowHost: 'static {
     fn row_tapped(&mut self, action: RowAction);
+
+    /// Reached through the host, the one row vocabulary the screens import.
+    fn switch_row(
+        mark: IconSource,
+        label: &'static str,
+        value: &'static str,
+        on: bool,
+        colors: &Palette,
+        on_toggle: impl Fn(&mut Self) + 'static,
+    ) -> AnyView<Self>
+    where
+        Self: Sized,
+    {
+        switch_row(RowMark::Vector(mark), label, value, on, colors, on_toggle)
+    }
 }
 
 /// The whole row is the tap target: a 28px chevron alone is unreachable on a phone.
@@ -298,6 +314,38 @@ pub(super) fn settings_row<S: RowHost>(
         RowAction::Static => any(box_),
         _ => any(GestureDetector(box_).on_tap(move |state: &mut S| state.row_tapped(action))),
     }
+}
+
+/// The switch owns its own tap target, so the row has no outer `GestureDetector`.
+fn switch_row<S: 'static>(
+    mark: RowMark,
+    label: &'static str,
+    value: &'static str,
+    on: bool,
+    colors: &Palette,
+    on_toggle: impl Fn(&mut S) + 'static,
+) -> AnyView<S> // erasure: keep accumulator into Vec<AnyView>
+{
+    let theme = active_theme();
+    let switch =
+        toggle::<S, _>(on, move |state: &mut S, _requested: bool| on_toggle(state)).label(label);
+    let body = stretch_column((
+        text(label).style(inked(&theme.type_scale.label_large, colors.fg)),
+        text(value).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
+    ))
+    .gap(ROW_LINE_GAP);
+    any(stretch_column((
+        Padding(
+            EdgeInsets::symmetric(ROW_PAD_X, ROW_PAD_Y),
+            centered_row(vec![
+                inflexible(mark_tile(mark, colors)),
+                flexible(1, body),
+                inflexible(switch),
+            ])
+            .gap(ROW_GAP),
+        ),
+        divider(colors.rule),
+    )))
 }
 
 pub(super) type TapAction<S> = Rc<dyn Fn(&mut S)>;

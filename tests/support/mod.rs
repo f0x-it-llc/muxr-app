@@ -393,6 +393,16 @@ pub fn setup() -> Owner {
     ambient
 }
 
+/// Switches the tablet workbench preference for the app the last `MuxrApp::init` built; call it with
+/// that init's owner ambient. Settled at once, so the store's own load never overwrites it.
+pub fn set_workbench(enabled: bool) {
+    let live = muxr::workbench::presentation::workbench_prefs_handle();
+    live.publish(muxr::features::settings::domain::entities::WorkbenchPrefs {
+        enabled,
+        ..live.get_untracked()
+    });
+}
+
 /// Pumps the task queue and rebuilds until `done()` is true; a 5s deadline fails the test instead of hanging.
 pub fn pump_until<S: 'static, V: View<S>>(
     root: &mut RenderRoot<S, V>,
