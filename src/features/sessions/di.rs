@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -92,6 +93,10 @@ pub struct ShellSessions {
     pub connection: Arc<ConnectionController>,
 }
 
+/// Starts a frame's own poller under a new owner, a child of the ambient one, carrying over the
+/// list of the controller it replaces when there is one.
+pub type StartShellSessions = fn(Option<&SessionsController>) -> (ShellSessions, Owner);
+
 /// Who started the shared controller: a frame, whose owner lives until its last holder leaves, or
 /// a page that predates the frame and keeps its own lifetime.
 enum Origin {
@@ -99,15 +104,46 @@ enum Origin {
     Page,
 }
 
+/// A frame holding the slot, and how it takes the list over when the page whose controller it
+/// polls through leaves: start its own poller under the owner it entered with, then adopt it.
+struct FrameHold {
+    parent: Option<Owner>,
+    start: StartShellSessions,
+    adopt: Rc<dyn Fn(ShellSessions)>,
+}
+
 struct Shared {
     sessions: ShellSessions,
     origin: Origin,
-    frame: bool,
+    frame: Option<FrameHold>,
     pages: usize,
+    /// A second `/sessions` mount that started its own controller while a page's was shared (a
+    /// shell replaced under the frame); it takes the slot over when that page leaves.
+    successor: Option<ShellSessions>,
+}
+
+/// Who holds the shared slot, read without changing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShellSessionsHolders {
+    /// The frame started the shared controller (rather than a page lending its own).
+    pub frame_started: bool,
+    pub frame_holds: bool,
+    pub pages: usize,
 }
 
 thread_local! {
     static SHARED: RefCell<Option<Shared>> = const { RefCell::new(None) };
+}
+
+/// `None` while nothing is shared.
+pub fn shell_sessions_holders() -> Option<ShellSessionsHolders> {
+    SHARED.with(|slot| {
+        slot.borrow().as_ref().map(|shared| ShellSessionsHolders {
+            frame_started: matches!(shared.origin, Origin::Frame(_)),
+            frame_holds: shared.frame.is_some(),
+            pages: shared.pages,
+        })
+    })
 }
 
 /// A `/sessions` mount joining a frame's controller rather than starting a second list poll;
@@ -123,50 +159,131 @@ pub fn join_shell_sessions() -> Option<Arc<SessionsController>> {
     })
 }
 
-/// A `/sessions` mount with its own controller, which a frame mounting later polls through.
+/// A `/sessions` mount with its own controller, which a frame mounting later polls through. With
+/// a page's controller already shared it waits as that page's successor.
 pub fn offer_page_sessions(sessions: ShellSessions) {
     SHARED.with(|slot| {
         let mut slot = slot.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(Shared {
-                sessions,
-                origin: Origin::Page,
-                frame: false,
-                pages: 1,
-            });
+        match slot.as_mut() {
+            None => {
+                *slot = Some(Shared {
+                    sessions,
+                    origin: Origin::Page,
+                    frame: None,
+                    pages: 1,
+                    successor: None,
+                });
+            }
+            Some(shared) if matches!(shared.origin, Origin::Page) => {
+                shared.successor = Some(sessions);
+            }
+            Some(_) => {}
         }
     });
 }
 
+/// A page that started the shared controller leaving hands the list on without a gap: to its
+/// successor when one mounted, else to a holding frame, which starts its own poller seeded from
+/// this one. The page's own poll stops in this same cleanup, so no two pollers ever run.
 pub fn leave_page_sessions(controller: &Arc<SessionsController>) {
+    if drop_successor(controller) {
+        return;
+    }
     let ended = take_if(controller, |shared| {
         shared.pages = shared.pages.saturating_sub(1);
-        matches!(shared.origin, Origin::Page) || (shared.pages == 0 && !shared.frame)
+        matches!(shared.origin, Origin::Page) || (shared.pages == 0 && shared.frame.is_none())
     });
-    if let Some(Origin::Frame(owner)) = ended {
-        owner.cleanup();
+    let Some(ended) = ended else {
+        return;
+    };
+    match ended.origin {
+        Origin::Frame(owner) => owner.cleanup(),
+        Origin::Page => hand_over(controller, ended.successor, ended.frame),
+    }
+}
+
+fn drop_successor(controller: &Arc<SessionsController>) -> bool {
+    SHARED.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(shared) = slot.as_mut() else {
+            return false;
+        };
+        let waiting = shared
+            .successor
+            .as_ref()
+            .is_some_and(|successor| Arc::ptr_eq(&successor.controller, controller));
+        if waiting {
+            shared.successor = None;
+        }
+        waiting
+    })
+}
+
+fn hand_over(
+    from: &SessionsController,
+    successor: Option<ShellSessions>,
+    frame: Option<FrameHold>,
+) {
+    let (sessions, origin) = match (successor, &frame) {
+        (Some(successor), _) => (successor, Origin::Page),
+        (None, Some(hold)) => {
+            let start = hold.start;
+            let (sessions, owner) = match &hold.parent {
+                Some(parent) => parent.with(|| start(Some(from))),
+                None => start(Some(from)),
+            };
+            (sessions, Origin::Frame(owner))
+        }
+        (None, None) => return,
+    };
+    let adopt = frame.as_ref().map(|hold| Rc::clone(&hold.adopt));
+    if adopt.is_some() {
+        sessions.controller.set_poll_while_covered(true);
+    }
+    let pages = usize::from(matches!(origin, Origin::Page));
+    SHARED.with(|slot| {
+        *slot.borrow_mut() = Some(Shared {
+            sessions: sessions.clone(),
+            origin,
+            frame,
+            pages,
+            successor: None,
+        })
+    });
+    if let Some(adopt) = adopt {
+        adopt(sessions);
     }
 }
 
 /// A mounting frame: the shared controller, or the one `start` makes when none is shared. The
-/// list then polls whatever covers the page.
-pub fn enter_frame_sessions(start: impl FnOnce() -> (ShellSessions, Owner)) -> ShellSessions {
+/// list then polls whatever covers the page. `adopt` hears of the poller the frame takes over
+/// when the page it polls through leaves.
+pub fn enter_frame_sessions(
+    start: StartShellSessions,
+    adopt: impl Fn(ShellSessions) + 'static,
+) -> ShellSessions {
+    let mut hold = Some(FrameHold {
+        parent: Owner::current(),
+        start,
+        adopt: Rc::new(adopt),
+    });
     let joined = SHARED.with(|slot| {
-        slot.borrow_mut().as_mut().map(|shared| {
-            shared.frame = true;
-            shared.sessions.clone()
-        })
+        let mut slot = slot.borrow_mut();
+        let shared = slot.as_mut()?;
+        shared.frame = hold.take();
+        Some(shared.sessions.clone())
     });
     let sessions = match joined {
         Some(sessions) => sessions,
         None => {
-            let (sessions, owner) = start();
+            let (sessions, owner) = start(None);
             SHARED.with(|slot| {
                 *slot.borrow_mut() = Some(Shared {
                     sessions: sessions.clone(),
                     origin: Origin::Frame(owner),
-                    frame: true,
+                    frame: hold.take(),
                     pages: 0,
+                    successor: None,
                 })
             });
             sessions
@@ -179,11 +296,15 @@ pub fn enter_frame_sessions(start: impl FnOnce() -> (ShellSessions, Owner)) -> S
 /// The frame going away hands the poll back to the page's own pause, ending it with no page left.
 pub fn leave_frame_sessions(controller: &Arc<SessionsController>) {
     let ended = take_if(controller, |shared| {
-        shared.frame = false;
+        shared.frame = None;
         shared.sessions.controller.set_poll_while_covered(false);
         matches!(shared.origin, Origin::Frame(_)) && shared.pages == 0
     });
-    if let Some(Origin::Frame(owner)) = ended {
+    if let Some(Shared {
+        origin: Origin::Frame(owner),
+        ..
+    }) = ended
+    {
         owner.cleanup();
     }
 }
@@ -198,20 +319,16 @@ pub fn is_shared_sessions(controller: &Arc<SessionsController>) -> bool {
 }
 
 /// Applies `update` to the slot when it holds `controller`, emptying it when `update` says the
-/// last holder left; the owner is cleaned up by the caller, outside the borrow.
+/// last holder left; the caller finishes with what was taken, outside the borrow.
 fn take_if(
     controller: &Arc<SessionsController>,
     update: impl FnOnce(&mut Shared) -> bool,
-) -> Option<Origin> {
+) -> Option<Shared> {
     SHARED.with(|slot| {
         let mut slot = slot.borrow_mut();
         let shared = slot
             .as_mut()
             .filter(|shared| Arc::ptr_eq(&shared.sessions.controller, controller))?;
-        if update(shared) {
-            slot.take().map(|shared| shared.origin)
-        } else {
-            None
-        }
+        if update(shared) { slot.take() } else { None }
     })
 }

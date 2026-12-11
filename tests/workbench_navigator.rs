@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use frust::{AnyView, Component, provide_context};
+use frust::{AnyView, Component, GetUntracked, provide_context};
 use frust_core::RenderRoot;
 use frust_text::TextContext;
 use kurbo::Size;
@@ -14,7 +14,10 @@ use kurbo::Size;
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::failure::AppFailure;
 use muxr::features::sessions::data::repositories::MockSessionsRepository;
-use muxr::features::sessions::di::{SharedSessionsRepository, join_shell_sessions};
+use muxr::features::sessions::di::{
+    SharedSessionsRepository, ShellSessionsHolders, is_shared_sessions, join_shell_sessions,
+    shell_sessions_holders,
+};
 use muxr::features::sessions::domain::entities::{
     CreateSessionParams, RenameRequest, Session, SessionAgent, SessionClient,
 };
@@ -330,5 +333,105 @@ fn switching_the_workbench_off_leaves_the_page_a_live_poller() {
     assert!(
         ONE_POLLER.contains(&lists),
         "the page keeps the frame's controller and its one poll: {lists}"
+    );
+}
+
+/// The validator's sequence, as switching the workbench on over a mounted `/sessions` plays it: the
+/// frame enters and polls through the page's own controller, then that page unmounts under it
+/// (the stage re-mounts inside the frame). The frame must take the list over without a gap.
+#[test]
+fn the_page_that_lent_its_poller_leaving_hands_the_list_to_the_frame() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(false);
+    let row = node_centers_by_value(&h.root, DEV);
+    h.tap_first(row, "the dev row");
+    assert_eq!(
+        shell_sessions_holders(),
+        Some(ShellSessionsHolders {
+            frame_started: false,
+            frame_holds: false,
+            pages: 1,
+        }),
+        "the page polls its own controller"
+    );
+    let before = h.lists_over_window();
+    assert!(
+        ONE_POLLER.contains(&before),
+        "the page's own poller: {before}"
+    );
+
+    set_workbench(true);
+    h.settle();
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    let controller = source.sessions().controller;
+    assert!(
+        is_shared_sessions(&controller),
+        "the frame polls a live shared controller, not the page's disposed one"
+    );
+    assert_eq!(
+        shell_sessions_holders(),
+        Some(ShellSessionsHolders {
+            frame_started: true,
+            frame_holds: true,
+            pages: 1,
+        }),
+        "the frame took the poller over and the re-mounted page joined it"
+    );
+    assert!(
+        controller.loaded.get_untracked() && controller.selected.get_untracked().is_some(),
+        "the list and the selection carried over from the page's controller"
+    );
+
+    let polls = controller.polls_taken();
+    let after = h.lists_over_window();
+    assert!(
+        ONE_POLLER.contains(&after),
+        "the same cadence after the page left, from one poller: {after}"
+    );
+    assert!(
+        controller.polls_taken() > polls,
+        "the frame's controller is the one polling"
+    );
+}
+
+/// The reverse: the frame leaves while the page sharing its poller stays, and the page polls on.
+#[test]
+fn the_frame_leaving_while_the_page_stays_leaves_the_page_polling() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(false);
+    set_workbench(true);
+    h.settle();
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    let controller = source.sessions().controller;
+    let before = h.lists_over_window();
+    assert!(
+        ONE_POLLER.contains(&before),
+        "one poller while the frame holds the list: {before}"
+    );
+
+    set_workbench(false);
+    h.settle();
+    assert!(NavigatorSource::current().is_none(), "the frame left");
+    assert_eq!(
+        shell_sessions_holders(),
+        Some(ShellSessionsHolders {
+            frame_started: true,
+            frame_holds: false,
+            pages: 1,
+        }),
+        "the page alone holds the poller the frame started"
+    );
+    assert!(is_shared_sessions(&controller), "the same controller");
+    let polls = controller.polls_taken();
+    let after = h.lists_over_window();
+    assert!(
+        ONE_POLLER.contains(&after),
+        "the page polls on, alone: {after}"
+    );
+    assert!(
+        controller.polls_taken() > polls,
+        "and it is that controller"
     );
 }

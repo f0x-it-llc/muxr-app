@@ -247,6 +247,26 @@ impl SessionsController {
         self.retarget_agents();
     }
 
+    /// Starts where `previous`, a controller on the same connection that is going away, left off:
+    /// its list, selection and offline state, so taking a poll over neither empties the list nor
+    /// spends a list call. `false`, carrying nothing, when it had no list loaded or is gone.
+    pub fn carry_over_from(&self, previous: &SessionsController) -> bool {
+        if previous.loaded.try_get_untracked() != Some(true) {
+            return false;
+        }
+        let Some(sessions) = previous.sessions.try_get_untracked() else {
+            return false;
+        };
+        self.set_offline(previous.is_offline());
+        self.selected
+            .set(previous.selected.try_get_untracked().flatten());
+        self.sessions.set(sessions);
+        self.loaded.set(true);
+        self.first_load_settled.set(true);
+        self.retarget_agents();
+        true
+    }
+
     pub fn set_offline(&self, offline: bool) {
         self.offline.store(offline, Ordering::Relaxed);
     }

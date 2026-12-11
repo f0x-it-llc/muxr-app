@@ -599,14 +599,15 @@ fn spawn_list_poll(
 
 /// A workbench frame's sessions poller under a new owner, a child of the ambient one: one
 /// controller with its first load, list poll and wake refresh, which `/sessions` mounts join. The
-/// owner is the caller's to clean up once the frame and every page have left.
-pub fn start_shell_sessions() -> (ShellSessions, Owner) {
+/// owner is the caller's to clean up once the frame and every page have left. Taking over from
+/// `previous`, the poller starts on its list and skips the first load it already made.
+pub fn start_shell_sessions(previous: Option<&SessionsController>) -> (ShellSessions, Owner) {
     let owner = Owner::new();
-    let sessions = owner.with(shell_sessions_poller);
+    let sessions = owner.with(|| shell_sessions_poller(previous));
     (sessions, owner)
 }
 
-fn shell_sessions_poller() -> ShellSessions {
+fn shell_sessions_poller(previous: Option<&SessionsController>) -> ShellSessions {
     let controller = use_controller::<SessionsController, AppFailure>(|| {
         SessionsController::new(expect_sessions_repository())
     });
@@ -618,8 +619,10 @@ fn shell_sessions_poller() -> ShellSessions {
     if let Some(servers) = servers.clone() {
         on_cleanup(move || servers.sessions_left());
     }
-    let first_load = Arc::clone(&controller);
-    spawn_local(async move { first_load.refresh_background().await });
+    if !previous.is_some_and(|previous| controller.carry_over_from(previous)) {
+        let first_load = Arc::clone(&controller);
+        spawn_local(async move { first_load.refresh_background().await });
+    }
     spawn_list_poll(
         expect_preferences_repository(),
         Arc::clone(&controller),

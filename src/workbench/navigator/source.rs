@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use frust::{Get, GetUntracked, Owner, RwSignal, Set};
+use frust::{Get, GetUntracked, Owner, RwSignal, Set, Track, Update, WithUntracked};
 
 use crate::features::monitor::di::{VitalsSummaryController, expect_vitals_summary};
 use crate::features::pro::di::{
@@ -17,6 +17,7 @@ use crate::features::pro::presentation::controller::ProController;
 use crate::features::sessions::di::{
     ShellSessions, enter_frame_sessions, is_shared_sessions, leave_frame_sessions,
 };
+use crate::features::sessions::presentation::controllers::SessionsController;
 use crate::features::sessions::presentation::pages::start_shell_sessions;
 
 use super::model::{
@@ -27,6 +28,9 @@ pub struct NavigatorSource {
     owner: Owner,
     disposed: Cell<bool>,
     sessions: RefCell<ShellSessions>,
+    /// Bumped whenever `sessions` is re-pointed (the frame taking the list over from a page that
+    /// left), so a tracked read of [`Self::sessions`] moves to the new poller's signals.
+    handovers: RwSignal<u64>,
     pub attached: RwSignal<Option<AttachedView>>,
     pub filter: RwSignal<String>,
     pub view: RwSignal<NavView>,
@@ -48,6 +52,7 @@ impl NavigatorSource {
             let stale = !is_shared_sessions(&current.sessions.borrow().controller);
             if stale {
                 *current.sessions.borrow_mut() = enter_frame();
+                current.handovers.update(|count| *count += 1);
             }
             return current;
         }
@@ -58,6 +63,7 @@ impl NavigatorSource {
             owner: owner.clone(),
             disposed: Cell::new(false),
             sessions: RefCell::new(sessions),
+            handovers: RwSignal::new(0),
             attached: RwSignal::new(None),
             filter: RwSignal::new(String::new()),
             view: RwSignal::new(NavView::Sessions),
@@ -78,7 +84,9 @@ impl NavigatorSource {
         })
     }
 
+    /// Tracked: a handover to the frame's own poller re-runs the reader.
     pub fn sessions(&self) -> ShellSessions {
+        self.handovers.track();
         self.sessions.borrow().clone()
     }
 
@@ -103,14 +111,32 @@ impl NavigatorSource {
         if self.disposed.get() || self.attached.get_untracked() == view {
             return;
         }
-        let session = view.as_ref().map(|view| view.session_id.clone());
         self.attached.set(view);
-        let controller = &self.sessions.borrow().controller;
-        if let Some(id) = session
-            && controller.selected.get_untracked().as_deref() != Some(id.as_str())
-        {
+        self.select_attached(&self.sessions.borrow().controller);
+    }
+
+    fn select_attached(&self, controller: &Arc<SessionsController>) {
+        let Some(id) = self
+            .attached
+            .with_untracked(|view| view.as_ref().map(|view| view.session_id.clone()))
+        else {
+            return;
+        };
+        if controller.selected.get_untracked().as_deref() != Some(id.as_str()) {
             controller.select_and_refresh_agents(&id);
         }
+    }
+
+    /// The poller the frame took over once the page it polled through left: the attached session
+    /// stays the selection, and tracked readers move to its signals.
+    fn adopt(&self, sessions: ShellSessions) {
+        if self.disposed.get() {
+            return;
+        }
+        sessions.controller.set_detail_visible(true);
+        self.select_attached(&sessions.controller);
+        *self.sessions.borrow_mut() = sessions;
+        self.handovers.update(|count| *count += 1);
     }
 
     /// Tracked; `None` before the connection has reported its server.
@@ -167,7 +193,11 @@ impl NavigatorSource {
 }
 
 fn enter_frame() -> ShellSessions {
-    let sessions = enter_frame_sessions(start_shell_sessions);
+    let sessions = enter_frame_sessions(start_shell_sessions, |sessions| {
+        if let Some(source) = NavigatorSource::current() {
+            source.adopt(sessions);
+        }
+    });
     sessions.controller.set_detail_visible(true);
     sessions
 }
