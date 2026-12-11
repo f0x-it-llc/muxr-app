@@ -1,0 +1,1097 @@
+//! The map's picture: one region per server (the live one first, then cached, locked and
+//! never-seen ones), each holding session cards with a thumbnail per tab. Framework-free; the
+//! view layer carries out the [`MapTarget`] a tap yields and offers a long-press's [`MapAction`]s.
+
+use std::time::Duration;
+
+use crate::agents::AgentStatus;
+use crate::connection::ServerInfo;
+use crate::features::servers::domain::entities::{FaceKind, PageSnapshot, ServerFace};
+use crate::features::sessions::domain::entities::{
+    PaneRect, Session, SessionAgent, SessionBackend, TabSummary, ThirdMetric,
+};
+use crate::ui::recency;
+
+const SEPARATOR: &str = " \u{b7} ";
+pub const RESURRECT_CAPTION: &str = "attach to resurrect";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scope {
+    ThisServer,
+    #[default]
+    AllServers,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Chip {
+    #[default]
+    All,
+    NeedsYou,
+    Working,
+    Saved,
+}
+
+/// Zoom steps of the map, in percent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ZoomLevel {
+    P50,
+    #[default]
+    P64,
+    P80,
+    P100,
+}
+
+impl ZoomLevel {
+    pub const STEPS: [ZoomLevel; 4] = [
+        ZoomLevel::P50,
+        ZoomLevel::P64,
+        ZoomLevel::P80,
+        ZoomLevel::P100,
+    ];
+
+    pub fn percent(self) -> u32 {
+        match self {
+            ZoomLevel::P50 => 50,
+            ZoomLevel::P64 => 64,
+            ZoomLevel::P80 => 80,
+            ZoomLevel::P100 => 100,
+        }
+    }
+
+    pub fn label(self) -> String {
+        format!("{}%", self.percent())
+    }
+
+    pub fn scale(self) -> f64 {
+        f64::from(self.percent()) / 100.0
+    }
+
+    fn position(self) -> usize {
+        Self::STEPS
+            .iter()
+            .position(|step| *step == self)
+            .unwrap_or(0)
+    }
+
+    /// The next step up; the largest stays put.
+    pub fn zoomed_in(self) -> ZoomLevel {
+        Self::STEPS[(self.position() + 1).min(Self::STEPS.len() - 1)]
+    }
+
+    /// The next step down; the smallest stays put.
+    pub fn zoomed_out(self) -> ZoomLevel {
+        Self::STEPS[self.position().saturating_sub(1)]
+    }
+
+    pub fn can_zoom_in(self) -> bool {
+        self != ZoomLevel::P100
+    }
+
+    pub fn can_zoom_out(self) -> bool {
+        self != ZoomLevel::P50
+    }
+
+    /// The step nearest a free percentage, e.g. after a pinch; ties go to the smaller step.
+    pub fn nearest(percent: f64) -> ZoomLevel {
+        let mut best = ZoomLevel::P50;
+        let mut gap = f64::MAX;
+        for step in Self::STEPS {
+            let distance = (f64::from(step.percent()) - percent).abs();
+            if distance < gap {
+                gap = distance;
+                best = step;
+            }
+        }
+        best
+    }
+}
+
+/// The connected server and what it listed.
+#[derive(Clone, Copy)]
+pub struct MapLive<'a> {
+    pub info: &'a ServerInfo,
+    pub sessions: &'a [Session],
+    /// The session `agents` belong to: agent rows carry no session id of their own.
+    pub agents_of: Option<&'a str>,
+    /// Per-agent rows; they put a status mark on the tab they sit in.
+    pub agents: &'a [SessionAgent],
+}
+
+/// The attached session and tab, on the live server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapAttached {
+    pub session_id: String,
+    pub tab: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+pub struct MapInput<'a> {
+    pub live: Option<MapLive<'a>>,
+    pub attached: Option<&'a MapAttached>,
+    /// Every saved server in order; the `Live` face is the live region's label source.
+    pub faces: &'a [ServerFace],
+    pub scope: Scope,
+    pub chip: Chip,
+    /// `pro` reports the multiple-servers feature blocked: other servers cannot be switched to.
+    pub servers_blocked: bool,
+    pub now_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MapTarget {
+    /// A tab of the connected server.
+    OpenTab {
+        session: String,
+        tab: u32,
+    },
+    /// Another server, then one of its tabs.
+    SwitchOpen {
+        endpoint: String,
+        session: String,
+        tab: u32,
+    },
+    /// A saved session: bring it back and attach; `endpoint` is `None` on the connected server.
+    Resurrect {
+        endpoint: Option<String>,
+        session: String,
+    },
+    Unlock {
+        endpoint: String,
+    },
+    /// Switching servers needs Pro.
+    Paywall,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapAction {
+    Open,
+    Rename,
+    Close,
+    Kill,
+    Detach,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabThumb {
+    pub index: u32,
+    pub name: String,
+    pub panes: Vec<PaneRect>,
+    pub mark: Option<AgentStatus>,
+    pub bell: bool,
+    pub is_here: bool,
+    pub target: MapTarget,
+    pub actions: Vec<MapAction>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionCard {
+    pub id: String,
+    pub name: String,
+    pub backend: Option<SessionBackend>,
+    pub backend_label: String,
+    pub subtitle: String,
+    pub tabs: Vec<TabThumb>,
+    pub saved: bool,
+    /// `attach to resurrect` for a saved session.
+    pub caption: Option<String>,
+    pub live: bool,
+    pub is_attached: bool,
+    pub target: MapTarget,
+    pub actions: Vec<MapAction>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionState {
+    Live,
+    Cached,
+    Locked,
+    Never,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerRegion {
+    pub endpoint: String,
+    pub title: String,
+    pub state: RegionState,
+    pub sessions: Vec<SessionCard>,
+    /// Unlock, on a locked region.
+    pub action: Option<MapTarget>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChipCounts {
+    pub needs_you: usize,
+    pub working: usize,
+    pub saved: usize,
+}
+
+/// What the filter chips count over the unfiltered map.
+pub fn chip_counts(input: &MapInput) -> ChipCounts {
+    let all = MapInput {
+        chip: Chip::All,
+        ..*input
+    };
+    let mut counts = ChipCounts::default();
+    for card in build(&all).iter().flat_map(|region| &region.sessions) {
+        counts.needs_you += card.tabs_in(Chip::NeedsYou);
+        counts.working += card.tabs_in(Chip::Working);
+        counts.saved += usize::from(card.saved);
+    }
+    counts
+}
+
+pub fn build(input: &MapInput) -> Vec<ServerRegion> {
+    let mut regions = Vec::new();
+    if let Some(live) = input.live {
+        regions.push(live_region(input, &live));
+    }
+    if input.scope == Scope::AllServers {
+        for face in input.faces {
+            if let Some(region) = face_region(input, face) {
+                regions.push(region);
+            }
+        }
+    }
+    regions
+}
+
+impl MapInput<'_> {
+    fn is_attached(&self, session: &str) -> bool {
+        self.attached.is_some_and(|here| here.session_id == session)
+    }
+}
+
+impl SessionCard {
+    fn tabs_in(&self, chip: Chip) -> usize {
+        self.tabs.iter().filter(|tab| tab.matches(chip)).count()
+    }
+
+    fn matches(&self, chip: Chip) -> bool {
+        match chip {
+            Chip::All => true,
+            Chip::Saved => self.saved,
+            Chip::NeedsYou | Chip::Working => self.tabs.iter().any(|tab| tab.matches(chip)),
+        }
+    }
+}
+
+impl TabThumb {
+    fn matches(&self, chip: Chip) -> bool {
+        match chip {
+            Chip::All => true,
+            Chip::NeedsYou => self.mark == Some(AgentStatus::Blocked),
+            Chip::Working => self.mark == Some(AgentStatus::Working),
+            Chip::Saved => false,
+        }
+    }
+}
+
+fn live_region(input: &MapInput, live: &MapLive) -> ServerRegion {
+    let label = input
+        .faces
+        .iter()
+        .find(|face| face.kind == FaceKind::Live || face.endpoint == live.info.endpoint)
+        .map_or(live.info.endpoint.as_str(), |face| face.label.as_str());
+    let mutable_server = !live.info.is_read_only;
+    let sessions = live
+        .sessions
+        .iter()
+        .map(|session| {
+            let agents: Vec<&SessionAgent> = live
+                .agents
+                .iter()
+                .filter(|_| live.agents_of == Some(session.id.as_str()))
+                .collect();
+            card(input, session, &agents, Placement::Live, mutable_server)
+        })
+        .collect();
+    ServerRegion {
+        endpoint: live.info.endpoint.clone(),
+        title: format!(
+            "{label}{SEPARATOR}live{SEPARATOR}{}ms",
+            live.info.latency_ms
+        ),
+        state: RegionState::Live,
+        sessions: filtered(sessions, input.chip),
+        action: None,
+    }
+}
+
+fn face_region(input: &MapInput, face: &ServerFace) -> Option<ServerRegion> {
+    let (state, suffix, sessions) = match &face.kind {
+        FaceKind::Live => return None,
+        FaceKind::Cached {
+            sessions,
+            last_seen_ms,
+            page,
+        } => {
+            let elapsed = Duration::from_millis((input.now_ms - last_seen_ms).max(0) as u64);
+            let cards = match page {
+                Some(page) => cards_of_page(input, face, page),
+                None => glimpse_cards(input, face, sessions),
+            };
+            (
+                RegionState::Cached,
+                format!("last seen {}", recency::age_label(elapsed)),
+                cards,
+            )
+        }
+        FaceKind::Locked => (RegionState::Locked, "locked".to_string(), Vec::new()),
+        FaceKind::Never => (RegionState::Never, "never seen".to_string(), Vec::new()),
+        FaceKind::Failed { .. } => (RegionState::Failed, "unreachable".to_string(), Vec::new()),
+    };
+    let sessions = filtered(sessions, input.chip);
+    if input.chip != Chip::All && sessions.is_empty() {
+        return None;
+    }
+    let action = (state == RegionState::Locked).then(|| MapTarget::Unlock {
+        endpoint: face.endpoint.clone(),
+    });
+    Some(ServerRegion {
+        endpoint: face.endpoint.clone(),
+        title: format!("{}{SEPARATOR}{suffix}", face.label),
+        state,
+        sessions,
+        action,
+    })
+}
+
+fn cards_of_page(input: &MapInput, face: &ServerFace, page: &PageSnapshot) -> Vec<SessionCard> {
+    page.sessions
+        .iter()
+        .map(|session| card(input, session, &[], Placement::Other(&face.endpoint), false))
+        .collect()
+}
+
+fn glimpse_cards(
+    input: &MapInput,
+    face: &ServerFace,
+    glimpses: &[crate::features::servers::domain::entities::SessionGlimpse],
+) -> Vec<SessionCard> {
+    glimpses
+        .iter()
+        .map(|glimpse| {
+            let saved = !glimpse.running;
+            let target = switch_target(
+                input,
+                MapTarget::SwitchOpen {
+                    endpoint: face.endpoint.clone(),
+                    session: glimpse.name.clone(),
+                    tab: 0,
+                },
+                saved.then(|| MapTarget::Resurrect {
+                    endpoint: Some(face.endpoint.clone()),
+                    session: glimpse.name.clone(),
+                }),
+            );
+            SessionCard {
+                id: glimpse.name.clone(),
+                name: glimpse.name.clone(),
+                backend: backend_named(&glimpse.backend),
+                backend_label: glimpse.backend.clone(),
+                subtitle: format!("{}{SEPARATOR}{}", glimpse.backend, glimpse.meta_line),
+                tabs: Vec::new(),
+                saved,
+                caption: saved.then(|| RESURRECT_CAPTION.to_string()),
+                live: false,
+                is_attached: false,
+                target,
+                actions: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+fn backend_named(label: &str) -> Option<SessionBackend> {
+    [
+        SessionBackend::Zellij,
+        SessionBackend::Herdr,
+        SessionBackend::Tmux,
+        SessionBackend::Rex,
+    ]
+    .into_iter()
+    .find(|backend| backend.label() == label)
+}
+
+fn filtered(cards: Vec<SessionCard>, chip: Chip) -> Vec<SessionCard> {
+    cards
+        .into_iter()
+        .filter(|card| card.matches(chip))
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+enum Placement<'a> {
+    Live,
+    Other(&'a str),
+}
+
+/// Another server's target is the paywall when Pro blocks switching; `resurrect` replaces `open`
+/// for a saved session.
+fn switch_target(input: &MapInput, open: MapTarget, resurrect: Option<MapTarget>) -> MapTarget {
+    if input.servers_blocked {
+        return MapTarget::Paywall;
+    }
+    resurrect.unwrap_or(open)
+}
+
+fn card(
+    input: &MapInput,
+    session: &Session,
+    agents: &[&SessionAgent],
+    placement: Placement,
+    mutable_server: bool,
+) -> SessionCard {
+    let live_here = matches!(placement, Placement::Live);
+    let saved = !session.status.is_live();
+    let attached = live_here && input.is_attached(&session.id);
+    let mutable = live_here && mutable_server && session.backend != SessionBackend::Herdr;
+    let tabs: Vec<TabThumb> = if saved {
+        Vec::new()
+    } else {
+        session
+            .layout
+            .tabs_detail
+            .iter()
+            .map(|tab| thumb(input, session, tab, agents, placement, mutable, attached))
+            .collect()
+    };
+    let first_tab = session
+        .layout
+        .focused_tab()
+        .or(session.layout.tabs_detail.first())
+        .map_or(0, |tab| tab.index);
+    let open_tab = |tab: u32| match placement {
+        Placement::Live => MapTarget::OpenTab {
+            session: session.id.clone(),
+            tab,
+        },
+        Placement::Other(endpoint) => switch_target(
+            input,
+            MapTarget::SwitchOpen {
+                endpoint: endpoint.to_string(),
+                session: session.id.clone(),
+                tab,
+            },
+            None,
+        ),
+    };
+    let target = if saved {
+        match placement {
+            Placement::Live => MapTarget::Resurrect {
+                endpoint: None,
+                session: session.id.clone(),
+            },
+            Placement::Other(endpoint) => switch_target(
+                input,
+                open_tab(0),
+                Some(MapTarget::Resurrect {
+                    endpoint: Some(endpoint.to_string()),
+                    session: session.id.clone(),
+                }),
+            ),
+        }
+    } else {
+        open_tab(first_tab)
+    };
+    let mut actions = Vec::new();
+    if mutable {
+        actions.extend([MapAction::Rename, MapAction::Kill]);
+    }
+    if attached {
+        actions.push(MapAction::Detach);
+    }
+    SessionCard {
+        id: session.id.clone(),
+        name: session.name.clone(),
+        backend: Some(session.backend),
+        backend_label: session.backend.label().to_string(),
+        subtitle: subtitle(session),
+        tabs,
+        saved,
+        caption: saved.then(|| RESURRECT_CAPTION.to_string()),
+        live: live_here,
+        is_attached: attached,
+        target,
+        actions,
+    }
+}
+
+fn thumb(
+    input: &MapInput,
+    session: &Session,
+    tab: &TabSummary,
+    agents: &[&SessionAgent],
+    placement: Placement,
+    mutable: bool,
+    attached: bool,
+) -> TabThumb {
+    let mark = agents
+        .iter()
+        .filter(|agent| match agent.tab_position {
+            Some(position) => position == tab.index,
+            None => agent.tab_name == tab.name,
+        })
+        .map(|agent| agent.status)
+        .max_by_key(|status| status.priority());
+    let is_here = attached && input.attached.and_then(|here| here.tab) == Some(tab.index);
+    let (target, actions) = match placement {
+        Placement::Live => {
+            let mut actions = vec![MapAction::Open];
+            if mutable {
+                actions.extend([MapAction::Rename, MapAction::Close]);
+            }
+            (
+                MapTarget::OpenTab {
+                    session: session.id.clone(),
+                    tab: tab.index,
+                },
+                actions,
+            )
+        }
+        Placement::Other(endpoint) => (
+            switch_target(
+                input,
+                MapTarget::SwitchOpen {
+                    endpoint: endpoint.to_string(),
+                    session: session.id.clone(),
+                    tab: tab.index,
+                },
+                None,
+            ),
+            vec![MapAction::Open],
+        ),
+    };
+    TabThumb {
+        index: tab.index,
+        name: tab.name.clone(),
+        panes: tab
+            .panes
+            .iter()
+            .filter(|pane| !pane.floating)
+            .filter_map(|pane| pane.rect)
+            .collect(),
+        mark,
+        bell: tab.has_bell,
+        is_here,
+        target,
+        actions,
+    }
+}
+
+fn plural(count: u32, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+/// `zellij · 4 tabs · 2 clients`, `herdr · 2 spaces · 3 tabs`, or `tmux · 3 tabs saved`.
+fn subtitle(session: &Session) -> String {
+    let backend = session.backend.label();
+    let tabs = plural(session.layout.tabs, "tab");
+    match session.layout.third {
+        ThirdMetric::Clients(n) => {
+            format!(
+                "{backend}{SEPARATOR}{tabs}{SEPARATOR}{}",
+                plural(n, "client")
+            )
+        }
+        ThirdMetric::Spaces(n) => {
+            format!(
+                "{backend}{SEPARATOR}{}{SEPARATOR}{tabs}",
+                plural(n, "space")
+            )
+        }
+        ThirdMetric::TabsSaved(n) => {
+            format!("{backend}{SEPARATOR}{} saved", plural(n, "tab"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::connection::TrustMode;
+    use crate::features::servers::domain::entities::SessionGlimpse;
+    use crate::features::sessions::domain::entities::{LayoutSummary, PaneSummary, SessionStatus};
+
+    const NOW_MS: i64 = 10_000_000;
+
+    fn info(read_only: bool) -> ServerInfo {
+        ServerInfo {
+            endpoint: "live:7777".to_string(),
+            trust_mode: TrustMode::System,
+            tls_label: String::new(),
+            version: String::new(),
+            latency_ms: 32,
+            backend_versions: Vec::new(),
+            available_backends: Vec::new(),
+            capabilities: BTreeSet::new(),
+            is_read_only: read_only,
+            server_version: String::new(),
+            latest_version: None,
+        }
+    }
+
+    fn pane(id: u32, rect: Option<PaneRect>, floating: bool) -> PaneSummary {
+        PaneSummary {
+            id,
+            title: String::new(),
+            cwd: None,
+            focused: false,
+            floating,
+            exited: false,
+            rect,
+        }
+    }
+
+    fn rect(x: f32, w: f32) -> PaneRect {
+        PaneRect {
+            x,
+            y: 0.0,
+            w,
+            h: 1.0,
+        }
+    }
+
+    fn tab(index: u32, name: &str, bell: bool) -> TabSummary {
+        TabSummary {
+            index,
+            name: name.to_string(),
+            focused: index == 0,
+            has_bell: bell,
+            panes: vec![
+                pane(1, Some(rect(0.0, 0.5)), false),
+                pane(2, Some(rect(0.5, 0.5)), false),
+                pane(3, Some(rect(0.2, 0.2)), true),
+                pane(4, None, false),
+            ],
+        }
+    }
+
+    fn session(id: &str, backend: SessionBackend, status: SessionStatus) -> Session {
+        let live = status.is_live();
+        Session {
+            id: id.to_string(),
+            name: id.to_string(),
+            status,
+            backend,
+            age_secs: 60,
+            has_bell: false,
+            is_current: false,
+            layout: LayoutSummary {
+                tabs: 2,
+                panes: 4,
+                third: if live {
+                    ThirdMetric::Clients(2)
+                } else {
+                    ThirdMetric::TabsSaved(2)
+                },
+                preview: Vec::new(),
+                tabs_detail: if live {
+                    vec![tab(0, "main", false), tab(1, "logs", true)]
+                } else {
+                    Vec::new()
+                },
+                space: None,
+            },
+            agents: None,
+        }
+    }
+
+    fn agent(tab: u32, status: AgentStatus) -> SessionAgent {
+        SessionAgent {
+            pane_id: 1,
+            tab_position: Some(tab),
+            space_id: None,
+            space_name: None,
+            tab_name: String::new(),
+            kind: "claude".to_string(),
+            name: None,
+            display_kind: None,
+            status,
+            title: None,
+            summary: None,
+            change_seq: 0,
+        }
+    }
+
+    fn face(endpoint: &str, kind: FaceKind) -> ServerFace {
+        ServerFace {
+            endpoint: endpoint.to_string(),
+            label: endpoint.trim_end_matches(":7777").to_string(),
+            trust_mode: TrustMode::System,
+            read_only: false,
+            kind,
+        }
+    }
+
+    fn cached(sessions: Vec<Session>) -> FaceKind {
+        FaceKind::Cached {
+            sessions: Vec::new(),
+            last_seen_ms: NOW_MS - 3 * 3_600_000,
+            page: Some(Arc::new(PageSnapshot {
+                sessions,
+                info: None,
+                read_only: false,
+            })),
+        }
+    }
+
+    struct Rig {
+        info: ServerInfo,
+        sessions: Vec<Session>,
+        agents: Vec<SessionAgent>,
+        faces: Vec<ServerFace>,
+        attached: Option<MapAttached>,
+        scope: Scope,
+        chip: Chip,
+        blocked: bool,
+    }
+
+    impl Rig {
+        fn new() -> Rig {
+            Rig {
+                info: info(false),
+                sessions: vec![
+                    session("dev", SessionBackend::Zellij, SessionStatus::Running),
+                    session("old", SessionBackend::Tmux, SessionStatus::Resurrectible),
+                ],
+                agents: vec![
+                    agent(1, AgentStatus::Blocked),
+                    agent(0, AgentStatus::Working),
+                ],
+                faces: vec![
+                    face("live:7777", FaceKind::Live),
+                    face(
+                        "cache:7777",
+                        cached(vec![session(
+                            "remote",
+                            SessionBackend::Zellij,
+                            SessionStatus::Running,
+                        )]),
+                    ),
+                    face("lock:7777", FaceKind::Locked),
+                    face("new:7777", FaceKind::Never),
+                ],
+                attached: Some(MapAttached {
+                    session_id: "dev".to_string(),
+                    tab: Some(1),
+                }),
+                scope: Scope::AllServers,
+                chip: Chip::All,
+                blocked: false,
+            }
+        }
+
+        fn regions(&self) -> Vec<ServerRegion> {
+            build(&self.input())
+        }
+
+        fn input(&self) -> MapInput<'_> {
+            MapInput {
+                live: Some(MapLive {
+                    info: &self.info,
+                    sessions: &self.sessions,
+                    agents_of: Some("dev"),
+                    agents: &self.agents,
+                }),
+                attached: self.attached.as_ref(),
+                faces: &self.faces,
+                scope: self.scope,
+                chip: self.chip,
+                servers_blocked: self.blocked,
+                now_ms: NOW_MS,
+            }
+        }
+    }
+
+    #[test]
+    fn regions_run_live_then_cached_then_locked_then_never_seen() {
+        let regions = Rig::new().regions();
+        let titles: Vec<&str> = regions.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "live \u{b7} live \u{b7} 32ms",
+                "cache \u{b7} last seen 3 hours ago",
+                "lock \u{b7} locked",
+                "new \u{b7} never seen",
+            ]
+        );
+        let states: Vec<RegionState> = regions.iter().map(|r| r.state).collect();
+        assert_eq!(
+            states,
+            [
+                RegionState::Live,
+                RegionState::Cached,
+                RegionState::Locked,
+                RegionState::Never
+            ]
+        );
+    }
+
+    #[test]
+    fn this_server_scope_shows_only_the_live_region() {
+        let mut rig = Rig::new();
+        rig.scope = Scope::ThisServer;
+        assert_eq!(rig.regions().len(), 1);
+    }
+
+    #[test]
+    fn a_cached_servers_cards_come_from_its_snapshot_and_are_not_live() {
+        let regions = Rig::new().regions();
+        let cache = &regions[1];
+        assert_eq!(cache.sessions.len(), 1);
+        let card = &cache.sessions[0];
+        assert_eq!(card.name, "remote");
+        assert!(!card.live);
+        assert_eq!(card.tabs.len(), 2);
+        assert!(card.tabs.iter().all(|t| !t.is_here && t.mark.is_none()));
+        assert_eq!(
+            card.tabs[1].target,
+            MapTarget::SwitchOpen {
+                endpoint: "cache:7777".to_string(),
+                session: "remote".to_string(),
+                tab: 1
+            }
+        );
+        assert_eq!(card.tabs[1].actions, [MapAction::Open]);
+        assert!(card.actions.is_empty());
+    }
+
+    #[test]
+    fn a_cached_server_without_a_snapshot_falls_back_to_its_glimpses() {
+        let mut rig = Rig::new();
+        rig.faces[1].kind = FaceKind::Cached {
+            sessions: vec![
+                SessionGlimpse {
+                    name: "a".to_string(),
+                    backend: "tmux".to_string(),
+                    running: true,
+                    meta_line: "1h \u{b7} 2 tabs".to_string(),
+                },
+                SessionGlimpse {
+                    name: "b".to_string(),
+                    backend: "rex".to_string(),
+                    running: false,
+                    meta_line: "2d".to_string(),
+                },
+            ],
+            last_seen_ms: NOW_MS,
+            page: None,
+        };
+        let regions = rig.regions();
+        let cards = &regions[1].sessions;
+        assert_eq!(regions[1].title, "cache \u{b7} last seen just now");
+        assert_eq!(cards[0].backend, Some(SessionBackend::Tmux));
+        assert!(cards[0].tabs.is_empty() && !cards[0].saved);
+        assert!(cards[1].saved);
+        assert_eq!(
+            cards[1].target,
+            MapTarget::Resurrect {
+                endpoint: Some("cache:7777".to_string()),
+                session: "b".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn locked_and_never_seen_regions_hold_no_sessions() {
+        let regions = Rig::new().regions();
+        assert!(regions[2].sessions.is_empty() && regions[3].sessions.is_empty());
+        assert_eq!(
+            regions[2].action,
+            Some(MapTarget::Unlock {
+                endpoint: "lock:7777".to_string()
+            })
+        );
+        assert_eq!(regions[3].action, None);
+    }
+
+    #[test]
+    fn the_card_subtitle_names_backend_tabs_and_clients() {
+        let regions = Rig::new().regions();
+        assert_eq!(
+            regions[0].sessions[0].subtitle,
+            "zellij \u{b7} 2 tabs \u{b7} 2 clients"
+        );
+        assert_eq!(regions[0].sessions[1].subtitle, "tmux \u{b7} 2 tabs saved");
+    }
+
+    #[test]
+    fn a_saved_session_has_no_thumbnails_and_a_resurrect_caption() {
+        let regions = Rig::new().regions();
+        let old = &regions[0].sessions[1];
+        assert!(old.saved && old.tabs.is_empty());
+        assert_eq!(old.caption.as_deref(), Some("attach to resurrect"));
+        assert_eq!(
+            old.target,
+            MapTarget::Resurrect {
+                endpoint: None,
+                session: "old".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn thumbnails_keep_tiled_pane_rects_and_the_agent_mark() {
+        let regions = Rig::new().regions();
+        let tabs = &regions[0].sessions[0].tabs;
+        assert_eq!(tabs[0].panes, [rect(0.0, 0.5), rect(0.5, 0.5)]);
+        assert_eq!(tabs[0].mark, Some(AgentStatus::Working));
+        assert_eq!(tabs[1].mark, Some(AgentStatus::Blocked));
+        assert!(tabs[1].bell && !tabs[0].bell);
+    }
+
+    #[test]
+    fn is_here_marks_exactly_the_attached_tab() {
+        let rig = Rig::new();
+        let regions = rig.regions();
+        let here: Vec<(&str, u32)> = regions
+            .iter()
+            .flat_map(|r| &r.sessions)
+            .flat_map(|c| c.tabs.iter().map(move |t| (c.id.as_str(), t)))
+            .filter(|(_, t)| t.is_here)
+            .map(|(id, t)| (id, t.index))
+            .collect();
+        assert_eq!(here, [("dev", 1)]);
+        assert!(regions[0].sessions[0].is_attached);
+    }
+
+    #[test]
+    fn nothing_is_here_without_an_attachment() {
+        let mut rig = Rig::new();
+        rig.attached = None;
+        let regions = rig.regions();
+        assert!(regions[0].sessions[0].tabs.iter().all(|t| !t.is_here));
+    }
+
+    #[test]
+    fn chips_keep_sessions_with_a_tab_in_that_state() {
+        let mut rig = Rig::new();
+        rig.chip = Chip::NeedsYou;
+        let regions = rig.regions();
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].sessions.len(), 1);
+        rig.chip = Chip::Working;
+        assert_eq!(rig.regions()[0].sessions[0].id, "dev");
+        rig.chip = Chip::Saved;
+        let regions = rig.regions();
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].sessions.len(), 1);
+        assert_eq!(regions[0].sessions[0].id, "old");
+    }
+
+    #[test]
+    fn chip_counts_cover_the_unfiltered_map() {
+        let mut rig = Rig::new();
+        rig.chip = Chip::Saved;
+        assert_eq!(
+            chip_counts(&rig.input()),
+            ChipCounts {
+                needs_you: 1,
+                working: 1,
+                saved: 1
+            }
+        );
+    }
+
+    #[test]
+    fn tab_and_session_actions_follow_the_info_sheet_rule() {
+        let regions = Rig::new().regions();
+        let dev = &regions[0].sessions[0];
+        assert_eq!(
+            dev.tabs[0].actions,
+            [MapAction::Open, MapAction::Rename, MapAction::Close]
+        );
+        assert_eq!(
+            dev.actions,
+            [MapAction::Rename, MapAction::Kill, MapAction::Detach]
+        );
+        assert_eq!(
+            regions[0].sessions[1].actions,
+            [MapAction::Rename, MapAction::Kill]
+        );
+    }
+
+    #[test]
+    fn read_only_drops_every_mutating_action_but_keeps_detach() {
+        let mut rig = Rig::new();
+        rig.info = info(true);
+        let regions = rig.regions();
+        let dev = &regions[0].sessions[0];
+        assert_eq!(dev.tabs[0].actions, [MapAction::Open]);
+        assert_eq!(dev.actions, [MapAction::Detach]);
+        assert!(regions[0].sessions[1].actions.is_empty());
+    }
+
+    #[test]
+    fn herdr_sessions_are_never_mutable() {
+        let mut rig = Rig::new();
+        rig.sessions[0].backend = SessionBackend::Herdr;
+        let regions = rig.regions();
+        let dev = &regions[0].sessions[0];
+        assert_eq!(dev.tabs[0].actions, [MapAction::Open]);
+        assert_eq!(dev.actions, [MapAction::Detach]);
+    }
+
+    #[test]
+    fn a_blocked_servers_feature_turns_other_servers_targets_into_the_paywall() {
+        let mut rig = Rig::new();
+        rig.blocked = true;
+        let regions = rig.regions();
+        assert_eq!(regions[1].sessions[0].target, MapTarget::Paywall);
+        assert!(
+            regions[1].sessions[0]
+                .tabs
+                .iter()
+                .all(|t| t.target == MapTarget::Paywall)
+        );
+        // The connected server and unlocking stay open.
+        assert!(matches!(
+            regions[0].sessions[0].target,
+            MapTarget::OpenTab { .. }
+        ));
+        assert!(matches!(regions[2].action, Some(MapTarget::Unlock { .. })));
+    }
+
+    #[test]
+    fn a_card_opens_its_focused_tab() {
+        let regions = Rig::new().regions();
+        assert_eq!(
+            regions[0].sessions[0].target,
+            MapTarget::OpenTab {
+                session: "dev".to_string(),
+                tab: 0
+            }
+        );
+    }
+
+    #[test]
+    fn zoom_steps_clamp_at_both_ends() {
+        assert_eq!(ZoomLevel::P100.zoomed_in(), ZoomLevel::P100);
+        assert_eq!(ZoomLevel::P50.zoomed_out(), ZoomLevel::P50);
+        assert_eq!(ZoomLevel::P64.zoomed_in(), ZoomLevel::P80);
+        assert_eq!(ZoomLevel::P64.zoomed_out(), ZoomLevel::P50);
+        assert!(!ZoomLevel::P100.can_zoom_in() && ZoomLevel::P80.can_zoom_in());
+        assert!(!ZoomLevel::P50.can_zoom_out() && ZoomLevel::P64.can_zoom_out());
+    }
+
+    #[test]
+    fn zoom_labels_and_nearest_step() {
+        let labels: Vec<String> = ZoomLevel::STEPS.iter().map(|z| z.label()).collect();
+        assert_eq!(labels, ["50%", "64%", "80%", "100%"]);
+        assert_eq!(ZoomLevel::default(), ZoomLevel::P64);
+        assert_eq!(ZoomLevel::nearest(10.0), ZoomLevel::P50);
+        assert_eq!(ZoomLevel::nearest(75.0), ZoomLevel::P80);
+        assert_eq!(ZoomLevel::nearest(400.0), ZoomLevel::P100);
+        assert!((ZoomLevel::P64.scale() - 0.64).abs() < f64::EPSILON);
+    }
+}

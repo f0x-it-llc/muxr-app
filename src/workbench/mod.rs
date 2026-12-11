@@ -1,8 +1,9 @@
 //! The tablet workbench: a persistent rail beside a stage. `mode` and `state` are framework-free;
 //! `shell` is the frame `shell_page` mounts, `presentation` the live preference it reads and
-//! `navigator` the data its navigator column shows and `switcher` the go-to-anything index.
+//! `navigator` the data its navigator column shows and `switcher` the go-to-anything index and `map` the all-servers overview.
 
 pub mod commands;
+pub mod map;
 pub mod mode;
 pub mod navigator;
 pub mod presentation;
