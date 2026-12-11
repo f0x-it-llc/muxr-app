@@ -247,13 +247,29 @@ pub fn build(input: &MapInput) -> Vec<ServerRegion> {
         regions.push(live_region(input, &live));
     }
     if input.scope == Scope::AllServers {
-        for face in input.faces {
-            if let Some(region) = face_region(input, face) {
-                regions.push(region);
-            }
-        }
+        let mut others: Vec<ServerRegion> = input
+            .faces
+            .iter()
+            .filter_map(|face| face_region(input, face))
+            .collect();
+        // Stable: the saved order survives inside each state group.
+        others.sort_by_key(|region| region.state.rank());
+        regions.extend(others);
     }
     regions
+}
+
+impl RegionState {
+    /// Display order: live, cached, unreachable, locked, never seen.
+    fn rank(self) -> u8 {
+        match self {
+            RegionState::Live => 0,
+            RegionState::Cached => 1,
+            RegionState::Failed => 2,
+            RegionState::Locked => 3,
+            RegionState::Never => 4,
+        }
+    }
 }
 
 impl MapInput<'_> {
@@ -838,6 +854,57 @@ mod tests {
     }
 
     #[test]
+    fn interleaved_faces_are_grouped_by_state_keeping_saved_order() {
+        let mut rig = Rig::new();
+        let remote = |name: &str| {
+            cached(vec![session(
+                name,
+                SessionBackend::Zellij,
+                SessionStatus::Running,
+            )])
+        };
+        rig.faces = vec![
+            face("live:7777", FaceKind::Live),
+            face("never-a:7777", FaceKind::Never),
+            face("cache-a:7777", remote("a")),
+            face("lock-a:7777", FaceKind::Locked),
+            face("cache-b:7777", remote("b")),
+            face(
+                "failed-a:7777",
+                FaceKind::Failed {
+                    message: "down".to_string(),
+                },
+            ),
+            face("lock-b:7777", FaceKind::Locked),
+            face("never-b:7777", FaceKind::Never),
+            face(
+                "failed-b:7777",
+                FaceKind::Failed {
+                    message: "down".to_string(),
+                },
+            ),
+        ];
+        let regions = rig.regions();
+        let endpoints: Vec<&str> = regions.iter().map(|r| r.endpoint.as_str()).collect();
+        assert_eq!(
+            endpoints,
+            [
+                "live:7777",
+                "cache-a:7777",
+                "cache-b:7777",
+                "failed-a:7777",
+                "failed-b:7777",
+                "lock-a:7777",
+                "lock-b:7777",
+                "never-a:7777",
+                "never-b:7777",
+            ]
+        );
+        assert_eq!(regions[0].state, RegionState::Live);
+        assert_eq!(regions[3].state, RegionState::Failed);
+    }
+
+    #[test]
     fn this_server_scope_shows_only_the_live_region() {
         let mut rig = Rig::new();
         rig.scope = Scope::ThisServer;
@@ -1060,6 +1127,52 @@ mod tests {
             MapTarget::OpenTab { .. }
         ));
         assert!(matches!(regions[2].action, Some(MapTarget::Unlock { .. })));
+    }
+
+    #[test]
+    fn free_tier_action_lists_keep_the_live_server_and_lock_the_others() {
+        let mut rig = Rig::new();
+        rig.blocked = true;
+        rig.faces[1] = face(
+            "cache:7777",
+            cached(vec![
+                session("remote", SessionBackend::Zellij, SessionStatus::Running),
+                session("gone", SessionBackend::Tmux, SessionStatus::Resurrectible),
+            ]),
+        );
+        let regions = rig.regions();
+        // Live server: unchanged by the block.
+        let dev = &regions[0].sessions[0];
+        assert_eq!(
+            dev.tabs[0].actions,
+            [MapAction::Open, MapAction::Rename, MapAction::Close]
+        );
+        assert_eq!(
+            dev.actions,
+            [MapAction::Rename, MapAction::Kill, MapAction::Detach]
+        );
+        assert!(matches!(dev.tabs[0].target, MapTarget::OpenTab { .. }));
+        assert_eq!(
+            regions[0].sessions[1].actions,
+            [MapAction::Rename, MapAction::Kill]
+        );
+        assert!(matches!(
+            regions[0].sessions[1].target,
+            MapTarget::Resurrect { endpoint: None, .. }
+        ));
+        // Another server: tabs only open (to the paywall); sessions carry no actions.
+        let remote = &regions[1].sessions[0];
+        assert!(!remote.tabs.is_empty());
+        for tab in &remote.tabs {
+            assert_eq!(tab.actions, [MapAction::Open]);
+            assert_eq!(tab.target, MapTarget::Paywall);
+        }
+        assert!(remote.actions.is_empty());
+        assert_eq!(remote.target, MapTarget::Paywall);
+        let gone = &regions[1].sessions[1];
+        assert!(gone.saved);
+        assert!(gone.actions.is_empty());
+        assert_eq!(gone.target, MapTarget::Paywall);
     }
 
     #[test]
