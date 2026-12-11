@@ -10,6 +10,7 @@ pub mod presentation;
 pub mod shell;
 pub mod state;
 pub mod status;
+pub mod strip;
 pub mod switcher;
 
 /// The workbench needs both the preference and a tablet-class window.

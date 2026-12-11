@@ -9,19 +9,25 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use frust::{provide_context, use_context};
+use frust::{NavigatorController, provide_context, use_context};
 use frust_glyph::SwitcherBack;
 
 use super::data::{MockLastSeenStore, PrefsLastSeenStore};
 use super::domain::entities::{LastSeen, SeenServer, SessionGlimpse};
 use super::domain::repositories::LastSeenStore;
-use super::presentation::controller::{ServersSwitcherController, install_landing};
+use super::presentation::controller::install_landing;
+pub use super::presentation::controller::{ServersSwitcherController, SwitchGate};
+pub use super::presentation::widgets::faces::last_seen_label;
+use crate::AppState;
 use crate::connection::{SessionRenewer, expect_connection_controller};
 use crate::features::connect::di::{
     expect_credential_service, expect_keyring, expect_saved_servers, saved_servers,
 };
 use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::pro::di::expect_pro_controller;
+use crate::features::pro::domain::entities::ProFeature;
+use crate::features::pro::presentation::UpgradeContext;
+use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
 use crate::routes::app_nav;
 
 /// The close ramp (320 ms, 120 ms under reduced motion) keeps painting peer cards after close; the component drops any peer the next view omits at once.
@@ -408,6 +414,28 @@ pub fn expect_switcher_back() -> SwitcherBack {
 
 pub fn use_servers_controller() -> Option<Arc<ServersSwitcherController>> {
     use_context::<Arc<ServersSwitcherController>>()
+}
+
+/// The select path's gates for a tap from the workbench strip: unverified confirm aside, the
+/// paywall and the add-server hand-off the phone switcher uses.
+pub fn strip_gate(
+    overlays: &NavigatorController<AppState>,
+    nav: &crate::routes::Nav,
+) -> SwitchGate {
+    SwitchGate::standard(overlays, &expect_pro_controller(), nav)
+}
+
+/// The free tier's Monitor mode opens the same upgrade sheet the vitals teaser does.
+pub fn show_monitor_upgrade(overlays: &NavigatorController<AppState>) {
+    show_upgrade_sheet_for(
+        overlays,
+        expect_pro_controller(),
+        ProFeature::ServerMonitor,
+        UpgradeContext {
+            on_unlocked: std::rc::Rc::new(|| {}),
+            server_limit: None,
+        },
+    );
 }
 
 pub fn expect_servers_controller() -> Arc<ServersSwitcherController> {

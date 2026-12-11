@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color, EventCtx, EventResult, InputEvent,
@@ -16,7 +17,7 @@ use frust::{
 };
 
 use crate::AppState;
-use crate::features::servers::di::expect_servers_controller;
+use crate::features::servers::di::{ServersSwitcherController, expect_servers_controller};
 use crate::features::sessions::di::{
     close_info_sheet, request_info_sheet_reopen, take_info_sheet_reopen,
 };
@@ -31,6 +32,7 @@ use super::commands::{COMMANDS, Group, Runner};
 use super::navigator::source::NavigatorSource;
 use super::presentation::workbench_prefs_handle;
 use super::state::{NAVIGATOR_WIDTH, STRIP_WIDTH, effective_rail};
+use super::strip::strip_view;
 
 pub const STRIP_LABEL: &str = "Servers and modes";
 pub const NAVIGATOR_LABEL: &str = "Navigator";
@@ -188,6 +190,7 @@ pub(crate) fn workbench_page(
     if switcher.open.get_untracked() {
         switcher.close_stage();
     }
+    switcher.set_strip_mounted(true);
     let landing = nav.clone();
     let mut pages = navigator(inner, move || landing.landing_page()).transition(stage_transition());
     if let Some(route) = nav.landing_route() {
@@ -211,21 +214,21 @@ pub(crate) fn workbench_page(
     let frame = safe_area(
         row()
             .child(rail_column(
-                STRIP_LABEL,
+                strip_view(nav),
                 rails.map(strip_width),
                 true,
                 &colors,
                 &orientation,
             ))
             .child(rail_column(
-                NAVIGATOR_LABEL,
+                semantics(colored_box::<AppState>()).label(NAVIGATOR_LABEL),
                 rails.map(navigator_width),
                 false,
                 &colors,
                 &orientation,
             ))
             .flex(1, stage)
-            .child(component(SourceLifetime(source)))
+            .child(component(SourceLifetime(source, switcher)))
             .cross_axis(CrossAxisAlignment::Stretch),
     );
     bind_commands(frame, &runner)
@@ -253,13 +256,14 @@ fn bind_commands<V: View<AppState>>(frame: V, runner: &Rc<Runner>) -> impl View<
 
 /// Holds the frame's [`NavigatorSource`] for as long as the frame is mounted, disposing it with
 /// the frame.
-struct SourceLifetime(Rc<NavigatorSource>);
+struct SourceLifetime(Rc<NavigatorSource>, Arc<ServersSwitcherController>);
 
-struct SourceGuard(Rc<NavigatorSource>);
+struct SourceGuard(Rc<NavigatorSource>, Arc<ServersSwitcherController>);
 
 impl Drop for SourceGuard {
     fn drop(&mut self) {
         self.0.dispose();
+        self.1.set_strip_mounted(false);
     }
 }
 
@@ -267,7 +271,7 @@ impl Component for SourceLifetime {
     type State = SourceGuard;
 
     fn init(&self) -> SourceGuard {
-        SourceGuard(Rc::clone(&self.0))
+        SourceGuard(Rc::clone(&self.0), Arc::clone(&self.1))
     }
 
     fn build(&self, _state: &mut SourceGuard) -> impl View<SourceGuard> {
@@ -289,15 +293,15 @@ fn navigator_width(rail: RailState) -> f64 {
     }
 }
 
-fn rail_column(
-    label: &'static str,
+fn rail_column<V: View<AppState>>(
+    child: V,
     widths: [f64; 2],
     clears_corner: bool,
     colors: &Palette,
     orientation: &Rc<Cell<Orientation>>,
-) -> RailColumnView<impl View<AppState>> {
+) -> RailColumnView<V> {
     RailColumnView {
-        child: semantics(colored_box::<AppState>()).label(label),
+        child,
         widths,
         clears_corner,
         fill: colors.surface,
