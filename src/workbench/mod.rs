@@ -1,6 +1,6 @@
 //! The tablet workbench: a persistent rail beside a stage. `mode` and `state` are framework-free;
 //! `shell` is the frame `shell_page` mounts, `presentation` the live preference it reads and
-//! `navigator` the data its navigator column shows.
+//! `navigator` the data its navigator column shows and `switcher` the go-to-anything index.
 
 pub mod commands;
 pub mod mode;
@@ -8,6 +8,7 @@ pub mod navigator;
 pub mod presentation;
 pub mod shell;
 pub mod state;
+pub mod switcher;
 
 /// The workbench needs both the preference and a tablet-class window.
 pub fn workbench_enabled(prefs_enabled: bool, is_tablet: bool) -> bool {
