@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use frust::{Owner, provide_context, spawn_local, use_context};
@@ -117,6 +117,8 @@ const PARK_BOUND: Duration = Duration::from_secs(2);
 /// the polls, so handing it to the next page keeps all of them running.
 pub(crate) struct Holding {
     pub session: Option<String>,
+    /// The shell placement the page mounted under; a park from another one is never adopted.
+    pub placement: u64,
     pub owner: RefCell<Option<Owner>>,
     pub controller: Arc<TerminalController>,
     pub live: RefCell<Option<Rc<LiveSession>>>,
@@ -178,7 +180,10 @@ pub(crate) fn park_terminal(parked: Rc<Holding>) {
 
 /// The state of this session's terminal, from the park slot or from the page still unmounting
 /// when a swap is announced; the page it came from no longer stops it.
-pub(crate) fn adopt_terminal(session: &Option<String>) -> Option<(Owner, Rc<Holding>)> {
+pub(crate) fn adopt_terminal(
+    session: &Option<String>,
+    placement: u64,
+) -> Option<(Owner, Rc<Holding>)> {
     let parked = PARKED.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot
@@ -190,6 +195,14 @@ pub(crate) fn adopt_terminal(session: &Option<String>) -> Option<(Owner, Rc<Hold
             None
         }
     });
+    // A park from another shell is stale however well the session matches.
+    let parked = match parked {
+        Some(held) if held.placement != placement => {
+            stop_parked(&held);
+            None
+        }
+        other => other,
+    };
     let held = parked.or_else(|| {
         if !arrangement_swap_announced() {
             return None;
@@ -199,7 +212,11 @@ pub(crate) fn adopt_terminal(session: &Option<String>) -> Option<(Owner, Rc<Hold
                 .borrow()
                 .iter()
                 .filter_map(Weak::upgrade)
-                .find(|held| held.session == *session && held.owner.borrow().is_some())
+                .find(|held| {
+                    held.session == *session
+                        && held.placement == placement
+                        && held.owner.borrow().is_some()
+                })
         })
     })?;
     let owner = held.owner.borrow_mut().take()?;
@@ -219,4 +236,78 @@ pub(crate) fn stop_parked(held: &Holding) {
         owner.cleanup();
     }
     held.live.borrow_mut().take();
+}
+
+static LIVE_OPENED: AtomicUsize = AtomicUsize::new(0);
+static LIVE_CLOSED: AtomicUsize = AtomicUsize::new(0);
+static LIVE_STOPPED: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn note_live_opened() {
+    LIVE_OPENED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// A live session's feed and pump were dropped.
+pub(crate) fn note_live_closed() {
+    LIVE_CLOSED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// A live session's owner was cleaned up, which sets its pump's stop flag.
+pub(crate) fn note_live_stopped() {
+    LIVE_STOPPED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Process-wide `(opened, closed, stopped)` counts of live sessions: feeds opened, feeds dropped,
+/// pumps stopped.
+#[doc(hidden)]
+pub fn live_counts_for_tests() -> (usize, usize, usize) {
+    (
+        LIVE_OPENED.load(Ordering::Relaxed),
+        LIVE_CLOSED.load(Ordering::Relaxed),
+        LIVE_STOPPED.load(Ordering::Relaxed),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::features::sessions::data::repositories::MockSessionsRepository;
+    use crate::features::settings::data::repositories::MockPreferencesRepository;
+
+    fn holding(session: &str, placement: u64) -> Rc<Holding> {
+        let controller = Arc::new(TerminalController::new(
+            Arc::new(MockTerminalRepository::seeded()),
+            Arc::new(MockSessionsRepository::seeded()),
+            Arc::new(MockPreferencesRepository::seeded()),
+            Some(session.to_string()),
+        ));
+        Rc::new(Holding {
+            session: Some(session.to_string()),
+            placement,
+            owner: RefCell::new(Some(Owner::new())),
+            controller,
+            live: RefCell::new(None),
+        })
+    }
+
+    #[test]
+    fn a_park_from_another_shell_placement_is_stopped_not_adopted() {
+        let parked = holding("zellij:dev", 1);
+        PARKED.with(|slot| *slot.borrow_mut() = Some((99, Rc::clone(&parked))));
+
+        let session = Some("zellij:dev".to_string());
+        assert!(adopt_terminal(&session, 2).is_none(), "refused");
+        assert!(parked.owner.borrow().is_none(), "and stopped");
+        assert!(PARKED.with(|slot| slot.borrow().is_none()), "slot emptied");
+    }
+
+    #[test]
+    fn a_park_from_the_same_shell_placement_is_adopted() {
+        let parked = holding("zellij:dev", 3);
+        PARKED.with(|slot| *slot.borrow_mut() = Some((100, Rc::clone(&parked))));
+
+        let session = Some("zellij:dev".to_string());
+        let (_, held) = adopt_terminal(&session, 3).expect("adopted");
+        assert!(Rc::ptr_eq(&held, &parked));
+    }
 }

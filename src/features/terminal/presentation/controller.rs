@@ -2783,6 +2783,8 @@ impl LiveSession {
             });
         }
         controller.open_agent_watch(connection);
+        crate::features::terminal::di::note_live_opened();
+        on_cleanup(crate::features::terminal::di::note_live_stopped);
 
         Self {
             emulator,
@@ -2840,6 +2842,12 @@ impl LiveSession {
 
     pub fn feed_handle(&self) -> term::SharedFeed {
         self.feed.shared()
+    }
+}
+
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        crate::features::terminal::di::note_live_closed();
     }
 }
 

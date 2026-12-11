@@ -313,7 +313,8 @@ impl Component for TerminalScreen {
         let space = app_nav
             .param(crate::routes::TERMINAL_SPACE_QUERY_KEY)
             .filter(|value| !value.is_empty());
-        let adopted = adopt_terminal(&session);
+        let placement = app_nav.placement();
+        let adopted = adopt_terminal(&session, placement);
         let swapped_in = adopted.is_some();
         let (owner, controller, adopted_live) = match adopted {
             Some((owner, held)) => (
@@ -390,6 +391,7 @@ impl Component for TerminalScreen {
 
         let holding = Rc::new(Holding {
             session: actions.controller.session_id(),
+            placement,
             owner: RefCell::new(Some(owner)),
             controller: Arc::clone(&actions.controller),
             live: RefCell::new(adopted_live.clone()),

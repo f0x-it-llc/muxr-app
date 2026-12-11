@@ -35,7 +35,7 @@ use muxr::features::settings::domain::repositories::PreferencesRepository;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
 };
-use muxr::features::terminal::di::TerminalCommand;
+use muxr::features::terminal::di::{TerminalCommand, live_counts_for_tests};
 use muxr::features::terminal::presentation::pages::{
     debug_controller, debug_live_probe, run_terminal_command,
 };
@@ -844,6 +844,7 @@ fn a_fold_and_an_unfold_keep_the_live_tab_and_pane_and_the_live_session() {
     first.enter_live();
     h.pump_until("the live session", |_| debug_live_probe().is_some());
     let emulator = debug_live_probe().expect("a live session").emulator;
+    let counts = live_counts_for_tests();
 
     clear_verb_log_for_tests();
     h.resize(PHONE);
@@ -856,6 +857,11 @@ fn a_fold_and_an_unfold_keep_the_live_tab_and_pane_and_the_live_session() {
     );
     assert_same_session(&first, &emulator);
     assert_eq!(
+        live_counts_for_tests(),
+        counts,
+        "the fold opened and closed no feed"
+    );
+    assert_eq!(
         focus_verbs(),
         Vec::<String>::new(),
         "the fold moved no focus"
@@ -866,6 +872,11 @@ fn a_fold_and_an_unfold_keep_the_live_tab_and_pane_and_the_live_session() {
     assert!(h.workbench_mounted());
     assert_eq!(selection().as_ref(), Some(&live));
     assert_same_session(&first, &emulator);
+    assert_eq!(
+        live_counts_for_tests(),
+        counts,
+        "the unfold opened and closed no feed"
+    );
     assert_eq!(
         focus_verbs(),
         Vec::<String>::new(),
@@ -885,6 +896,7 @@ fn a_phone_terminal_hands_its_live_selection_to_the_workbench() {
     first.enter_live();
     h.pump_until("the live session", |_| debug_live_probe().is_some());
     let emulator = debug_live_probe().expect("a live session").emulator;
+    let counts = live_counts_for_tests();
 
     clear_verb_log_for_tests();
     h.resize(TABLET);
@@ -892,6 +904,7 @@ fn a_phone_terminal_hands_its_live_selection_to_the_workbench() {
     assert!(h.workbench_mounted());
     assert_eq!(selection().as_ref(), Some(&live));
     assert_same_session(&first, &emulator);
+    assert_eq!(live_counts_for_tests(), counts, "no feed opened or closed");
     assert_eq!(focus_verbs(), Vec::<String>::new());
 }
 
@@ -901,17 +914,52 @@ fn leaving_the_terminal_normally_stops_it_and_a_new_one_starts_from_the_url() {
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
     let first = debug_controller().expect("a terminal");
+    first.enter_live();
+    h.pump_until("the live session", |_| debug_live_probe().is_some());
+    let (opened, closed, stopped) = live_counts_for_tests();
     app_nav().pop();
     h.settle();
     h.pump_for(Duration::from_millis(200));
     assert!(debug_controller().is_none(), "the terminal unmounted");
     assert!(!first.signals_alive(), "its signals went with it");
+    assert_eq!(
+        live_counts_for_tests(),
+        (opened, closed + 1, stopped + 1),
+        "Back closed the feed and stopped the pump"
+    );
 
     app_nav().push(TERMINAL_AT);
     h.settle();
     h.await_terminal();
     let second = debug_controller().expect("a terminal");
     assert!(!Arc::ptr_eq(&first, &second), "a fresh controller");
+    second.enter_live();
+    h.pump_until("the live session", |_| debug_live_probe().is_some());
+    assert_eq!(
+        live_counts_for_tests(),
+        (opened + 1, closed + 1, stopped + 1),
+        "a fresh push opened exactly one feed"
+    );
+}
+
+#[test]
+fn switching_the_mode_away_from_a_live_terminal_closes_its_feed() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    let first = debug_controller().expect("a terminal");
+    first.enter_live();
+    h.pump_until("the live session", |_| debug_live_probe().is_some());
+    let (opened, closed, stopped) = live_counts_for_tests();
+
+    switch(&mut h, StageMode::Monitor);
+    h.pump_for(Duration::from_millis(200));
+    assert!(debug_controller().is_none(), "the terminal unmounted");
+    assert_eq!(
+        live_counts_for_tests(),
+        (opened, closed + 1, stopped + 1),
+        "the mode switch closed the feed and stopped the pump"
+    );
 }
 
 #[test]
@@ -925,8 +973,7 @@ fn a_new_connection_after_a_disconnect_lands_on_sessions_whatever_the_class() {
     h.resize(PHONE);
 
     h.open(&[]);
-    h.settle();
-    app_nav().go("/sessions");
+    app_nav().land_home();
     h.settle();
     h.pump_for(Duration::from_millis(200));
     assert_eq!(paths(), [SESSIONS_ROUTE], "{:?}", stack());
