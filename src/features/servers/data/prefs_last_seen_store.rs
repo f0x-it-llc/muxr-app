@@ -88,7 +88,8 @@ impl PrefsLastSeenStore {
                         }
                     }
                 };
-                job(&prefs);
+                // A panicking job loses only itself; the queue keeps draining.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&prefs)));
             }
         };
         if self.background {
@@ -645,6 +646,15 @@ mod tests {
             o.lock().unwrap().push(1);
         });
         assert_eq!(*order.lock().unwrap(), [1, 2]);
+    }
+
+    #[test]
+    fn a_panicking_job_does_not_wedge_the_queue() {
+        let store = store();
+        store.run(|_| panic!("job failure"));
+        assert!(!store.queue.lock().unwrap().draining);
+        store.save("a:1", &seen(1));
+        assert!(store.load().contains_key("a:1"));
     }
 
     #[test]
