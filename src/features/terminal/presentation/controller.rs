@@ -1140,6 +1140,40 @@ impl TerminalController {
         self.focus_pane_from_tap(next.id, next.is_plugin).await
     }
 
+    /// [`focus_next_pane`](Self::focus_next_pane) the other way round: the previous terminal pane,
+    /// wrapping; `false` with nothing to move to.
+    pub async fn focus_previous_pane(&self) -> bool {
+        if self.refuse_without_pane() {
+            return false;
+        }
+        let Some(tab) = self.active_tab_snapshot() else {
+            return false;
+        };
+        let Some(previous) = previous_pane(&tab.panes, front_index(&tab)) else {
+            return false;
+        };
+        self.focus_pane_from_tap(previous.id, previous.is_plugin)
+            .await
+    }
+
+    /// The `n`th tab (1-based) of the tabs shown; a no-op, answering `false`, out of range.
+    pub async fn go_to_tab_index(&self, n: usize) -> bool {
+        let Some(key) = self
+            .tabs
+            .try_get_untracked()
+            .and_then(|tabs| tab_key_at(&tabs, n).map(str::to_string))
+        else {
+            return false;
+        };
+        let Some(_claim) = self.claim_user_move() else {
+            return false;
+        };
+        if self.active_tab.try_get_untracked().as_ref() == Some(&key) {
+            return true;
+        }
+        self.switch_tab(key).await
+    }
+
     /// The pane this client has in front in the active tab: the target of close, float and rename.
     pub fn pane_in_front(&self) -> Option<PaneEntry> {
         front_pane(&self.active_tab_snapshot()?).cloned()
@@ -2375,6 +2409,23 @@ fn next_pane(panes: &[PaneEntry], current: Option<usize>) -> Option<&PaneEntry> 
         .skip(focused + 1)
         .take(panes.len() - 1)
         .find(|pane| !pane.is_plugin)
+}
+
+/// The mirror of [`next_pane`]: plugin panes are skipped; with no current pane the last terminal
+/// pane is previous.
+fn previous_pane(panes: &[PaneEntry], current: Option<usize>) -> Option<&PaneEntry> {
+    let Some(focused) = current else {
+        return panes.iter().rev().find(|pane| !pane.is_plugin);
+    };
+    let count = panes.len();
+    (1..count)
+        .map(|step| &panes[(focused + count - step) % count])
+        .find(|pane| !pane.is_plugin)
+}
+
+/// `n` counts from one; `None` out of range.
+fn tab_key_at(tabs: &[TabEntry], n: usize) -> Option<&str> {
+    tabs.get(n.checked_sub(1)?).map(|tab| tab.key.as_str())
 }
 
 /// The pane a create left this connection on: the tab's focused one, else its first terminal.
@@ -4667,6 +4718,66 @@ mod tests {
         assert_eq!(
             repository.actions(),
             ["focus_pane(11,false)", "focus_pane(10,false)"]
+        );
+    }
+
+    #[test]
+    fn focus_previous_pane_moves_back_and_wraps() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+
+        assert!(block_on(c.focus_previous_pane()));
+        assert_eq!(focused_pane(&c, "alpha"), Some(11));
+        assert!(block_on(c.focus_previous_pane()));
+        assert_eq!(focused_pane(&c, "alpha"), Some(10));
+
+        assert_eq!(
+            repository.actions(),
+            ["focus_pane(11,false)", "focus_pane(10,false)"]
+        );
+    }
+
+    #[test]
+    fn go_to_tab_index_is_one_based_and_ignores_the_out_of_range() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        let before = repository.actions().len();
+
+        assert!(!block_on(c.go_to_tab_index(0)));
+        assert!(!block_on(c.go_to_tab_index(99)));
+        assert_eq!(repository.actions().len(), before, "nothing was sent");
+
+        assert!(block_on(c.go_to_tab_index(2)));
+        assert_eq!(repository.actions()[before..], ["go_to_tab(2)"]);
+    }
+
+    #[test]
+    fn previous_pane_mirrors_next_pane() {
+        let panes = [
+            wire_pane(1, false, false),
+            wire_pane(2, false, true),
+            wire_pane(3, true, false),
+            wire_pane(4, false, true),
+        ];
+        let step = |from: usize, forward: bool| {
+            let found = if forward {
+                next_pane(&panes, Some(from))
+            } else {
+                previous_pane(&panes, Some(from))
+            };
+            found.map(|pane| pane.id)
+        };
+        assert_eq!(step(2, true), Some(1));
+        assert_eq!(step(0, false), Some(3), "back past a plugin, wrapping");
+        assert_eq!(step(2, false), Some(1));
+        for (index, pane) in panes.iter().enumerate().filter(|(_, p)| !p.is_plugin) {
+            let forward = step(index, true).and_then(|id| panes.iter().position(|p| p.id == id));
+            let back = forward.and_then(|at| step(at, false));
+            assert_eq!(back, Some(pane.id), "next then previous returns");
+        }
+        assert_eq!(previous_pane(&panes[..1], Some(0)), None, "one pane: no-op");
+        assert_eq!(
+            previous_pane(&panes, None).map(|pane| pane.id),
+            Some(3),
+            "with none in front the last terminal pane is previous"
         );
     }
 

@@ -25,7 +25,9 @@ use crate::features::sessions::di::expect_sessions_repository;
 use crate::features::settings::di::expect_preferences_repository;
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::di::expect_terminal_repository;
-use crate::features::terminal::domain::entities::{AgentEntry, PaneEntry, ScrollStep, TabEntry};
+use crate::features::terminal::domain::entities::{
+    AgentEntry, PaneEntry, ScrollStep, SplitDirection, TabEntry,
+};
 use crate::features::terminal::domain::feed::{LinkStatus, WheelKind};
 use crate::responsive::Responsive;
 use crate::routes::{Nav, app_nav};
@@ -36,6 +38,8 @@ use crate::ui::side_sheet::show_side_sheet;
 use crate::ui::spacing;
 use crate::ui::toasts::app_toasts;
 use crate::ui::topbar::{BAR_HEIGHT, icon_button};
+use crate::workbench::navigator::model::AttachedView;
+use crate::workbench::navigator::source::NavigatorSource;
 
 use super::actions::{AfterCommit, rail_view};
 use super::chrome::WRAP_PAD;
@@ -185,6 +189,109 @@ pub fn debug_controller() -> Option<Arc<TerminalController>> {
     })
 }
 
+/// Hands the workbench navigator the attached session's tabs; nothing without a workbench frame.
+/// Deferred a tick: a write to the navigator's signals from inside this build would loop it.
+fn publish_attached_view(controller: &TerminalController, tabs: &[TabEntry]) {
+    let (Some(source), Some(session_id)) = (NavigatorSource::current(), controller.session_id())
+    else {
+        return;
+    };
+    let view = AttachedView::from_terminal_tabs(&session_id, tabs);
+    if source.attached.get_untracked().as_ref() == Some(&view) {
+        return;
+    }
+    spawn_local(async move { source.follow_attached(Some(view)) });
+}
+
+/// Only this mount's own publication: a successor terminal may already have published.
+fn withdraw_attached_view(session_id: &Option<String>) {
+    let Some(source) = NavigatorSource::current() else {
+        return;
+    };
+    let ours = source.attached.get_untracked().is_some_and(|view| {
+        session_id
+            .as_deref()
+            .is_some_and(|id| id == view.session_id)
+    });
+    if ours {
+        source.follow_attached(None);
+    }
+}
+
+/// What the workbench commands need to know about the mounted terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TerminalFacts {
+    pub read_only: bool,
+    pub pane_attached: bool,
+    pub has_pane: bool,
+}
+
+/// A command the workbench sends the mounted terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalCommand {
+    SplitRight,
+    SplitDown,
+    ZoomPane,
+    FloatPane,
+    ClosePane,
+    NextPane,
+    PreviousPane,
+    NewTab,
+    GoToTab(usize),
+    RenameSession,
+    Detach,
+}
+
+/// `None` unless a terminal is mounted on a session.
+pub fn terminal_facts() -> Option<TerminalFacts> {
+    let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone())?;
+    let controller = &actions.controller;
+    controller.session_id()?;
+    Some(TerminalFacts {
+        read_only: actions.connection.is_read_only.get_untracked(),
+        pane_attached: controller.is_pane_attached(),
+        has_pane: controller.pane_in_front().is_some(),
+    })
+}
+
+/// `false` when no terminal is mounted. Verbs run detached; their outcome is the controller's own.
+pub fn run_terminal_command(command: TerminalCommand) -> bool {
+    let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) else {
+        return false;
+    };
+    let controller = Arc::clone(&actions.controller);
+    match command {
+        TerminalCommand::NewTab => actions.open_new_tab_dialog(),
+        TerminalCommand::RenameSession => actions.open_rename_dialog(),
+        TerminalCommand::Detach => actions.detach(),
+        TerminalCommand::SplitRight => spawn_local(async move {
+            controller.split(SplitDirection::Right).await;
+        }),
+        TerminalCommand::SplitDown => spawn_local(async move {
+            controller.split(SplitDirection::Down).await;
+        }),
+        TerminalCommand::ZoomPane => spawn_local(async move {
+            controller.zoom_focused_pane().await;
+        }),
+        TerminalCommand::FloatPane => spawn_local(async move {
+            controller.toggle_focused_pane_floating().await;
+        }),
+        TerminalCommand::ClosePane => spawn_local(async move {
+            controller.close_focused_pane().await;
+        }),
+        TerminalCommand::NextPane => spawn_local(async move {
+            controller.focus_next_pane().await;
+        }),
+        TerminalCommand::PreviousPane => spawn_local(async move {
+            controller.focus_previous_pane().await;
+        }),
+        TerminalCommand::GoToTab(n) => spawn_local(async move {
+            controller.go_to_tab_index(n).await;
+        }),
+    }
+    true
+}
+
 /// A press with no terminal screen mounted is ignored.
 pub fn open_terminal_menu(_state: &mut AppState) {
     let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone());
@@ -259,6 +366,7 @@ impl Component for TerminalScreen {
         // `on_cleanup` needs `Send + Sync`, which the `Rc`-backed `Nav` cannot satisfy.
         let bar_fullscreen = actions.app_nav.fullscreen();
         let id = actions.id;
+        let session_id = actions.controller.session_id();
         on_cleanup(move || {
             // Leaving fullscreen set would strand a hidden bar on the route below.
             bar_fullscreen.set(false);
@@ -270,6 +378,7 @@ impl Component for TerminalScreen {
                     *published = None;
                 }
             });
+            withdraw_attached_view(&session_id);
         });
 
         let rail = KeyRail::new().with_mux(actions.clone());
@@ -410,6 +519,9 @@ impl Component for TerminalScreen {
         let fullscreen = controller.fullscreen.get();
         let tabs = controller.tabs.get();
         let active = controller.active_tab.get();
+        // Tracked, so an agent change republishes with the tabs.
+        let _ = controller.agents.get();
+        publish_attached_view(&controller, &tabs);
         let title = active_title(&tabs, &active);
         let link = controller.link.get();
         let pane_gone = link == Some(LinkStatus::PaneGone);

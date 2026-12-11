@@ -2,6 +2,7 @@
 //! stage hosting the inner navigator. Which columns show follows the rail state for the window's
 //! orientation, read at layout, so a rotation re-lays the frame without rebuilding the stage.
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use frust::authoring::{
@@ -10,22 +11,69 @@ use frust::authoring::{
     rebuild_child, route_event_single, teardown_child,
 };
 use frust::{
-    Component, CrossAxisAlignment, GetUntracked, NavigatorController, SizedBox, colored_box,
-    component, navigator, row, safe_area, semantics,
+    Component, CrossAxisAlignment, GetUntracked, NavigatorController, Owner, RwSignal, SizedBox,
+    colored_box, component, navigator, row, safe_area, semantics, shortcuts,
 };
 
 use crate::AppState;
 use crate::features::servers::di::expect_servers_controller;
+use crate::features::settings::di::expect_preferences_repository;
 use crate::features::settings::domain::entities::WorkbenchPrefs;
 use crate::responsive::Responsive;
 use crate::routes::{Nav, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
 
+use super::commands::{COMMANDS, Group, Runner};
 use super::navigator::source::NavigatorSource;
+use super::presentation::workbench_prefs_handle;
 use super::state::{NAVIGATOR_WIDTH, Orientation, RailState, STRIP_WIDTH, effective_rail};
 
 pub const STRIP_LABEL: &str = "Servers and modes";
 pub const NAVIGATOR_LABEL: &str = "Navigator";
+
+/// What the commands that open a later surface ask for. Nothing renders from it yet: the
+/// palette, the sessions filter and the inspector read these when they land.
+#[derive(Clone, Copy)]
+pub struct WorkbenchUi {
+    pub palette_open: RwSignal<bool>,
+    /// Bumped by each request, so a repeat request is seen.
+    pub filter_focus_requests: RwSignal<u64>,
+    pub inspector_open: RwSignal<bool>,
+}
+
+thread_local! {
+    static UI: RefCell<Option<WorkbenchUi>> = const { RefCell::new(None) };
+}
+
+impl WorkbenchUi {
+    /// The one per app instance, kept under the root owner so it outlives the frame that asked.
+    pub fn ensure() -> WorkbenchUi {
+        UI.with(|cell| {
+            if let Some(ui) = *cell.borrow()
+                && ui.palette_open.try_get_untracked().is_some()
+            {
+                return ui;
+            }
+            let ui = in_root_owner(|| WorkbenchUi {
+                palette_open: RwSignal::new(false),
+                filter_focus_requests: RwSignal::new(0),
+                inspector_open: RwSignal::new(false),
+            });
+            *cell.borrow_mut() = Some(ui);
+            ui
+        })
+    }
+}
+
+fn in_root_owner<T>(make: impl FnOnce() -> T) -> T {
+    let Some(mut owner) = Owner::current() else {
+        return make();
+    };
+    while let Some(parent) = owner.parent() {
+        owner = parent;
+    }
+    owner.with(make)
+}
 
 /// No app bar, FAB or card-switcher stage: the frame replaces all three.
 pub(crate) fn workbench_page(
@@ -50,24 +98,55 @@ pub(crate) fn workbench_page(
     let rails = [Orientation::Landscape, Orientation::Portrait]
         .map(|orientation| effective_rail(prefs.rail, orientation, rule.band));
     let colors = Palette::from_theme(&active_theme());
-    safe_area(
+    let orientation = Rc::new(Cell::new(Orientation::Landscape));
+    let runner = Rc::new(Runner::new(
+        nav.clone(),
+        WorkbenchUi::ensure(),
+        workbench_prefs_handle(),
+        expect_preferences_repository(),
+        Rc::clone(&orientation),
+    ));
+    let frame = safe_area(
         row()
             .child(rail_column(
                 STRIP_LABEL,
                 rails.map(strip_width),
                 true,
                 &colors,
+                &orientation,
             ))
             .child(rail_column(
                 NAVIGATOR_LABEL,
                 rails.map(navigator_width),
                 false,
                 &colors,
+                &orientation,
             ))
             .flex(1, stage)
             .child(component(SourceLifetime(source)))
             .cross_axis(CrossAxisAlignment::Stretch),
-    )
+    );
+    bind_commands(frame, &runner)
+}
+
+/// Every chord of the registry, global, so a focused widget that handles the key still wins.
+/// Only this frame registers them: a phone, or the preference off, has none.
+fn bind_commands<V: View<AppState>>(frame: V, runner: &Rc<Runner>) -> impl View<AppState> + use<V> {
+    let mut bound = shortcuts(frame);
+    for group in Group::ALL {
+        bound = bound.group(group.name());
+        for command in COMMANDS.iter().filter(|command| command.group == group) {
+            let Some(chord) = command.chord else {
+                continue;
+            };
+            let runner = Rc::clone(runner);
+            let id = command.id;
+            bound = bound.global(chord, command.label, move |_: &mut AppState| {
+                runner.run(id);
+            });
+        }
+    }
+    bound
 }
 
 /// Holds the frame's [`NavigatorSource`] for as long as the frame is mounted, disposing it with
@@ -113,12 +192,14 @@ fn rail_column(
     widths: [f64; 2],
     clears_corner: bool,
     colors: &Palette,
+    orientation: &Rc<Cell<Orientation>>,
 ) -> RailColumnView<impl View<AppState>> {
     RailColumnView {
         child: semantics(colored_box::<AppState>()).label(label),
         widths,
         clears_corner,
         fill: colors.surface,
+        orientation: Rc::clone(orientation),
     }
 }
 
@@ -129,6 +210,8 @@ struct RailColumnView<V> {
     widths: [f64; 2],
     clears_corner: bool,
     fill: Color,
+    /// Written at layout with the window's orientation, for the commands that act on the rail.
+    orientation: Rc<Cell<Orientation>>,
 }
 
 struct RailColumnWidget {
@@ -137,6 +220,7 @@ struct RailColumnWidget {
     clears_corner: bool,
     fill: Color,
     shown: bool,
+    orientation: Rc<Cell<Orientation>>,
 }
 
 impl<State: 'static, V: View<State>> View<State> for RailColumnView<V> {
@@ -149,6 +233,7 @@ impl<State: 'static, V: View<State>> View<State> for RailColumnView<V> {
             clears_corner: self.clears_corner,
             fill: self.fill,
             shown: false,
+            orientation: Rc::clone(&self.orientation),
         }
     }
 
@@ -159,6 +244,7 @@ impl<State: 'static, V: View<State>> View<State> for RailColumnView<V> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         let mut flags = rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
+        element.orientation = Rc::clone(&self.orientation);
         if prev.widths != self.widths || prev.clears_corner != self.clears_corner {
             element.widths = self.widths;
             element.clears_corner = self.clears_corner;
@@ -179,7 +265,9 @@ impl<State: 'static, V: View<State>> View<State> for RailColumnView<V> {
 impl Widget for RailColumnWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let window = ctx.window_size();
-        let width = match Orientation::of(window.width, window.height) {
+        let orientation = Orientation::of(window.width, window.height);
+        self.orientation.set(orientation);
+        let width = match orientation {
             Orientation::Landscape => self.widths[0],
             Orientation::Portrait => self.widths[1],
         };

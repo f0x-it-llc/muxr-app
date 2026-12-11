@@ -1,0 +1,514 @@
+//! The workbench's commands: one registry of id, label, chord, group and enabled rule, and the
+//! [`Runner`] that carries one out. The frame binds every chord globally; a focused terminal
+//! still answers the keys it takes (every Ctrl chord and any named key with a modifier) first.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use clean_signals::UseCase;
+use frust::{Set, Update, spawn_local};
+
+use crate::features::settings::di::SharedPreferencesRepository;
+use crate::features::settings::domain::entities::WorkbenchPrefs;
+use crate::features::settings::domain::use_cases::UpdateWorkbenchPrefs;
+use crate::features::terminal::presentation::pages::{
+    TerminalCommand, run_terminal_command, terminal_facts,
+};
+use crate::routes::Nav;
+
+use super::mode::{StageMode, location_of, mode_of};
+use super::presentation::WorkbenchPrefsHandle;
+use super::shell::WorkbenchUi;
+use super::state::{Orientation, RailMemory, toggle_focus, toggle_navigator};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CommandId {
+    GoToAnything,
+    FilterSessions,
+    ToggleNavigator,
+    Focus,
+    Map,
+    Monitor,
+    Settings,
+    NewTab,
+    SplitRight,
+    SplitDown,
+    ZoomPane,
+    FloatPane,
+    ClosePane,
+    NextPane,
+    PreviousPane,
+    /// One-based.
+    Tab(u8),
+    Inspector,
+    Detach,
+    RenameSession,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Navigate,
+    Panes,
+    Tabs,
+    Session,
+}
+
+impl Group {
+    pub const ALL: [Group; 4] = [Group::Navigate, Group::Panes, Group::Tabs, Group::Session];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Group::Navigate => "navigate",
+            Group::Panes => "panes",
+            Group::Tabs => "tabs",
+            Group::Session => "session",
+        }
+    }
+}
+
+/// What decides whether a command may run right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandContext {
+    pub mode: Option<StageMode>,
+    /// A terminal is mounted with a live session.
+    pub has_session: bool,
+    pub read_only: bool,
+    /// herdr and rex show one pane per attach: no zoom, no float.
+    pub pane_attached: bool,
+    pub has_pane: bool,
+}
+
+impl CommandContext {
+    /// The session stage with a live terminal.
+    fn live(&self) -> bool {
+        self.has_session && self.mode == Some(StageMode::Session)
+    }
+}
+
+pub struct Command {
+    pub id: CommandId,
+    pub label: &'static str,
+    /// Frust chord syntax.
+    pub chord: Option<&'static str>,
+    pub group: Group,
+    pub enabled: fn(&CommandContext) -> bool,
+}
+
+fn always(_: &CommandContext) -> bool {
+    true
+}
+
+fn in_session(ctx: &CommandContext) -> bool {
+    ctx.live()
+}
+
+fn on_pane(ctx: &CommandContext) -> bool {
+    ctx.live() && ctx.has_pane
+}
+
+fn mutates_session(ctx: &CommandContext) -> bool {
+    ctx.live() && !ctx.read_only
+}
+
+fn mutates_pane(ctx: &CommandContext) -> bool {
+    on_pane(ctx) && !ctx.read_only
+}
+
+fn mutates_layout(ctx: &CommandContext) -> bool {
+    mutates_pane(ctx) && !ctx.pane_attached
+}
+
+macro_rules! command {
+    ($id:expr, $label:expr, $chord:expr, $group:ident, $enabled:expr) => {
+        Command {
+            id: $id,
+            label: $label,
+            chord: Some($chord),
+            group: Group::$group,
+            enabled: $enabled,
+        }
+    };
+}
+
+macro_rules! tab_command {
+    ($n:expr, $label:expr, $chord:expr) => {
+        command!(CommandId::Tab($n), $label, $chord, Tabs, in_session)
+    };
+}
+
+/// Shift on `\` reads as `|` on a keyboard, and a chord ignores Shift on a symbol key, so focus
+/// is bound to `Mod+|`: `Mod+Shift+\` would be the same chord as the navigator toggle.
+pub static COMMANDS: &[Command] = &[
+    command!(
+        CommandId::GoToAnything,
+        "Go to anything",
+        "Mod+K",
+        Navigate,
+        always
+    ),
+    command!(
+        CommandId::FilterSessions,
+        "Filter sessions",
+        "Mod+P",
+        Navigate,
+        always
+    ),
+    command!(
+        CommandId::ToggleNavigator,
+        "Toggle navigator",
+        "Mod+\\",
+        Navigate,
+        always
+    ),
+    command!(
+        CommandId::Focus,
+        "Focus (hide rail)",
+        "Mod+|",
+        Navigate,
+        always
+    ),
+    command!(CommandId::Map, "Map", "Mod+Shift+M", Navigate, always),
+    command!(CommandId::Monitor, "Monitor", "Mod+Alt+M", Navigate, always),
+    command!(CommandId::Settings, "Settings", "Mod+,", Navigate, always),
+    command!(
+        CommandId::SplitRight,
+        "Split right",
+        "Mod+D",
+        Panes,
+        mutates_pane
+    ),
+    command!(
+        CommandId::SplitDown,
+        "Split down",
+        "Mod+Shift+D",
+        Panes,
+        mutates_pane
+    ),
+    command!(
+        CommandId::ZoomPane,
+        "Zoom pane",
+        "Mod+Shift+Enter",
+        Panes,
+        mutates_layout
+    ),
+    command!(
+        CommandId::FloatPane,
+        "Float pane",
+        "Mod+Shift+F",
+        Panes,
+        mutates_layout
+    ),
+    command!(
+        CommandId::ClosePane,
+        "Close pane",
+        "Mod+W",
+        Panes,
+        mutates_pane
+    ),
+    command!(CommandId::NextPane, "Next pane", "Mod+]", Panes, on_pane),
+    command!(
+        CommandId::PreviousPane,
+        "Previous pane",
+        "Mod+[",
+        Panes,
+        on_pane
+    ),
+    command!(CommandId::NewTab, "New tab", "Mod+T", Tabs, mutates_session),
+    tab_command!(1, "Tab 1", "Mod+1"),
+    tab_command!(2, "Tab 2", "Mod+2"),
+    tab_command!(3, "Tab 3", "Mod+3"),
+    tab_command!(4, "Tab 4", "Mod+4"),
+    tab_command!(5, "Tab 5", "Mod+5"),
+    tab_command!(6, "Tab 6", "Mod+6"),
+    tab_command!(7, "Tab 7", "Mod+7"),
+    tab_command!(8, "Tab 8", "Mod+8"),
+    tab_command!(9, "Tab 9", "Mod+9"),
+    command!(
+        CommandId::Inspector,
+        "Inspector",
+        "Mod+I",
+        Session,
+        in_session
+    ),
+    command!(
+        CommandId::Detach,
+        "Detach",
+        "Mod+Shift+E",
+        Session,
+        in_session
+    ),
+    command!(
+        CommandId::RenameSession,
+        "Rename session",
+        "Mod+R",
+        Session,
+        mutates_session
+    ),
+];
+
+pub fn command(id: CommandId) -> Option<&'static Command> {
+    COMMANDS.iter().find(|command| command.id == id)
+}
+
+/// Carries commands out. Built when the frame is, so a press handler resolves nothing itself.
+pub struct Runner {
+    nav: Nav,
+    ui: WorkbenchUi,
+    prefs: WorkbenchPrefsHandle,
+    store: SharedPreferencesRepository,
+    /// Written by the rail's layout, so a rotation is seen without a rebuild.
+    orientation: Rc<Cell<Orientation>>,
+}
+
+impl Runner {
+    pub fn new(
+        nav: Nav,
+        ui: WorkbenchUi,
+        prefs: WorkbenchPrefsHandle,
+        store: SharedPreferencesRepository,
+        orientation: Rc<Cell<Orientation>>,
+    ) -> Runner {
+        Runner {
+            nav,
+            ui,
+            prefs,
+            store,
+            orientation,
+        }
+    }
+
+    pub fn context(&self) -> CommandContext {
+        let mode = mode_of(&self.nav.route_observer().path());
+        match terminal_facts() {
+            Some(facts) => CommandContext {
+                mode,
+                has_session: true,
+                read_only: facts.read_only,
+                pane_attached: facts.pane_attached,
+                has_pane: facts.has_pane,
+            },
+            None => CommandContext {
+                mode,
+                has_session: false,
+                read_only: false,
+                pane_attached: false,
+                has_pane: false,
+            },
+        }
+    }
+
+    /// Whether the command was enabled and ran.
+    pub fn run(&self, id: CommandId) -> bool {
+        let Some(command) = command(id) else {
+            return false;
+        };
+        let ctx = self.context();
+        if !(command.enabled)(&ctx) {
+            return false;
+        }
+        match id {
+            CommandId::GoToAnything => self.ui.palette_open.set(true),
+            CommandId::FilterSessions => self.ui.filter_focus_requests.update(|n| *n += 1),
+            CommandId::Inspector => self.ui.inspector_open.update(|open| *open = !*open),
+            CommandId::ToggleNavigator => self.update_rail(toggle_navigator),
+            CommandId::Focus => self.update_rail(toggle_focus),
+            CommandId::Map => self.go(StageMode::Map, &ctx),
+            CommandId::Monitor => self.go(StageMode::Monitor, &ctx),
+            CommandId::Settings => self.go(StageMode::Settings, &ctx),
+            CommandId::NewTab => return run_terminal_command(TerminalCommand::NewTab),
+            CommandId::SplitRight => return run_terminal_command(TerminalCommand::SplitRight),
+            CommandId::SplitDown => return run_terminal_command(TerminalCommand::SplitDown),
+            CommandId::ZoomPane => return run_terminal_command(TerminalCommand::ZoomPane),
+            CommandId::FloatPane => return run_terminal_command(TerminalCommand::FloatPane),
+            CommandId::ClosePane => return run_terminal_command(TerminalCommand::ClosePane),
+            CommandId::NextPane => return run_terminal_command(TerminalCommand::NextPane),
+            CommandId::PreviousPane => {
+                return run_terminal_command(TerminalCommand::PreviousPane);
+            }
+            CommandId::Tab(n) => {
+                return run_terminal_command(TerminalCommand::GoToTab(usize::from(n)));
+            }
+            CommandId::Detach => return run_terminal_command(TerminalCommand::Detach),
+            CommandId::RenameSession => {
+                return run_terminal_command(TerminalCommand::RenameSession);
+            }
+        }
+        true
+    }
+
+    /// A push: a `go` would re-place the shell, remounting the frame and its navigator source.
+    fn go(&self, mode: StageMode, ctx: &CommandContext) {
+        let location = location_of(mode, ctx.has_session);
+        if self.nav.route_observer().path() != location {
+            self.nav.push(location);
+        }
+    }
+
+    /// The new rail applies at once; the store catches up, and what it answers is the live value.
+    fn update_rail(&self, change: fn(RailMemory, Orientation) -> RailMemory) {
+        let current = self.prefs.get_untracked();
+        let next = WorkbenchPrefs {
+            rail: change(current.rail, self.orientation.get()),
+            ..current
+        };
+        self.prefs.publish(next);
+        let save = UpdateWorkbenchPrefs::new(Arc::clone(&self.store));
+        let live = self.prefs;
+        spawn_local(async move {
+            match save.execute(next).await {
+                Ok(stored) => live.publish(stored),
+                Err(err) => log::warn!("workbench: the rail state was not saved: {err}"),
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use frust::Chord;
+
+    fn ctx() -> CommandContext {
+        CommandContext {
+            mode: Some(StageMode::Session),
+            has_session: true,
+            read_only: false,
+            pane_attached: false,
+            has_pane: true,
+        }
+    }
+
+    fn enabled(id: CommandId, ctx: &CommandContext) -> bool {
+        (command(id).expect("registered").enabled)(ctx)
+    }
+
+    #[test]
+    fn no_two_commands_share_an_id_or_a_chord() {
+        for (i, a) in COMMANDS.iter().enumerate() {
+            for b in &COMMANDS[i + 1..] {
+                assert_ne!(a.id, b.id, "{}", a.label);
+                if let (Some(x), Some(y)) = (a.chord, b.chord) {
+                    assert_ne!(
+                        Chord::parse(x).expect("parses"),
+                        Chord::parse(y).expect("parses"),
+                        "{} and {} collide",
+                        a.label,
+                        b.label
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_chord_parses_and_every_group_is_one_of_the_four() {
+        for command in COMMANDS {
+            if let Some(chord) = command.chord {
+                assert!(Chord::parse(chord).is_ok(), "{chord}");
+            }
+            assert!(Group::ALL.contains(&command.group));
+        }
+        let names: Vec<_> = Group::ALL.map(Group::name).to_vec();
+        assert_eq!(names, ["navigate", "panes", "tabs", "session"]);
+    }
+
+    #[test]
+    fn tabs_one_to_nine_are_registered() {
+        for n in 1..=9u8 {
+            assert!(command(CommandId::Tab(n)).is_some(), "tab {n}");
+        }
+    }
+
+    #[test]
+    fn a_live_session_enables_every_pane_tab_and_session_command() {
+        let ctx = ctx();
+        for command in COMMANDS {
+            assert!((command.enabled)(&ctx), "{}", command.label);
+        }
+    }
+
+    #[test]
+    fn read_only_turns_off_what_mutates_and_keeps_what_navigates() {
+        let ctx = CommandContext {
+            read_only: true,
+            ..ctx()
+        };
+        for id in [
+            CommandId::SplitRight,
+            CommandId::SplitDown,
+            CommandId::ClosePane,
+            CommandId::ZoomPane,
+            CommandId::FloatPane,
+            CommandId::NewTab,
+            CommandId::RenameSession,
+        ] {
+            assert!(!enabled(id, &ctx), "{id:?}");
+        }
+        for id in [
+            CommandId::NextPane,
+            CommandId::PreviousPane,
+            CommandId::Tab(2),
+            CommandId::Detach,
+            CommandId::Map,
+        ] {
+            assert!(enabled(id, &ctx), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_pane_attached_backend_has_no_zoom_or_float() {
+        let ctx = CommandContext {
+            pane_attached: true,
+            ..ctx()
+        };
+        assert!(!enabled(CommandId::ZoomPane, &ctx));
+        assert!(!enabled(CommandId::FloatPane, &ctx));
+        assert!(enabled(CommandId::SplitRight, &ctx));
+        assert!(enabled(CommandId::ClosePane, &ctx));
+    }
+
+    #[test]
+    fn without_a_session_only_the_navigate_commands_run() {
+        let ctx = CommandContext {
+            has_session: false,
+            has_pane: false,
+            ..ctx()
+        };
+        for command in COMMANDS {
+            assert_eq!(
+                (command.enabled)(&ctx),
+                command.group == Group::Navigate,
+                "{}",
+                command.label
+            );
+        }
+    }
+
+    #[test]
+    fn on_the_map_the_pane_and_tab_commands_are_off() {
+        let ctx = CommandContext {
+            mode: Some(StageMode::Map),
+            ..ctx()
+        };
+        for command in COMMANDS {
+            assert_eq!(
+                (command.enabled)(&ctx),
+                command.group == Group::Navigate,
+                "{}",
+                command.label
+            );
+        }
+    }
+
+    #[test]
+    fn with_no_pane_in_front_the_pane_commands_are_off() {
+        let ctx = CommandContext {
+            has_pane: false,
+            ..ctx()
+        };
+        assert!(!enabled(CommandId::SplitRight, &ctx));
+        assert!(!enabled(CommandId::NextPane, &ctx));
+        assert!(enabled(CommandId::Tab(1), &ctx));
+    }
+}

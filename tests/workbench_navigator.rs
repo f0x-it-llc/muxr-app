@@ -3,7 +3,7 @@
 //! page polls alone and pauses under the terminal as it always has.
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use frust::{AnyView, Component, GetUntracked, provide_context};
@@ -14,6 +14,7 @@ use kurbo::Size;
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::failure::AppFailure;
 use muxr::features::sessions::data::repositories::MockSessionsRepository;
+use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_DEV_ID;
 use muxr::features::sessions::di::{
     SharedSessionsRepository, ShellSessionsHolders, is_shared_sessions, join_shell_sessions,
     shell_sessions_holders,
@@ -26,6 +27,7 @@ use muxr::features::settings::di::SharedPreferencesRepository;
 use muxr::features::settings::domain::entities::{AppearancePrefs, PollPrefs, Preferences};
 use muxr::features::settings::domain::repositories::PreferencesRepository;
 use muxr::routes::app_nav;
+use muxr::workbench::navigator::model::{NavRow, TabRow};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::{AppState, MuxrApp};
 
@@ -46,6 +48,7 @@ const TERMINAL_LOAD: Duration = Duration::from_millis(500);
 
 struct CountingSessions {
     lists: AtomicU32,
+    agent_fetches: Mutex<Vec<String>>,
     inner: MockSessionsRepository,
 }
 
@@ -76,6 +79,10 @@ impl SessionsRepository for CountingSessions {
     }
 
     async fn list_agents(&self, session_id: String) -> Result<Vec<SessionAgent>, AppFailure> {
+        self.agent_fetches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(session_id.clone());
         self.inner.list_agents(session_id).await
     }
 
@@ -151,6 +158,7 @@ impl Harness {
         let state = MuxrApp.init();
         let repo = Arc::new(CountingSessions {
             lists: AtomicU32::new(0),
+            agent_fetches: Mutex::new(Vec::new()),
             inner: MockSessionsRepository::seeded(),
         });
         provide_context(Arc::clone(&repo) as SharedSessionsRepository);
@@ -433,5 +441,85 @@ fn the_frame_leaving_while_the_page_stays_leaves_the_page_polling() {
     assert!(
         controller.polls_taken() > polls,
         "and it is that controller"
+    );
+}
+
+fn tab_rows_of(source: &NavigatorSource, session_id: &str) -> Vec<TabRow> {
+    source
+        .model()
+        .map(|model| {
+            model
+                .sections
+                .into_iter()
+                .flat_map(|section| section.rows)
+                .filter_map(|row| match row {
+                    NavRow::Tab(tab) if tab.session_id == session_id => Some(tab),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_attached_session_expands_into_its_tabs_and_its_agents_are_fetched() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(true);
+    h.attach_dev();
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    h.pump_until("the attached tabs", |_| {
+        !tab_rows_of(&source, SEEDED_DEV_ID).is_empty()
+    });
+
+    let rows = tab_rows_of(&source, SEEDED_DEV_ID);
+    let names: Vec<&str> = rows.iter().map(|tab| tab.name.as_str()).collect();
+    assert_eq!(names, ["btop", "lumen-api", "harbor", "devbox"]);
+    let active: Vec<&str> = rows
+        .iter()
+        .filter(|tab| tab.is_active)
+        .map(|tab| tab.name.as_str())
+        .collect();
+    assert_eq!(active, ["devbox"], "the active tab is the one marked");
+
+    let controller = source.sessions().controller;
+    assert_eq!(
+        controller.selected.get_untracked().as_deref(),
+        Some(SEEDED_DEV_ID),
+        "the attached session is the selection"
+    );
+    h.let_the_terminal_load();
+    let fetched = h
+        .repo
+        .agent_fetches
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    assert!(
+        fetched.iter().all(|id| id == SEEDED_DEV_ID),
+        "the agents fetch targets the attached session: {fetched:?}"
+    );
+}
+
+#[test]
+fn leaving_the_terminal_collapses_the_expansion() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(true);
+    h.attach_dev();
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    h.pump_until("the attached tabs", |_| {
+        !tab_rows_of(&source, SEEDED_DEV_ID).is_empty()
+    });
+
+    app_nav().go("/sessions");
+    h.settle();
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    h.pump_until("the expansion to go", |_| {
+        source.attached.get_untracked().is_none()
+    });
+    assert!(
+        tab_rows_of(&source, SEEDED_DEV_ID).is_empty(),
+        "no terminal, no expanded rows"
     );
 }

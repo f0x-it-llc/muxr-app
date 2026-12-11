@@ -2,6 +2,7 @@
 //! `shell` is the frame `shell_page` mounts, `presentation` the live preference it reads and
 //! `navigator` the data its navigator column shows.
 
+pub mod commands;
 pub mod mode;
 pub mod navigator;
 pub mod presentation;
