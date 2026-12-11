@@ -16,6 +16,22 @@ pub struct SessionGlimpse {
     pub meta_line: String,
 }
 
+impl SessionGlimpse {
+    pub fn of(session: &Session) -> Self {
+        Self {
+            name: session.name.clone(),
+            backend: session.backend.label().to_string(),
+            running: session.status.is_live(),
+            meta_line: format!(
+                "{} · {} tabs · {} panes",
+                session.age_label(),
+                session.layout.tabs,
+                session.layout.panes
+            ),
+        }
+    }
+}
+
 /// Plain data, never a secret: `ServerInfo` carries no token.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageSnapshot {
@@ -32,7 +48,7 @@ pub struct SeenServer {
     pub page: Option<Arc<PageSnapshot>>,
 }
 
-/// What each server last showed this process, by endpoint. Never persisted.
+/// What each server last showed, by endpoint; persisted through [`super::repositories::LastSeenStore`].
 pub type LastSeen = BTreeMap<String, SeenServer>;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -215,6 +231,30 @@ mod tests {
                 page: None,
             }
         );
+    }
+
+    #[test]
+    fn a_locked_row_stays_locked_with_a_stored_snapshot_present() {
+        let mut cache = LastSeen::new();
+        cache.insert("a:7777".to_string(), glimpse());
+        let locked = faces_for(
+            &[row("a", 1, true)],
+            &[],
+            None,
+            false,
+            &cache,
+            &BTreeMap::new(),
+        );
+        assert_eq!(locked[0].kind, FaceKind::Locked);
+        let unlocked = faces_for(
+            &[row("a", 1, true)],
+            &[],
+            None,
+            true,
+            &cache,
+            &BTreeMap::new(),
+        );
+        assert!(matches!(unlocked[0].kind, FaceKind::Cached { .. }));
     }
 
     #[test]

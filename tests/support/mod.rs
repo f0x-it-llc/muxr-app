@@ -376,6 +376,7 @@ pub fn setup() -> Owner {
     muxr::features::terminal::di::use_mock_terminal_for_tests();
     muxr::features::connect::di::use_mock_saved_servers_for_tests();
     muxr::features::connect::di::use_mock_credentials_for_tests();
+    muxr::features::servers::di::use_mock_last_seen_for_tests();
     // Biometric probe off: a Touch ID Mac would otherwise hand saved rows to the dock.
     muxr::features::connect::presentation::controller::set_biometrics_available_for_tests(Some(
         false,

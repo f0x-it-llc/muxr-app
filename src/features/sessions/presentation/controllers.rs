@@ -46,20 +46,6 @@ pub enum ConnectionTrouble {
     Recovered,
 }
 
-fn glimpse_of(session: &Session) -> SessionGlimpse {
-    SessionGlimpse {
-        name: session.name.clone(),
-        backend: session.backend.label().to_string(),
-        running: session.status.is_live(),
-        meta_line: format!(
-            "{} · {} tabs · {} panes",
-            session.age_label(),
-            session.layout.tabs,
-            session.layout.panes
-        ),
-    }
-}
-
 /// Inert Sessions snapshots built in this process; a suite reads it to prove a closed stage builds none.
 pub fn snapshots_built_for_tests() -> usize {
     super::widgets::snapshots_built()
@@ -219,7 +205,7 @@ impl SessionsController {
         handle.record_seen(
             &endpoint,
             SeenServer {
-                glimpses: sessions.iter().map(glimpse_of).collect(),
+                glimpses: sessions.iter().map(SessionGlimpse::of).collect(),
                 seen_at_ms: epoch_millis(),
                 page: Some(Arc::new(page)),
             },

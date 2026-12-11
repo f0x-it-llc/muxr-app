@@ -24,12 +24,12 @@ use muxr::features::connect::presentation::pages::ADD_SERVER_HEADING;
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::servers::di::{
-    BANNER_CONNECTING_DELAY_MS, PEER_TAIL, UPDATE_NOTICE_DEFAULT_MS, expect_servers_controller,
-    installed_session_renewer_for_tests, keep_peers, set_banner_connecting_delay_for_tests,
-    set_banner_timings_for_tests, set_stage_clock_for_tests, set_update_notice_ms_for_tests,
-    stage_settled, use_last_seen,
+    BANNER_CONNECTING_DELAY_MS, LastSeenHandle, PEER_TAIL, UPDATE_NOTICE_DEFAULT_MS,
+    expect_servers_controller, installed_session_renewer_for_tests, keep_peers,
+    mock_last_seen_store, set_banner_connecting_delay_for_tests, set_banner_timings_for_tests,
+    set_stage_clock_for_tests, set_update_notice_ms_for_tests, stage_settled, use_last_seen,
 };
-use muxr::features::servers::domain::entities::FaceKind;
+use muxr::features::servers::domain::entities::{FaceKind, faces_for};
 use muxr::features::servers::presentation::controller::{
     ReconnectBanner, ServersSwitcherController, SwitchGate, peer_endpoints,
     set_retry_backoff_for_tests,
@@ -648,6 +648,51 @@ fn a_visited_server_reads_cached_with_its_last_seen_sessions_after_switching_bac
             );
         }
         other => panic!("B should read Cached, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_relaunch_reads_a_visited_server_cached_from_the_stored_snapshot() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = open_pro_stage(TrustMode::System, true);
+
+    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
+    settle_on(&mut h, B_ENDPOINT);
+    let last_seen = use_last_seen().expect("the app provides the last-seen handle");
+    h.pump_until(|_| last_seen.snapshot().contains_key(B_ENDPOINT));
+    last_seen.flush();
+    let before = last_seen.snapshot()[B_ENDPOINT].clone();
+
+    let store = mock_last_seen_store().expect("the suite runs over the mock store");
+    let relaunched = LastSeenHandle::with_store(store, saved_has);
+    let saved = expect_saved_servers().list().expect("the mock never fails");
+    let faces = faces_for(
+        &saved,
+        &[],
+        None,
+        true,
+        &relaunched.snapshot(),
+        &std::collections::BTreeMap::new(),
+    );
+    let face = faces
+        .iter()
+        .find(|face| face.endpoint == B_ENDPOINT)
+        .expect("B is saved");
+    match &face.kind {
+        FaceKind::Cached {
+            sessions,
+            last_seen_ms,
+            page,
+        } => {
+            assert_eq!(sessions, &before.glimpses);
+            assert_eq!(*last_seen_ms, before.seen_at_ms);
+            assert_eq!(
+                page.as_ref().map(|p| &p.sessions),
+                before.page.as_ref().map(|p| &p.sessions)
+            );
+        }
+        other => panic!("B should read Cached after a relaunch, got {other:?}"),
     }
 }
 
