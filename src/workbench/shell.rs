@@ -1,6 +1,6 @@
 //! The workbench frame `shell_page` mounts on a tablet: a strip and a navigator column beside a
-//! stage hosting the inner navigator. Which columns show follows the rail state for the window's
-//! orientation, read at layout, so a rotation re-lays the frame without rebuilding the stage.
+//! stage hosting the inner navigator, whose pages read the stage's own size. Which columns show
+//! follows the rail state for the window's orientation, read at layout, not at build.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -13,7 +13,8 @@ use frust::authoring::{
 };
 use frust::{
     Component, CrossAxisAlignment, GetUntracked, NavigatorController, Owner, RwSignal, Set,
-    SizedBox, colored_box, component, navigator, row, safe_area, semantics, shortcuts,
+    SizedBox, WindowMetrics, colored_box, component, navigator, provide_context, row, safe_area,
+    semantics, shortcuts,
 };
 
 use crate::AppState;
@@ -22,7 +23,7 @@ use crate::features::sessions::di::{
     close_info_sheet, request_info_sheet_reopen, take_info_sheet_reopen,
 };
 use crate::features::settings::di::expect_preferences_repository;
-use crate::features::settings::domain::entities::{Orientation, RailState, WorkbenchPrefs};
+use crate::features::settings::domain::entities::{Orientation, WorkbenchPrefs};
 use crate::features::terminal::di::discard_parked_terminal;
 use crate::responsive::{Responsive, SizeClass};
 use crate::routes::{Nav, stage_transition};
@@ -31,7 +32,9 @@ use crate::ui::palette::{Palette, active_theme};
 use super::commands::{COMMANDS, Group, Runner};
 use super::navigator::source::NavigatorSource;
 use super::presentation::workbench_prefs_handle;
-use super::state::{NAVIGATOR_WIDTH, STRIP_WIDTH, effective_rail};
+use super::state::{
+    corner_clearance, effective_rail, navigator_width, stage_insets, stage_metrics, strip_width,
+};
 use super::strip::strip_view;
 
 pub const STRIP_LABEL: &str = "Servers and modes";
@@ -185,6 +188,7 @@ pub(crate) fn workbench_page(
     nav: &Nav,
     rule: Responsive,
     prefs: WorkbenchPrefs,
+    window: Option<WindowMetrics>,
 ) -> impl View<AppState> {
     let switcher = expect_servers_controller();
     if switcher.open.get_untracked() {
@@ -196,12 +200,25 @@ pub(crate) fn workbench_page(
     if let Some(route) = nav.landing_route() {
         pages = pages.root_route(route);
     }
-    let stage = frust::scaffold(nav.route_observer().observe(pages));
+    let scaffold = frust::scaffold(nav.route_observer().observe(pages));
     // Before the stage: a `/sessions` page mounting this frame finds the poller to reuse.
     let source = NavigatorSource::ensure();
 
     let rails = [Orientation::Landscape, Orientation::Portrait]
         .map(|orientation| effective_rail(prefs.rail, orientation, rule.band));
+    // The window's orientation picks the rail the columns lay out by, as `RailColumnWidget` does.
+    let metrics = window.map(|window| {
+        let index = match Orientation::of(window.size.width, window.size.height) {
+            Orientation::Landscape => 0,
+            Orientation::Portrait => 1,
+        };
+        stage_metrics(window, rails[index])
+    });
+    let stage = StageView {
+        child: scaffold,
+        metrics,
+        leading_hidden: rails.map(|rail| strip_width(rail) == 0.0),
+    };
     let colors = Palette::from_theme(&active_theme());
     let orientation = Rc::new(Cell::new(Orientation::Landscape));
     let runner = Rc::new(Runner::new(
@@ -279,18 +296,112 @@ impl Component for SourceLifetime {
     }
 }
 
-fn strip_width(rail: RailState) -> f64 {
-    match rail {
-        RailState::Expanded | RailState::Strip => f64::from(STRIP_WIDTH),
-        RailState::Hidden => 0.0,
+/// Hosts the stage under an owner of its own that provides the stage-sized [`WindowMetrics`], so
+/// every page below reads that, while the frame above keeps the window's. Starts the content below
+/// the window's top corners.
+struct StageView<V> {
+    child: V,
+    metrics: Option<WindowMetrics>,
+    /// `[landscape, portrait]`: no strip column stands at the top-leading corner.
+    leading_hidden: [bool; 2],
+}
+
+struct StageWidget {
+    child: ChildPod,
+    owner: Owner,
+    leading_hidden: [bool; 2],
+}
+
+impl<State: 'static, V: View<State>> View<State> for StageView<V> {
+    type Element = StageWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> StageWidget {
+        let owner = Owner::new();
+        let child = owner.with(|| {
+            if let Some(metrics) = self.metrics {
+                provide_context(metrics);
+            }
+            build_child(&self.child, ctx)
+        });
+        StageWidget {
+            child,
+            owner,
+            leading_hidden: self.leading_hidden,
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut StageWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        let owner = element.owner.clone();
+        let mut flags = owner.with(|| {
+            if let Some(metrics) = self.metrics {
+                provide_context(metrics);
+            }
+            rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
+        });
+        if prev.leading_hidden != self.leading_hidden {
+            element.leading_hidden = self.leading_hidden;
+            flags |= ChangeFlags::LAYOUT;
+        }
+        flags
+    }
+
+    fn teardown(&self, element: &mut StageWidget, ctx: &mut BuildCtx<'_>) {
+        let owner = element.owner.clone();
+        owner.with(|| teardown_child(&self.child, &mut element.child, ctx));
+        owner.cleanup();
     }
 }
 
-fn navigator_width(rail: RailState) -> f64 {
-    match rail {
-        RailState::Expanded => f64::from(NAVIGATOR_WIDTH),
-        RailState::Strip | RailState::Hidden => 0.0,
+impl Widget for StageWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let window = ctx.window_size();
+        let index = match Orientation::of(window.width, window.height) {
+            Orientation::Landscape => 0,
+            Orientation::Portrait => 1,
+        };
+        let insets = ctx.window_insets();
+        let corners = insets.corner_insets;
+        let top = corner_clearance(
+            corners.top_left.height,
+            corners.top_right.height,
+            !self.leading_hidden[index],
+        );
+        let finite = |max: f64, min: f64| if max.is_finite() { max } else { min };
+        let width = finite(bc.max().width, bc.min().width);
+        let height = finite(bc.max().height, bc.min().height);
+        let content = Size::new(width, (height - top).max(0.0));
+        let child = &mut self.child;
+        ctx.with_window_insets(stage_insets(insets), |ctx| {
+            child.layout_child(ctx, &BoxConstraints::tight(content));
+        });
+        self.child.set_origin(Point::new(0.0, top));
+        bc.constrain(Size::new(width, height))
     }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        let insets = stage_insets(ctx.window_insets());
+        let child = &mut self.child;
+        ctx.with_window_insets(insets, |ctx| child.paint_child(ctx, scene));
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        route_event_single(&mut self.child, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.child.semantics_child(ctx);
+    }
+
+    fn hit_test_self(&self) -> bool {
+        false
+    }
+
+    frust::authoring::visit_children!(child);
 }
 
 fn rail_column<V: View<AppState>>(
@@ -436,6 +547,7 @@ impl Widget for RailColumnWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::settings::domain::entities::RailState;
 
     #[test]
     fn the_strip_shows_unless_the_rail_is_hidden() {

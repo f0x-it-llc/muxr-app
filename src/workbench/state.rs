@@ -1,5 +1,8 @@
 //! Rail states per orientation and the pure transitions between them.
 
+use frust::authoring::Size;
+use frust::{WindowInsets, WindowMetrics};
+
 use crate::features::settings::domain::entities::{Orientation, RailMemory, RailState};
 use crate::responsive::WidthBand;
 
@@ -7,6 +10,57 @@ pub const STRIP_WIDTH: f32 = 56.0;
 pub const NAVIGATOR_WIDTH: f32 = 272.0;
 pub const TAB_BAR_HEIGHT: f32 = 40.0;
 pub const STATUS_LINE_HEIGHT: f32 = 28.0;
+
+/// The strip column's width: it stays with a collapsed navigator and goes only with the rail.
+pub fn strip_width(rail: RailState) -> f64 {
+    match rail {
+        RailState::Expanded | RailState::Strip => f64::from(STRIP_WIDTH),
+        RailState::Hidden => 0.0,
+    }
+}
+
+pub fn navigator_width(rail: RailState) -> f64 {
+    match rail {
+        RailState::Expanded => f64::from(NAVIGATOR_WIDTH),
+        RailState::Strip | RailState::Hidden => 0.0,
+    }
+}
+
+/// How far the stage starts below the window's top edge: the top-trailing corner always, the
+/// top-leading one only when no strip column stands there to clear it.
+pub fn corner_clearance(top_leading: f64, top_trailing: f64, strip_shown: bool) -> f64 {
+    let leading = if strip_shown { 0.0 } else { top_leading };
+    leading.max(top_trailing).max(0.0)
+}
+
+/// What the stage's subtree reads of the window's insets: the top corners are cleared by the
+/// stage's own offset, so they read zero there.
+pub fn stage_insets(mut insets: WindowInsets) -> WindowInsets {
+    insets.corner_insets.top_left = Default::default();
+    insets.corner_insets.top_right = Default::default();
+    insets
+}
+
+/// The window as the stage sees it: its own size, after the columns beside it, the safe area the
+/// frame consumed and the corner clearance; `scale` stays, `orientation` follows the new size.
+pub fn stage_metrics(window: WindowMetrics, rail: RailState) -> WindowMetrics {
+    let pad = window.insets.padding();
+    let corners = window.insets.corner_insets;
+    let strip = strip_width(rail);
+    let top = corner_clearance(
+        corners.top_left.height,
+        corners.top_right.height,
+        strip > 0.0,
+    );
+    let width = window.size.width - pad.left - pad.right - strip - navigator_width(rail);
+    let height = window.size.height - pad.top - pad.bottom - top;
+    let insets = stage_insets(window.insets.consuming(true, true, true, true));
+    WindowMetrics::new(
+        Size::new(width.max(0.0), height.max(0.0)),
+        window.scale,
+        insets,
+    )
+}
 
 /// The Collapsed band has no rail: its navigator is the drawer overlay, not a rail state.
 pub fn effective_rail(memory: RailMemory, orientation: Orientation, band: WidthBand) -> RailState {
@@ -37,6 +91,7 @@ pub fn toggle_focus(memory: RailMemory, orientation: Orientation) -> RailMemory 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frust::WindowEdgeInsets;
 
     const BOTH: [Orientation; 2] = [Orientation::Landscape, Orientation::Portrait];
 
@@ -154,5 +209,35 @@ mod tests {
         let back = effective_rail(portrait, Orientation::Landscape, WidthBand::Full);
         assert_eq!(back, RailState::Strip);
         assert_eq!(portrait.portrait, RailState::Expanded);
+    }
+
+    #[test]
+    fn the_stage_loses_the_columns_the_safe_area_and_the_corner() {
+        let insets = WindowInsets::new(
+            WindowEdgeInsets::new(10.0, 20.0, 30.0, 40.0),
+            WindowEdgeInsets::ZERO,
+        );
+        let window = WindowMetrics::new(Size::new(1000.0, 700.0), 2.0, insets);
+        let stage = stage_metrics(window, RailState::Expanded);
+        assert_eq!(stage.size, Size::new(1000.0 - 40.0 - 56.0 - 272.0, 640.0));
+        assert_eq!(stage.scale, 2.0);
+        assert_eq!(stage.insets.padding(), WindowEdgeInsets::ZERO);
+        let hidden = stage_metrics(window, RailState::Hidden);
+        assert_eq!(hidden.size, Size::new(960.0, 640.0));
+    }
+
+    #[test]
+    fn the_stage_orientation_follows_its_own_size() {
+        let window = WindowMetrics::new(Size::new(700.0, 600.0), 1.0, WindowInsets::default());
+        let stage = stage_metrics(window, RailState::Expanded);
+        assert_eq!(stage.size, Size::new(372.0, 600.0));
+        assert_eq!(stage.orientation, frust::Orientation::Portrait);
+    }
+
+    #[test]
+    fn the_corner_clearance_skips_a_leading_corner_a_strip_covers() {
+        assert_eq!(corner_clearance(30.0, 20.0, true), 20.0);
+        assert_eq!(corner_clearance(30.0, 20.0, false), 30.0);
+        assert_eq!(corner_clearance(0.0, 0.0, false), 0.0);
     }
 }

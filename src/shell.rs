@@ -24,7 +24,7 @@ use crate::features::servers::presentation::controller::{
 };
 use crate::features::servers::presentation::widgets::{bar::servers_bar, faces, label_row};
 use crate::features::sessions::presentation::widgets::{
-    sessions_snapshot, shell_responsive, switcher_fab,
+    sessions_snapshot, shell_responsive, shell_window_metrics, switcher_fab,
 };
 use crate::features::settings::presentation::token_pages::open_new_token;
 use crate::features::terminal::di::announce_arrangement_swap;
@@ -82,7 +82,13 @@ pub(crate) fn shell_page(
     if let Some(prefs) = prefs
         && workbench_on
     {
-        return any(workbench_page(inner, &nav, rule, prefs));
+        return any(workbench_page(
+            inner,
+            &nav,
+            rule,
+            prefs,
+            shell_window_metrics(),
+        ));
     }
     let switcher = expect_servers_controller();
     // A stage left open on another inner route would swallow its back press.
