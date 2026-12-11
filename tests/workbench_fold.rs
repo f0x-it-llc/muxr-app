@@ -687,6 +687,90 @@ fn node_center(h: &Harness, role: Role) -> Option<Point> {
     })
 }
 
+fn node_center_labeled(h: &Harness, label: &str) -> Option<Point> {
+    h.root.semantics().nodes.iter().find_map(|(_, node)| {
+        if node.label() != Some(label) {
+            return None;
+        }
+        let bounds = node.bounds()?;
+        Some(Point::new(
+            (bounds.x0 + bounds.x1) / 2.0,
+            (bounds.y0 + bounds.y1) / 2.0,
+        ))
+    })
+}
+
+fn info_sheets(h: &Harness) -> usize {
+    node_labels(&h.root)
+        .iter()
+        .chain(node_values(&h.root).iter())
+        .filter(|text| text.as_str() == KILL_LABEL)
+        .count()
+}
+
+/// Opens the info sheet from the phone sessions page by tapping a row's info button.
+fn open_phone_info_sheet(h: &mut Harness) {
+    h.pump_until("the Info button", |h| {
+        node_center_labeled(h, "Info").is_some()
+    });
+    let at = node_center_labeled(h, "Info").expect("an info button");
+    tap(&mut h.root, &mut h.state, at);
+    h.pump_until("the session info sheet", |h| info_sheets(h) > 0);
+    h.pump_for(Duration::from_millis(300));
+}
+
+#[test]
+fn an_info_sheet_open_at_compact_closes_into_the_docked_flag_on_unfold() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(PHONE, &["/sessions"]);
+    let ui = WorkbenchUi::ensure();
+    let outer = app_nav().outer_generation_for_tests();
+    assert!(!ui.inspector_open.get_untracked());
+
+    open_phone_info_sheet(&mut h);
+    assert_eq!(info_sheets(&h), 1, "the sheet is open");
+
+    h.resize(TABLET);
+    h.pump_for(Duration::from_millis(500));
+    assert_eq!(info_sheets(&h), 0, "the sheet is gone");
+    assert!(ui.inspector_open.get_untracked(), "the inspector took over");
+    assert!(app_nav().on_sessions(), "nothing navigated");
+    assert_eq!(app_nav().outer_generation_for_tests(), outer);
+}
+
+#[test]
+fn a_tablet_inspector_round_trip_opens_the_sheet_once_and_closes_it_again() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions"]);
+    let ui = WorkbenchUi::ensure();
+    let outer = app_nav().outer_generation_for_tests();
+
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    source
+        .sessions()
+        .controller
+        .select_and_refresh_agents(SESSION);
+    h.pump_for(Duration::from_millis(200));
+    ui.inspector_open.set(true);
+    h.settle();
+
+    h.resize(PHONE);
+    h.pump_until("the session info sheet", |h| info_sheets(h) > 0);
+    h.pump_for(Duration::from_millis(500));
+    assert_eq!(info_sheets(&h), 1, "the sheet opened once");
+    assert!(!ui.inspector_open.get_untracked());
+
+    h.resize(TABLET);
+    h.pump_for(Duration::from_millis(500));
+    assert_eq!(info_sheets(&h), 0, "the sheet closed");
+    assert!(ui.inspector_open.get_untracked(), "the flag is set again");
+    assert_eq!(ui.reopen_as_sheet.get_untracked(), None);
+    assert!(app_nav().on_sessions(), "nothing navigated");
+    assert_eq!(app_nav().outer_generation_for_tests(), outer);
+}
+
 #[test]
 fn crossing_the_line_navigates_nowhere_while_the_workbench_is_off() {
     let _g = serial();

@@ -2,6 +2,7 @@
 //! the session by id on every build, so it follows the poll and closes once the session is gone.
 //! Every action, the agents line too, closes through [`SheetHandle::close_then`]: what it opens lands after the exit.
 
+use frust::GetUntracked;
 use frust::authoring::text::{FontWeight, TextOverflow, TextStyle};
 use frust::authoring::{Color, DashPattern};
 use frust::icons::CHEVRON_RIGHT;
@@ -23,6 +24,7 @@ use crate::ui::paint::{DASH_OFF, DASH_ON, HAIRLINE, RADIUS_FULL};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::sheet::{SheetHandle, show_sheet};
 use crate::ui::spacing;
+use crate::workbench::shell::WorkbenchUi;
 
 use super::super::pages::Actions;
 use super::backend_group::most_urgent;
@@ -91,6 +93,8 @@ pub(in crate::features::sessions::presentation) fn open_info_sheet(
 ) {
     let (actions, id) = (actions.clone(), id.to_string());
     show_sheet(&actions.overlays.clone(), move |sheet| {
+        // So a Compact -> Tablet change can close it: the root overlay host outlives the swap.
+        WorkbenchUi::ensure().track_info_sheet(sheet.clone());
         component(InfoSheet {
             actions: actions.clone(),
             sheet: sheet.clone(),
@@ -120,12 +124,12 @@ impl Component for InfoSheet {
     fn init(&self) -> InfoSheetState {
         InfoSheetState {
             chosen: None,
-            last: self.actions.controller.session(&self.id),
+            last: self.session_now(),
         }
     }
 
     fn build(&self, state: &mut InfoSheetState) -> impl View<InfoSheetState> {
-        match self.actions.controller.session(&self.id) {
+        match self.session_now() {
             Some(session) => state.last = Some(session),
             None => {
                 self.sheet.close();
@@ -151,6 +155,17 @@ impl Component for InfoSheet {
 }
 
 impl InfoSheet {
+    /// The session by id; `None` once it is gone, or once the page whose controller this is was
+    /// unmounted (a window crossing the size-class line), which the sheet then leaves for.
+    fn session_now(&self) -> Option<Session> {
+        self.actions
+            .controller
+            .sessions
+            .try_get_untracked()?
+            .into_iter()
+            .find(|session| session.id == self.id)
+    }
+
     fn body(
         &self,
         session: &Session,

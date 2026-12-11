@@ -21,6 +21,7 @@ use crate::features::settings::di::expect_preferences_repository;
 use crate::features::settings::domain::entities::WorkbenchPrefs;
 use crate::responsive::{Responsive, SizeClass};
 use crate::routes::{Nav, stage_transition};
+use crate::ui::SheetHandle;
 use crate::ui::palette::{Palette, active_theme};
 
 use super::commands::{COMMANDS, Group, Runner};
@@ -62,6 +63,10 @@ pub struct Arrangement {
 
 thread_local! {
     static UI: RefCell<Option<WorkbenchUi>> = const { RefCell::new(None) };
+    /// The session info sheet a Compact page last opened (a handle is not `Send`, so no signal
+    /// holds it). It lives on the root overlay host, outside the subtree `shell_page` swaps, so a
+    /// class change cannot close it by unmounting.
+    static INFO_SHEET: RefCell<Option<SheetHandle>> = const { RefCell::new(None) };
 }
 
 impl WorkbenchUi {
@@ -116,6 +121,11 @@ impl WorkbenchUi {
                 self.close_drawer();
             }
             SizeClass::Tablet => {
+                // The docked inspector takes the sheet's place; with the workbench off the
+                // phone's sheet stays as it is.
+                if workbench_prefs_handle().get_untracked().enabled && self.close_info_sheet() {
+                    self.inspector_open.set(true);
+                }
                 // A sheet that was never opened is dropped: a docked panel takes its place.
                 match self.reopen_as_sheet.get_untracked() {
                     Some(SheetKind::SessionInfo) => self.inspector_open.set(true),
@@ -127,6 +137,17 @@ impl WorkbenchUi {
                 }
             }
         }
+    }
+
+    /// Remembers the info sheet a page just opened, for [`Self::on_class_change`] to close.
+    pub fn track_info_sheet(&self, sheet: SheetHandle) {
+        INFO_SHEET.with(|cell| *cell.borrow_mut() = Some(sheet));
+    }
+
+    /// Closes the info sheet when one is still open; true when it was.
+    fn close_info_sheet(&self) -> bool {
+        let sheet = INFO_SHEET.with(|cell| cell.borrow().clone());
+        sheet.is_some_and(|sheet| sheet.close())
     }
 
     /// Taken once: the next Compact page build asks and gets it, the build after gets nothing.
