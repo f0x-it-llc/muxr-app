@@ -5,11 +5,11 @@
 use frust::authoring::Size;
 use frust::{
     Align, Alignment, ButtonStyle, EdgeInsets, IconSource, Padding, PopResult, Theme, View,
-    WindowMetrics, button, icons, inflexible, safe_area, text, use_context,
+    WindowMetrics, button, icons, rich_text, safe_area, span, text, use_context,
 };
 use frust_glyph::{glyph_card, glyph_dialog, show_glyph_dialog};
 
-use super::{block_column, centered_row};
+use super::block_column;
 use crate::AppState;
 use crate::links::open_external;
 use crate::routes::{APP_SETTINGS_ROUTE, Nav};
@@ -97,14 +97,19 @@ fn corner_mark<S: 'static>(mark: IconButtonView<S>, inset: f64) -> impl View<S> 
     ))
 }
 
-/// `text` carries one style per run, so each colour is its own run.
+/// One wrapping rich text, so the backend names break at word boundaries inside the column.
 pub(crate) fn tablet_headline<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S> {
+    let style = &theme.type_scale.headline_small;
     let run = |copy: &str, ink| {
-        inflexible(text(copy).style(inked(&theme.type_scale.headline_small, ink)))
+        span(copy)
+            .family(style.family.clone())
+            .weight(style.weight)
+            .size(style.size)
+            .color(ink)
     };
     block_column::<S, _>((
-        text("attach to a").style(inked(&theme.type_scale.headline_small, colors.fg)),
-        centered_row::<S>(vec![
+        text("attach to a").style(inked(style, colors.fg)),
+        rich_text([
             run("herdr", colors.amber),
             run(",", colors.fg),
             run(" tmux", colors.amber),
