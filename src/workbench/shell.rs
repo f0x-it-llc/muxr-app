@@ -11,15 +11,15 @@ use frust::authoring::{
     rebuild_child, route_event_single, teardown_child,
 };
 use frust::{
-    Component, CrossAxisAlignment, GetUntracked, NavigatorController, Owner, RwSignal, SizedBox,
-    colored_box, component, navigator, row, safe_area, semantics, shortcuts,
+    Component, CrossAxisAlignment, GetUntracked, NavigatorController, Owner, RwSignal, Set,
+    SizedBox, colored_box, component, navigator, row, safe_area, semantics, shortcuts,
 };
 
 use crate::AppState;
 use crate::features::servers::di::expect_servers_controller;
 use crate::features::settings::di::expect_preferences_repository;
 use crate::features::settings::domain::entities::WorkbenchPrefs;
-use crate::responsive::Responsive;
+use crate::responsive::{Responsive, SizeClass};
 use crate::routes::{Nav, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
 
@@ -39,6 +39,25 @@ pub struct WorkbenchUi {
     /// Bumped by each request, so a repeat request is seen.
     pub filter_focus_requests: RwSignal<u64>,
     pub inspector_open: RwSignal<bool>,
+    /// A sheet a Compact page opens once on its next build: what a transient Tablet surface
+    /// becomes when the window crosses the size-class line.
+    pub reopen_as_sheet: RwSignal<Option<SheetKind>>,
+    /// What the last `shell_page` build mounted, so the next one can tell a change from a repeat.
+    last_arrangement: RwSignal<Option<Arrangement>>,
+}
+
+/// The sheet a docked Tablet panel becomes on Compact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetKind {
+    SessionInfo,
+    Process,
+}
+
+/// What `shell_page` mounted: the window's size class and whether that was the workbench frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arrangement {
+    pub class: SizeClass,
+    pub workbench: bool,
 }
 
 thread_local! {
@@ -58,11 +77,73 @@ impl WorkbenchUi {
                 palette_open: RwSignal::new(false),
                 filter_focus_requests: RwSignal::new(0),
                 inspector_open: RwSignal::new(false),
+                reopen_as_sheet: RwSignal::new(None),
+                last_arrangement: RwSignal::new(None),
             });
             *cell.borrow_mut() = Some(ui);
             ui
         })
     }
+
+    /// Records what this build mounts and answers the arrangement the previous build mounted,
+    /// `None` on the first build. Calls [`Self::on_class_change`] when the class moved.
+    pub fn observe_arrangement(&self, now: Arrangement) -> Option<Arrangement> {
+        let before = self.last_arrangement.get_untracked();
+        if before != Some(now) {
+            self.last_arrangement.set(Some(now));
+        }
+        let before = before?;
+        if before.class != now.class {
+            self.on_class_change(before.class, now.class);
+        }
+        Some(before)
+    }
+
+    /// The window crossed the size-class line: each transient surface takes its other form.
+    /// Nothing here navigates.
+    pub fn on_class_change(&self, from: SizeClass, to: SizeClass) {
+        debug_assert_ne!(from, to);
+        match to {
+            SizeClass::Compact => {
+                if self.palette_open.get_untracked() {
+                    self.palette_open.set(false);
+                }
+                if self.inspector_open.get_untracked() {
+                    self.inspector_open.set(false);
+                    self.reopen_as_sheet.set(Some(SheetKind::SessionInfo));
+                }
+                self.close_rail_peek();
+                self.close_drawer();
+            }
+            SizeClass::Tablet => {
+                // A sheet that was never opened is dropped: a docked panel takes its place.
+                match self.reopen_as_sheet.get_untracked() {
+                    Some(SheetKind::SessionInfo) => self.inspector_open.set(true),
+                    Some(SheetKind::Process) => self.dock_process(),
+                    None => {}
+                }
+                if self.reopen_as_sheet.get_untracked().is_some() {
+                    self.reopen_as_sheet.set(None);
+                }
+            }
+        }
+    }
+
+    /// Taken once: the next Compact page build asks and gets it, the build after gets nothing.
+    pub fn take_reopen_as_sheet(&self) -> Option<SheetKind> {
+        let kind = self.reopen_as_sheet.get_untracked()?;
+        self.reopen_as_sheet.set(None);
+        Some(kind)
+    }
+
+    /// The rail peek arrives in a later phase, which fills this in.
+    fn close_rail_peek(&self) {}
+
+    /// The drawer arrives in a later phase, which fills this in.
+    fn close_drawer(&self) {}
+
+    /// The docked process panel arrives in a later phase, which fills this in.
+    fn dock_process(&self) {}
 }
 
 fn in_root_owner<T>(make: impl FnOnce() -> T) -> T {

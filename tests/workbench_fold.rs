@@ -1,0 +1,703 @@
+//! A window crossing the size-class line with the app live: stack, selection and typed text
+//! survive the swap between the workbench frame and the phone tree, and mode switches leave
+//! exactly the stack the phone UI can build.
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use frust::{AnyView, Component, GetUntracked, Set, provide_context};
+use frust_core::RenderRoot;
+use frust_core::accesskit::Role;
+use frust_text::TextContext;
+use kurbo::{Point, Size};
+
+use muxr::connection::{CAP_HOST_VITALS, ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::failure::AppFailure;
+use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
+use muxr::features::pro::domain::entities::Entitlement;
+use muxr::features::sessions::data::repositories::mock_sessions_repository::MockSessionsRepository;
+use muxr::features::sessions::di::{SharedSessionsRepository, expect_mock_sessions_repository};
+use muxr::features::sessions::domain::entities::{
+    CreateSessionParams, RenameRequest, Session, SessionAgent, SessionClient,
+};
+use muxr::features::sessions::domain::repositories::SessionsRepository;
+use muxr::features::settings::di::{SharedPreferencesRepository, expect_preferences_repository};
+use muxr::features::settings::domain::entities::{
+    AppearancePrefs, PollPrefs, Preferences, WorkbenchPrefs,
+};
+use muxr::features::settings::domain::repositories::PreferencesRepository;
+use muxr::features::terminal::presentation::pages::debug_controller;
+use muxr::routes::{
+    APP_SETTINGS_ROUTE, BarTitle, MONITOR_ROUTE, SESSIONS_ROUTE, SETTINGS_ROUTE, TERMINAL_ROUTE,
+    app_nav,
+};
+use muxr::ui::topbar::BACK_LABEL;
+use muxr::workbench::mode::{self, StageMode};
+use muxr::workbench::navigator::source::NavigatorSource;
+use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, SheetKind, WorkbenchUi};
+use muxr::{AppState, MuxrApp};
+
+mod support;
+use support::{
+    RecScene, char_key, frame_sized, metrics_at, node_labels, node_values, pump_frames,
+    reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
+};
+
+const TABLET: Size = Size::new(1194.0, 834.0);
+const PHONE: Size = Size::new(390.0, 844.0);
+const DEADLINE: Duration = Duration::from_secs(5);
+const SESSION: &str = "zellij:dev";
+/// The third tab (position 2) and its second pane.
+const TERMINAL_AT: &str = "/terminal?session=zellij:dev&tab=2&pane=31";
+const DISCONNECT_TITLE: &str = "Disconnect from server?";
+const KILL_LABEL: &str = "Kill\u{2026}";
+const TYPED: &str = "devbox.example:7777";
+
+fn mock_target() -> ConnectTarget {
+    ConnectTarget {
+        host: "mock.example".to_string(),
+        port: 7777,
+        trust_mode: TrustMode::System,
+        label: "Mock rig".to_string(),
+        offer_credential: false,
+        token: zeroize::Zeroizing::new(String::new()),
+        remember: false,
+        fingerprint: None,
+    }
+}
+
+fn spend_cold_start() {
+    static SPENT: OnceLock<()> = OnceLock::new();
+    SPENT.get_or_init(|| {
+        let mut throwaway = MuxrApp.init();
+        let _ = MuxrApp.build(&mut throwaway);
+    });
+}
+
+type Logic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
+
+/// Counts the list calls the mock answers, and polls once a second so a window sees several.
+struct CountingSessions {
+    inner: Arc<MockSessionsRepository>,
+    lists: AtomicU32,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), clean_signals::async_trait)]
+#[cfg_attr(target_arch = "wasm32", clean_signals::async_trait(?Send))]
+impl SessionsRepository for CountingSessions {
+    async fn list_sessions(&self) -> Result<Vec<Session>, AppFailure> {
+        self.lists.fetch_add(1, Ordering::SeqCst);
+        self.inner.list_sessions().await
+    }
+
+    async fn create_session(&self, params: CreateSessionParams) -> Result<Session, AppFailure> {
+        self.inner.create_session(params).await
+    }
+
+    async fn rename_session(&self, request: RenameRequest) -> Result<Session, AppFailure> {
+        self.inner.rename_session(request).await
+    }
+
+    async fn kill_session(&self, id: String) -> Result<(), AppFailure> {
+        self.inner.kill_session(id).await
+    }
+
+    async fn list_agents(&self, session_id: String) -> Result<Vec<SessionAgent>, AppFailure> {
+        self.inner.list_agents(session_id).await
+    }
+
+    async fn list_clients(&self, session_id: String) -> Result<Vec<SessionClient>, AppFailure> {
+        self.inner.list_clients(session_id).await
+    }
+}
+
+struct FastPoll(SharedPreferencesRepository);
+
+#[cfg_attr(not(target_arch = "wasm32"), clean_signals::async_trait)]
+#[cfg_attr(target_arch = "wasm32", clean_signals::async_trait(?Send))]
+impl PreferencesRepository for FastPoll {
+    async fn load_preferences(&self) -> Result<Preferences, AppFailure> {
+        let mut prefs = self.0.load_preferences().await?;
+        prefs.poll.layout_refresh_secs = 1;
+        Ok(prefs)
+    }
+
+    async fn save_appearance(&self, prefs: AppearancePrefs) -> Result<AppearancePrefs, AppFailure> {
+        self.0.save_appearance(prefs).await
+    }
+
+    async fn save_theme_id(&self, id: String) -> Result<String, AppFailure> {
+        self.0.save_theme_id(id).await
+    }
+
+    async fn save_poll_prefs(&self, prefs: PollPrefs) -> Result<PollPrefs, AppFailure> {
+        self.0.save_poll_prefs(prefs).await
+    }
+
+    async fn save_workbench_prefs(
+        &self,
+        prefs: WorkbenchPrefs,
+    ) -> Result<WorkbenchPrefs, AppFailure> {
+        self.0.save_workbench_prefs(prefs).await
+    }
+}
+
+struct Harness {
+    root: RenderRoot<AppState, AnyView<AppState>>,
+    logic: Logic,
+    state: AppState,
+    tcx: TextContext,
+    size: Size,
+    lists: Option<Arc<CountingSessions>>,
+}
+
+impl Harness {
+    fn mount(size: Size, count_lists: bool) -> Self {
+        spend_cold_start();
+        reprovide_metrics(metrics_at(size.width, size.height));
+        let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
+        root.set_theme(Box::new(frust_glyph::baseline()));
+        let state = MuxrApp.init();
+        let lists = count_lists.then(|| {
+            let counting = Arc::new(CountingSessions {
+                inner: expect_mock_sessions_repository(),
+                lists: AtomicU32::new(0),
+            });
+            provide_context(Arc::clone(&counting) as SharedSessionsRepository);
+            provide_context(
+                Arc::new(FastPoll(expect_preferences_repository())) as SharedPreferencesRepository
+            );
+            counting
+        });
+        reprovide_metrics(metrics_at(size.width, size.height));
+        let mut h = Harness {
+            root,
+            logic: Box::new(|state: &mut AppState| AnyView::new(MuxrApp.build(state))),
+            state,
+            tcx: TextContext::new(),
+            size,
+            lists,
+        };
+        set_workbench(true);
+        h.frame();
+        h
+    }
+
+    /// The workbench on at `size`, connected, with each of `locations` pushed in turn.
+    fn at(size: Size, locations: &[&str]) -> Self {
+        let mut h = Harness::mount(size, false);
+        h.open(locations);
+        h
+    }
+
+    fn open(&mut self, locations: &[&str]) {
+        expect_connection_controller().connect(mock_target());
+        self.pump_until("the connection's server info", |_| {
+            expect_connection_controller()
+                .server_info
+                .get_untracked()
+                .is_some()
+        });
+        // The monitor page bounces a server without host vitals and a free install.
+        let connection = expect_connection_controller();
+        let mut info = connection.server_info.get_untracked().expect("connected");
+        info.capabilities = BTreeSet::from([CAP_HOST_VITALS.to_string()]);
+        connection.server_info.set(Some(info));
+        mock_entitlement()
+            .expect("the test seam publishes the scriptable store")
+            .set_entitlement(Entitlement::Pro);
+        expect_pro_controller().entitlement.set(Entitlement::Pro);
+        for location in locations {
+            app_nav().push(location);
+            self.settle();
+        }
+        if locations.iter().any(|l| l.starts_with(TERMINAL_ROUTE)) {
+            self.await_terminal();
+        }
+        self.pump_for(Duration::from_millis(300));
+    }
+
+    /// The connect screen at `size`, nothing connected.
+    fn fresh(size: Size) -> Self {
+        Harness::mount(size, false)
+    }
+
+    fn frame(&mut self) -> RecScene {
+        frame_sized(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            self.size,
+        )
+    }
+
+    fn settle(&mut self) -> RecScene {
+        settle_sized(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            self.size,
+        )
+    }
+
+    fn pump(&mut self) {
+        pump_frames(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            1,
+        );
+    }
+
+    fn pump_until(&mut self, what: &str, done: impl Fn(&Harness) -> bool) {
+        let deadline = Instant::now() + DEADLINE;
+        while !done(self) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            self.pump();
+        }
+    }
+
+    fn pump_for(&mut self, span: Duration) {
+        let until = Instant::now() + span;
+        while Instant::now() < until {
+            self.pump();
+        }
+    }
+
+    /// The remounted terminal reaches `wanted` once its list loads and its attach target applies.
+    fn await_selection(&mut self, wanted: &Selection) {
+        self.pump_until("the terminal to reach its selection", |_| {
+            selection().as_ref() == Some(wanted)
+        });
+    }
+
+    fn await_terminal(&mut self) {
+        self.pump_until("the terminal to load and attach", |_| {
+            debug_controller().is_some_and(|c| c.loaded.get_untracked())
+        });
+    }
+
+    /// Re-provides the window metrics and lays out the frames the change takes to show.
+    fn resize(&mut self, size: Size) {
+        reprovide_metrics(metrics_at(size.width, size.height));
+        self.size = size;
+        self.settle();
+        self.pump_for(Duration::from_millis(100));
+    }
+
+    fn shown(&self, label: &str) -> bool {
+        node_labels(&self.root).iter().any(|l| l == label)
+    }
+
+    fn shows_value(&self, value: &str) -> bool {
+        node_values(&self.root).iter().any(|v| v == value)
+    }
+
+    fn workbench_mounted(&self) -> bool {
+        self.shown(STRIP_LABEL) && self.shown(NAVIGATOR_LABEL)
+    }
+}
+
+/// Where the terminal's selection stands.
+#[derive(Debug, PartialEq, Eq)]
+struct Selection {
+    session: Option<String>,
+    tab: String,
+    pane: Option<u32>,
+}
+
+fn selection() -> Option<Selection> {
+    let c = debug_controller()?;
+    Some(Selection {
+        session: c.session_id(),
+        tab: c.active_tab.get_untracked(),
+        pane: c.pane_in_front().map(|p| p.id),
+    })
+}
+
+fn stack() -> Vec<String> {
+    app_nav().inner_stack_for_tests()
+}
+
+fn paths() -> Vec<String> {
+    stack()
+        .into_iter()
+        .map(|l| l.split('?').next().unwrap_or_default().to_string())
+        .collect()
+}
+
+fn title() -> Option<BarTitle> {
+    app_nav().bar().meta.map(|meta| meta.title)
+}
+
+const MODES: [StageMode; 4] = [
+    StageMode::Map,
+    StageMode::Monitor,
+    StageMode::Settings,
+    StageMode::Session,
+];
+
+fn switch(h: &mut Harness, mode: StageMode) {
+    match mode {
+        StageMode::Session => app_nav().switch_leaf(TERMINAL_AT),
+        other => mode::go(&app_nav(), other, true),
+    }
+    h.settle();
+}
+
+fn leaf_of(mode: StageMode) -> Option<&'static str> {
+    match mode {
+        StageMode::Map => None,
+        StageMode::Monitor => Some(MONITOR_ROUTE),
+        StageMode::Settings => Some(SETTINGS_ROUTE),
+        StageMode::Session => Some(TERMINAL_ROUTE),
+    }
+}
+
+fn assert_canonical(last: StageMode, context: &str) {
+    let mut expected = vec![SESSIONS_ROUTE.to_string()];
+    expected.extend(leaf_of(last).map(str::to_string));
+    assert_eq!(paths(), expected, "{context}");
+}
+
+#[test]
+fn any_three_mode_switches_leave_sessions_plus_one_leaf_and_no_outer_op() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    let frame_source = NavigatorSource::current().expect("the frame owns a source");
+    let outer = app_nav().outer_generation_for_tests();
+
+    for a in MODES {
+        for b in MODES {
+            for c in MODES {
+                for mode in [a, b, c] {
+                    switch(&mut h, mode);
+                }
+                let context = format!("{a:?} -> {b:?} -> {c:?}");
+                assert_canonical(c, &context);
+                assert_eq!(
+                    app_nav().outer_generation_for_tests(),
+                    outer,
+                    "no outer navigator op: {context}"
+                );
+                assert!(
+                    NavigatorSource::current().is_some_and(|now| Rc::ptr_eq(&now, &frame_source)),
+                    "the frame stayed mounted: {context}"
+                );
+                if leaf_of(c).is_some() {
+                    app_nav().pop();
+                    h.settle();
+                    assert_eq!(
+                        paths(),
+                        [SESSIONS_ROUTE],
+                        "back lands on /sessions: {context}"
+                    );
+                    assert!(app_nav().on_sessions(), "{context}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shell_placed_straight_onto_a_leaf_gets_sessions_as_its_root_without_an_outer_op() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &[TERMINAL_AT]);
+    let frame_source = NavigatorSource::current().expect("the frame owns a source");
+    assert_eq!(paths(), [TERMINAL_ROUTE], "the leaf is the root");
+    let outer = app_nav().outer_generation_for_tests();
+
+    switch(&mut h, StageMode::Monitor);
+    assert_canonical(StageMode::Monitor, "from a leaf root");
+    switch(&mut h, StageMode::Settings);
+    assert_canonical(StageMode::Settings, "leaf to leaf");
+    switch(&mut h, StageMode::Map);
+    assert_canonical(StageMode::Map, "to the map");
+
+    assert_eq!(app_nav().outer_generation_for_tests(), outer);
+    assert!(
+        NavigatorSource::current().is_some_and(|now| Rc::ptr_eq(&now, &frame_source)),
+        "the frame stayed mounted"
+    );
+}
+
+#[test]
+fn a_terminal_folds_to_the_phone_tree_and_back_with_its_selection() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    assert!(h.workbench_mounted());
+    let before = selection().expect("a terminal is mounted");
+    assert_eq!(before.pane, Some(31), "tab 3, pane 2");
+    let outer = app_nav().outer_generation_for_tests();
+    let first = debug_controller().expect("a terminal");
+
+    let folded = Instant::now();
+    h.resize(PHONE);
+    h.await_selection(&before);
+    let reattach = folded.elapsed();
+    let second = debug_controller().expect("a terminal");
+    eprintln!(
+        "fold: terminal remounted {}, ready {} ms after the resize",
+        !Arc::ptr_eq(&first, &second),
+        reattach.as_millis()
+    );
+
+    assert_eq!(selection().as_ref(), Some(&before));
+    assert_eq!(paths(), [SESSIONS_ROUTE, TERMINAL_ROUTE]);
+    assert_eq!(title(), Some(BarTitle::Fixed("terminal")));
+    assert!(h.shown(BACK_LABEL), "the phone app bar is mounted");
+    assert!(!h.workbench_mounted());
+    assert_eq!(app_nav().outer_generation_for_tests(), outer, "no outer op");
+
+    app_nav().pop();
+    h.settle();
+    assert!(app_nav().on_sessions(), "back goes to /sessions");
+    frust::push_back_press();
+    h.settle();
+    h.pump_until("the disconnect confirmation", |h| {
+        h.shows_value(DISCONNECT_TITLE) || h.shown(DISCONNECT_TITLE)
+    });
+}
+
+#[test]
+fn a_phone_terminal_unfolds_to_the_workbench_with_its_selection() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(PHONE, &["/sessions", TERMINAL_AT]);
+    assert!(!h.workbench_mounted());
+    let before = selection().expect("a terminal is mounted");
+    assert_eq!(before.pane, Some(31), "tab 3, pane 2");
+    let outer = app_nav().outer_generation_for_tests();
+    let first = debug_controller().expect("a terminal");
+
+    let unfolded = Instant::now();
+    h.resize(TABLET);
+    h.await_selection(&before);
+    let reattach = unfolded.elapsed();
+    let second = debug_controller().expect("a terminal");
+    eprintln!(
+        "unfold: terminal remounted {}, ready {} ms after the resize",
+        !Arc::ptr_eq(&first, &second),
+        reattach.as_millis()
+    );
+
+    assert!(h.workbench_mounted(), "the frame mounted");
+    assert_eq!(selection().as_ref(), Some(&before));
+    assert_eq!(paths(), [SESSIONS_ROUTE, TERMINAL_ROUTE]);
+    assert_eq!(app_nav().outer_generation_for_tests(), outer, "no outer op");
+    assert!(
+        NavigatorSource::current().is_some(),
+        "the frame owns a source"
+    );
+}
+
+#[test]
+fn monitor_and_app_settings_cross_the_line_both_ways() {
+    let _g = serial();
+    let _ambient = setup();
+    for leaf in [MONITOR_ROUTE, APP_SETTINGS_ROUTE] {
+        let mut h = Harness::at(TABLET, &["/sessions", leaf]);
+        let outer = app_nav().outer_generation_for_tests();
+        let top = title();
+        assert!(top.is_some());
+
+        h.resize(PHONE);
+        assert_eq!(paths(), [SESSIONS_ROUTE, leaf], "folded on {leaf}");
+        assert_eq!(title(), top, "{leaf}");
+        assert!(
+            h.shown(BACK_LABEL),
+            "the phone app bar is mounted on {leaf}"
+        );
+        assert!(!h.workbench_mounted());
+        app_nav().pop();
+        h.settle();
+        assert!(
+            app_nav().on_sessions(),
+            "back goes to /sessions from {leaf}"
+        );
+        app_nav().push(leaf);
+        h.settle();
+
+        h.resize(TABLET);
+        assert_eq!(paths(), [SESSIONS_ROUTE, leaf], "unfolded on {leaf}");
+        assert_eq!(title(), top, "{leaf}");
+        assert!(h.workbench_mounted(), "the frame is mounted on {leaf}");
+        assert_eq!(
+            app_nav().outer_generation_for_tests(),
+            outer,
+            "no outer op on {leaf}"
+        );
+    }
+}
+
+#[test]
+fn an_open_palette_closes_and_an_inspector_becomes_the_info_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions"]);
+    let ui = WorkbenchUi::ensure();
+    let outer = app_nav().outer_generation_for_tests();
+
+    ui.palette_open.set(true);
+    h.settle();
+    h.resize(PHONE);
+    assert!(!ui.palette_open.get_untracked(), "the palette closed");
+    assert!(app_nav().on_sessions(), "nothing navigated");
+    assert_eq!(app_nav().outer_generation_for_tests(), outer);
+
+    h.resize(TABLET);
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    source
+        .sessions()
+        .controller
+        .select_and_refresh_agents(SESSION);
+    h.pump_for(Duration::from_millis(200));
+    ui.inspector_open.set(true);
+    h.settle();
+    assert!(!h.shown(KILL_LABEL) && !h.shows_value(KILL_LABEL));
+
+    h.resize(PHONE);
+    h.pump_until("the session info sheet", |h| {
+        h.shown(KILL_LABEL) || h.shows_value(KILL_LABEL)
+    });
+    assert!(!ui.inspector_open.get_untracked(), "the flag cleared");
+    assert_eq!(ui.reopen_as_sheet.get_untracked(), None, "taken once");
+    h.pump_for(Duration::from_millis(500));
+    let sheets = node_labels(&h.root)
+        .iter()
+        .chain(node_values(&h.root).iter())
+        .filter(|text| text.as_str() == KILL_LABEL)
+        .count();
+    assert_eq!(sheets, 1, "the sheet opened once");
+    assert!(app_nav().on_sessions(), "nothing navigated");
+    assert_eq!(app_nav().outer_generation_for_tests(), outer);
+}
+
+#[test]
+fn a_pending_sheet_becomes_the_docked_flag_again_on_the_way_back() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions"]);
+    let ui = WorkbenchUi::ensure();
+
+    ui.inspector_open.set(true);
+    h.settle();
+    // Over a page that never opens it (the terminal's own sheet is not the info sheet).
+    h.resize(PHONE);
+    ui.reopen_as_sheet.set(Some(SheetKind::SessionInfo));
+    h.resize(TABLET);
+    assert!(ui.inspector_open.get_untracked(), "docked again");
+    assert_eq!(ui.reopen_as_sheet.get_untracked(), None);
+}
+
+#[test]
+fn ten_alternating_changes_neither_grow_the_stack_nor_leak_a_list_poller() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount(TABLET, true);
+    h.open(&["/sessions", SETTINGS_ROUTE]);
+    let counting = h.lists.clone().expect("counting");
+    let window = Duration::from_millis(3_100);
+    let outer = app_nav().outer_generation_for_tests();
+    let initial = stack();
+
+    h.pump_for(Duration::from_millis(1_200));
+    let started = counting.lists.load(Ordering::SeqCst);
+    h.pump_for(window);
+    let baseline = counting.lists.load(Ordering::SeqCst) - started;
+    assert!(baseline >= 1, "the poll runs: {baseline}");
+
+    for i in 0..10 {
+        h.resize(if i % 2 == 0 { PHONE } else { TABLET });
+        assert_eq!(paths().len(), 2, "change {i}: {:?}", stack());
+    }
+    assert!(h.workbench_mounted());
+    assert_eq!(stack(), initial, "the stack is what it was");
+    assert_eq!(app_nav().outer_generation_for_tests(), outer);
+
+    h.pump_for(Duration::from_millis(1_200));
+    let started = counting.lists.load(Ordering::SeqCst);
+    h.pump_for(window);
+    let after = counting.lists.load(Ordering::SeqCst) - started;
+    eprintln!("list calls per {window:?}: {baseline} before, {after} after ten changes");
+    assert!(
+        after <= baseline + 1,
+        "a second poller would double the calls: {baseline} -> {after}"
+    );
+}
+
+#[test]
+fn connect_text_typed_at_one_class_is_there_at_the_other() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::fresh(TABLET);
+    h.settle();
+    let field = node_center(&h, Role::TextInput).expect("the server URL field");
+    tap(&mut h.root, &mut h.state, field);
+    h.settle();
+    for c in TYPED.chars() {
+        h.root.event(&mut h.state, &char_key(&c.to_string()));
+    }
+    h.settle();
+    assert!(fields(&h).contains(&TYPED.to_string()), "{:?}", fields(&h));
+
+    h.resize(PHONE);
+    assert!(
+        fields(&h).contains(&TYPED.to_string()),
+        "phone: {:?}",
+        fields(&h)
+    );
+    h.resize(TABLET);
+    assert!(
+        fields(&h).contains(&TYPED.to_string()),
+        "tablet: {:?}",
+        fields(&h)
+    );
+}
+
+fn fields(h: &Harness) -> Vec<String> {
+    h.root
+        .semantics()
+        .nodes
+        .iter()
+        .filter(|(_, node)| matches!(node.role(), Role::TextInput | Role::PasswordInput))
+        .filter_map(|(_, node)| node.value().map(str::to_string))
+        .collect()
+}
+
+fn node_center(h: &Harness, role: Role) -> Option<Point> {
+    h.root.semantics().nodes.iter().find_map(|(_, node)| {
+        if node.role() != role {
+            return None;
+        }
+        let bounds = node.bounds()?;
+        Some(Point::new(
+            (bounds.x0 + bounds.x1) / 2.0,
+            (bounds.y0 + bounds.y1) / 2.0,
+        ))
+    })
+}
+
+#[test]
+fn crossing_the_line_navigates_nowhere_while_the_workbench_is_off() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", SETTINGS_ROUTE]);
+    set_workbench(false);
+    h.settle();
+    let outer = app_nav().outer_generation_for_tests();
+    let before = stack();
+    h.resize(PHONE);
+    h.resize(TABLET);
+    assert_eq!(stack(), before);
+    assert_eq!(app_nav().outer_generation_for_tests(), outer);
+}

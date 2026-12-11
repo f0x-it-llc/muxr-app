@@ -258,6 +258,20 @@ pub struct Nav {
     /// Read first by [`Self::shell_is_placed`], so re-entering the shell that frame places a fresh scaffold.
     pending_unwind: Rc<Cell<Option<u64>>>,
     queued_pop: Rc<Cell<Option<(bool, u64)>>>,
+    /// What [`Self::switch_leaf`] queued on the inner navigator in the stack generation it saw, so a
+    /// second switch in the same frame reads the stack the first one will leave.
+    inner_shape: Rc<RefCell<Option<InnerShape>>>,
+}
+
+/// The inner navigator's stack as far as [`Nav::switch_leaf`] needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InnerShape {
+    generation: u64,
+    depth: usize,
+    /// The root page's path.
+    root: Option<String>,
+    /// The top page's location.
+    top: Option<String>,
 }
 
 /// The only page a settle-time [`Nav::pop_marked`] may take off; plain `Send + Sync` data.
@@ -287,6 +301,128 @@ impl Nav {
     /// Replace semantics with no transition: no `go` may animate a page already on screen.
     pub fn go(&self, location: &str) {
         self.navigate(location, Verb::Go);
+    }
+
+    /// The workbench's mode switch: with a shell placed, the inner stack becomes `/sessions` plus
+    /// exactly the page `location` names (nothing for `/sessions` itself), never a push over
+    /// another leaf. Only the inner navigator is touched, so the workbench frame stays mounted.
+    /// With no shell placed, or a location the shell does not host, this is [`Self::go`].
+    pub fn switch_leaf(&self, location: &str) {
+        if !self.shell_is_placed() || self.shell_is_covered() {
+            self.go(location);
+            return;
+        }
+        let Resolution::Matched {
+            location: resolved,
+            pages,
+            ..
+        } = self.router.resolve(location)
+        else {
+            self.go(location);
+            return;
+        };
+        if pages.len() < 2 || resolved.path != Location::parse(location).path {
+            self.go(location);
+            return;
+        }
+        let shape = self.current_inner_shape();
+        let wanted = resolved.location_string();
+        let to_root = resolved.path == SESSIONS_ROUTE;
+        let root_is_sessions = shape.root.as_deref() == Some(SESSIONS_ROUTE);
+        let already_there = if to_root {
+            shape.depth == 1
+        } else {
+            shape.depth == 2 && shape.top.as_deref() == Some(wanted.as_str())
+        };
+        if root_is_sessions && already_there {
+            return;
+        }
+        let mut depth = shape.depth;
+        *self.last_location.borrow_mut() = Some(resolved);
+        if !root_is_sessions {
+            // The shell was placed straight onto a leaf: the root becomes Sessions in place.
+            for _ in 1..depth {
+                self.pop_on(false);
+            }
+            depth = 1;
+            self.replace_inner_root();
+        }
+        if to_root {
+            for _ in 1..depth {
+                self.pop_on(false);
+            }
+        } else if depth == 1 {
+            self.router.push(location);
+        } else {
+            for _ in 2..depth {
+                self.pop_on(false);
+            }
+            self.router.replace(location);
+        }
+        *self.inner_shape.borrow_mut() = Some(InnerShape {
+            generation: self.inner.route_stack().generation(),
+            depth: if to_root { 1 } else { 2 },
+            root: Some(SESSIONS_ROUTE.to_string()),
+            top: Some(if to_root {
+                SESSIONS_ROUTE.to_string()
+            } else {
+                wanted
+            }),
+        });
+    }
+
+    /// Replaces the inner root page with Sessions and keeps the landing record in step, so a
+    /// mount of the navigator that re-reads it builds the same root.
+    fn replace_inner_root(&self) {
+        if let Resolution::Matched { pages, .. } = self.router.resolve(SESSIONS_ROUTE)
+            && let Some(sessions) = pages.into_iter().next_back()
+        {
+            *self.landing.borrow_mut() = Some(sessions);
+        }
+        self.router.replace(SESSIONS_ROUTE);
+    }
+
+    fn current_inner_shape(&self) -> InnerShape {
+        let stack = self.inner.route_stack();
+        if let Some(shape) = self.inner_shape.borrow().as_ref()
+            && shape.generation == stack.generation()
+        {
+            return shape.clone();
+        }
+        let path_of = |entry: Option<&Option<Location>>| {
+            entry.and_then(Option::as_ref).map(|l| l.path.clone())
+        };
+        InnerShape {
+            generation: stack.generation(),
+            depth: stack.depth(),
+            root: path_of(stack.entries().first()),
+            top: stack
+                .entries()
+                .last()
+                .and_then(Option::as_ref)
+                .map(Location::location_string),
+        }
+    }
+
+    /// What sits above the inner root, bottom to top, as locations a push re-resolves: the
+    /// pages a new mount of the inner navigator must be given back after the shell page swaps
+    /// its arrangement, since a fresh navigator starts on its root alone.
+    pub(crate) fn inner_pages_above_root(&self) -> Vec<String> {
+        let shape_stack = self.inner.route_stack();
+        shape_stack
+            .entries()
+            .iter()
+            .skip(1)
+            .map_while(|entry| entry.as_ref().map(Location::location_string))
+            .collect()
+    }
+
+    /// Queues `pages` (from [`Self::inner_pages_above_root`]) onto the inner navigator, which a
+    /// mount drains in order. Inner pushes only: the outer stack is not touched.
+    pub(crate) fn restore_inner_pages(&self, pages: &[String]) {
+        for location in pages {
+            self.push(location);
+        }
     }
 
     /// A chain's page count says whether it crosses the shell boundary; a bounce never pushes.
@@ -568,6 +704,28 @@ impl Nav {
     pub fn resolve(&self, location: &str) -> Resolution<AppState> {
         self.router.resolve(location)
     }
+
+    /// The outer navigator's publish counter: it moves with every op that changes its stack.
+    #[doc(hidden)]
+    pub fn outer_generation_for_tests(&self) -> u64 {
+        self.router.controller().route_generation()
+    }
+
+    /// The inner navigator's published stack as location strings, bottom to top.
+    #[doc(hidden)]
+    pub fn inner_stack_for_tests(&self) -> Vec<String> {
+        self.inner
+            .route_stack()
+            .entries()
+            .iter()
+            .map(|entry| {
+                entry
+                    .as_ref()
+                    .map(Location::location_string)
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
 }
 
 thread_local! {
@@ -614,6 +772,7 @@ pub fn install_app_router(
             pending_shell: Rc::new(Cell::new(None)),
             pending_unwind: Rc::new(Cell::new(None)),
             queued_pop: Rc::new(Cell::new(None)),
+            inner_shape: Rc::new(RefCell::new(None)),
         });
     });
     router

@@ -17,7 +17,7 @@ use crate::features::terminal::presentation::pages::{
 };
 use crate::routes::Nav;
 
-use super::mode::{StageMode, location_of, mode_of};
+use super::mode::{self, StageMode, mode_of};
 use super::presentation::WorkbenchPrefsHandle;
 use super::shell::WorkbenchUi;
 use super::state::{Orientation, RailMemory, toggle_focus, toggle_navigator};
@@ -337,12 +337,10 @@ impl Runner {
         true
     }
 
-    /// A push: a `go` would re-place the shell, remounting the frame and its navigator source.
+    /// Through [`mode::go`]: a `go` would re-place the shell, remounting the frame and its navigator
+    /// source, and a push would stack one leaf on another.
     fn go(&self, mode: StageMode, ctx: &CommandContext) {
-        let location = location_of(mode, ctx.has_session);
-        if self.nav.route_observer().path() != location {
-            self.nav.push(location);
-        }
+        mode::go(&self.nav, mode, ctx.has_session);
     }
 
     /// The new rail applies at once; the store catches up, and what it answers is the live value.

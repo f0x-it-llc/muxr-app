@@ -37,7 +37,7 @@ use crate::ui::palette::{Palette, active_theme};
 use crate::ui::topbar::{BACK_LABEL, bar_icon, brand_leading};
 use crate::workbench;
 use crate::workbench::presentation::workbench_prefs;
-use crate::workbench::shell::workbench_page;
+use crate::workbench::shell::{Arrangement, WorkbenchUi, workbench_page};
 
 const SETTINGS_LABEL: &str = "Settings";
 const PHONE_CARD_SCALE: f64 = 0.62;
@@ -72,14 +72,17 @@ pub(crate) fn shell_page(
 ) -> AnyView<AppState> // erasure: one return type for the host-wrapped shell
 {
     let rule = shell_responsive();
-    // A phone window never reads the preference store.
-    if rule.is_tablet() {
-        let prefs = workbench_prefs();
-        if workbench::workbench_enabled(prefs.enabled, rule.is_tablet()) {
-            return any(workbench_page(inner, &app_nav(), rule, prefs));
-        }
-    }
     let nav = app_nav();
+    // A phone window never reads the preference store.
+    let prefs = rule.is_tablet().then(workbench_prefs);
+    let workbench_on =
+        prefs.is_some_and(|prefs| workbench::workbench_enabled(prefs.enabled, rule.is_tablet()));
+    carry_across_arrangements(&nav, rule, workbench_on);
+    if let Some(prefs) = prefs
+        && workbench_on
+    {
+        return any(workbench_page(inner, &nav, rule, prefs));
+    }
     let switcher = expect_servers_controller();
     // A stage left open on another inner route would swallow its back press.
     if !nav.on_sessions() && switcher.open.get_untracked() {
@@ -106,6 +109,23 @@ pub(crate) fn shell_page(
     any(switcher_host(
         &switcher, overlays, &nav, rule, card_scale, scaffold,
     ))
+}
+
+/// A change of class moves the transient surfaces; a change of arrangement mounts a fresh inner
+/// navigator, which starts on its root alone, so the pages the old one held are queued back onto
+/// it. The shell page stays placed and the outer navigator sees nothing.
+fn carry_across_arrangements(nav: &Nav, rule: Responsive, workbench: bool) {
+    let now = Arrangement {
+        class: rule.class,
+        workbench,
+    };
+    let ui = WorkbenchUi::ensure();
+    let held = nav.inner_pages_above_root();
+    if let Some(before) = ui.observe_arrangement(now)
+        && before.workbench != now.workbench
+    {
+        nav.restore_inner_pages(&held);
+    }
 }
 
 /// Sits under the overlay host and toast layer, so dialogs and toasts outrank it. Peers are

@@ -1,8 +1,8 @@
 //! Which stage mode a route belongs to, and the route a mode opens.
 
 use crate::routes::{
-    APP_SETTINGS_ROUTE, MONITOR_CPU_ROUTE, MONITOR_PROCESSES_ROUTE, MONITOR_ROUTE, SESSIONS_ROUTE,
-    SETTINGS_ROUTE, TERMINAL_ROUTE, THEME_CREDITS_ROUTE, THEME_ROUTE, TOKENS_ROUTE,
+    APP_SETTINGS_ROUTE, MONITOR_CPU_ROUTE, MONITOR_PROCESSES_ROUTE, MONITOR_ROUTE, Nav,
+    SESSIONS_ROUTE, SETTINGS_ROUTE, TERMINAL_ROUTE, THEME_CREDITS_ROUTE, THEME_ROUTE, TOKENS_ROUTE,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +34,15 @@ pub fn location_of(mode: StageMode, has_attached_session: bool) -> &'static str 
         StageMode::Session | StageMode::Map => SESSIONS_ROUTE,
         StageMode::Monitor => MONITOR_ROUTE,
         StageMode::Settings => SETTINGS_ROUTE,
+    }
+}
+
+/// Switches the stage to `mode`: the inner stack becomes `/sessions` plus the mode's landing page,
+/// and nothing happens when that page is already showing.
+pub fn go(nav: &Nav, mode: StageMode, has_session: bool) {
+    let location = location_of(mode, has_session);
+    if nav.route_observer().path() != location {
+        nav.switch_leaf(location);
     }
 }
 
