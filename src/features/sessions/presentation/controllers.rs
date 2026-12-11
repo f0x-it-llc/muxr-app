@@ -103,6 +103,8 @@ pub struct SessionsController {
     /// A cached snapshot with no live connection behind it: no poll, wake refresh or retry runs.
     offline: AtomicBool,
     resume_at: AtomicUsize,
+    /// Set by the workbench's shell-scoped owner: the list polls whatever covers the page.
+    polls_while_covered: AtomicBool,
     polls: AtomicU32,
     poll_in_flight: AtomicBool,
     generation: AtomicU64,
@@ -141,6 +143,7 @@ impl SessionsController {
             agents_in_flight: AtomicBool::new(false),
             offline: AtomicBool::new(false),
             resume_at: AtomicUsize::new(NOT_PAUSED),
+            polls_while_covered: AtomicBool::new(false),
             polls: AtomicU32::new(0),
             poll_in_flight: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -468,7 +471,7 @@ impl SessionsController {
     }
 
     fn take_retry(&self) -> bool {
-        self.is_polling()
+        self.list_may_poll()
             && !self.is_offline()
             && self.is_connected()
             && self.first_load_settled.get_untracked()
@@ -559,7 +562,7 @@ impl SessionsController {
     }
 
     pub fn take_poll_tick(&self) -> bool {
-        let poll = self.is_polling()
+        let poll = self.list_may_poll()
             && !self.is_offline()
             && self.is_connected()
             && self.loaded.get_untracked()
@@ -572,6 +575,16 @@ impl SessionsController {
 
     pub fn is_polling(&self) -> bool {
         self.resume_at.load(Ordering::Relaxed) == NOT_PAUSED
+    }
+
+    pub fn set_poll_while_covered(&self, covered: bool) {
+        self.polls_while_covered.store(covered, Ordering::Relaxed);
+    }
+
+    /// The list poll's gate: uncovered, or owned by the workbench, which shows the list beside
+    /// every stage.
+    pub fn list_may_poll(&self) -> bool {
+        self.is_polling() || self.polls_while_covered.load(Ordering::Relaxed)
     }
 
     pub fn polls_taken(&self) -> u32 {
@@ -834,6 +847,24 @@ mod tests {
         c.observe_depth(1);
         assert!(c.is_polling());
         assert!(c.take_poll_tick());
+    }
+
+    #[test]
+    fn a_shell_owned_list_keeps_polling_under_a_push() {
+        let c = controller();
+        c.set_poll_while_covered(true);
+        block_on(c.refresh());
+
+        c.pause_until_depth(1);
+        assert!(!c.is_polling(), "the page still reads as covered");
+        assert!(c.take_poll_tick(), "the list poll runs on");
+
+        c.set_poll_while_covered(false);
+        c.observe_depth(5);
+        assert!(
+            !c.list_may_poll(),
+            "handed back, the page's pause holds again"
+        );
     }
 
     #[test]

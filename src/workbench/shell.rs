@@ -2,14 +2,16 @@
 //! stage hosting the inner navigator. Which columns show follows the rail state for the window's
 //! orientation, read at layout, so a rotation re-lays the frame without rebuilding the stage.
 
+use std::rc::Rc;
+
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color, EventCtx, EventResult, InputEvent,
     LayoutCtx, PaintCtx, PaintScene, Point, SemanticsCtx, Size, View, Widget, build_child,
     rebuild_child, route_event_single, teardown_child,
 };
 use frust::{
-    CrossAxisAlignment, GetUntracked, NavigatorController, colored_box, navigator, row, safe_area,
-    semantics,
+    Component, CrossAxisAlignment, GetUntracked, NavigatorController, SizedBox, colored_box,
+    component, navigator, row, safe_area, semantics,
 };
 
 use crate::AppState;
@@ -19,6 +21,7 @@ use crate::responsive::Responsive;
 use crate::routes::{Nav, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
 
+use super::navigator::source::NavigatorSource;
 use super::state::{NAVIGATOR_WIDTH, Orientation, RailState, STRIP_WIDTH, effective_rail};
 
 pub const STRIP_LABEL: &str = "Servers and modes";
@@ -41,6 +44,8 @@ pub(crate) fn workbench_page(
         pages = pages.root_route(route);
     }
     let stage = frust::scaffold(nav.route_observer().observe(pages));
+    // Before the stage: a `/sessions` page mounting this frame finds the poller to reuse.
+    let source = NavigatorSource::ensure();
 
     let rails = [Orientation::Landscape, Orientation::Portrait]
         .map(|orientation| effective_rail(prefs.rail, orientation, rule.band));
@@ -60,8 +65,33 @@ pub(crate) fn workbench_page(
                 &colors,
             ))
             .flex(1, stage)
+            .child(component(SourceLifetime(source)))
             .cross_axis(CrossAxisAlignment::Stretch),
     )
+}
+
+/// Holds the frame's [`NavigatorSource`] for as long as the frame is mounted, disposing it with
+/// the frame.
+struct SourceLifetime(Rc<NavigatorSource>);
+
+struct SourceGuard(Rc<NavigatorSource>);
+
+impl Drop for SourceGuard {
+    fn drop(&mut self) {
+        self.0.dispose();
+    }
+}
+
+impl Component for SourceLifetime {
+    type State = SourceGuard;
+
+    fn init(&self) -> SourceGuard {
+        SourceGuard(Rc::clone(&self.0))
+    }
+
+    fn build(&self, _state: &mut SourceGuard) -> impl View<SourceGuard> {
+        SizedBox::<SourceGuard>(Some(0.0), Some(0.0))
+    }
 }
 
 fn strip_width(rail: RailState) -> f64 {

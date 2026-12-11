@@ -11,9 +11,9 @@ use std::time::Duration;
 use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::{
     Align, Alignment, AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf4,
-    FlexView, Get, GetUntracked, NavigatorController, Padding, RwSignal, Set, SizedBox, Stack,
-    View, WindowMetrics, any, component, flexible, inflexible, on_cleanup, safe_area, scroll_view,
-    spawn_local, use_context,
+    FlexView, Get, GetUntracked, NavigatorController, Owner, Padding, RwSignal, Set, SizedBox,
+    Stack, View, WindowMetrics, any, component, flexible, inflexible, on_cleanup, safe_area,
+    scroll_view, spawn_local, use_context,
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::{Notify, broadcast};
@@ -34,7 +34,8 @@ use crate::features::servers::di::{stage_settled, use_servers_controller};
 use crate::features::servers::domain::entities::PageSnapshot;
 use crate::features::servers::presentation::controller::ServersSwitcherController;
 use crate::features::sessions::di::{
-    SharedGroupCollapseRepository, expect_group_collapse_repository, expect_sessions_repository,
+    SharedGroupCollapseRepository, ShellSessions, expect_group_collapse_repository,
+    expect_sessions_repository, join_shell_sessions, leave_page_sessions, offer_page_sessions,
 };
 use crate::features::sessions::domain::entities::{Session, SessionAgent, SessionBackend};
 use crate::features::sessions::domain::groups::{BackendGroup, group_by_backend};
@@ -505,6 +506,24 @@ fn spawn_wake_loop(
     connection: Arc<ConnectionController>,
     heartbeat: HeartbeatState,
 ) {
+    spawn_wake_duty(wakes, controller, connection, WakeDuty::Full(heartbeat));
+}
+
+/// What a wake asks of its loop: the page's whole reaction, or its two halves when the workbench
+/// owns the list and the page keeps only its heartbeat.
+#[derive(Clone, Copy)]
+enum WakeDuty {
+    Full(HeartbeatState),
+    List,
+    Beat(HeartbeatState),
+}
+
+fn spawn_wake_duty(
+    wakes: broadcast::Receiver<WakeReason>,
+    controller: Arc<SessionsController>,
+    connection: Arc<ConnectionController>,
+    duty: WakeDuty,
+) {
     let servers = use_servers_controller();
     let cancel = Arc::new(Notify::new());
     let stop = Arc::clone(&cancel);
@@ -512,13 +531,23 @@ fn spawn_wake_loop(
 
     spawn_local(async move {
         each_wake(wakes, &cancel, move |_reason| {
+            let heartbeat = match duty {
+                WakeDuty::Beat(heartbeat) => {
+                    if controller.is_polling() {
+                        beat(&controller, &connection, heartbeat);
+                    }
+                    return;
+                }
+                WakeDuty::Full(heartbeat) => Some(heartbeat),
+                WakeDuty::List => None,
+            };
             if !connection.connected.get_untracked()
                 && let Some(servers) = &servers
             {
                 servers.end_trouble();
                 servers.retry_pending();
             }
-            if !controller.is_polling() {
+            if !controller.list_may_poll() {
                 return;
             }
             let controller = Arc::clone(&controller);
@@ -534,69 +563,140 @@ fn spawn_wake_loop(
                     refresh.refresh_on_wake().await;
                     report_streak(&refresh, &reporting, servers.as_ref());
                 });
-                beat(&controller, &connection, heartbeat);
+                if let Some(heartbeat) = heartbeat {
+                    beat(&controller, &connection, heartbeat);
+                }
             });
         })
         .await;
     });
 }
 
+/// The list poll: one refresh per cadence tick through the poll's gate, reporting the failure
+/// streak; with nothing connected a tick ends the servers' trouble report instead.
+fn spawn_list_poll(
+    preferences: SharedPreferencesRepository,
+    controller: Arc<SessionsController>,
+    connection: Arc<ConnectionController>,
+    servers: Option<Arc<ServersSwitcherController>>,
+) {
+    spawn_cadence_loop(preferences, move || {
+        if controller.take_poll_tick() {
+            let handle = Arc::clone(&controller);
+            let connection = Arc::clone(&connection);
+            let servers = servers.clone();
+            spawn_local(async move {
+                handle.refresh_from_poll().await;
+                report_streak(&handle, &connection, servers.as_ref());
+            });
+        } else if !connection.connected.get_untracked()
+            && let Some(servers) = &servers
+        {
+            servers.end_trouble();
+        }
+    });
+}
+
+/// A workbench frame's sessions poller under a new owner, a child of the ambient one: one
+/// controller with its first load, list poll and wake refresh, which `/sessions` mounts join. The
+/// owner is the caller's to clean up once the frame and every page have left.
+pub fn start_shell_sessions() -> (ShellSessions, Owner) {
+    let owner = Owner::new();
+    let sessions = owner.with(shell_sessions_poller);
+    (sessions, owner)
+}
+
+fn shell_sessions_poller() -> ShellSessions {
+    let controller = use_controller::<SessionsController, AppFailure>(|| {
+        SessionsController::new(expect_sessions_repository())
+    });
+    use_failure_listener(controller.core().failures(), |failure: AppFailure| {
+        app_toasts().raise(&failure);
+    });
+    let connection = expect_connection_controller();
+    let servers = use_servers_controller();
+    if let Some(servers) = servers.clone() {
+        on_cleanup(move || servers.sessions_left());
+    }
+    let first_load = Arc::clone(&controller);
+    spawn_local(async move { first_load.refresh_background().await });
+    spawn_list_poll(
+        expect_preferences_repository(),
+        Arc::clone(&controller),
+        Arc::clone(&connection),
+        servers,
+    );
+    spawn_wake_duty(
+        crate::net::wake::subscribe(),
+        Arc::clone(&controller),
+        Arc::clone(&connection),
+        WakeDuty::List,
+    );
+    ShellSessions {
+        controller,
+        connection,
+    }
+}
+
 impl Component for SessionsScreen {
     type State = SessionsState;
 
     fn init(&self) -> SessionsState {
-        let controller = use_controller::<SessionsController, AppFailure>(|| {
-            SessionsController::new(expect_sessions_repository())
-        });
-
-        use_failure_listener(controller.core().failures(), |failure: AppFailure| {
-            app_toasts().raise(&failure);
-        });
-
-        let first_load = Arc::clone(&controller);
-        spawn_local(async move { first_load.refresh_background().await });
-
         // Resolved synchronously in `init`: a future's first poll has no ambient owner, so a
         // `use_context` lookup there would panic.
         let preferences = expect_preferences_repository();
-
-        let servers = use_servers_controller();
         let connection = expect_connection_controller();
-        if let Some(servers) = servers.clone() {
-            on_cleanup(move || servers.sessions_left());
-        }
-
-        let polling = Arc::clone(&controller);
-        let polled = Arc::clone(&connection);
-        spawn_cadence_loop(Arc::clone(&preferences), move || {
-            if polling.take_poll_tick() {
-                let handle = Arc::clone(&polling);
-                let connection = Arc::clone(&polled);
-                let servers = servers.clone();
-                spawn_local(async move {
-                    handle.refresh_from_poll().await;
-                    report_streak(&handle, &connection, servers.as_ref());
-                });
-            } else if !polled.connected.get_untracked()
-                && let Some(servers) = &servers
-            {
-                servers.end_trouble();
-            }
-        });
-
         let heartbeat = HeartbeatState::new();
+
+        // A mounted workbench frame already polls the list; this mount joins its controller.
+        let controller = if let Some(shared) = join_shell_sessions() {
+            spawn_wake_duty(
+                crate::net::wake::subscribe(),
+                Arc::clone(&shared),
+                Arc::clone(&connection),
+                WakeDuty::Beat(heartbeat),
+            );
+            shared
+        } else {
+            let controller = use_controller::<SessionsController, AppFailure>(|| {
+                SessionsController::new(expect_sessions_repository())
+            });
+            use_failure_listener(controller.core().failures(), |failure: AppFailure| {
+                app_toasts().raise(&failure);
+            });
+            let first_load = Arc::clone(&controller);
+            spawn_local(async move { first_load.refresh_background().await });
+
+            let servers = use_servers_controller();
+            if let Some(servers) = servers.clone() {
+                on_cleanup(move || servers.sessions_left());
+            }
+            spawn_list_poll(
+                Arc::clone(&preferences),
+                Arc::clone(&controller),
+                Arc::clone(&connection),
+                servers,
+            );
+            spawn_wake_loop(
+                crate::net::wake::subscribe(),
+                Arc::clone(&controller),
+                Arc::clone(&connection),
+                heartbeat,
+            );
+            offer_page_sessions(ShellSessions {
+                controller: Arc::clone(&controller),
+                connection: Arc::clone(&connection),
+            });
+            controller
+        };
+        let held = Arc::clone(&controller);
+        on_cleanup(move || leave_page_sessions(&held));
+
         let beating = Arc::clone(&controller);
         let pinged = Arc::clone(&connection);
         spawn_cadence_loop(preferences, move || {
             beat(&beating, &pinged, heartbeat);
         });
-
-        spawn_wake_loop(
-            crate::net::wake::subscribe(),
-            Arc::clone(&controller),
-            Arc::clone(&connection),
-            heartbeat,
-        );
 
         // Read once per mount: a process-wide test opt-out, never from `build` or a spawned block.
         let rain = LOADING_RAIN.load(Ordering::Relaxed);
