@@ -178,18 +178,24 @@ impl LastSeenHandle {
 
     /// `now` is the debounce clock: a suite passes its own instants to step past the interval.
     pub fn record_seen_at(&self, endpoint: &str, seen: SeenServer, now: Instant) {
-        self.seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(endpoint.to_string(), seen.clone());
         let Some(persistence) = &self.persistence else {
+            self.seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(endpoint.to_string(), seen);
             return;
         };
-        let due = {
+        // The write lock spans the memory insert and the store call: store calls are issued in the
+        // order the lock is won, so a `clear` can neither miss an earlier save nor be overtaken by it.
+        {
             let mut writes = persistence
                 .writes
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            self.seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(endpoint.to_string(), seen.clone());
             let due = writes
                 .last_write
                 .get(endpoint)
@@ -200,10 +206,9 @@ impl LastSeenHandle {
             } else {
                 writes.pending.insert(endpoint.to_string());
             }
-            due
-        };
-        if due {
-            persistence.store.save(endpoint, &seen);
+            if due {
+                persistence.store.save(endpoint, &seen);
+            }
         }
     }
 
@@ -213,17 +218,15 @@ impl LastSeenHandle {
             return;
         };
         let now = Instant::now();
-        let pending: Vec<String> = {
-            let mut writes = persistence
-                .writes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let pending: Vec<String> = std::mem::take(&mut writes.pending).into_iter().collect();
-            for endpoint in &pending {
-                writes.last_write.insert(endpoint.clone(), now);
-            }
-            pending
-        };
+        let mut writes = persistence
+            .writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let pending: Vec<String> = std::mem::take(&mut writes.pending).into_iter().collect();
+        for endpoint in &pending {
+            writes.last_write.insert(endpoint.clone(), now);
+        }
+        // Snapshot under the write lock: a concurrent `clear` empties it before or after, never between.
         let latest = self.snapshot();
         for endpoint in pending {
             if let Some(seen) = latest.get(&endpoint) {
@@ -259,17 +262,23 @@ impl LastSeenHandle {
     }
 
     pub fn clear(&self) {
+        let Some(persistence) = &self.persistence else {
+            self.seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            return;
+        };
+        let mut writes = persistence
+            .writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         self.seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-        if let Some(persistence) = &self.persistence {
-            *persistence
-                .writes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = WriteState::default();
-            persistence.store.clear();
-        }
+        *writes = WriteState::default();
+        persistence.store.clear();
     }
 
     pub fn snapshot(&self) -> LastSeen {
@@ -479,6 +488,19 @@ mod tests {
         handle.clear();
         assert!(store.stored().is_empty());
         assert!(handle.snapshot().is_empty());
+    }
+
+    #[test]
+    fn a_save_before_clear_leaves_nothing_behind() {
+        let (handle, store) = handle();
+        let t0 = Instant::now();
+        handle.record_seen_at("a:1", seen(1), t0);
+        handle.record_seen_at("a:1", seen(2), t0 + Duration::from_secs(1));
+        handle.clear();
+        handle.flush();
+        assert!(store.stored().is_empty());
+        handle.record_seen_at("b:1", seen(3), t0 + Duration::from_secs(2));
+        assert_eq!(store.stored().keys().collect::<Vec<_>>(), ["b:1"]);
     }
 
     #[test]

@@ -2,6 +2,9 @@
 //! Per session: id, name, backend, status, tab names with panes' rect fractions, agent rollup; no pane text or token.
 //! A corrupt or foreign record is skipped; writes are spawned off the UI thread and failures logged.
 
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
+
 use frust::spawn_blocking;
 use frust_shared_preferences::{PrefsError, SharedPreferences};
 use serde_json::{Value, json};
@@ -24,10 +27,21 @@ const KEY_PREFIX: &str = "muxr_last_seen:";
 /// Bumped when the record's shape changes; an unknown version is skipped.
 const VERSION: u64 = 1;
 
+type Job = Box<dyn FnOnce(&SharedPreferences) + Send + 'static>;
+
+/// Jobs in call order; `draining` is set while one worker owns the queue.
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<Job>,
+    draining: bool,
+}
+
 pub struct PrefsLastSeenStore {
     prefs: SharedPreferences,
     /// Off for a suite with no runtime: writes then run inline.
     background: bool,
+    /// One serial write queue per store: save, remove and clear land in call order.
+    queue: Arc<Mutex<Queue>>,
 }
 
 impl PrefsLastSeenStore {
@@ -37,6 +51,7 @@ impl PrefsLastSeenStore {
         Ok(Self {
             prefs: SharedPreferences::standard()?,
             background: true,
+            queue: Arc::default(),
         })
     }
 
@@ -45,15 +60,41 @@ impl PrefsLastSeenStore {
         Self {
             prefs,
             background: false,
+            queue: Arc::default(),
         }
     }
 
-    fn run(&self, job: impl FnOnce(SharedPreferences) + Send + 'static) {
+    /// Queues `job` behind every earlier one; a single blocking worker drains the queue in order.
+    fn run(&self, job: impl FnOnce(&SharedPreferences) + Send + 'static) {
+        let start_worker = {
+            let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            queue.jobs.push_back(Box::new(job));
+            !std::mem::replace(&mut queue.draining, true)
+        };
+        if !start_worker {
+            return;
+        }
+        let queue = self.queue.clone();
         let prefs = self.prefs.clone();
+        let drain = move || {
+            loop {
+                let job = {
+                    let mut queue = queue.lock().unwrap_or_else(PoisonError::into_inner);
+                    match queue.jobs.pop_front() {
+                        Some(job) => job,
+                        None => {
+                            queue.draining = false;
+                            return;
+                        }
+                    }
+                };
+                job(&prefs);
+            }
+        };
         if self.background {
-            spawn_blocking(move || job(prefs));
+            spawn_blocking(drain);
         } else {
-            job(prefs);
+            drain();
         }
     }
 }
@@ -98,15 +139,14 @@ impl LastSeenStore for PrefsLastSeenStore {
         });
     }
 
+    /// The key list is read inside the queued job, so every save queued before it is included.
     fn clear(&self) {
-        let keys: Vec<String> = self
-            .prefs
-            .keys()
-            .into_iter()
-            .filter(|key| key.starts_with(KEY_PREFIX))
-            .collect();
-        self.run(move |prefs| {
-            for key in keys {
+        self.run(|prefs| {
+            for key in prefs
+                .keys()
+                .into_iter()
+                .filter(|k| k.starts_with(KEY_PREFIX))
+            {
                 if let Err(err) = prefs.remove(&key) {
                     log::warn!("last seen: failed to remove {key}: {err}");
                 }
@@ -571,6 +611,40 @@ mod tests {
             .unwrap();
         prefs.set_string("muxr_last_seen:c:1", "[]").unwrap();
         assert!(PrefsLastSeenStore::over(prefs).load().is_empty());
+    }
+
+    #[test]
+    fn writes_land_in_call_order_and_clear_takes_every_earlier_save() {
+        let store = store();
+        store.save("a:1", &seen(1));
+        store.save("a:1", &seen(2));
+        assert_eq!(store.load()["a:1"].page.as_ref().unwrap().sessions.len(), 2);
+        store.remove("a:1");
+        store.save("a:1", &seen(3));
+        store.save("b:1", &seen(1));
+        store.clear();
+        store.save("c:1", &seen(1));
+        let loaded = store.load();
+        assert_eq!(loaded.keys().collect::<Vec<_>>(), ["c:1"]);
+    }
+
+    #[test]
+    fn queued_jobs_run_in_order_behind_a_running_worker() {
+        let store = store();
+        // A job enqueued from inside a running job runs after it, never before.
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let queue = store.queue.clone();
+        let o = order.clone();
+        store.run(move |_| {
+            let o2 = o.clone();
+            queue
+                .lock()
+                .unwrap()
+                .jobs
+                .push_back(Box::new(move |_| o2.lock().unwrap().push(2)));
+            o.lock().unwrap().push(1);
+        });
+        assert_eq!(*order.lock().unwrap(), [1, 2]);
     }
 
     #[test]
