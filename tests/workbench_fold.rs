@@ -32,7 +32,13 @@ use muxr::features::settings::domain::entities::{
     AppearancePrefs, PollPrefs, Preferences, WorkbenchPrefs,
 };
 use muxr::features::settings::domain::repositories::PreferencesRepository;
-use muxr::features::terminal::presentation::pages::debug_controller;
+use muxr::features::terminal::data::repositories::mock_terminal_repository::{
+    clear_verb_log_for_tests, verb_log_for_tests,
+};
+use muxr::features::terminal::di::TerminalCommand;
+use muxr::features::terminal::presentation::pages::{
+    debug_controller, debug_live_probe, run_terminal_command,
+};
 use muxr::routes::{
     APP_SETTINGS_ROUTE, BarTitle, MONITOR_ROUTE, SESSIONS_ROUTE, SETTINGS_ROUTE, TERMINAL_ROUTE,
     app_nav,
@@ -787,4 +793,142 @@ fn crossing_the_line_navigates_nowhere_while_the_workbench_is_off() {
     h.resize(TABLET);
     assert_eq!(stack(), before);
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
+}
+
+fn focus_verbs() -> Vec<String> {
+    verb_log_for_tests()
+        .into_iter()
+        .filter(|verb| verb.starts_with("go_to_tab") || verb.starts_with("focus_pane"))
+        .collect()
+}
+
+/// Moves the live selection off the URL's tab and pane, then answers it.
+fn move_off_the_url(h: &mut Harness, url: &Selection) -> Selection {
+    assert!(run_terminal_command(TerminalCommand::NextPane));
+    h.pump_until("the pane to move", |_| {
+        selection().is_some_and(|s| s.pane != url.pane)
+    });
+    assert!(run_terminal_command(TerminalCommand::GoToTab(1)));
+    h.pump_until("the tab to move", |_| {
+        selection().is_some_and(|s| s.tab != url.tab)
+    });
+    h.pump_for(Duration::from_millis(200));
+    selection().expect("a terminal")
+}
+
+fn assert_same_session(
+    first: &Arc<muxr::features::terminal::presentation::controller::TerminalController>,
+    emulator: &muxr::features::terminal::presentation::term::SharedEmulator,
+) {
+    let second = debug_controller().expect("a terminal");
+    assert!(
+        Arc::ptr_eq(first, &second),
+        "the controller was handed over"
+    );
+    let probe = debug_live_probe().expect("a live session");
+    assert!(
+        Rc::ptr_eq(emulator, &probe.emulator),
+        "the emulator was handed over"
+    );
+}
+
+#[test]
+fn a_fold_and_an_unfold_keep_the_live_tab_and_pane_and_the_live_session() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    let url = selection().expect("a terminal is mounted");
+    let live = move_off_the_url(&mut h, &url);
+    assert_ne!(live, url);
+    let first = debug_controller().expect("a terminal");
+    first.enter_live();
+    h.pump_until("the live session", |_| debug_live_probe().is_some());
+    let emulator = debug_live_probe().expect("a live session").emulator;
+
+    clear_verb_log_for_tests();
+    h.resize(PHONE);
+    h.pump_for(Duration::from_millis(500));
+    assert!(!h.workbench_mounted());
+    assert_eq!(
+        selection().as_ref(),
+        Some(&live),
+        "the live selection, not the URL's"
+    );
+    assert_same_session(&first, &emulator);
+    assert_eq!(
+        focus_verbs(),
+        Vec::<String>::new(),
+        "the fold moved no focus"
+    );
+
+    h.resize(TABLET);
+    h.pump_for(Duration::from_millis(500));
+    assert!(h.workbench_mounted());
+    assert_eq!(selection().as_ref(), Some(&live));
+    assert_same_session(&first, &emulator);
+    assert_eq!(
+        focus_verbs(),
+        Vec::<String>::new(),
+        "the unfold moved no focus"
+    );
+    assert_eq!(paths(), [SESSIONS_ROUTE, TERMINAL_ROUTE]);
+}
+
+#[test]
+fn a_phone_terminal_hands_its_live_selection_to_the_workbench() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(PHONE, &["/sessions", TERMINAL_AT]);
+    let url = selection().expect("a terminal is mounted");
+    let live = move_off_the_url(&mut h, &url);
+    let first = debug_controller().expect("a terminal");
+    first.enter_live();
+    h.pump_until("the live session", |_| debug_live_probe().is_some());
+    let emulator = debug_live_probe().expect("a live session").emulator;
+
+    clear_verb_log_for_tests();
+    h.resize(TABLET);
+    h.pump_for(Duration::from_millis(500));
+    assert!(h.workbench_mounted());
+    assert_eq!(selection().as_ref(), Some(&live));
+    assert_same_session(&first, &emulator);
+    assert_eq!(focus_verbs(), Vec::<String>::new());
+}
+
+#[test]
+fn leaving_the_terminal_normally_stops_it_and_a_new_one_starts_from_the_url() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    let first = debug_controller().expect("a terminal");
+    app_nav().pop();
+    h.settle();
+    h.pump_for(Duration::from_millis(200));
+    assert!(debug_controller().is_none(), "the terminal unmounted");
+    assert!(!first.signals_alive(), "its signals went with it");
+
+    app_nav().push(TERMINAL_AT);
+    h.settle();
+    h.await_terminal();
+    let second = debug_controller().expect("a terminal");
+    assert!(!Arc::ptr_eq(&first, &second), "a fresh controller");
+}
+
+#[test]
+fn a_new_connection_after_a_disconnect_lands_on_sessions_whatever_the_class() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", SETTINGS_ROUTE]);
+    expect_connection_controller().disconnect();
+    app_nav().go("/");
+    h.settle();
+    h.resize(PHONE);
+
+    h.open(&[]);
+    h.settle();
+    app_nav().go("/sessions");
+    h.settle();
+    h.pump_for(Duration::from_millis(200));
+    assert_eq!(paths(), [SESSIONS_ROUTE], "{:?}", stack());
+    assert!(app_nav().on_sessions());
 }

@@ -27,6 +27,7 @@ use crate::features::sessions::presentation::widgets::{
     sessions_snapshot, shell_responsive, switcher_fab,
 };
 use crate::features::settings::presentation::token_pages::open_new_token;
+use crate::features::terminal::di::announce_arrangement_swap;
 use crate::features::terminal::presentation::pages::open_terminal_menu;
 use crate::responsive::Responsive;
 use crate::routes::{
@@ -121,9 +122,10 @@ fn carry_across_arrangements(nav: &Nav, rule: Responsive, workbench: bool) {
     };
     let ui = WorkbenchUi::ensure();
     let held = nav.inner_pages_above_root();
-    if let Some(before) = ui.observe_arrangement(now)
+    if let Some(before) = ui.observe_arrangement(now, nav.placement())
         && before.workbench != now.workbench
     {
+        announce_arrangement_swap();
         nav.restore_inner_pages(&held);
     }
 }

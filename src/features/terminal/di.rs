@@ -1,12 +1,13 @@
 //! [`provide`] runs once, from `crate::MuxrApp::init`, and publishes the app-scoped
 //! [`TerminalRepository`]; a headless suite calls [`use_mock_terminal_for_tests`] before it runs.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use frust::{provide_context, use_context};
+use frust::{Owner, provide_context, spawn_local, use_context};
 
 use crate::connection::expect_connection_controller;
 use crate::features::terminal::data::repositories::{
@@ -14,6 +15,7 @@ use crate::features::terminal::data::repositories::{
 };
 use crate::features::terminal::domain::entities::AttachedView;
 use crate::features::terminal::domain::repositories::TerminalRepository;
+use crate::features::terminal::presentation::controller::{LiveSession, TerminalController};
 
 pub use crate::features::terminal::domain::entities::{
     AttachedTab, TerminalCommand, TerminalFacts,
@@ -106,4 +108,115 @@ pub(crate) fn publish_attached_view(view: AttachedView) {
 
 pub(crate) fn withdraw_attached_view(session_id: Option<&str>) {
     notify_attached(AttachedViewEvent::Withdrawn(session_id.map(str::to_string)));
+}
+
+/// How long a parked terminal waits for the remounted page before it is stopped.
+const PARK_BOUND: Duration = Duration::from_secs(2);
+
+/// What one mounted terminal page owns: the owner holds the controller's signals, the pump and
+/// the polls, so handing it to the next page keeps all of them running.
+pub(crate) struct Holding {
+    pub session: Option<String>,
+    pub owner: RefCell<Option<Owner>>,
+    pub controller: Arc<TerminalController>,
+    pub live: RefCell<Option<Rc<LiveSession>>>,
+}
+
+thread_local! {
+    static SWAPPING: Cell<bool> = const { Cell::new(false) };
+    static MOUNTED: RefCell<Vec<Weak<Holding>>> = const { RefCell::new(Vec::new()) };
+    static PARKED: RefCell<Option<(u64, Rc<Holding>)>> = const { RefCell::new(None) };
+    static NEXT_PARK: Cell<u64> = const { Cell::new(1) };
+}
+
+pub(crate) fn register_mounted(holding: &Rc<Holding>) {
+    MOUNTED.with(|mounted| {
+        let mut mounted = mounted.borrow_mut();
+        mounted.retain(|held| held.strong_count() > 0);
+        mounted.push(Rc::downgrade(holding));
+    });
+}
+
+/// Called by the shell page when it swaps arrangement: until the executor next polls, a terminal
+/// unmounting parks instead of stopping, and one mounting takes over the unmounting page's state.
+pub fn announce_arrangement_swap() {
+    SWAPPING.with(|swapping| swapping.set(true));
+    spawn_local(async {
+        let _ = SWAPPING.try_with(|swapping| swapping.set(false));
+    });
+}
+
+pub(crate) fn arrangement_swap_announced() -> bool {
+    SWAPPING.try_with(Cell::get).unwrap_or(false)
+}
+
+/// Stops whatever was parked before; the new one is adopted by the next terminal for its session
+/// or stopped after [`PARK_BOUND`].
+pub(crate) fn park_terminal(parked: Rc<Holding>) {
+    discard_parked_terminal();
+    let token = NEXT_PARK.with(|next| {
+        let token = next.get();
+        next.set(token + 1);
+        token
+    });
+    PARKED.with(|slot| *slot.borrow_mut() = Some((token, parked)));
+    spawn_local(async move {
+        clean_signals::time::sleep(PARK_BOUND).await;
+        let expired = PARKED.try_with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|(held, _)| *held == token) {
+                slot.take()
+            } else {
+                None
+            }
+        });
+        if let Ok(Some((_, parked))) = expired {
+            stop_parked(&parked);
+        }
+    });
+}
+
+/// The state of this session's terminal, from the park slot or from the page still unmounting
+/// when a swap is announced; the page it came from no longer stops it.
+pub(crate) fn adopt_terminal(session: &Option<String>) -> Option<(Owner, Rc<Holding>)> {
+    let parked = PARKED.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|(_, held)| held.session == *session)
+        {
+            slot.take().map(|(_, held)| held)
+        } else {
+            None
+        }
+    });
+    let held = parked.or_else(|| {
+        if !arrangement_swap_announced() {
+            return None;
+        }
+        MOUNTED.with(|mounted| {
+            mounted
+                .borrow()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .find(|held| held.session == *session && held.owner.borrow().is_some())
+        })
+    })?;
+    let owner = held.owner.borrow_mut().take()?;
+    Some((owner, held))
+}
+
+/// Stops a parked terminal the way an unmount does.
+pub fn discard_parked_terminal() {
+    let parked = PARKED.try_with(|slot| slot.borrow_mut().take());
+    if let Ok(Some((_, parked))) = parked {
+        stop_parked(&parked);
+    }
+}
+
+pub(crate) fn stop_parked(held: &Holding) {
+    if let Some(owner) = held.owner.borrow_mut().take() {
+        owner.cleanup();
+    }
+    held.live.borrow_mut().take();
 }

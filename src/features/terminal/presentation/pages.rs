@@ -12,9 +12,9 @@ use frust::authoring::text::FontStyle;
 use frust::authoring::{Rect, Size, WindowInsets};
 use frust::{
     Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3, FlexView, Get,
-    GetUntracked, IconData, NavigatorController, PopResult, RwSignal, Set, SystemUiMode, View,
-    WindowMetrics, column, component, container, flexible, icons, inflexible, on_cleanup, row,
-    set_system_ui_mode, spawn_local, text, use_context,
+    GetUntracked, IconData, NavigatorController, Owner, PopResult, RwSignal, Set, SystemUiMode,
+    View, WindowMetrics, column, component, container, flexible, icons, inflexible, on_cleanup,
+    row, set_system_ui_mode, spawn_local, text, use_context,
 };
 use frust_glyph::{show_glyph_dialog, show_glyph_menu};
 
@@ -24,7 +24,10 @@ use crate::failure::AppFailure;
 use crate::features::sessions::di::expect_sessions_repository;
 use crate::features::settings::di::expect_preferences_repository;
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
-use crate::features::terminal::di::{self, expect_terminal_repository};
+use crate::features::terminal::di::{
+    self, Holding, adopt_terminal, arrangement_swap_announced, expect_terminal_repository,
+    park_terminal, register_mounted, stop_parked,
+};
 use crate::features::terminal::domain::entities::{
     AgentEntry, AttachedView, PaneEntry, ScrollStep, SplitDirection, TabEntry, TerminalCommand,
     TerminalFacts,
@@ -104,9 +107,37 @@ pub struct TerminalScreen {
 pub struct TerminalState {
     pub actions: Actions,
     /// `Some` from the first `build` that observes `TerminalController::live`, never `None` again.
-    pub(super) live: Option<LiveSession>,
+    pub(super) live: Option<Rc<LiveSession>>,
     /// The phone's key rail; its `mux_open` outlives the rail's own mounts.
     pub rail: KeyRail,
+    holding: Rc<Holding>,
+    /// A session adopted from another page, taken by the first `build`.
+    adopted: Option<Rc<LiveSession>>,
+}
+
+impl Drop for TerminalState {
+    /// An arrangement swap parks the live state for the remounted page; any other unmount stops it.
+    fn drop(&mut self) {
+        if self.holding.owner.borrow().is_none() {
+            return;
+        }
+        if arrangement_swap_announced() {
+            park_terminal(Rc::clone(&self.holding));
+        } else {
+            stop_parked(&self.holding);
+        }
+    }
+}
+
+/// A child of the root owner, so it outlives the page that created it until stopped.
+fn detached_owner() -> Owner {
+    let Some(mut owner) = Owner::current() else {
+        return Owner::new();
+    };
+    while let Some(parent) = owner.parent() {
+        owner = parent;
+    }
+    owner.child()
 }
 
 /// One cloneable bundle: overlay pages get `&mut AppState` and cannot see [`TerminalState`].
@@ -282,16 +313,30 @@ impl Component for TerminalScreen {
         let space = app_nav
             .param(crate::routes::TERMINAL_SPACE_QUERY_KEY)
             .filter(|value| !value.is_empty());
-        let controller = use_controller::<TerminalController, AppFailure>(move || {
-            TerminalController::new(
-                expect_terminal_repository(),
-                expect_sessions_repository(),
-                expect_preferences_repository(),
-                session.clone(),
-            )
-        });
-
-        controller.set_attach_target_in_space(space, tab, pane);
+        let adopted = adopt_terminal(&session);
+        let swapped_in = adopted.is_some();
+        let (owner, controller, adopted_live) = match adopted {
+            Some((owner, held)) => (
+                owner,
+                Arc::clone(&held.controller),
+                held.live.borrow_mut().take(),
+            ),
+            None => {
+                let owner = detached_owner();
+                let controller = owner.with(|| {
+                    use_controller::<TerminalController, AppFailure>(move || {
+                        TerminalController::new(
+                            expect_terminal_repository(),
+                            expect_sessions_repository(),
+                            expect_preferences_repository(),
+                            session.clone(),
+                        )
+                    })
+                });
+                controller.set_attach_target_in_space(space, tab, pane);
+                (owner, controller, None)
+            }
+        };
 
         use_failure_listener(controller.core().failures(), |failure: AppFailure| {
             app_toasts().raise(&failure);
@@ -299,15 +344,17 @@ impl Component for TerminalScreen {
 
         // The one mock-vs-live decision: a session id with a live client mounts the grid from the start.
         let connection = expect_connection_controller();
-        if controller.session_id().is_some() && connection.client().is_some() {
+        if !swapped_in && controller.session_id().is_some() && connection.client().is_some() {
             controller.attach_live();
         }
 
         let tablet = Responsive::of(use_context::<WindowMetrics>()).is_tablet();
         controller.set_docked(tablet);
 
-        let first_load = Arc::clone(&controller);
-        spawn_local(async move { first_load.load().await });
+        if !swapped_in {
+            let first_load = Arc::clone(&controller);
+            spawn_local(async move { first_load.load().await });
+        }
 
         let actions = Actions {
             id: NEXT_CHROME_ID.fetch_add(1, Ordering::Relaxed),
@@ -341,11 +388,20 @@ impl Component for TerminalScreen {
             withdraw_attached_view(&session_id);
         });
 
+        let holding = Rc::new(Holding {
+            session: actions.controller.session_id(),
+            owner: RefCell::new(Some(owner)),
+            controller: Arc::clone(&actions.controller),
+            live: RefCell::new(adopted_live.clone()),
+        });
+        register_mounted(&holding);
         let rail = KeyRail::new().with_mux(actions.clone());
         TerminalState {
             actions,
             live: None,
             rail,
+            holding,
+            adopted: adopted_live,
         }
     }
 
@@ -355,8 +411,21 @@ impl Component for TerminalScreen {
         let controller = Arc::clone(&state.actions.controller);
 
         // Tracked, so whichever entry flipped `live` wakes this rebuild.
-        if controller.live.get() && state.live.is_none() {
-            let session = LiveSession::enter(&controller, &state.actions.connection);
+        let entering = controller.live.get() && state.live.is_none();
+        if entering {
+            let session = match state.adopted.take() {
+                Some(session) => session,
+                None => {
+                    let owner = state.holding.owner.borrow().clone();
+                    let entered = match owner {
+                        Some(owner) => owner
+                            .with(|| LiveSession::enter(&controller, &state.actions.connection)),
+                        None => LiveSession::enter(&controller, &state.actions.connection),
+                    };
+                    Rc::new(entered)
+                }
+            };
+            *state.holding.live.borrow_mut() = Some(Rc::clone(&session));
             *state.actions.live_probe.borrow_mut() = Some(LiveProbe {
                 emulator: Rc::clone(&session.emulator),
                 feed: session.feed.demo().map(Rc::clone),

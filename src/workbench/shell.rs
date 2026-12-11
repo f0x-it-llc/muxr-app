@@ -22,6 +22,7 @@ use crate::features::sessions::di::{
 };
 use crate::features::settings::di::expect_preferences_repository;
 use crate::features::settings::domain::entities::{Orientation, RailState, WorkbenchPrefs};
+use crate::features::terminal::di::discard_parked_terminal;
 use crate::responsive::{Responsive, SizeClass};
 use crate::routes::{Nav, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
@@ -45,8 +46,9 @@ pub struct WorkbenchUi {
     /// A sheet a Compact page opens once on its next build: what a transient Tablet surface
     /// becomes when the window crosses the size-class line.
     pub reopen_as_sheet: RwSignal<Option<SheetKind>>,
-    /// What the last `shell_page` build mounted, so the next one can tell a change from a repeat.
-    last_arrangement: RwSignal<Option<Arrangement>>,
+    /// What the last `shell_page` build mounted and under which shell placement, so the next one
+    /// can tell a change from a repeat.
+    last_arrangement: RwSignal<Option<(u64, Arrangement)>>,
 }
 
 /// The sheet a docked Tablet panel becomes on Compact.
@@ -88,14 +90,24 @@ impl WorkbenchUi {
         })
     }
 
-    /// Records what this build mounts and answers the arrangement the previous build mounted,
-    /// `None` on the first build. Calls [`Self::on_class_change`] when the class moved.
-    pub fn observe_arrangement(&self, now: Arrangement) -> Option<Arrangement> {
-        let before = self.last_arrangement.get_untracked();
-        if before != Some(now) {
-            self.last_arrangement.set(Some(now));
+    /// Records what this build mounts and answers the arrangement the previous build of the same
+    /// shell `placement` mounted: `None` on a placement's first build, which also drops any
+    /// terminal parked by an earlier shell. Calls [`Self::on_class_change`] when the class moved.
+    pub fn observe_arrangement(&self, now: Arrangement, placement: u64) -> Option<Arrangement> {
+        let last = self.last_arrangement.get_untracked();
+        if last.map(|(_, arrangement)| arrangement) != Some(now)
+            || last.map(|(id, _)| id) != Some(placement)
+        {
+            self.last_arrangement.set(Some((placement, now)));
         }
-        let before = before?;
+        let Some((id, before)) = last else {
+            discard_parked_terminal();
+            return None;
+        };
+        if id != placement {
+            discard_parked_terminal();
+            return None;
+        }
         if before.class != now.class {
             self.on_class_change(before.class, now.class);
         }

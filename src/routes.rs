@@ -261,6 +261,9 @@ pub struct Nav {
     /// What [`Self::switch_leaf`] queued on the inner navigator in the stack generation it saw, so a
     /// second switch in the same frame reads the stack the first one will leave.
     inner_shape: Rc<RefCell<Option<InnerShape>>>,
+    /// Moves on every placement and every unwind, so two builds of the shell page agree on it
+    /// only while the same shell stays placed.
+    placements: Rc<Cell<u64>>,
 }
 
 /// The inner navigator's stack as far as [`Nav::switch_leaf`] needs it.
@@ -495,6 +498,12 @@ impl Nav {
         controller.push_with_options(move || shell.build(), options.route(route));
         self.pending_shell.set(Some(controller.route_generation()));
         self.pending_unwind.set(None);
+        self.placements.set(self.placements.get() + 1);
+    }
+
+    /// Identifies the shell placement now mounted; a new one follows each unwind and placement.
+    pub(crate) fn placement(&self) -> u64 {
+        self.placements.get()
     }
 
     /// Over a placed shell it must not unwind; carries the slide a router push has no seam for.
@@ -534,6 +543,7 @@ impl Nav {
         self.pending_shell.set(None);
         self.pending_unwind.set(Some(generation));
         self.queued_pop.set(Some((true, generation)));
+        self.placements.set(self.placements.get() + 1);
     }
 
     pub(crate) fn landing_route(&self) -> Option<Location> {
@@ -773,6 +783,7 @@ pub fn install_app_router(
             pending_unwind: Rc::new(Cell::new(None)),
             queued_pop: Rc::new(Cell::new(None)),
             inner_shape: Rc::new(RefCell::new(None)),
+            placements: Rc::new(Cell::new(0)),
         });
     });
     router
