@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn saving_workbench_prefs_round_trips_and_leaves_the_rest_alone() {
-        use crate::workbench::state::{RailMemory, RailState};
+        use crate::features::settings::domain::entities::{RailMemory, RailState};
         let repo = MockPreferencesRepository::seeded();
         let next = WorkbenchPrefs {
             enabled: true,

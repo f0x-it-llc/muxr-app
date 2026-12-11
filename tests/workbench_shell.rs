@@ -16,10 +16,10 @@ use kurbo::Size;
 
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::features::settings::domain::entities::WorkbenchPrefs;
+use muxr::features::settings::domain::entities::{RailMemory, RailState};
 use muxr::routes::app_nav;
 use muxr::workbench::presentation::workbench_prefs_handle;
 use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL};
-use muxr::workbench::state::{RailMemory, RailState};
 use muxr::{AppState, MuxrApp};
 
 mod support;

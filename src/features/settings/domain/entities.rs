@@ -2,8 +2,6 @@
 //!
 //! [`MintedToken`] is the only type that carries a secret, kept apart so `AuthToken`'s `Debug` and equality stay safe to format.
 
-use crate::workbench::state::RailMemory;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthToken {
     /// Also the token's key: tokens are never renamed and the daemon addresses one by name.
@@ -281,5 +279,105 @@ mod tests {
     fn the_value_labels_are_the_ones_the_rows_print() {
         assert_eq!(font_size_label(14), "14px");
         assert_eq!(refresh_label(10), "every 10s");
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailState {
+    Expanded,
+    Strip,
+    Hidden,
+}
+
+impl RailState {
+    /// What leaving focus brings back when nothing visible is remembered.
+    fn visible_or_expanded(self) -> RailState {
+        match self {
+            RailState::Hidden => RailState::Expanded,
+            visible => visible,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Orientation {
+    Landscape,
+    Portrait,
+}
+
+impl Orientation {
+    /// A square window counts as landscape.
+    pub fn of(width: f64, height: f64) -> Orientation {
+        if width >= height {
+            Orientation::Landscape
+        } else {
+            Orientation::Portrait
+        }
+    }
+}
+
+/// The rail state each orientation last had; rotating leaves the other orientation's untouched.
+/// Each orientation also remembers its last non-hidden state, which leaving focus restores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RailMemory {
+    pub landscape: RailState,
+    pub portrait: RailState,
+    landscape_visible: RailState,
+    portrait_visible: RailState,
+}
+
+impl Default for RailMemory {
+    fn default() -> Self {
+        RailMemory::new(RailState::Expanded, RailState::Hidden)
+    }
+}
+
+impl RailMemory {
+    /// The last-visible states are derived: a hidden one reads back as Expanded.
+    pub fn new(landscape: RailState, portrait: RailState) -> Self {
+        RailMemory {
+            landscape,
+            portrait,
+            landscape_visible: landscape.visible_or_expanded(),
+            portrait_visible: portrait.visible_or_expanded(),
+        }
+    }
+
+    pub fn get(self, orientation: Orientation) -> RailState {
+        match orientation {
+            Orientation::Landscape => self.landscape,
+            Orientation::Portrait => self.portrait,
+        }
+    }
+
+    pub(crate) fn last_visible(self, orientation: Orientation) -> RailState {
+        match orientation {
+            Orientation::Landscape => self.landscape_visible,
+            Orientation::Portrait => self.portrait_visible,
+        }
+    }
+
+    pub(crate) fn with(self, orientation: Orientation, state: RailState) -> RailMemory {
+        let visible = state != RailState::Hidden;
+        match orientation {
+            Orientation::Landscape => RailMemory {
+                landscape: state,
+                landscape_visible: if visible {
+                    state
+                } else {
+                    self.landscape_visible
+                },
+                ..self
+            },
+            Orientation::Portrait => RailMemory {
+                portrait: state,
+                portrait_visible: if visible {
+                    state
+                } else {
+                    self.portrait_visible
+                },
+                ..self
+            },
+        }
     }
 }

@@ -2,15 +2,17 @@
 //!
 //! A missing, wrong-typed or out-of-range stored value falls back to that field's default instead of failing the load.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
 use frust::spawn_blocking;
 use frust_shared_preferences::{PrefsError, SharedPreferences};
 
 use crate::failure::AppFailure;
 use crate::features::settings::domain::entities::{
-    AppearancePrefs, CursorStyle, PollPrefs, Preferences, WorkbenchPrefs,
+    AppearancePrefs, CursorStyle, PollPrefs, Preferences, RailMemory, RailState, WorkbenchPrefs,
 };
 use crate::features::settings::domain::repositories::PreferencesRepository;
-use crate::workbench::state::{RailMemory, RailState};
 
 // Key names match the Flutter app's preference names.
 const KEY_LAYOUT_REFRESH_SECONDS: &str = "pref_layout_refresh_seconds";
@@ -26,14 +28,42 @@ const KEY_WORKBENCH_RAIL_PORTRAIT: &str = "pref_workbench_rail_portrait";
 /// A zero period would spin the sessions poll.
 const MIN_LAYOUT_REFRESH_SECS: u32 = 1;
 
+/// Orders workbench saves: each takes a ticket when called, and a write only lands if no newer
+/// ticket has landed, so the pool running two jobs out of order still leaves the last change on disk.
+#[derive(Default)]
+struct WorkbenchWrites {
+    next_ticket: AtomicU64,
+    last_written: Mutex<u64>,
+}
+
+impl WorkbenchWrites {
+    fn ticket(&self) -> u64 {
+        self.next_ticket.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Serialised by the lock; a write older than one already landed is dropped.
+    fn write(&self, ticket: u64, write: impl FnOnce()) {
+        let mut last = self
+            .last_written
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if ticket > *last {
+            write();
+            *last = ticket;
+        }
+    }
+}
+
 pub struct PrefsRepository {
     store: SharedPreferences,
+    workbench_writes: Arc<WorkbenchWrites>,
 }
 
 impl PrefsRepository {
     pub fn standard() -> Result<Self, PrefsError> {
         Ok(Self {
             store: SharedPreferences::standard()?,
+            workbench_writes: Arc::default(),
         })
     }
 
@@ -263,7 +293,9 @@ impl PreferencesRepository for PrefsRepository {
         prefs: WorkbenchPrefs,
     ) -> Result<WorkbenchPrefs, AppFailure> {
         let store = self.store.clone();
-        spawn_blocking(move || write_workbench(&store, prefs));
+        let writes = Arc::clone(&self.workbench_writes);
+        let ticket = writes.ticket();
+        spawn_blocking(move || writes.write(ticket, || write_workbench(&store, prefs)));
         Ok(prefs)
     }
 }
@@ -358,6 +390,7 @@ mod tests {
     fn over(store: &SharedPreferences) -> PrefsRepository {
         PrefsRepository {
             store: store.clone(),
+            workbench_writes: Arc::default(),
         }
     }
 
@@ -590,6 +623,24 @@ mod tests {
         });
         assert_eq!(saved, prefs);
         assert_eq!(read_workbench(&store), prefs);
+    }
+
+    #[test]
+    fn workbench_writes_land_in_call_order_even_when_the_jobs_run_reversed() {
+        let store = SharedPreferences::in_memory();
+        let writes = WorkbenchWrites::default();
+        let first = WorkbenchPrefs {
+            enabled: true,
+            rail: RailMemory::new(RailState::Expanded, RailState::Hidden),
+        };
+        let second = WorkbenchPrefs {
+            enabled: true,
+            rail: RailMemory::new(RailState::Strip, RailState::Hidden),
+        };
+        let (a, b) = (writes.ticket(), writes.ticket());
+        writes.write(b, || write_workbench(&store, second));
+        writes.write(a, || write_workbench(&store, first));
+        assert_eq!(read_workbench(&store), second, "the older save is dropped");
     }
 
     #[test]

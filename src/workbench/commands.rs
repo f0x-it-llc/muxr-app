@@ -10,7 +10,7 @@ use clean_signals::UseCase;
 use frust::{Set, Update, spawn_local};
 
 use crate::features::settings::di::SharedPreferencesRepository;
-use crate::features::settings::domain::entities::WorkbenchPrefs;
+use crate::features::settings::domain::entities::{Orientation, RailMemory, WorkbenchPrefs};
 use crate::features::settings::domain::use_cases::UpdateWorkbenchPrefs;
 use crate::features::terminal::presentation::pages::{
     TerminalCommand, run_terminal_command, terminal_facts,
@@ -20,7 +20,7 @@ use crate::routes::Nav;
 use super::mode::{self, StageMode, mode_of};
 use super::presentation::WorkbenchPrefsHandle;
 use super::shell::WorkbenchUi;
-use super::state::{Orientation, RailMemory, toggle_focus, toggle_navigator};
+use super::state::{toggle_focus, toggle_navigator};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CommandId {
@@ -259,6 +259,8 @@ pub struct Runner {
     store: SharedPreferencesRepository,
     /// Written by the rail's layout, so a rotation is seen without a rebuild.
     orientation: Rc<Cell<Orientation>>,
+    /// Counts rail changes; only the newest one's save may republish.
+    rail_saves: Rc<Cell<u64>>,
 }
 
 impl Runner {
@@ -275,6 +277,7 @@ impl Runner {
             prefs,
             store,
             orientation,
+            rail_saves: Rc::new(Cell::new(0)),
         }
     }
 
@@ -353,12 +356,28 @@ impl Runner {
         self.prefs.publish(next);
         let save = UpdateWorkbenchPrefs::new(Arc::clone(&self.store));
         let live = self.prefs;
+        let saves = Rc::clone(&self.rail_saves);
+        let ticket = saves.get() + 1;
+        saves.set(ticket);
         spawn_local(async move {
-            match save.execute(next).await {
-                Ok(stored) => live.publish(stored),
-                Err(err) => log::warn!("workbench: the rail state was not saved: {err}"),
-            }
+            save_rail(&save, next, ticket, &saves, |stored| live.publish(stored)).await;
         });
+    }
+}
+
+/// Republishes what the store answered only while `ticket` is still the newest rail change, so a
+/// slow answer to an older save never takes the live rail backwards.
+async fn save_rail(
+    save: &UpdateWorkbenchPrefs,
+    next: WorkbenchPrefs,
+    ticket: u64,
+    latest: &Cell<u64>,
+    publish: impl FnOnce(WorkbenchPrefs),
+) {
+    match save.execute(next).await {
+        Ok(stored) if latest.get() == ticket => publish(stored),
+        Ok(_) => {}
+        Err(err) => log::warn!("workbench: the rail state was not saved: {err}"),
     }
 }
 
@@ -366,6 +385,35 @@ impl Runner {
 mod tests {
     use super::*;
     use frust::Chord;
+
+    #[test]
+    fn a_late_answer_to_an_older_rail_save_never_republishes() {
+        use crate::features::settings::data::repositories::MockPreferencesRepository;
+        use crate::features::settings::domain::entities::RailState;
+
+        let shared: SharedPreferencesRepository = Arc::new(MockPreferencesRepository::seeded());
+        let save = UpdateWorkbenchPrefs::new(shared);
+        let first = WorkbenchPrefs {
+            enabled: true,
+            rail: RailMemory::new(RailState::Strip, RailState::Hidden),
+        };
+        let second = WorkbenchPrefs {
+            enabled: true,
+            rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
+        };
+        let latest = Cell::new(2);
+        let live = Cell::new(second);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a current-thread runtime");
+        runtime.block_on(async {
+            // The second change answers first; the first answers late and must not republish.
+            save_rail(&save, second, 2, &latest, |stored| live.set(stored)).await;
+            save_rail(&save, first, 1, &latest, |stored| live.set(stored)).await;
+        });
+        assert_eq!(live.get(), second);
+    }
 
     fn ctx() -> CommandContext {
         CommandContext {

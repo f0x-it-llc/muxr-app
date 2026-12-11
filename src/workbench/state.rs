@@ -1,111 +1,12 @@
 //! Rail states per orientation and the pure transitions between them.
 
+use crate::features::settings::domain::entities::{Orientation, RailMemory, RailState};
 use crate::responsive::WidthBand;
 
 pub const STRIP_WIDTH: f32 = 56.0;
 pub const NAVIGATOR_WIDTH: f32 = 272.0;
 pub const TAB_BAR_HEIGHT: f32 = 40.0;
 pub const STATUS_LINE_HEIGHT: f32 = 28.0;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RailState {
-    Expanded,
-    Strip,
-    Hidden,
-}
-
-impl RailState {
-    /// What leaving focus brings back when nothing visible is remembered.
-    fn visible_or_expanded(self) -> RailState {
-        match self {
-            RailState::Hidden => RailState::Expanded,
-            visible => visible,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Orientation {
-    Landscape,
-    Portrait,
-}
-
-impl Orientation {
-    /// A square window counts as landscape.
-    pub fn of(width: f64, height: f64) -> Orientation {
-        if width >= height {
-            Orientation::Landscape
-        } else {
-            Orientation::Portrait
-        }
-    }
-}
-
-/// The rail state each orientation last had; rotating leaves the other orientation's untouched.
-/// Each orientation also remembers its last non-hidden state, which leaving focus restores.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RailMemory {
-    pub landscape: RailState,
-    pub portrait: RailState,
-    landscape_visible: RailState,
-    portrait_visible: RailState,
-}
-
-impl Default for RailMemory {
-    fn default() -> Self {
-        RailMemory::new(RailState::Expanded, RailState::Hidden)
-    }
-}
-
-impl RailMemory {
-    /// The last-visible states are derived: a hidden one reads back as Expanded.
-    pub fn new(landscape: RailState, portrait: RailState) -> Self {
-        RailMemory {
-            landscape,
-            portrait,
-            landscape_visible: landscape.visible_or_expanded(),
-            portrait_visible: portrait.visible_or_expanded(),
-        }
-    }
-
-    pub fn get(self, orientation: Orientation) -> RailState {
-        match orientation {
-            Orientation::Landscape => self.landscape,
-            Orientation::Portrait => self.portrait,
-        }
-    }
-
-    fn last_visible(self, orientation: Orientation) -> RailState {
-        match orientation {
-            Orientation::Landscape => self.landscape_visible,
-            Orientation::Portrait => self.portrait_visible,
-        }
-    }
-
-    fn with(self, orientation: Orientation, state: RailState) -> RailMemory {
-        let visible = state != RailState::Hidden;
-        match orientation {
-            Orientation::Landscape => RailMemory {
-                landscape: state,
-                landscape_visible: if visible {
-                    state
-                } else {
-                    self.landscape_visible
-                },
-                ..self
-            },
-            Orientation::Portrait => RailMemory {
-                portrait: state,
-                portrait_visible: if visible {
-                    state
-                } else {
-                    self.portrait_visible
-                },
-                ..self
-            },
-        }
-    }
-}
 
 /// The Collapsed band has no rail: its navigator is the drawer overlay, not a rail state.
 pub fn effective_rail(memory: RailMemory, orientation: Orientation, band: WidthBand) -> RailState {

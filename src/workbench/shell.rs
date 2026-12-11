@@ -18,7 +18,7 @@ use frust::{
 use crate::AppState;
 use crate::features::servers::di::expect_servers_controller;
 use crate::features::settings::di::expect_preferences_repository;
-use crate::features::settings::domain::entities::WorkbenchPrefs;
+use crate::features::settings::domain::entities::{Orientation, RailState, WorkbenchPrefs};
 use crate::responsive::{Responsive, SizeClass};
 use crate::routes::{Nav, stage_transition};
 use crate::ui::SheetHandle;
@@ -27,7 +27,7 @@ use crate::ui::palette::{Palette, active_theme};
 use super::commands::{COMMANDS, Group, Runner};
 use super::navigator::source::NavigatorSource;
 use super::presentation::workbench_prefs_handle;
-use super::state::{NAVIGATOR_WIDTH, Orientation, RailState, STRIP_WIDTH, effective_rail};
+use super::state::{NAVIGATOR_WIDTH, STRIP_WIDTH, effective_rail};
 
 pub const STRIP_LABEL: &str = "Servers and modes";
 pub const NAVIGATOR_LABEL: &str = "Navigator";
