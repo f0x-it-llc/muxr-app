@@ -7,5 +7,6 @@ pub mod controller;
 pub mod keybar;
 pub mod keyrail;
 pub mod pages;
+pub mod pane_marks;
 pub mod term;
 pub mod widgets;

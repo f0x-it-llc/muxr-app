@@ -83,6 +83,9 @@ pub struct TerminalController {
     pub live: RwSignal<bool>,
     live_attached: AtomicBool,
     pub link: RwSignal<Option<LinkStatus>>,
+    /// The live emulator's (cols, rows), published by the screen that owns it: the emulator's
+    /// handles are not `Send`, so the controller keeps a copy.
+    grid_cells: RwSignal<Option<(u16, u16)>>,
     /// A `Mutex`, not a `Cell`: this type is `Send + Sync`.
     bound_connection_id: Mutex<String>,
     /// Seeded with the shipped default so the first live frame is right before the prefs read lands.
@@ -378,6 +381,7 @@ impl TerminalController {
             live: RwSignal::new(false),
             live_attached: AtomicBool::new(false),
             link: RwSignal::new(None),
+            grid_cells: RwSignal::new(None),
             bound_connection_id: Mutex::new(String::new()),
             cursor_style: RwSignal::new(term::CursorStyle::Block),
             font_size: RwSignal::new(DEFAULT_LIVE_FONT_SIZE),
@@ -1979,6 +1983,23 @@ impl TerminalController {
             .find(|tab| tab.key == key)
     }
 
+    /// (cols, rows) of the live emulator; `None` before one has been published.
+    pub fn grid_size(&self) -> Option<(u16, u16)> {
+        self.grid_cells.get()
+    }
+
+    /// Called by the screen that owns the live emulator, with [`LiveSession::grid_size`].
+    pub fn publish_grid_size(&self, grid: Option<(u16, u16)>) {
+        if self.grid_cells.get_untracked() != grid {
+            self.grid_cells.set(grid);
+        }
+    }
+
+    /// One chip per tab, each carrying its worst agent status.
+    pub fn tab_chips(&self) -> Vec<TabChip> {
+        tab_chips_of(&self.tabs.get(), &self.agents.get())
+    }
+
     pub fn crumb_labels(&self) -> Vec<String> {
         let space = self
             .spaces
@@ -2541,6 +2562,39 @@ impl LiveFeed {
     }
 }
 
+/// A tab as the tab bar shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabChip {
+    pub index: u32,
+    pub name: String,
+    /// The highest [`AgentStatus::priority`] among the tab's agents; `None` with no agent.
+    pub worst_agent_status: Option<AgentStatus>,
+    pub has_bell: bool,
+    pub active: bool,
+}
+
+fn tab_chips_of(tabs: &[TabEntry], agents: &[AgentEntry]) -> Vec<TabChip> {
+    tabs.iter()
+        .map(|tab| {
+            let published = agents
+                .iter()
+                .filter(|agent| agent.tab_id == tab.tab_id)
+                .map(|agent| agent.status);
+            let on_panes = tab
+                .panes
+                .iter()
+                .filter_map(|pane| pane.agent.as_ref().map(|mark| mark.status));
+            TabChip {
+                index: tab.index,
+                name: tab.label.clone(),
+                worst_agent_status: published.chain(on_panes).max_by_key(|s| s.priority()),
+                has_bell: tab.has_bell,
+                active: tab.active,
+            }
+        })
+        .collect()
+}
+
 /// Not a controller field: its `Rc` handles would make the controller `!Send`. Dropping it is
 /// the detach: [`GrpcTerminalFeed`]'s `Drop` shuts the request stream.
 pub struct LiveSession {
@@ -2620,6 +2674,11 @@ struct AttachSpec {
 }
 
 impl LiveSession {
+    /// (cols, rows) of the emulator this session feeds.
+    pub fn grid_size(&self) -> (u16, u16) {
+        self.emulator.borrow().size()
+    }
+
     /// Must run under the screen's component owner (`Component::build`, never a press handler), so
     /// the pump's and poll's `on_cleanup` fire on unmount.
     pub fn enter(
@@ -2873,6 +2932,74 @@ mod tests {
             .build()
             .expect("a current-thread runtime")
             .block_on(fut)
+    }
+
+    fn chip_tab(index: u32, tab_id: u64, active: bool, bell: bool) -> TabEntry {
+        TabEntry {
+            index,
+            key: format!("t{index}"),
+            tab_id,
+            label: format!("tab{index}"),
+            pane_title: String::new(),
+            pane_name: String::new(),
+            pane_path: String::new(),
+            panes: Vec::new(),
+            active,
+            has_bell: bell,
+            floating_panes_visible: false,
+            fullscreen_active: false,
+        }
+    }
+
+    fn chip_agent(tab_id: u64, status: AgentStatus) -> AgentEntry {
+        AgentEntry {
+            pane_id: 1,
+            tab_id,
+            tab_key: String::new(),
+            space_id: None,
+            space_name: None,
+            tab_name: String::new(),
+            kind: "claude".into(),
+            name: None,
+            display_kind: None,
+            status,
+            title: None,
+            summary: None,
+            cwd: None,
+            focused: false,
+            change_seq: 0,
+            state_since_unix_s: None,
+        }
+    }
+
+    #[test]
+    fn tab_chips_roll_up_the_worst_agent_status() {
+        let tabs = [
+            chip_tab(1, 10, true, false),
+            chip_tab(2, 20, false, true),
+            chip_tab(3, 30, false, false),
+        ];
+        let agents = [
+            chip_agent(10, AgentStatus::Working),
+            chip_agent(10, AgentStatus::Blocked),
+            chip_agent(10, AgentStatus::Idle),
+            chip_agent(20, AgentStatus::Done),
+        ];
+        let chips = tab_chips_of(&tabs, &agents);
+        assert_eq!(chips[0].worst_agent_status, Some(AgentStatus::Blocked));
+        assert!(chips[0].active && !chips[0].has_bell);
+        assert_eq!(chips[1].worst_agent_status, Some(AgentStatus::Done));
+        assert!(!chips[1].active && chips[1].has_bell);
+        assert_eq!(chips[2].worst_agent_status, None);
+        assert_eq!(chips[2].name, "tab3");
+    }
+
+    #[test]
+    fn the_grid_size_is_what_the_screen_published() {
+        let c = controller(None);
+        assert_eq!(c.grid_size(), None);
+        c.publish_grid_size(Some((118, 40)));
+        assert_eq!(c.grid_size(), Some((118, 40)));
     }
 
     #[test]
