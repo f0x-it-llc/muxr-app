@@ -8,14 +8,19 @@ use frust::{provide_context, use_context};
 
 use crate::connection::expect_connection_controller;
 use crate::features::pro::presentation::controller::ProController;
+/// A store that holds nothing between runs, for the workbench's own unit tests.
+pub use crate::features::settings::data::repositories::MockPreferencesRepository;
 use crate::features::settings::data::repositories::{
-    GrpcAuthTokensRepository, MockAuthTokensRepository, MockPreferencesRepository, PrefsRepository,
+    GrpcAuthTokensRepository, MockAuthTokensRepository, PrefsRepository,
 };
 use crate::features::settings::domain::entities::Preferences;
 use crate::features::settings::domain::repositories::{
     AuthTokensRepository, PreferencesRepository,
 };
 use crate::features::settings::presentation::controller::ThemeSelection;
+pub use crate::features::settings::presentation::workbench_prefs::{
+    WorkbenchPrefsHandle, workbench_prefs, workbench_prefs_handle,
+};
 
 static USE_MOCK_AUTH_TOKENS_FOR_TESTS: AtomicBool = AtomicBool::new(false);
 

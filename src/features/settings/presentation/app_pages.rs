@@ -11,6 +11,7 @@ use frust::{
     any, component, spawn_local, use_context,
 };
 
+use super::workbench_prefs::{WorkbenchPrefsHandle, workbench_prefs_handle};
 use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller};
 use crate::failure::AppFailure;
@@ -40,7 +41,6 @@ use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::{SheetHandle, show_sheet};
 use crate::ui::themes;
 use crate::ui::toasts::app_toasts;
-use crate::workbench::presentation::{WorkbenchPrefsHandle, workbench_prefs_handle};
 
 use super::controller::{
     AppSettingsController, EpochFence, SavedServersController, saved_server_rows,

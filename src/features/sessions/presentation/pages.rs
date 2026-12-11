@@ -36,6 +36,7 @@ use crate::features::servers::presentation::controller::ServersSwitcherControlle
 use crate::features::sessions::di::{
     SharedGroupCollapseRepository, ShellSessions, expect_group_collapse_repository,
     expect_sessions_repository, join_shell_sessions, leave_page_sessions, offer_page_sessions,
+    take_info_sheet_reopen,
 };
 use crate::features::sessions::domain::entities::{Session, SessionAgent, SessionBackend};
 use crate::features::sessions::domain::groups::{BackendGroup, group_by_backend};
@@ -51,7 +52,6 @@ use crate::ui::palette::Palette;
 use crate::ui::spacing;
 use crate::ui::splash::loading::loading_sequence;
 use crate::ui::toasts::app_toasts;
-use crate::workbench::shell::{SheetKind, WorkbenchUi};
 
 use super::controllers::{ConnectionTrouble, POLL_PERIOD_SECS, SessionsController, each_wake};
 use super::heartbeat::{self, HeartbeatState};
@@ -1306,13 +1306,9 @@ impl Actions {
 /// The inspector a Tablet window had open when it shrank to Compact, as the info sheet of the
 /// selected session. Taken once, so the next build finds nothing; a no-op while it is unset.
 fn open_carried_info_sheet(state: &SessionsState) {
-    let ui = WorkbenchUi::ensure();
-    if widgets::shell_responsive().is_tablet()
-        || ui.reopen_as_sheet.get_untracked() != Some(SheetKind::SessionInfo)
-    {
+    if widgets::shell_responsive().is_tablet() || !take_info_sheet_reopen() {
         return;
     }
-    ui.take_reopen_as_sheet();
     let Some(id) = state.actions.controller.selected.get_untracked() else {
         return;
     };

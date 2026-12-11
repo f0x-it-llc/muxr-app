@@ -6,19 +6,20 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use frust::{Get, GetUntracked, Owner, RwSignal, Set, Track, Update, WithUntracked};
+use frust::{Get, GetUntracked, Owner, RwSignal, Set, Track, Update, WithUntracked, spawn_local};
 
 use crate::features::monitor::di::{VitalsSummaryController, expect_vitals_summary};
 use crate::features::pro::di::{
-    SharedMonitorTeaserStore, expect_monitor_teaser_store, expect_pro_controller,
+    ProController, SharedMonitorTeaserStore, expect_monitor_teaser_store, expect_pro_controller,
 };
 use crate::features::pro::domain::entities::ProFeature;
-use crate::features::pro::presentation::controller::ProController;
 use crate::features::sessions::di::{
-    ShellSessions, enter_frame_sessions, is_shared_sessions, leave_frame_sessions,
+    SessionsController, ShellSessions, enter_frame_sessions, is_shared_sessions,
+    leave_frame_sessions, start_shell_sessions,
 };
-use crate::features::sessions::presentation::controllers::SessionsController;
-use crate::features::sessions::presentation::pages::start_shell_sessions;
+use crate::features::terminal::di::{
+    AttachedViewEvent, AttachedViewSubscription, subscribe_attached_view,
+};
 
 use super::model::{
     AttachedView, NavAgent, NavAgents, NavView, NavVitals, NavigatorModel, VitalsReading,
@@ -37,6 +38,8 @@ pub struct NavigatorSource {
     summary: Arc<VitalsSummaryController>,
     pro: Arc<ProController>,
     teaser: SharedMonitorTeaserStore,
+    /// The terminal's publications, heard for as long as the source lives.
+    attached_events: RefCell<Option<AttachedViewSubscription>>,
 }
 
 thread_local! {
@@ -70,6 +73,7 @@ impl NavigatorSource {
             summary: expect_vitals_summary(),
             pro: expect_pro_controller(),
             teaser: expect_monitor_teaser_store(),
+            attached_events: RefCell::new(Some(subscribe_attached_view(on_attached_event))),
         }));
         CURRENT.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&source)));
         source
@@ -95,6 +99,7 @@ impl NavigatorSource {
         if self.disposed.replace(true) {
             return;
         }
+        self.attached_events.borrow_mut().take();
         leave_frame_sessions(&self.sessions.borrow().controller);
         CURRENT.with(|slot| {
             let mut slot = slot.borrow_mut();
@@ -189,6 +194,32 @@ impl NavigatorSource {
             self.teaser.is_dismissed(),
             reading,
         )
+    }
+}
+
+/// Deferred a tick: a write to the navigator's signals from inside the terminal's build would
+/// loop it.
+fn on_attached_event(event: AttachedViewEvent) {
+    let Some(source) = NavigatorSource::current() else {
+        return;
+    };
+    match event {
+        AttachedViewEvent::Attached(view) => {
+            if source.attached.get_untracked().as_ref() == Some(&view) {
+                return;
+            }
+            spawn_local(async move { source.follow_attached(Some(view)) });
+        }
+        AttachedViewEvent::Withdrawn(session_id) => {
+            let ours = source.attached.get_untracked().is_some_and(|view| {
+                session_id
+                    .as_deref()
+                    .is_some_and(|id| id == view.session_id)
+            });
+            if ours {
+                source.follow_attached(None);
+            }
+        }
     }
 }
 

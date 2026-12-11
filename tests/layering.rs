@@ -406,3 +406,115 @@ fn the_re_export_scanner_reads_lists_aliases_paths_and_module_imports() {
     let nested = "use crate::features::connect::presentation::{widgets::w, A};\n";
     assert_eq!(names_reached(nested), ["widgets", "A"]);
 }
+
+/// R1: a feature never names the workbench, which composes the features and not the reverse.
+fn workbench_names_in(contents: &str) -> Vec<usize> {
+    contents
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim_start().starts_with("//"))
+        .filter(|(_, line)| line.contains("crate::workbench"))
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+/// R2: each `crate::features::<f>::<next>` path whose next segment is neither `di` nor `domain`,
+/// as `(line, path head)`. A brace list reads item by item.
+fn feature_reaches_beyond_di_and_domain(contents: &str) -> Vec<(usize, String)> {
+    const PREFIX: &str = "crate::features::";
+    let mut hits = Vec::new();
+    for (i, line) in contents.lines().enumerate() {
+        if line.trim_start().starts_with("//") {
+            continue;
+        }
+        let mut rest = line;
+        while let Some(at) = rest.find(PREFIX) {
+            rest = &rest[at + PREFIX.len()..];
+            let name_end = rest
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            let (feature, after) = rest.split_at(name_end);
+            let Some(after) = after.strip_prefix("::") else {
+                hits.push((i + 1, format!("{PREFIX}{feature}")));
+                continue;
+            };
+            let segments: Vec<&str> = match after.strip_prefix('{') {
+                Some(list) => list
+                    .split('}')
+                    .next()
+                    .unwrap_or("")
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .collect(),
+                None => vec![after],
+            };
+            for item in segments {
+                let end = item
+                    .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .unwrap_or(item.len());
+                let next = &item[..end];
+                if next != "di" && next != "domain" {
+                    hits.push((i + 1, format!("{PREFIX}{feature}::{next}")));
+                }
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn no_feature_names_the_workbench() {
+    let mut failures = Vec::new();
+    for path in rust_files(&src_dir().join("features")) {
+        let contents =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+        for line in workbench_names_in(&contents) {
+            failures.push(format!("{}:{line}", rel(&path)));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "a feature imports the workbench; publish what the workbench needs through the \
+         feature's own di instead:\n{}",
+        failures.join("\n"),
+    );
+}
+
+#[test]
+fn the_workbench_reaches_a_feature_only_through_its_di_or_domain() {
+    let mut failures = Vec::new();
+    for path in rust_files(&src_dir().join("workbench")) {
+        let contents =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+        for (line, head) in feature_reaches_beyond_di_and_domain(&contents) {
+            failures.push(format!("{}:{line}: {head}", rel(&path)));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "the workbench reaches a feature's presentation or data; re-export it through the \
+         feature's di (or domain) instead:\n{}",
+        failures.join("\n"),
+    );
+}
+
+#[test]
+fn the_workbench_dependency_scanners_flag_a_planted_violation() {
+    let planted = "use crate::workbench::shell::WorkbenchUi;\n// crate::workbench in prose\n";
+    assert_eq!(workbench_names_in(planted), [1]);
+    assert!(workbench_names_in("use crate::routes::Nav;\n").is_empty());
+
+    let reach = "use crate::features::pro::presentation::controller::ProController;\n\
+                 use crate::features::sessions::di::{ShellSessions, enter_frame_sessions};\n\
+                 use crate::features::terminal::domain::entities::TabEntry;\n\
+                 use crate::features::settings::{di::A, data::B};\n\
+                 // crate::features::pro::data::x in prose\n";
+    assert_eq!(
+        feature_reaches_beyond_di_and_domain(reach),
+        [
+            (1, "crate::features::pro::presentation".to_string()),
+            (4, "crate::features::settings::data".to_string()),
+        ]
+    );
+}

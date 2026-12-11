@@ -7,7 +7,8 @@ use crate::features::sessions::domain::entities::{
     Session, SessionAgent, SessionBackend, TabSummary,
 };
 use crate::features::sessions::domain::groups::group_by_backend;
-use crate::features::terminal::domain::entities::{AgentEntry, TabEntry};
+use crate::features::terminal::domain::entities::AgentEntry;
+pub use crate::features::terminal::domain::entities::{AttachedTab, AttachedView};
 
 pub const NEW_TAB_LABEL: &str = "+ new tab";
 const PLACE_SEPARATOR: &str = " \u{203a} ";
@@ -19,40 +20,6 @@ pub enum NavView {
     #[default]
     Sessions,
     Agents,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AttachedTab {
-    pub index: u32,
-    pub name: String,
-    pub pane_titles: Vec<String>,
-    pub has_bell: bool,
-    pub is_active: bool,
-}
-
-/// The attached session as the mounted terminal sees it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AttachedView {
-    pub session_id: String,
-    pub tabs: Vec<AttachedTab>,
-}
-
-impl AttachedView {
-    pub fn from_terminal_tabs(session_id: &str, tabs: &[TabEntry]) -> AttachedView {
-        AttachedView {
-            session_id: session_id.to_string(),
-            tabs: tabs
-                .iter()
-                .map(|tab| AttachedTab {
-                    index: tab.index,
-                    name: tab.label.clone(),
-                    pane_titles: tab.panes.iter().map(|pane| pane.title.clone()).collect(),
-                    has_bell: tab.has_bell,
-                    is_active: tab.active,
-                })
-                .collect(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

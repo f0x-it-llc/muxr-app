@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +13,9 @@ use crate::features::sessions::data::repositories::{
 use crate::features::sessions::domain::repositories::{
     GroupCollapseRepository, SessionsRepository,
 };
-use crate::features::sessions::presentation::controllers::SessionsController;
+pub use crate::features::sessions::presentation::controllers::SessionsController;
+pub use crate::features::sessions::presentation::pages::start_shell_sessions;
+use crate::ui::SheetHandle;
 
 pub type SharedSessionsRepository = Arc<dyn SessionsRepository + Send + Sync>;
 
@@ -331,4 +333,29 @@ fn take_if(
             .filter(|shared| Arc::ptr_eq(&shared.sessions.controller, controller))?;
         if update(shared) { slot.take() } else { None }
     })
+}
+
+thread_local! {
+    /// The info sheet a Compact page last opened; it outlives a class change, so only a close ends it.
+    static INFO_SHEET: RefCell<Option<SheetHandle>> = const { RefCell::new(None) };
+    static INFO_SHEET_REOPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(in crate::features::sessions) fn track_info_sheet(sheet: SheetHandle) {
+    INFO_SHEET.with(|cell| *cell.borrow_mut() = Some(sheet));
+}
+
+/// Closes the info sheet when one is still open; true when it was.
+pub fn close_info_sheet() -> bool {
+    let sheet = INFO_SHEET.with(|cell| cell.borrow().clone());
+    sheet.is_some_and(|sheet| sheet.close())
+}
+
+pub fn request_info_sheet_reopen() {
+    INFO_SHEET_REOPEN.with(|flag| flag.set(true));
+}
+
+/// Taken once: the next Compact build gets `true`, the one after `false`.
+pub fn take_info_sheet_reopen() -> bool {
+    INFO_SHEET_REOPEN.with(|flag| flag.replace(false))
 }

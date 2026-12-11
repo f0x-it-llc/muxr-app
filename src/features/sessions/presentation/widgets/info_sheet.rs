@@ -15,6 +15,7 @@ use frust::{
 use frust_glyph::{BadgeVariant, avatar, badge};
 
 use crate::agents::AgentStatus;
+use crate::features::sessions::di::track_info_sheet;
 use crate::features::sessions::domain::entities::{
     Session, SessionBackend, TabSummary, ThirdMetric,
 };
@@ -24,7 +25,6 @@ use crate::ui::paint::{DASH_OFF, DASH_ON, HAIRLINE, RADIUS_FULL};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::sheet::{SheetHandle, show_sheet};
 use crate::ui::spacing;
-use crate::workbench::shell::WorkbenchUi;
 
 use super::super::pages::Actions;
 use super::backend_group::most_urgent;
@@ -94,7 +94,7 @@ pub(in crate::features::sessions::presentation) fn open_info_sheet(
     let (actions, id) = (actions.clone(), id.to_string());
     show_sheet(&actions.overlays.clone(), move |sheet| {
         // So a Compact -> Tablet change can close it: the root overlay host outlives the swap.
-        WorkbenchUi::ensure().track_info_sheet(sheet.clone());
+        track_info_sheet(sheet.clone());
         component(InfoSheet {
             actions: actions.clone(),
             sheet: sheet.clone(),

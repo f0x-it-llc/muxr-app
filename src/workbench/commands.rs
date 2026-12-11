@@ -12,9 +12,7 @@ use frust::{Set, Update, spawn_local};
 use crate::features::settings::di::SharedPreferencesRepository;
 use crate::features::settings::domain::entities::{Orientation, RailMemory, WorkbenchPrefs};
 use crate::features::settings::domain::use_cases::UpdateWorkbenchPrefs;
-use crate::features::terminal::presentation::pages::{
-    TerminalCommand, run_terminal_command, terminal_facts,
-};
+use crate::features::terminal::di::{TerminalCommand, run_terminal_command, terminal_facts};
 use crate::routes::Nav;
 
 use super::mode::{self, StageMode, mode_of};
@@ -388,7 +386,7 @@ mod tests {
 
     #[test]
     fn a_late_answer_to_an_older_rail_save_never_republishes() {
-        use crate::features::settings::data::repositories::MockPreferencesRepository;
+        use crate::features::settings::di::MockPreferencesRepository;
         use crate::features::settings::domain::entities::RailState;
 
         let shared: SharedPreferencesRepository = Arc::new(MockPreferencesRepository::seeded());

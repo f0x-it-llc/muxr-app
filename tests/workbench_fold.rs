@@ -19,7 +19,10 @@ use muxr::failure::AppFailure;
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::sessions::data::repositories::mock_sessions_repository::MockSessionsRepository;
-use muxr::features::sessions::di::{SharedSessionsRepository, expect_mock_sessions_repository};
+use muxr::features::sessions::di::{
+    SharedSessionsRepository, expect_mock_sessions_repository, request_info_sheet_reopen,
+    take_info_sheet_reopen,
+};
 use muxr::features::sessions::domain::entities::{
     CreateSessionParams, RenameRequest, Session, SessionAgent, SessionClient,
 };
@@ -37,7 +40,7 @@ use muxr::routes::{
 use muxr::ui::topbar::BACK_LABEL;
 use muxr::workbench::mode::{self, StageMode};
 use muxr::workbench::navigator::source::NavigatorSource;
-use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, SheetKind, WorkbenchUi};
+use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -570,7 +573,7 @@ fn an_open_palette_closes_and_an_inspector_becomes_the_info_sheet() {
         h.shown(KILL_LABEL) || h.shows_value(KILL_LABEL)
     });
     assert!(!ui.inspector_open.get_untracked(), "the flag cleared");
-    assert_eq!(ui.reopen_as_sheet.get_untracked(), None, "taken once");
+    assert!(!take_info_sheet_reopen(), "taken once");
     h.pump_for(Duration::from_millis(500));
     let sheets = node_labels(&h.root)
         .iter()
@@ -593,10 +596,10 @@ fn a_pending_sheet_becomes_the_docked_flag_again_on_the_way_back() {
     h.settle();
     // Over a page that never opens it (the terminal's own sheet is not the info sheet).
     h.resize(PHONE);
-    ui.reopen_as_sheet.set(Some(SheetKind::SessionInfo));
+    request_info_sheet_reopen();
     h.resize(TABLET);
     assert!(ui.inspector_open.get_untracked(), "docked again");
-    assert_eq!(ui.reopen_as_sheet.get_untracked(), None);
+    assert!(!take_info_sheet_reopen());
 }
 
 #[test]
@@ -766,7 +769,7 @@ fn a_tablet_inspector_round_trip_opens_the_sheet_once_and_closes_it_again() {
     h.pump_for(Duration::from_millis(500));
     assert_eq!(info_sheets(&h), 0, "the sheet closed");
     assert!(ui.inspector_open.get_untracked(), "the flag is set again");
-    assert_eq!(ui.reopen_as_sheet.get_untracked(), None);
+    assert!(!take_info_sheet_reopen());
     assert!(app_nav().on_sessions(), "nothing navigated");
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
 }
