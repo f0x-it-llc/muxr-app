@@ -374,6 +374,28 @@ impl Nav {
         });
     }
 
+    /// A pick of a terminal target: over a terminal leaf of the same session (the workbench, where
+    /// the navigator stays beside the stage) it replaces that leaf, so the inner stack never holds
+    /// two terminals of one session; from any other page, the phone's sessions list included, and
+    /// over another session's terminal it is a [`Self::push`].
+    pub fn open_terminal(&self, location: &str) {
+        let wanted = Location::parse(location);
+        let over_same_session = self.shell_is_placed()
+            && !self.shell_is_covered()
+            && self.current_inner_shape().top.is_some_and(|top| {
+                let top = Location::parse(&top);
+                let session = top.query.get(TERMINAL_SESSION_QUERY_KEY);
+                top.path == TERMINAL_ROUTE
+                    && session.is_some()
+                    && session == wanted.query.get(TERMINAL_SESSION_QUERY_KEY)
+            });
+        if over_same_session {
+            self.switch_leaf(location);
+        } else {
+            self.push(location);
+        }
+    }
+
     /// Replaces the inner root page with Sessions and keeps the landing record in step, so a
     /// mount of the navigator that re-reads it builds the same root.
     fn replace_inner_root(&self) {

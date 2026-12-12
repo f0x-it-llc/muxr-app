@@ -1174,7 +1174,7 @@ impl Actions {
             return;
         }
         self.pause_for_push();
-        self.app_nav.push(&terminal_location(id, None));
+        self.app_nav.open_terminal(&terminal_location(id, None));
     }
 
     /// Attach to `id` carrying a Tablet pane pill's `(tab, pane id)` target; until attach-into-pane
@@ -1184,7 +1184,8 @@ impl Actions {
             return;
         }
         self.pause_for_push();
-        self.app_nav.push(&terminal_location(id, Some((tab, pane))));
+        self.app_nav
+            .open_terminal(&terminal_location(id, Some((tab, pane))));
     }
 
     /// Attach to `id` aimed at an agent row's pane; an agent the layout could not place has no target,
@@ -1197,7 +1198,7 @@ impl Actions {
             return;
         }
         self.pause_for_push();
-        self.app_nav.push(&location);
+        self.app_nav.open_terminal(&location);
     }
 
     pub fn open_create_dialog(&self, backend: SessionBackend) {
@@ -1349,7 +1350,9 @@ impl NavigatorActions {
             return;
         }
         actions.pause_for_push();
-        actions.app_nav.push(&terminal_tab_location(id, tab));
+        actions
+            .app_nav
+            .open_terminal(&terminal_tab_location(id, tab));
     }
 
     /// Attach to `id` aimed at the pane of the agent `pane_id` the poll lists for it.

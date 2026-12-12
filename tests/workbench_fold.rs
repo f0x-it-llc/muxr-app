@@ -37,7 +37,7 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
 };
 use muxr::features::terminal::di::{TerminalCommand, live_counts_for_tests};
 use muxr::features::terminal::presentation::pages::{
-    debug_controller, debug_live_probe, run_terminal_command,
+    debug_controller, debug_live_probe, mounted_controllers_for_tests, run_terminal_command,
 };
 use muxr::routes::{
     APP_SETTINGS_ROUTE, BarTitle, MONITOR_ROUTE, SESSIONS_ROUTE, SETTINGS_ROUTE, TERMINAL_ROUTE,
@@ -978,4 +978,116 @@ fn a_new_connection_after_a_disconnect_lands_on_sessions_whatever_the_class() {
     h.pump_for(Duration::from_millis(200));
     assert_eq!(paths(), [SESSIONS_ROUTE], "{:?}", stack());
     assert!(app_nav().on_sessions());
+}
+
+const SECOND_TAB: &str = "/terminal?session=zellij:dev&tab=1";
+const THIRD_PANE: &str = "/terminal?session=zellij:dev&tab=2&pane=32";
+
+/// A mounted page whose controller another page cleaned up panics on its next rebuild.
+fn assert_mounted_alive(when: &str) {
+    for controller in mounted_controllers_for_tests() {
+        assert!(
+            controller.signals_alive(),
+            "a mounted terminal is dead {when}"
+        );
+    }
+}
+
+/// Pops until the stack is back on `/sessions`, settling after each pop; every pop must change
+/// what is on top.
+fn pop_back_to_sessions(h: &mut Harness) {
+    for _ in 0..8 {
+        if paths() == [SESSIONS_ROUTE] {
+            return;
+        }
+        let before = stack();
+        app_nav().pop();
+        h.settle();
+        h.pump_for(Duration::from_millis(200));
+        assert_ne!(stack(), before, "a pop changed nothing");
+        assert_mounted_alive("after a pop");
+    }
+    assert_eq!(paths(), [SESSIONS_ROUTE], "{:?}", stack());
+}
+
+#[test]
+fn folding_after_two_picks_of_one_session_and_popping_back_neither_panics_nor_sticks() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    for pick in [SECOND_TAB, THIRD_PANE] {
+        app_nav().push(pick);
+        h.settle();
+        h.await_terminal();
+    }
+    h.resize(PHONE);
+    h.pump_for(Duration::from_millis(500));
+    assert!(!h.workbench_mounted());
+    assert!(debug_controller().is_some(), "a terminal is mounted");
+    assert_mounted_alive("after the fold");
+
+    pop_back_to_sessions(&mut h);
+    assert!(debug_controller().is_none(), "no terminal is left");
+}
+
+#[test]
+fn a_fold_and_an_unfold_with_a_twice_picked_terminal_keep_one_live_session() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    for pick in [SECOND_TAB, THIRD_PANE] {
+        app_nav().push(pick);
+        h.settle();
+        h.await_terminal();
+    }
+    debug_controller().expect("a terminal").enter_live();
+    h.pump_until("the live session", |_| debug_live_probe().is_some());
+    let (opened, ..) = live_counts_for_tests();
+
+    h.resize(PHONE);
+    h.pump_for(Duration::from_millis(500));
+    h.resize(TABLET);
+    h.pump_for(Duration::from_millis(500));
+    assert!(h.workbench_mounted());
+    assert!(debug_live_probe().is_some(), "the session is still live");
+    assert_eq!(live_counts_for_tests().0, opened, "no second feed opened");
+    pop_back_to_sessions(&mut h);
+}
+
+#[test]
+fn picks_of_one_session_in_the_workbench_never_stack_terminals() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    let (opened, closed, _) = live_counts_for_tests();
+    for (round, pick) in [SECOND_TAB, THIRD_PANE, TERMINAL_AT, SECOND_TAB]
+        .into_iter()
+        .enumerate()
+    {
+        app_nav().open_terminal(pick);
+        h.settle();
+        h.await_terminal();
+        h.pump_for(Duration::from_millis(300));
+        debug_controller()
+            .unwrap_or_else(|| panic!("round {round}: no terminal; stack {:?}", stack()))
+            .enter_live();
+        h.pump_until("the live session", |_| debug_live_probe().is_some());
+        assert_eq!(terminal_leaves(), 1, "round {round}: {:?}", stack());
+        assert_eq!(paths()[0], SESSIONS_ROUTE);
+        assert_eq!(mounted_controllers_for_tests().len(), 1, "round {round}");
+    }
+    let (now_opened, now_closed, _) = live_counts_for_tests();
+    assert_eq!(
+        (now_opened - opened) - (now_closed - closed),
+        1,
+        "only the visible terminal's session is live"
+    );
+    h.resize(PHONE);
+    h.pump_for(Duration::from_millis(500));
+    assert_mounted_alive("after the fold");
+    pop_back_to_sessions(&mut h);
+}
+
+fn terminal_leaves() -> usize {
+    paths().iter().filter(|p| *p == TERMINAL_ROUTE).count()
 }

@@ -124,16 +124,21 @@ pub(crate) struct Holding {
     pub owner: RefCell<Option<Owner>>,
     pub controller: Arc<TerminalController>,
     pub live: RefCell<Option<Rc<LiveSession>>>,
+    /// The swap epoch it mounted in: only a page mounted before the latest announced swap may be
+    /// taken over, so a page that itself adopted one never hands it on a second time.
+    pub born: Cell<u64>,
 }
 
 thread_local! {
     static SWAPPING: Cell<bool> = const { Cell::new(false) };
+    static SWAP_EPOCH: Cell<u64> = const { Cell::new(0) };
     static MOUNTED: RefCell<Vec<Weak<Holding>>> = const { RefCell::new(Vec::new()) };
-    static PARKED: RefCell<Option<(u64, Rc<Holding>)>> = const { RefCell::new(None) };
+    static PARKED: RefCell<Vec<(u64, Rc<Holding>)>> = const { RefCell::new(Vec::new()) };
     static NEXT_PARK: Cell<u64> = const { Cell::new(1) };
 }
 
 pub(crate) fn register_mounted(holding: &Rc<Holding>) {
+    holding.born.set(SWAP_EPOCH.with(Cell::get));
     MOUNTED.with(|mounted| {
         let mut mounted = mounted.borrow_mut();
         mounted.retain(|held| held.strong_count() > 0);
@@ -145,6 +150,7 @@ pub(crate) fn register_mounted(holding: &Rc<Holding>) {
 /// unmounting parks instead of stopping, and one mounting takes over the unmounting page's state.
 pub fn announce_arrangement_swap() {
     SWAPPING.with(|swapping| swapping.set(true));
+    SWAP_EPOCH.with(|epoch| epoch.set(epoch.get() + 1));
     spawn_local(async {
         let _ = SWAPPING.try_with(|swapping| swapping.set(false));
     });
@@ -154,25 +160,21 @@ pub(crate) fn arrangement_swap_announced() -> bool {
     SWAPPING.try_with(Cell::get).unwrap_or(false)
 }
 
-/// Stops whatever was parked before; the new one is adopted by the next terminal for its session
-/// or stopped after [`PARK_BOUND`].
+/// Each unmounting page parks its own state, so stacked pages of one session keep one state per
+/// page; a park is adopted by the next terminal for its session or stopped after [`PARK_BOUND`].
 pub(crate) fn park_terminal(parked: Rc<Holding>) {
-    discard_parked_terminal();
     let token = NEXT_PARK.with(|next| {
         let token = next.get();
         next.set(token + 1);
         token
     });
-    PARKED.with(|slot| *slot.borrow_mut() = Some((token, parked)));
+    PARKED.with(|slot| slot.borrow_mut().push((token, parked)));
     spawn_local(async move {
         clean_signals::time::sleep(PARK_BOUND).await;
         let expired = PARKED.try_with(|slot| {
             let mut slot = slot.borrow_mut();
-            if slot.as_ref().is_some_and(|(held, _)| *held == token) {
-                slot.take()
-            } else {
-                None
-            }
+            let at = slot.iter().position(|(held, _)| *held == token)?;
+            Some(slot.remove(at))
         });
         if let Ok(Some((_, parked))) = expired {
             stop_parked(&parked);
@@ -188,14 +190,8 @@ pub(crate) fn adopt_terminal(
 ) -> Option<(Owner, Rc<Holding>)> {
     let parked = PARKED.with(|slot| {
         let mut slot = slot.borrow_mut();
-        if slot
-            .as_ref()
-            .is_some_and(|(_, held)| held.session == *session)
-        {
-            slot.take().map(|(_, held)| held)
-        } else {
-            None
-        }
+        let at = slot.iter().position(|(_, held)| held.session == *session)?;
+        Some(slot.remove(at).1)
     });
     // A park from another shell is stale however well the session matches.
     let parked = match parked {
@@ -217,6 +213,7 @@ pub(crate) fn adopt_terminal(
                 .find(|held| {
                     held.session == *session
                         && held.placement == placement
+                        && held.born.get() < SWAP_EPOCH.with(Cell::get)
                         && held.owner.borrow().is_some()
                 })
         })
@@ -225,10 +222,10 @@ pub(crate) fn adopt_terminal(
     Some((owner, held))
 }
 
-/// Stops a parked terminal the way an unmount does.
+/// Stops every parked terminal the way an unmount does.
 pub fn discard_parked_terminal() {
-    let parked = PARKED.try_with(|slot| slot.borrow_mut().take());
-    if let Ok(Some((_, parked))) = parked {
+    let parked = PARKED.try_with(|slot| std::mem::take(&mut *slot.borrow_mut()));
+    for (_, parked) in parked.unwrap_or_default() {
         stop_parked(&parked);
     }
 }
@@ -289,27 +286,72 @@ mod tests {
             owner: RefCell::new(Some(Owner::new())),
             controller,
             live: RefCell::new(None),
+            born: Cell::new(0),
         })
+    }
+
+    fn park(held: &Rc<Holding>, token: u64) {
+        PARKED.with(|slot| slot.borrow_mut().push((token, Rc::clone(held))));
     }
 
     #[test]
     fn a_park_from_another_shell_placement_is_stopped_not_adopted() {
         let parked = holding("zellij:dev", 1);
-        PARKED.with(|slot| *slot.borrow_mut() = Some((99, Rc::clone(&parked))));
+        park(&parked, 99);
 
         let session = Some("zellij:dev".to_string());
         assert!(adopt_terminal(&session, 2).is_none(), "refused");
         assert!(parked.owner.borrow().is_none(), "and stopped");
-        assert!(PARKED.with(|slot| slot.borrow().is_none()), "slot emptied");
+        assert!(PARKED.with(|slot| slot.borrow().is_empty()), "slot emptied");
     }
 
     #[test]
     fn a_park_from_the_same_shell_placement_is_adopted() {
         let parked = holding("zellij:dev", 3);
-        PARKED.with(|slot| *slot.borrow_mut() = Some((100, Rc::clone(&parked))));
+        park(&parked, 100);
 
         let session = Some("zellij:dev".to_string());
         let (_, held) = adopt_terminal(&session, 3).expect("adopted");
         assert!(Rc::ptr_eq(&held, &parked));
+    }
+
+    #[test]
+    fn stacked_pages_of_one_session_each_take_their_own_park() {
+        let (first, second) = (holding("zellij:dev", 1), holding("zellij:dev", 1));
+        park(&first, 1);
+        park(&second, 2);
+
+        let session = Some("zellij:dev".to_string());
+        let (_, one) = adopt_terminal(&session, 1).expect("first adopted");
+        let (_, two) = adopt_terminal(&session, 1).expect("second adopted");
+        assert!(!Rc::ptr_eq(&one, &two), "one park per page");
+        assert!(
+            adopt_terminal(&session, 1).is_none(),
+            "nothing left to share"
+        );
+    }
+
+    #[test]
+    fn a_page_that_adopted_in_a_swap_is_not_adopted_from_in_the_same_swap() {
+        let session = Some("zellij:dev".to_string());
+        let old = holding("zellij:dev", 4);
+        register_mounted(&old);
+        SWAPPING.with(|swapping| swapping.set(true));
+        SWAP_EPOCH.with(|epoch| epoch.set(epoch.get() + 1));
+
+        let adopter = holding("zellij:dev", 4);
+        let (owner, _) = adopt_terminal(&session, 4).expect("the old page's state");
+        *adopter.owner.borrow_mut() = Some(owner);
+        register_mounted(&adopter);
+
+        assert!(
+            adopt_terminal(&session, 4).is_none(),
+            "a second page of the swap gets its own state, never the first one's"
+        );
+        assert!(
+            adopter.owner.borrow().is_some(),
+            "and the first keeps its owner"
+        );
+        SWAPPING.with(|swapping| swapping.set(false));
     }
 }

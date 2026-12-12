@@ -248,6 +248,18 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
+/// Every mounted terminal page's controller, oldest first; for the integration suites.
+#[doc(hidden)]
+pub fn mounted_controllers_for_tests() -> Vec<Arc<TerminalController>> {
+    MOUNT_ORDER.with(|order| {
+        order
+            .borrow()
+            .iter()
+            .map(|(_, controller)| Arc::clone(controller))
+            .collect()
+    })
+}
+
 fn is_top_mount(id: u64) -> bool {
     MOUNT_ORDER.with(|order| order.borrow().last().is_some_and(|(top, _)| *top == id))
 }
@@ -499,6 +511,7 @@ impl Component for TerminalScreen {
             owner: RefCell::new(Some(owner)),
             controller: Arc::clone(&actions.controller),
             live: RefCell::new(adopted_live.clone()),
+            born: Cell::new(0),
         });
         register_mounted(&holding);
         let rail = KeyRail::new().with_mux(actions.clone());
