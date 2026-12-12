@@ -24,7 +24,7 @@ use crate::features::terminal::domain::entities::{
     AgentEntry, AgentEventEntry, PaneEntry, RenameRequest, ScrollStep, SettingsCursorStyle, Space,
     SplitDirection, TabChip, TabEntry, TermLine, Workspace,
 };
-use crate::features::terminal::domain::feed::{LinkStatus, TerminalFeed};
+use crate::features::terminal::domain::feed::{LinkStatus, Reconnect, TerminalFeed};
 use crate::features::terminal::domain::repositories::{
     AgentSink, Created, PreferencesRepository, SessionsRepository, TerminalRepository, WatchEnd,
     WatchHandle,
@@ -83,6 +83,9 @@ pub struct TerminalController {
     pub live: RwSignal<bool>,
     live_attached: AtomicBool,
     pub link: RwSignal<Option<LinkStatus>>,
+    /// The retry schedule while the link is down, `next_in` in whole seconds so a countdown writes
+    /// once a second.
+    pub reconnect: RwSignal<Option<Reconnect>>,
     /// The live emulator's (cols, rows), published by the screen that owns it: the emulator's
     /// handles are not `Send`, so the controller keeps a copy.
     grid_cells: RwSignal<Option<(u16, u16)>>,
@@ -381,6 +384,7 @@ impl TerminalController {
             live: RwSignal::new(false),
             live_attached: AtomicBool::new(false),
             link: RwSignal::new(None),
+            reconnect: RwSignal::new(None),
             grid_cells: RwSignal::new(None),
             bound_connection_id: Mutex::new(String::new()),
             cursor_style: RwSignal::new(term::CursorStyle::Block),
@@ -2002,6 +2006,36 @@ impl TerminalController {
         tab_chips_of(&self.tabs.get(), &self.agents.get())
     }
 
+    /// The tab the stage's bars name: the one the tab bar marks active, which is what the server
+    /// reports, rather than the screen's own browse selection. Tracked.
+    pub fn stage_tab(&self) -> Option<TabEntry> {
+        let key = self.active_tab.get();
+        let tabs = self.tabs.get();
+        let flagged = tabs.iter().position(|tab| tab.active);
+        let at = flagged.or_else(|| tabs.iter().position(|tab| tab.key == key))?;
+        tabs.into_iter().nth(at)
+    }
+
+    /// One-based position of the pane in front within [`stage_tab`](Self::stage_tab). Tracked.
+    pub fn stage_pane_ordinal(&self) -> Option<usize> {
+        front_index(&self.stage_tab()?).map(|at| at + 1)
+    }
+
+    /// [`crumb_labels`](Self::crumb_labels) with its tab taken from [`stage_tab`](Self::stage_tab).
+    pub fn stage_crumb_labels(&self) -> Vec<String> {
+        let space = self
+            .spaces
+            .get()
+            .into_iter()
+            .find(|space| space.selected)
+            .map(|space| space.name);
+        let tab = self.stage_tab().map(|tab| tab.label);
+        [self.session_name.get(), space, tab]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
     pub fn crumb_labels(&self) -> Vec<String> {
         let space = self
             .spaces
@@ -2044,6 +2078,21 @@ impl TerminalController {
             self.session_id.clone()
         } else {
             None
+        }
+    }
+
+    /// Read-compare-then-write, like [`mirror_link`](Self::mirror_link): only a link that is down
+    /// has a schedule to show.
+    pub fn mirror_reconnect(&self, status: LinkStatus, schedule: Reconnect) {
+        let shown =
+            matches!(status, LinkStatus::Reconnecting | LinkStatus::Disconnected).then(|| {
+                Reconnect {
+                    next_in: schedule.next_in.map(whole_seconds),
+                    ..schedule
+                }
+            });
+        if self.reconnect.try_get_untracked() != Some(shown) {
+            let _ = self.reconnect.try_set(shown);
         }
     }
 
@@ -2564,6 +2613,11 @@ impl LiveFeed {
     }
 }
 
+/// Whole seconds, rounded up: "next in 0s" would read as already due.
+fn whole_seconds(left: Duration) -> Duration {
+    Duration::from_secs(left.as_secs() + u64::from(left.subsec_nanos() > 0))
+}
+
 fn tab_chips_of(tabs: &[TabEntry], agents: &[AgentEntry]) -> Vec<TabChip> {
     tabs.iter()
         .map(|tab| {
@@ -2599,6 +2653,8 @@ pub struct LiveSession {
     pump: Option<FeedPump>,
     /// The last [`TerminalController::revive_requests`] count this session answered.
     revived: Rc<Cell<u64>>,
+    /// How many times the link band's Retry reached this session.
+    pub retries: Rc<Cell<u32>>,
 }
 
 /// Restartable: the pump returns once its feed has ended, and a fresh attach after a pane exit
@@ -2714,10 +2770,16 @@ impl LiveSession {
                 let feed_client = Arc::clone(&spec.client);
                 let answered = Rc::clone(&revived);
                 let on_tick: Rc<dyn Fn()> = Rc::new(move || {
-                    let (status, connection_id, backoff_step) = {
+                    let (status, connection_id, backoff_step, schedule) = {
                         let feed = watch.borrow();
-                        (feed.status(), feed.connection_id(), feed.backoff_step())
+                        (
+                            feed.status(),
+                            feed.connection_id(),
+                            feed.backoff_step(),
+                            feed.reconnect(),
+                        )
                     };
+                    mirror.mirror_reconnect(status, schedule);
                     if mirror.mirror_link(status, connection_id) {
                         // Settled: re-read the layout, since the mount's own load had no connection id.
                         let settled = Arc::clone(&mirror);
@@ -2786,6 +2848,7 @@ impl LiveSession {
             reattach,
             pump,
             revived,
+            retries: Rc::new(Cell::new(0)),
         }
     }
 
@@ -2814,6 +2877,7 @@ impl LiveSession {
     /// A parked schedule re-arms through `reset_backoff`; a session ended for good (an expired
     /// credential) has no pump left, so only a fresh stream works.
     pub fn retry(&self) {
+        self.retries.set(self.retries.get() + 1);
         let LiveFeed::Grpc(feed) = &self.feed else {
             return;
         };
@@ -7049,5 +7113,58 @@ mod tests {
         block_on(c.apply_attach_target());
         assert!(app_toasts().pending_untracked().is_empty());
         assert!(repository.calls()[before..].is_empty());
+    }
+
+    #[test]
+    fn the_stage_crumb_names_the_tab_the_tab_bar_marks_active() {
+        let c = controller(Some("rex:api"));
+        c.session_name.set(Some("api".to_string()));
+        c.spaces.set(vec![Space {
+            id: "s1".to_string(),
+            name: "main".to_string(),
+            selected: true,
+        }]);
+        let named = |index: u32, label: &str, active: bool| TabEntry {
+            label: label.to_string(),
+            ..chip_tab(index, u64::from(index), active, false)
+        };
+        c.tabs.set(vec![
+            named(1, "editor", true),
+            named(2, "shell", false),
+            named(3, "logs", false),
+        ]);
+        c.active_tab.set("t1".to_string());
+        assert_eq!(c.stage_crumb_labels(), ["api", "main", "editor"]);
+
+        // The server moved to tab 2 while the screen's own selection stayed behind.
+        c.tabs.set(vec![
+            named(1, "editor", false),
+            named(2, "shell", true),
+            named(3, "logs", false),
+        ]);
+        assert_eq!(c.stage_crumb_labels(), ["api", "main", "shell"]);
+        assert_eq!(c.crumb_labels(), ["api", "main", "editor"]);
+
+        c.active_tab.set("t2".to_string());
+        assert_eq!(c.stage_crumb_labels(), c.crumb_labels());
+        c.tabs.set(Vec::new());
+        assert_eq!(c.stage_crumb_labels(), ["api", "main"]);
+    }
+
+    #[test]
+    fn a_reconnect_schedule_is_kept_only_while_the_link_is_down_and_counts_whole_seconds() {
+        let c = controller(None);
+        let schedule = Reconnect {
+            attempt: 2,
+            next_in: Some(Duration::from_millis(3_200)),
+            last_frame_unix_s: Some(9),
+        };
+        c.mirror_reconnect(LinkStatus::Reconnecting, schedule);
+        assert_eq!(
+            c.reconnect.get_untracked().and_then(|r| r.next_in),
+            Some(Duration::from_secs(4))
+        );
+        c.mirror_reconnect(LinkStatus::Connected, schedule);
+        assert_eq!(c.reconnect.get_untracked(), None);
     }
 }

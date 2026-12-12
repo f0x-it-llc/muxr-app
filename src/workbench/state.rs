@@ -62,6 +62,17 @@ pub fn stage_metrics(window: WindowMetrics, rail: RailState) -> WindowMetrics {
     )
 }
 
+/// The stage as the page between the bars sees it: the tab bar and the status line take their
+/// height off the top and bottom.
+pub fn without_bars(stage: WindowMetrics) -> WindowMetrics {
+    let bars = f64::from(TAB_BAR_HEIGHT + STATUS_LINE_HEIGHT);
+    WindowMetrics::new(
+        Size::new(stage.size.width, (stage.size.height - bars).max(0.0)),
+        stage.scale,
+        stage.insets,
+    )
+}
+
 /// The Collapsed band has no rail: its navigator is the drawer overlay, not a rail state.
 pub fn effective_rail(memory: RailMemory, orientation: Orientation, band: WidthBand) -> RailState {
     match band {
@@ -224,6 +235,21 @@ mod tests {
         assert_eq!(stage.insets.padding(), WindowEdgeInsets::ZERO);
         let hidden = stage_metrics(window, RailState::Hidden);
         assert_eq!(hidden.size, Size::new(960.0, 640.0));
+    }
+
+    #[test]
+    fn the_bars_take_their_height_off_the_stage() {
+        let window = WindowMetrics::new(Size::new(1000.0, 700.0), 2.0, WindowInsets::default());
+        let stage = stage_metrics(window, RailState::Hidden);
+        let inner = without_bars(stage);
+        assert_eq!(inner.size, Size::new(1000.0, 700.0 - 68.0));
+        assert_eq!(inner.scale, 2.0);
+        let tiny = without_bars(WindowMetrics::new(
+            Size::new(300.0, 50.0),
+            1.0,
+            WindowInsets::default(),
+        ));
+        assert_eq!(tiny.size.height, 0.0);
     }
 
     #[test]

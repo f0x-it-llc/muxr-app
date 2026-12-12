@@ -11,10 +11,10 @@ use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::authoring::text::FontStyle;
 use frust::authoring::{Rect, Size, WindowInsets};
 use frust::{
-    Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3, FlexView, Get,
+    AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3, FlexView, Get,
     GetUntracked, IconData, NavigatorController, Owner, PopResult, RwSignal, Set, SystemUiMode,
-    View, WindowMetrics, column, component, container, flexible, icons, inflexible, on_cleanup,
-    row, set_system_ui_mode, spawn_local, text, use_context,
+    View, WindowMetrics, any, column, component, container, flexible, icons, inflexible,
+    on_cleanup, row, set_system_ui_mode, spawn_local, text, use_context,
 };
 use frust_glyph::{show_glyph_dialog, show_glyph_menu};
 
@@ -22,7 +22,7 @@ use crate::AppState;
 use crate::connection::{CAP_MOUSE_INPUT, ConnectionController, expect_connection_controller};
 use crate::failure::AppFailure;
 use crate::features::sessions::di::expect_sessions_repository;
-use crate::features::settings::di::expect_preferences_repository;
+use crate::features::settings::di::{expect_preferences_repository, workbench_prefs};
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::di::{
     self, Holding, adopt_terminal, arrangement_swap_announced, expect_terminal_repository,
@@ -53,8 +53,9 @@ use super::widgets::agents_section::{
     AgentsData, FocusedPane, PressAgent, agents_section, tree_split,
 };
 use super::widgets::card::{CardInk, card_body};
-use super::widgets::link_strip::{link_strip, no_pane_body};
+use super::widgets::link_strip::{link_strip, no_pane_body, read_only_band, workbench_link_band};
 use super::widgets::new_tab_dialog::new_tab_dialog;
+use super::widgets::pane_marks_view::{MarksInk, MarksSpec, PaneMarksView, now_unix_s};
 use super::widgets::rail::MiniActions;
 use super::widgets::side_sheet_tree::{
     PressMenu, RowTarget, TabPath, TreeActions, TreeData, TreeMode, TreeMutations,
@@ -82,6 +83,9 @@ const RENAME_PANE_TITLE: &str = "Rename pane";
 const DETACHED_TOAST: &str = "detached";
 /// The sheet has no disabled row state, so a row a read-only credential may not use says this.
 const READ_ONLY_TOAST: &str = "read-only session";
+
+/// The workbench grid's gutter on every side.
+const WORKBENCH_GUTTER_PX: f64 = 8.0;
 
 /// A gutter the stage animates to zero with `WRAP_PAD`, not a wider `WRAP_PAD`.
 const WIDE_WRAP_PAD_PX: f64 = 22.0;
@@ -156,6 +160,8 @@ pub struct Actions {
     grid_hooks: Rc<RefCell<Option<GridHooks>>>,
     tablet: Rc<Cell<bool>>,
     menu_anchor: Rc<Cell<Rect>>,
+    /// The window metrics the last build read: what the stage handed this page.
+    seen_metrics: Rc<Cell<Option<WindowMetrics>>>,
 }
 
 #[derive(Clone)]
@@ -163,6 +169,9 @@ pub struct LiveProbe {
     pub emulator: term::SharedEmulator,
     /// `None` on a real `muxrd` session.
     pub feed: Option<Rc<RefCell<DemoFeed>>>,
+    pub selection: term::SelectionSeam,
+    /// How many times the link band's Retry reached the session.
+    pub retries: Rc<Cell<u32>>,
 }
 
 pub fn debug_live_probe() -> Option<LiveProbe> {
@@ -170,6 +179,15 @@ pub fn debug_live_probe() -> Option<LiveProbe> {
         cell.borrow()
             .as_ref()
             .and_then(|actions| actions.live_probe.borrow().clone())
+    })
+}
+
+/// The metrics the mounted page last built under.
+pub fn debug_page_metrics() -> Option<WindowMetrics> {
+    TERMINAL_CHROME.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|actions| actions.seen_metrics.get())
     })
 }
 
@@ -279,19 +297,11 @@ pub fn terminal_chrome() -> Option<TerminalChrome> {
     let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone())?;
     let controller = &actions.controller;
     controller.session_id()?;
-    let pane_ordinal = controller.pane_in_front().and_then(|front| {
-        let key = controller.active_tab.get();
-        let tabs = controller.tabs.get();
-        let tab = tabs.iter().find(|tab| tab.key == key)?;
-        tab.panes
-            .iter()
-            .position(|pane| pane.id == front.id && pane.is_plugin == front.is_plugin)
-            .map(|at| at + 1)
-    });
+    let pane_ordinal = controller.stage_pane_ordinal();
     Some(TerminalChrome {
         read_only: actions.connection.is_read_only.get(),
         tabs: controller.tab_chips(),
-        crumbs: controller.crumb_labels(),
+        crumbs: controller.stage_crumb_labels(),
         pane_ordinal,
         grid: controller.grid_size(),
         key_bar_visible: controller.key_bar_visible.get(),
@@ -451,6 +461,7 @@ impl Component for TerminalScreen {
             grid_hooks: Rc::new(RefCell::new(None)),
             tablet: Rc::new(Cell::new(tablet)),
             menu_anchor: Rc::new(Cell::new(Rect::ZERO)),
+            seen_metrics: Rc::new(Cell::new(None)),
         };
         TERMINAL_CHROME.with(|cell| *cell.borrow_mut() = Some(actions.clone()));
         MOUNT_ORDER.with(|order| {
@@ -520,6 +531,8 @@ impl Component for TerminalScreen {
             *state.actions.live_probe.borrow_mut() = Some(LiveProbe {
                 emulator: Rc::clone(&session.emulator),
                 feed: session.feed.demo().map(Rc::clone),
+                selection: session.selection.clone(),
+                retries: Rc::clone(&session.retries),
             });
 
             let on_content_tap: Option<term::ContentTapSink> = if controller.is_pane_attached() {
@@ -659,9 +672,12 @@ impl Component for TerminalScreen {
         // The gutters go to the stage, which animates them to zero itself.
         let responsive = Responsive::of(use_context::<WindowMetrics>());
         let tablet = responsive.is_tablet();
+        // The workbench frame mounts only for the preference on a tablet-class window.
+        let workbench = tablet && workbench_prefs().enabled;
         state.actions.tablet.set(tablet);
         if let Some(metrics) = use_context::<WindowMetrics>() {
             state.actions.menu_anchor.set(bar_trailing_slot(&metrics));
+            state.actions.seen_metrics.set(Some(metrics));
         }
         if controller.set_docked(tablet) {
             let controller = Arc::clone(&controller);
@@ -715,61 +731,101 @@ impl Component for TerminalScreen {
                 if let Some(sink) = demo_copy_sink() {
                     chip = chip.copy_sink(sink);
                 }
-                EitherOf3::A(term::terminal_surface_with_pinch(
-                    session.selection.clone(),
-                    grid,
-                    chip,
-                    pinch,
-                ))
+                let surface =
+                    term::terminal_surface_with_pinch(session.selection.clone(), grid, chip, pinch);
+                if workbench {
+                    let tab = controller.effective_tab_entry();
+                    let spec = MarksSpec {
+                        tab_fullscreen: tab.as_ref().is_some_and(tab_shows_fullscreen),
+                        floating_visible: tab
+                            .as_ref()
+                            .is_some_and(|tab| tab.floating_panes_visible),
+                        panes: tab.map(|tab| tab.panes).unwrap_or_default(),
+                        pane_attached: controller.is_pane_attached(),
+                        dim: link == Some(LinkStatus::Reconnecting),
+                        now_unix_s: now_unix_s(),
+                        ink: MarksInk::from_palette(&colors),
+                    };
+                    let marks = PaneMarksView {
+                        seam: session.selection.clone(),
+                        spec,
+                    };
+                    EitherOf3::A(any(frust::stack().child(surface).child(marks)))
+                } else {
+                    EitherOf3::A(surface)
+                }
             }
             None => EitherOf3::B(card_body(lines, epoch, &ink)),
         };
 
-        let crumbs = if tablet && responsive.is_full() {
-            controller.crumb_labels()
-        } else {
-            Vec::new()
-        };
-        let panes = (fullscreen && !tablet).then(|| {
-            PanesControl::new(|state: &mut TerminalState| state.actions.open_sheet())
-                .with_attention(controller.has_blocked_agent())
-        });
-        let mut card_children = vec![inflexible(status_row(
-            &title,
-            &crumbs,
-            StatusOptions {
-                fullscreen,
-                read_only,
-                panes,
-            },
-            &colors,
-            &ink,
-            toggle_fullscreen,
-        ))];
-        if let Some(strip) = link_strip(link, &colors, &ink) {
-            card_children.push(inflexible(strip));
-        }
-        card_children.push(flexible(1, body));
-
-        let card =
-            FlexView::new(Axis::Vertical, card_children).cross_axis(CrossAxisAlignment::Stretch);
-
-        let stage =
-            super::chrome::terminal_stage(card, fullscreen, gutters, ink.card, ink.card_border);
-
-        // Outside the stage, so the bar band never flashes the shell's clear colour.
-        let page = container(stage).fill(colors.void);
-        let page = if tablet {
-            let mini = fullscreen || !responsive.is_full();
-            let rail = rail_view(&state.actions, mini, fullscreen, read_only, link);
-            Either::Left(
-                row()
-                    .child(rail)
-                    .flex(1, page)
+        let page: AnyView<TerminalState> = if workbench {
+            let schedule = controller.reconnect.get();
+            let mut column_children = Vec::new();
+            if read_only {
+                column_children.push(inflexible(read_only_band()));
+            }
+            if let Some(band) = workbench_link_band(link, schedule) {
+                column_children.push(inflexible(band));
+            }
+            column_children.push(flexible(
+                1,
+                // The pane's title stays readable to assistive tech though no row draws it.
+                frust::Padding(
+                    EdgeInsets::all(WORKBENCH_GUTTER_PX),
+                    frust::semantics(body).value(title.clone()),
+                ),
+            ));
+            any(container(
+                FlexView::new(Axis::Vertical, column_children)
                     .cross_axis(CrossAxisAlignment::Stretch),
             )
+            .fill(colors.void))
         } else {
-            Either::Right(page)
+            let crumbs = if tablet && responsive.is_full() {
+                controller.crumb_labels()
+            } else {
+                Vec::new()
+            };
+            let panes = (fullscreen && !tablet).then(|| {
+                PanesControl::new(|state: &mut TerminalState| state.actions.open_sheet())
+                    .with_attention(controller.has_blocked_agent())
+            });
+            let mut card_children = vec![inflexible(status_row(
+                &title,
+                &crumbs,
+                StatusOptions {
+                    fullscreen,
+                    read_only,
+                    panes,
+                },
+                &colors,
+                &ink,
+                toggle_fullscreen,
+            ))];
+            if let Some(strip) = link_strip(link, &colors, &ink) {
+                card_children.push(inflexible(strip));
+            }
+            card_children.push(flexible(1, body));
+
+            let card = FlexView::new(Axis::Vertical, card_children)
+                .cross_axis(CrossAxisAlignment::Stretch);
+
+            let stage =
+                super::chrome::terminal_stage(card, fullscreen, gutters, ink.card, ink.card_border);
+
+            // Outside the stage, so the bar band never flashes the shell's clear colour.
+            let page = container(stage).fill(colors.void);
+            let page: AnyView<TerminalState> = if tablet {
+                let mini = fullscreen || !responsive.is_full();
+                let rail = rail_view(&state.actions, mini, fullscreen, read_only, link);
+                any(row()
+                    .child(rail)
+                    .flex(1, page)
+                    .cross_axis(CrossAxisAlignment::Stretch))
+            } else {
+                any(page)
+            };
+            page
         };
 
         match state.live.as_ref() {

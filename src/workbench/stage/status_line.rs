@@ -23,6 +23,12 @@ pub const HINT: &str = "hold \u{2318} for shortcuts";
 pub const SHOW_KEYS_LABEL: &str = "Show key bar";
 pub const HIDE_KEYS_LABEL: &str = "Hide key bar";
 const KEYS_WIDTH: f64 = 40.0;
+/// A segment's minimum width that equals its natural one: it is dropped, never ellipsized.
+const RIGID: f64 = 1.0e6;
+/// What the path ellipsizes down to before anything else gives way.
+const PATH_MIN_WIDTH: f64 = 96.0;
+/// Below this stage width the shortcut hint does not fit beside the rest, so it goes first.
+pub const HINT_MIN_STAGE_WIDTH: f64 = 800.0;
 
 fn variant_of(tone: DotTone) -> BadgeVariant {
     match tone {
@@ -59,6 +65,7 @@ pub fn status_line(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<App
         leading.push(
             status_segment::<AppState>(line.server.clone())
                 .leading(status_dot(variant_of(line.dot)))
+                .min_width(RIGID)
                 .priority(4),
         );
     }
@@ -66,6 +73,7 @@ pub fn status_line(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<App
         let (runner, rail) = (Rc::clone(env.runner), env.rail);
         leading.push(
             status_segment::<AppState>(line.path.clone())
+                .min_width(PATH_MIN_WIDTH)
                 .priority(3)
                 .on_press(move |_state: &mut AppState| {
                     if rail != RailState::Expanded {
@@ -75,19 +83,33 @@ pub fn status_line(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<App
         );
     }
     let mut trailing = Vec::new();
-    if env.runner.ui().chord_fired.get() {
-        trailing.push(status_segment::<AppState>(HINT).muted(true).priority(1));
+    if hint_shown(env) {
+        trailing.push(
+            status_segment::<AppState>(HINT)
+                .muted(true)
+                .min_width(RIGID)
+                .priority(1),
+        );
     }
     if !line.size.is_empty() {
-        trailing.push(status_segment::<AppState>(line.size.clone()).priority(2));
+        trailing.push(status_segment::<AppState>(line.size.clone()).min_width(RIGID));
     }
     let nav = env.nav.clone();
     trailing.push(
         status_segment::<AppState>(line.latency.clone())
+            .min_width(RIGID)
             .on_press(move |state: &mut AppState| open_server_menu(state, &nav)),
     );
     trailing.push(status_view(key_toggle(env, line.key_bar_on)));
     glyph_status_bar(leading).trailing(trailing)
+}
+
+/// The hint waits for a chord, and gives way first when the stage is short.
+pub fn hint_shown(env: &StageEnv<'_>) -> bool {
+    env.runner.ui().chord_fired.get()
+        && env
+            .stage_width
+            .is_none_or(|width| width >= HINT_MIN_STAGE_WIDTH)
 }
 
 fn key_toggle(env: &StageEnv<'_>, on: bool) -> impl View<AppState> + use<> {

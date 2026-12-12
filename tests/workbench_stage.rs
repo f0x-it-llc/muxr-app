@@ -10,15 +10,22 @@ use frust::{AnyView, Component, GetUntracked, PopResult, Set};
 use frust_core::{RenderRoot, WindowEdgeInsets, WindowInsets, WindowMetrics};
 use frust_text::TextContext;
 use kurbo::{Point, Size};
+use muxr::features::terminal::presentation::controller::TerminalController;
 
+use muxr::agents::AgentStatus;
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
 };
 use muxr::features::terminal::di::{TerminalCommand, run_terminal_command};
-use muxr::features::terminal::domain::feed::LinkStatus;
-use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
-use muxr::routes::app_nav;
+use muxr::features::terminal::domain::entities::{AgentMark, PaneEntry};
+use muxr::features::terminal::domain::feed::{LinkStatus, Reconnect};
+use muxr::features::terminal::presentation::pages::{
+    debug_controller, debug_live_probe, debug_page_metrics,
+};
+use muxr::features::terminal::presentation::pane_marks::pane_marks;
+use muxr::features::terminal::presentation::term::geometry::CellGeometry;
+use muxr::routes::{SESSIONS_ROUTE, SETTINGS_ROUTE, app_nav};
 use muxr::ui::palette::{Palette, active_theme};
 use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
@@ -35,7 +42,6 @@ const NARROW: Size = Size::new(700.0, 834.0);
 const DEADLINE: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_millis(1_200);
 const SESSION: &str = "zellij:dev";
-const DEVBOX_TITLE: &str = "ed@devbox: ~";
 const SERVER: &str = "mock.example";
 /// Float, next pane, close pane, then the tab's rename.
 const RENAME_TAB_ROW: usize = 3;
@@ -117,9 +123,7 @@ impl Harness {
         expect_connection_controller().connect(mock_target());
         app_nav().push(&format!("/terminal?session={SESSION}"));
         h.settle();
-        h.pump_until("the seeded workspace", |h| {
-            node_values(&h.root).iter().any(|v| v == DEVBOX_TITLE)
-        });
+        h.pump_until("the seeded workspace", |h| h.shown("4 devbox"));
         // The agents arrive on their own poll, after the tabs.
         h.pump_until("the tab bar", |h| h.shown("Go to anything"));
         clear_verb_log_for_tests();
@@ -540,5 +544,438 @@ fn the_columns_paint_through_the_insets_while_their_content_stays_inside_them() 
     assert!(
         go_to.iter().all(|p| p.x < TABLET.width - TRAILING_INSET),
         "the tab bar stops short of the trailing inset"
+    );
+}
+
+fn on_route(route: &str) -> bool {
+    app_nav()
+        .inner_stack_for_tests()
+        .last()
+        .is_some_and(|top| top.split('?').next() == Some(route))
+}
+
+fn label_containing(h: &Harness, ch: char) -> bool {
+    node_labels(&h.root).iter().any(|l| l.contains(ch))
+}
+
+fn label_starting(h: &Harness, prefix: &str) -> bool {
+    node_labels(&h.root).iter().any(|l| l.starts_with(prefix))
+}
+
+fn text_shown(h: &Harness, text: &str) -> bool {
+    node_labels(&h.root).iter().any(|l| l == text)
+        || node_values(&h.root).iter().any(|v| v == text)
+        || h.root
+            .semantics()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.description() == Some(text))
+}
+
+/// Mounts the live demo grid and answers its controller.
+fn go_live(h: &mut Harness) -> std::sync::Arc<TerminalController> {
+    let controller = debug_controller().expect("mounted");
+    controller.enter_live();
+    h.settle();
+    h.pump_until("the live grid", |_| debug_live_probe().is_some());
+    h.settle();
+    controller
+}
+
+fn grid_origin(h: &Harness) -> Point {
+    let semantics = h.root.semantics();
+    let (_, node) = semantics
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Terminal)
+        .expect("the grid's node");
+    let bounds = node.bounds().expect("bounds");
+    Point::new(bounds.x0, bounds.y0)
+}
+
+fn geometry() -> CellGeometry {
+    debug_live_probe()
+        .expect("live")
+        .selection
+        .metrics()
+        .expect("the grid has laid out")
+}
+
+/// Three tiled panes that fill the live grid, the first focused.
+fn seed_three(controller: &TerminalController, focused: usize, agents: [Option<AgentMark>; 3]) {
+    let geo = geometry();
+    let (cols, rows) = (u32::from(geo.cols), u32::from(geo.rows));
+    let mut tabs = controller.tabs.get_untracked();
+    let tab = tabs.iter_mut().find(|tab| tab.active).expect("a tab");
+    let base: PaneEntry = tab.panes[1].clone();
+    let left = cols / 2;
+    let top = rows / 2;
+    let rects = [
+        (0, 0, rows, left),
+        (left, 0, top, cols - left),
+        (left, top, rows - top, cols - left),
+    ];
+    tab.panes = rects
+        .iter()
+        .zip(agents)
+        .enumerate()
+        .map(|(at, (&(x, y, rows, cols), agent))| PaneEntry {
+            id: 40 + at as u32,
+            x,
+            y,
+            rows,
+            cols,
+            focused: at == focused,
+            floating: false,
+            agent,
+            ..base.clone()
+        })
+        .collect();
+    controller.tabs.set(tabs);
+}
+
+fn agent(status: AgentStatus, since: Option<u64>) -> Option<AgentMark> {
+    Some(AgentMark {
+        kind: "claude".to_string(),
+        name: None,
+        status,
+        state_since_unix_s: since,
+    })
+}
+
+fn now_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_secs()
+}
+
+#[test]
+fn the_session_stage_draws_no_rail_mini_rail_or_kebab() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    go_live(&mut h);
+    h.settle();
+    let labels = node_labels(&h.root);
+    for gone in [
+        "Fullscreen",
+        "Exit fullscreen",
+        "Panes & tabs",
+        "detach",
+        "AI AGENTS",
+        "Terminal menu",
+    ] {
+        assert!(!labels.iter().any(|l| l == gone), "{gone}: {labels:?}");
+    }
+    assert!(
+        !node_values(&h.root)
+            .iter()
+            .any(|v| v.starts_with("hold a row to rename")),
+        "no docked rail tip"
+    );
+    assert!(
+        h.shown("Go to anything") && h.shown("RW"),
+        "the stage bars stay"
+    );
+}
+
+#[test]
+fn the_page_is_laid_out_for_the_stage_between_the_bars() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let seen = debug_page_metrics().expect("the page built");
+    assert_eq!(seen.size.width, TABLET.width - 56.0 - 272.0);
+    assert_eq!(
+        seen.size.height,
+        TABLET.height - 40.0 - 28.0,
+        "the tab bar and the status line come off the stage height"
+    );
+
+    run_terminal_command(TerminalCommand::ToggleImmersive);
+    h.settle();
+    h.settle();
+    let immersive = debug_page_metrics().expect("the page built");
+    assert_eq!(
+        immersive.size.height, TABLET.height,
+        "immersive has no bars"
+    );
+}
+
+#[test]
+fn marks_sit_at_the_models_rects_and_follow_a_resize() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let controller = go_live(&mut h);
+    let ring_matches = |h: &mut Harness, controller: &TerminalController, focused: usize| {
+        let scene = h.settle();
+        let geo = geometry();
+        let tab = controller.effective_tab_entry().expect("a tab");
+        let marks = pane_marks(&tab.panes, geo, false, false, false);
+        let mark = &marks[focused];
+        let origin = grid_origin(h);
+        let (x, y) = (origin.x + mark.rect.x, origin.y + mark.rect.y);
+        let (w, hgt) = (mark.rect.width - 1.0, mark.rect.height - 1.0);
+        scene.strokes.iter().any(|(at, size)| {
+            (at.x - x).abs() < 0.6
+                && (at.y - y).abs() < 0.6
+                && (size.width - w).abs() < 0.6
+                && (size.height - hgt).abs() < 0.6
+        })
+    };
+    for focused in 0..3 {
+        seed_three(&controller, focused, [None, None, None]);
+        assert!(
+            ring_matches(&mut h, &controller, focused),
+            "the ring of pane {focused} sits on its rect"
+        );
+    }
+
+    let before = geometry();
+    h.size = Size::new(1000.0, 700.0);
+    reprovide_metrics(metrics(h.size, plain()));
+    h.settle();
+    h.settle();
+    let after = geometry();
+    assert_ne!(before.grid_size(), after.grid_size(), "the grid was refit");
+    seed_three(&controller, 1, [None, None, None]);
+    assert!(
+        ring_matches(&mut h, &controller, 1),
+        "the ring moved with the resize"
+    );
+}
+
+#[test]
+fn a_blocked_agents_chip_reads_its_status_and_time_in_state() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let controller = go_live(&mut h);
+    seed_three(
+        &controller,
+        0,
+        [None, agent(AgentStatus::Blocked, Some(now_s() - 125)), None],
+    );
+    h.settle();
+    h.pump_until("the chip", |h| {
+        text_shown(h, "\u{25c6} needs you \u{b7} 2m")
+    });
+    seed_three(
+        &controller,
+        0,
+        [None, agent(AgentStatus::Working, None), None],
+    );
+    h.settle();
+    h.pump_until("a chip with no duration", |h| {
+        text_shown(h, "\u{25cf} working")
+    });
+}
+
+#[test]
+fn a_tap_inside_a_pane_under_its_chip_still_focuses_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let controller = go_live(&mut h);
+    seed_three(
+        &controller,
+        0,
+        [None, agent(AgentStatus::Blocked, Some(now_s() - 30)), None],
+    );
+    h.settle();
+    h.pump_until("the chip", |h| {
+        label_starting(h, "\u{25c6} needs you \u{b7} ")
+    });
+    let geo = geometry();
+    let tab = controller.effective_tab_entry().expect("a tab");
+    let marks = pane_marks(&tab.panes, geo, false, false, false);
+    let anchor = marks[1].chip_anchor.expect("room for a chip");
+    let origin = grid_origin(&h);
+    clear_verb_log_for_tests();
+    tap(
+        &mut h.root,
+        &mut h.state,
+        Point::new(origin.x + anchor.x - 24.0, origin.y + anchor.y),
+    );
+    h.settle();
+    h.expect_verb("focus_pane:41");
+}
+
+#[test]
+fn reconnecting_shows_the_schedule_dims_the_grid_and_offers_no_button() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let controller = go_live(&mut h);
+    controller.reconnect.set(Some(Reconnect {
+        attempt: 3,
+        next_in: Some(Duration::from_secs(4)),
+        last_frame_unix_s: Some(45_672),
+    }));
+    controller.link.set(Some(LinkStatus::Reconnecting));
+    h.pump_until("the band", |h| text_shown(h, "reconnecting\u{2026}"));
+    assert!(text_shown(
+        &h,
+        "attempt 3 \u{b7} next in 4s \u{b7} the last frame stays readable \u{b7} last frame 12:41:12"
+    ));
+    assert!(!h.shown("Retry") && !h.shown("Back to sessions"));
+    let scene = h.settle();
+    let grid = geometry().grid_size();
+    assert!(
+        scene.fills.iter().any(|(_, size, color)| {
+            (support::alpha_of(*color) - 0.5).abs() < 0.01
+                && (size.width - grid.width).abs() < 0.5
+                && (size.height - grid.height).abs() < 0.5
+        }),
+        "the grid sits under a half-strength veil"
+    );
+
+    controller.link.set(Some(LinkStatus::Connected));
+    h.pump_until("the band to go", |h| !text_shown(h, "reconnecting\u{2026}"));
+    let scene = h.settle();
+    assert!(
+        !scene.fills.iter().any(|(_, size, color)| {
+            (support::alpha_of(*color) - 0.5).abs() < 0.01 && (size.width - grid.width).abs() < 0.5
+        }),
+        "no veil on a healthy link"
+    );
+}
+
+#[test]
+fn retry_appears_only_when_disconnected_and_reaches_the_session_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let controller = go_live(&mut h);
+    for link in [
+        LinkStatus::Connected,
+        LinkStatus::Reconnecting,
+        LinkStatus::Closed,
+    ] {
+        controller.link.set(Some(link));
+        h.settle();
+        assert!(!h.shown("Retry"), "{link:?}");
+    }
+    controller.link.set(Some(LinkStatus::Disconnected));
+    h.pump_until("the retry", |h| h.shown("Retry"));
+    let probe = debug_live_probe().expect("live");
+    assert_eq!(probe.retries.get(), 0);
+    h.tap_label("Retry");
+    assert_eq!(probe.retries.get(), 1, "one press, one retry");
+}
+
+#[test]
+fn an_ended_session_offers_the_way_back_to_the_map() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let controller = go_live(&mut h);
+    controller.link.set(Some(LinkStatus::Closed));
+    h.pump_until("the band", |h| text_shown(h, "session ended"));
+    h.tap_label("Back to sessions");
+    h.pump_until("the map", |_| on_route(SESSIONS_ROUTE));
+}
+
+#[test]
+fn a_read_only_session_says_so_under_the_tab_bar_and_links_to_server_settings() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    go_live(&mut h);
+    let banner = "Read-only session \u{2014} reconnect with a read-write token to change this";
+    assert!(!text_shown(&h, banner));
+    expect_connection_controller().is_read_only.set(true);
+    h.pump_until("the banner", |h| text_shown(h, banner));
+    assert!(h.shown("server settings"));
+    h.tap_label("server settings");
+    h.pump_until("settings", |_| on_route(SETTINGS_ROUTE));
+}
+
+#[test]
+fn a_gone_pane_shows_the_empty_state_and_asks_the_navigator_to_open() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let controller = go_live(&mut h);
+    let ui = WorkbenchUi::ensure();
+    let before = ui.reveal_navigator_requests.get_untracked();
+    controller.link.set(Some(LinkStatus::PaneGone));
+    h.pump_until("the empty state", |h| text_shown(h, "No pane open"));
+    assert!(text_shown(&h, "Pick a pane to continue."));
+    h.pump_for(Duration::from_millis(200));
+    assert_eq!(ui.reveal_navigator_requests.get_untracked(), before + 1);
+    h.pump_for(Duration::from_millis(200));
+    assert_eq!(
+        ui.reveal_navigator_requests.get_untracked(),
+        before + 1,
+        "one request per loss"
+    );
+}
+
+#[test]
+fn the_status_line_keeps_grid_and_latency_whole_and_drops_the_hint_first() {
+    let _g = serial();
+    let _ambient = setup();
+    let width_of = |h: &Harness, wanted: &dyn Fn(&str) -> bool| -> Option<f64> {
+        h.root.semantics().nodes.iter().find_map(|(_, node)| {
+            let label = node.label()?;
+            if !wanted(label) {
+                return None;
+            }
+            let b = node.bounds()?;
+            if b.y0 < 400.0 {
+                return None;
+            }
+            // Width per character, 20 px of padding aside: labels of different lengths compare.
+            Some((b.x1 - b.x0 - 20.0) / label.chars().count() as f64)
+        })
+    };
+    let hint = "hold \u{2318} for shortcuts";
+    let mut wide = Harness::attached(Size::new(1628.0, 834.0), plain());
+    go_live(&mut wide);
+    wide.root.event(&mut wide.state, &chord("p"));
+    wide.settle();
+    wide.pump_until("the hint", |h| h.shown(hint));
+    wide.pump_until("the grid size", |h| label_containing(h, '\u{d7}'));
+    let full = width_of(&wide, &|l| l.starts_with("dev \u{203a}")).expect("the path");
+    assert!(
+        wide.shown("RW") && wide.shown("mock.example"),
+        "nothing else gives way at a 1300 px stage"
+    );
+    let grid = width_of(&wide, &|l| l.contains('\u{d7}')).expect("the grid size");
+    let latency = width_of(&wide, &|l| l == "36ms").expect("the latency");
+    drop(wide);
+
+    let mut narrow = Harness::attached(NARROW, plain());
+    go_live(&mut narrow);
+    narrow.root.event(&mut narrow.state, &chord("p"));
+    narrow.settle();
+    narrow.pump_until("the grid size", |h| label_containing(h, '\u{d7}'));
+    assert!(
+        !narrow.shown(hint),
+        "the hint drops first at a 700 px stage"
+    );
+    assert!(
+        (width_of(&narrow, &|l| l.contains('\u{d7}')).expect("grid") - grid).abs() < 0.8
+            && (width_of(&narrow, &|l| l == "36ms").expect("latency") - latency).abs() < 0.8,
+        "grid and latency never truncate"
+    );
+    let controller = debug_controller().expect("mounted");
+    controller
+        .session_name
+        .set(Some(format!("a-very-long-{}", "session-".repeat(9))));
+    narrow.settle();
+    narrow.settle();
+    let path = width_of(&narrow, &|l| l.contains("a-very-long")).expect("the path");
+    assert!(
+        path < full * 0.8,
+        "the path shortens: {path} per char vs {full}"
+    );
+    assert!(
+        (width_of(&narrow, &|l| l.contains('\u{d7}')).expect("grid") - grid).abs() < 0.8
+            && (width_of(&narrow, &|l| l == "36ms").expect("latency") - latency).abs() < 0.8,
+        "grid and latency stay whole while the path gives way"
     );
 }

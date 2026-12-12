@@ -6,14 +6,14 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{Notify, broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Code;
 
-use crate::features::terminal::domain::feed::{LinkStatus, TerminalFeed, WheelKind};
+use crate::features::terminal::domain::feed::{LinkStatus, Reconnect, TerminalFeed, WheelKind};
 use crate::net::MuxrClient;
 use crate::net::control::{CONTROL_CONNECTION_ID, CONTROL_EXIT};
 use crate::net::proto::{
@@ -153,6 +153,18 @@ impl GrpcTerminalFeed {
         self.shared.shutdown.store(true, Ordering::Release);
         self.shared.set_outbound(None);
         self.shared.wake.notify_one();
+    }
+
+    /// The schedule as the screen's link band reads it; the attempt counts the failed ones.
+    pub fn reconnect(&self) -> Reconnect {
+        let state = self.shared.state();
+        Reconnect {
+            attempt: u32::try_from(state.backoff_step.max(1)).unwrap_or(u32::MAX),
+            next_in: state
+                .nap
+                .map(|(began, length)| length.saturating_sub(began.elapsed())),
+            last_frame_unix_s: state.last_frame_unix_s,
+        }
     }
 
     pub fn backoff_step(&self) -> usize {
@@ -420,6 +432,9 @@ struct State {
     outbound: Option<mpsc::Sender<ClientFrame>>,
     finished: bool,
     backoff_step: usize,
+    /// When the running backoff nap began and how long it lasts.
+    nap: Option<(Instant, Duration)>,
+    last_frame_unix_s: Option<u64>,
     dropped_frames: u64,
     read_pauses: u64,
 }
@@ -497,6 +512,8 @@ impl Shared {
                 outbound: None,
                 finished: false,
                 backoff_step: 0,
+                nap: None,
+                last_frame_unix_s: None,
                 dropped_frames: 0,
                 read_pauses: 0,
             }),
@@ -543,6 +560,7 @@ impl Shared {
     /// Always accepts; the bound is enforced by not reading the next frame.
     fn push_render(&self, bytes: Vec<u8>) {
         let mut state = self.state();
+        state.last_frame_unix_s = unix_now();
         state.inbound_bytes += bytes.len();
         state.inbound.push_back(bytes);
     }
@@ -593,6 +611,13 @@ impl Shared {
         state.outbound = None;
         state.finished = true;
     }
+}
+
+fn unix_now() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|since| since.as_secs())
 }
 
 async fn run_pump(pump: Pump) {
@@ -655,8 +680,14 @@ async fn run_pump(pump: Pump) {
         let step = shared.state().backoff_step;
         let wake = match backoff.get(step) {
             Some(delay) => {
-                shared.state().backoff_step = step + 1;
-                wait_backoff(&shared, &mut wakes, &waiter, *delay).await
+                {
+                    let mut state = shared.state();
+                    state.backoff_step = step + 1;
+                    state.nap = Some((Instant::now(), *delay));
+                }
+                let woke = wait_backoff(&shared, &mut wakes, &waiter, *delay).await;
+                shared.state().nap = None;
+                woke
             }
             None => {
                 // Out of schedule: wait for the screen's retry or a wake.

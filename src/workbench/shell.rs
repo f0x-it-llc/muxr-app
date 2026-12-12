@@ -14,7 +14,7 @@ use frust::authoring::{
 use frust::{
     Component, CrossAxisAlignment, GetUntracked, NavigatorController, Owner, RwSignal, Set,
     SizedBox, WindowInsets, WindowMetrics, column, component, navigator, provide_context, row,
-    safe_area, semantics, shortcuts,
+    safe_area, semantics, shortcuts, spawn_local,
 };
 
 use crate::AppState;
@@ -25,6 +25,7 @@ use crate::features::sessions::di::{
 use crate::features::settings::di::expect_preferences_repository;
 use crate::features::settings::domain::entities::{Orientation, RailState, WorkbenchPrefs};
 use crate::features::terminal::di::discard_parked_terminal;
+use crate::features::terminal::domain::feed::LinkStatus;
 use crate::responsive::{Responsive, SizeClass};
 use crate::routes::{Nav, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
@@ -37,6 +38,7 @@ use super::presentation::workbench_prefs_handle;
 use super::stage::{StageEnv, bars, server_facts, session_chrome};
 use super::state::{
     corner_clearance, effective_rail, navigator_width, stage_insets, stage_metrics, strip_width,
+    without_bars,
 };
 use super::strip::strip_view;
 
@@ -54,6 +56,10 @@ pub struct WorkbenchUi {
     /// Set once a workbench chord has fired: evidence of a hardware keyboard, which nothing else
     /// reports, so the status line's shortcut hint waits for it.
     pub chord_fired: RwSignal<bool>,
+    /// Bumped once each time the mounted terminal loses its pane: the navigator opens on that
+    /// session's tabs to pick another.
+    pub reveal_navigator_requests: RwSignal<u64>,
+    pane_gone_seen: RwSignal<bool>,
     /// A sheet a Compact page opens once on its next build: what a transient Tablet surface
     /// becomes when the window crosses the size-class line.
     pub reopen_as_sheet: RwSignal<Option<SheetKind>>,
@@ -94,6 +100,8 @@ impl WorkbenchUi {
                 filter_focus_requests: RwSignal::new(0),
                 inspector_open: RwSignal::new(false),
                 chord_fired: RwSignal::new(false),
+                reveal_navigator_requests: RwSignal::new(0),
+                pane_gone_seen: RwSignal::new(false),
                 reopen_as_sheet: RwSignal::new(None),
                 last_arrangement: RwSignal::new(None),
             });
@@ -159,6 +167,19 @@ impl WorkbenchUi {
                     self.reopen_as_sheet.set(None);
                 }
             }
+        }
+    }
+
+    /// Raises [`Self::reveal_navigator_requests`] on the edge into a gone pane, a tick later: a
+    /// build must not write a signal another build reads.
+    pub fn note_pane_gone(&self, gone: bool) {
+        if self.pane_gone_seen.get_untracked() == gone {
+            return;
+        }
+        self.pane_gone_seen.set(gone);
+        if gone {
+            let requests = self.reveal_navigator_requests;
+            spawn_local(async move { requests.set(requests.get_untracked() + 1) });
         }
     }
 
@@ -228,10 +249,23 @@ pub(crate) fn workbench_page(
             Orientation::Portrait => 1,
         }
     });
-    let metrics = window.map(|window| stage_metrics(window, rails[index]));
+    let bars_shown = chrome.as_ref().is_some_and(|chrome| !chrome.immersive);
+    let metrics = window.map(|window| {
+        let stage = stage_metrics(window, rails[index]);
+        if bars_shown {
+            without_bars(stage)
+        } else {
+            stage
+        }
+    });
     let colors = Palette::from_theme(&active_theme());
     let orientation = Rc::new(Cell::new(Orientation::Landscape));
     let ui = WorkbenchUi::ensure();
+    ui.note_pane_gone(
+        chrome
+            .as_ref()
+            .is_some_and(|chrome| chrome.link == Some(LinkStatus::PaneGone)),
+    );
     let runner = Rc::new(Runner::new(
         nav.clone(),
         ui,
