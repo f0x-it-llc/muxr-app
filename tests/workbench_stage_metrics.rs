@@ -5,7 +5,8 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use frust::{AnyView, Component, GetUntracked};
+use frust::authoring::Role;
+use frust::{AnyView, Component, GetUntracked, Set};
 use frust_core::{
     CornerInset, CornerInsets, PointerPhase, RenderRoot, WindowInsets, WindowMetrics,
 };
@@ -15,7 +16,11 @@ use kurbo::{Point, Size};
 
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::features::settings::domain::entities::{RailMemory, RailState, WorkbenchPrefs};
+use muxr::features::terminal::data::repositories::mock_terminal_repository::{
+    clear_verb_log_for_tests, verb_log_for_tests,
+};
 use muxr::features::terminal::di::live_counts_for_tests;
+use muxr::features::terminal::domain::entities::PaneEntry;
 use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
 use muxr::responsive::{Responsive, SizeClass, WidthBand};
 use muxr::routes::app_nav;
@@ -435,4 +440,144 @@ fn the_rail_button_opens_the_drawer_and_a_scrim_tap_closes_it_over_a_live_termin
     h.root.event(&mut h.state, &pointer(PointerPhase::Up, pane));
     h.pump_for(Duration::from_millis(300));
     assert!(!ui.overlay_open.get_untracked(), "the scrim tap closes it");
+}
+
+/// Two tiled panes that fill the live grid, the first focused.
+fn seed_two(h: &mut Harness) {
+    let controller = debug_controller().expect("a terminal");
+    let geo = debug_live_probe()
+        .and_then(|probe| probe.selection.metrics())
+        .expect("the grid has laid out");
+    let (cols, rows) = (u32::from(geo.cols), u32::from(geo.rows));
+    let mut tabs = controller.tabs.get_untracked();
+    let tab = tabs.iter_mut().find(|tab| tab.active).expect("a tab");
+    let base: PaneEntry = tab.panes[0].clone();
+    let left = cols / 2;
+    tab.panes = [(0, left), (left, cols - left)]
+        .iter()
+        .enumerate()
+        .map(|(at, &(x, width))| PaneEntry {
+            id: 40 + at as u32,
+            x,
+            y: 0,
+            rows,
+            cols: width,
+            focused: at == 0,
+            floating: false,
+            ..base.clone()
+        })
+        .collect();
+    controller.tabs.set(tabs);
+    h.settle();
+}
+
+fn grid_origin(h: &Harness) -> Point {
+    let semantics = h.root.semantics();
+    let (_, node) = semantics
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Terminal)
+        .expect("the grid's node");
+    let bounds = node.bounds().expect("bounds");
+    Point::new(bounds.x0, bounds.y0)
+}
+
+/// Down, then enough frames past the long-press threshold for a hold to fire.
+fn hold(h: &mut Harness, at: Point) {
+    h.root.event(&mut h.state, &pointer(PointerPhase::Down, at));
+    for _ in 0..3 {
+        h.clock += 300.0;
+        h.frame_now();
+    }
+}
+
+#[test]
+fn the_edge_zone_does_not_start_a_terminal_selection() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
+    rails(RailState::Hidden, RailState::Hidden);
+    h.pump_for(Duration::from_millis(300));
+    h.open_terminal();
+    h.pump_for(Duration::from_millis(300));
+    let selection = debug_live_probe().expect("live").selection;
+    let probe = debug_live_probe().expect("live");
+    probe
+        .emulator
+        .borrow_mut()
+        .feed(b"\x1b[2J\x1b[Hcargo build release\r\n");
+    h.settle();
+    let origin = grid_origin(&h);
+    let geo = selection.metrics().expect("laid out");
+    let y = origin.y + geo.height * 0.5;
+    let word = Point::new(origin.x + geo.width * 8.5, y);
+
+    hold(&mut h, word);
+    h.root.event(&mut h.state, &pointer(PointerPhase::Up, word));
+    h.frame();
+    assert!(selection.range().is_some(), "a hold off the edge selects");
+    selection.clear();
+    h.settle();
+    assert!(!selection.is_active());
+
+    hold(&mut h, Point::new(4.0, y));
+    for x in [30.0, 120.0, 260.0] {
+        h.root
+            .event(&mut h.state, &pointer(PointerPhase::Move, Point::new(x, y)));
+        h.clock += 16.0;
+        h.frame_now();
+    }
+    assert!(!selection.is_active(), "the edge zone starts no selection");
+    assert_eq!(selection.range(), None);
+    h.root.event(
+        &mut h.state,
+        &pointer(PointerPhase::Up, Point::new(260.0, y)),
+    );
+}
+
+#[test]
+fn a_tap_that_closes_the_peek_is_not_a_focus_tap_for_the_terminal() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
+    rails(RailState::Hidden, RailState::Hidden);
+    h.pump_for(Duration::from_millis(300));
+    h.open_terminal();
+    h.pump_for(Duration::from_millis(300));
+    seed_two(&mut h);
+    let geo = debug_live_probe()
+        .and_then(|probe| probe.selection.metrics())
+        .expect("laid out");
+    let origin = grid_origin(&h);
+    let right = Point::new(
+        origin.x + geo.width * (f64::from(geo.cols) * 0.75),
+        origin.y + geo.height * (f64::from(geo.rows) * 0.5),
+    );
+    let ui = WorkbenchUi::ensure();
+
+    ui.open_overlay();
+    h.pump_for(Duration::from_millis(300));
+    assert!(ui.overlay_open.get_untracked());
+    clear_verb_log_for_tests();
+    h.root
+        .event(&mut h.state, &pointer(PointerPhase::Down, right));
+    h.root
+        .event(&mut h.state, &pointer(PointerPhase::Up, right));
+    h.pump_for(Duration::from_millis(600));
+    assert!(!ui.overlay_open.get_untracked(), "the tap closed the peek");
+    let log = verb_log_for_tests();
+    assert!(
+        !log.iter().any(|verb| verb.starts_with("focus_pane:")),
+        "no focus tap reached the terminal: {log:?}"
+    );
+
+    h.root
+        .event(&mut h.state, &pointer(PointerPhase::Down, right));
+    h.root
+        .event(&mut h.state, &pointer(PointerPhase::Up, right));
+    h.pump_until("the next tap focusing the pane", |_| {
+        verb_log_for_tests()
+            .iter()
+            .any(|verb| verb == "focus_pane:41")
+    });
 }
