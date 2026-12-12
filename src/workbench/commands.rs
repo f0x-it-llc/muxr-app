@@ -42,6 +42,9 @@ pub enum CommandId {
     Inspector,
     Detach,
     RenameSession,
+    RenameTab,
+    ToggleKeyBar,
+    Immersive,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +135,18 @@ macro_rules! command {
 macro_rules! tab_command {
     ($n:expr, $label:expr, $chord:expr) => {
         command!(CommandId::Tab($n), $label, $chord, Tabs, in_session)
+    };
+}
+
+macro_rules! unbound {
+    ($id:expr, $label:expr, $group:ident, $enabled:expr) => {
+        Command {
+            id: $id,
+            label: $label,
+            chord: None,
+            group: Group::$group,
+            enabled: $enabled,
+        }
     };
 }
 
@@ -243,6 +258,9 @@ pub static COMMANDS: &[Command] = &[
         Session,
         mutates_session
     ),
+    unbound!(CommandId::RenameTab, "Rename tab", Tabs, mutates_session),
+    unbound!(CommandId::ToggleKeyBar, "Key bar", Session, in_session),
+    unbound!(CommandId::Immersive, "Immersive", Session, in_session),
 ];
 
 pub fn command(id: CommandId) -> Option<&'static Command> {
@@ -299,6 +317,14 @@ impl Runner {
         }
     }
 
+    pub fn ui(&self) -> WorkbenchUi {
+        self.ui
+    }
+
+    pub fn enabled_in(&self, id: CommandId, ctx: &CommandContext) -> bool {
+        command(id).is_some_and(|command| (command.enabled)(ctx))
+    }
+
     /// Whether the command was enabled and ran.
     pub fn run(&self, id: CommandId) -> bool {
         let Some(command) = command(id) else {
@@ -333,6 +359,11 @@ impl Runner {
             CommandId::Detach => return run_terminal_command(TerminalCommand::Detach),
             CommandId::RenameSession => {
                 return run_terminal_command(TerminalCommand::RenameSession);
+            }
+            CommandId::RenameTab => return run_terminal_command(TerminalCommand::RenameActiveTab),
+            CommandId::ToggleKeyBar => return run_terminal_command(TerminalCommand::ToggleKeyBar),
+            CommandId::Immersive => {
+                return run_terminal_command(TerminalCommand::ToggleImmersive);
             }
         }
         true

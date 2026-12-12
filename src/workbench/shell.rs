@@ -13,8 +13,8 @@ use frust::authoring::{
 };
 use frust::{
     Component, CrossAxisAlignment, GetUntracked, NavigatorController, Owner, RwSignal, Set,
-    SizedBox, WindowMetrics, component, navigator, provide_context, row, safe_area, semantics,
-    shortcuts,
+    SizedBox, WindowInsets, WindowMetrics, column, component, navigator, provide_context, row,
+    safe_area, semantics, shortcuts,
 };
 
 use crate::AppState;
@@ -23,16 +23,18 @@ use crate::features::sessions::di::{
     close_info_sheet, request_info_sheet_reopen, take_info_sheet_reopen,
 };
 use crate::features::settings::di::expect_preferences_repository;
-use crate::features::settings::domain::entities::{Orientation, WorkbenchPrefs};
+use crate::features::settings::domain::entities::{Orientation, RailState, WorkbenchPrefs};
 use crate::features::terminal::di::discard_parked_terminal;
 use crate::responsive::{Responsive, SizeClass};
 use crate::routes::{Nav, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
 
 use super::commands::{COMMANDS, Group, Runner};
+use super::mode::mode_of;
 use super::navigator::source::NavigatorSource;
 use super::navigator::view::navigator_view;
 use super::presentation::workbench_prefs_handle;
+use super::stage::{StageEnv, bars, server_facts, session_chrome};
 use super::state::{
     corner_clearance, effective_rail, navigator_width, stage_insets, stage_metrics, strip_width,
 };
@@ -49,6 +51,9 @@ pub struct WorkbenchUi {
     /// Bumped by each request, so a repeat request is seen.
     pub filter_focus_requests: RwSignal<u64>,
     pub inspector_open: RwSignal<bool>,
+    /// Set once a workbench chord has fired: evidence of a hardware keyboard, which nothing else
+    /// reports, so the status line's shortcut hint waits for it.
+    pub chord_fired: RwSignal<bool>,
     /// A sheet a Compact page opens once on its next build: what a transient Tablet surface
     /// becomes when the window crosses the size-class line.
     pub reopen_as_sheet: RwSignal<Option<SheetKind>>,
@@ -88,6 +93,7 @@ impl WorkbenchUi {
                 palette_open: RwSignal::new(false),
                 filter_focus_requests: RwSignal::new(0),
                 inspector_open: RwSignal::new(false),
+                chord_fired: RwSignal::new(false),
                 reopen_as_sheet: RwSignal::new(None),
                 last_arrangement: RwSignal::new(None),
             });
@@ -205,30 +211,60 @@ pub(crate) fn workbench_page(
     // Before the stage: a `/sessions` page mounting this frame finds the poller to reuse.
     let source = NavigatorSource::ensure();
 
-    let rails = [Orientation::Landscape, Orientation::Portrait]
-        .map(|orientation| effective_rail(prefs.rail, orientation, rule.band));
+    // Tracked: a terminal mounting, leaving or going immersive re-lays the columns.
+    let chrome = session_chrome(mode_of(&nav.route_observer().path()));
+    let immersive = chrome.as_ref().is_some_and(|chrome| chrome.immersive);
+    let rails = [Orientation::Landscape, Orientation::Portrait].map(|orientation| {
+        if immersive {
+            RailState::Hidden
+        } else {
+            effective_rail(prefs.rail, orientation, rule.band)
+        }
+    });
     // The window's orientation picks the rail the columns lay out by, as `RailColumnWidget` does.
-    let metrics = window.map(|window| {
-        let index = match Orientation::of(window.size.width, window.size.height) {
+    let index = window.map_or(0, |window| {
+        match Orientation::of(window.size.width, window.size.height) {
             Orientation::Landscape => 0,
             Orientation::Portrait => 1,
-        };
-        stage_metrics(window, rails[index])
+        }
     });
-    let stage = StageView {
-        child: scaffold,
-        metrics,
-        leading_hidden: rails.map(|rail| strip_width(rail) == 0.0),
-    };
+    let metrics = window.map(|window| stage_metrics(window, rails[index]));
     let colors = Palette::from_theme(&active_theme());
     let orientation = Rc::new(Cell::new(Orientation::Landscape));
+    let ui = WorkbenchUi::ensure();
     let runner = Rc::new(Runner::new(
         nav.clone(),
-        WorkbenchUi::ensure(),
+        ui,
         workbench_prefs_handle(),
         expect_preferences_repository(),
         Rc::clone(&orientation),
     ));
+    let (server, latency_ms) = server_facts(&source);
+    let env = StageEnv {
+        nav,
+        runner: &runner,
+        colors: &colors,
+        rail: rails[index],
+        stage_width: metrics.map(|metrics| metrics.size.width),
+        server: &server,
+        latency_ms,
+    };
+    let bars = bars(&env, chrome.as_ref());
+    let page = column::<AppState>()
+        .cross_axis(CrossAxisAlignment::Stretch)
+        .child(bars.top)
+        .flex(1, scaffold)
+        .child(bars.bottom);
+    let stage = StageView {
+        child: page,
+        metrics,
+        leading_hidden: rails.map(|rail| strip_width(rail) == 0.0),
+        fill: if chrome.is_some() && !immersive {
+            colors.void
+        } else {
+            colors.page
+        },
+    };
     let frame = safe_area(
         row()
             .child(rail_column(
@@ -248,7 +284,9 @@ pub(crate) fn workbench_page(
             .flex(1, stage)
             .child(component(SourceLifetime(source, switcher)))
             .cross_axis(CrossAxisAlignment::Stretch),
-    );
+    )
+    .bottom(false)
+    .right(false);
     bind_commands(frame, &runner)
 }
 
@@ -265,6 +303,10 @@ fn bind_commands<V: View<AppState>>(frame: V, runner: &Rc<Runner>) -> impl View<
             let runner = Rc::clone(runner);
             let id = command.id;
             bound = bound.global(chord, command.label, move |_: &mut AppState| {
+                let ui = runner.ui();
+                if !ui.chord_fired.get_untracked() {
+                    ui.chord_fired.set(true);
+                }
                 runner.run(id);
             });
         }
@@ -305,12 +347,16 @@ struct StageView<V> {
     metrics: Option<WindowMetrics>,
     /// `[landscape, portrait]`: no strip column stands at the top-leading corner.
     leading_hidden: [bool; 2],
+    /// Painted under the page and through the bottom and trailing insets, which the frame leaves
+    /// to its columns.
+    fill: Color,
 }
 
 struct StageWidget {
     child: ChildPod,
     owner: Owner,
     leading_hidden: [bool; 2],
+    fill: Color,
 }
 
 impl<State: 'static, V: View<State>> View<State> for StageView<V> {
@@ -328,6 +374,7 @@ impl<State: 'static, V: View<State>> View<State> for StageView<V> {
             child,
             owner,
             leading_hidden: self.leading_hidden,
+            fill: self.fill,
         }
     }
 
@@ -347,6 +394,10 @@ impl<State: 'static, V: View<State>> View<State> for StageView<V> {
         if prev.leading_hidden != self.leading_hidden {
             element.leading_hidden = self.leading_hidden;
             flags |= ChangeFlags::LAYOUT;
+        }
+        if prev.fill != self.fill {
+            element.fill = self.fill;
+            flags |= ChangeFlags::PAINT;
         }
         flags
     }
@@ -375,9 +426,13 @@ impl Widget for StageWidget {
         let finite = |max: f64, min: f64| if max.is_finite() { max } else { min };
         let width = finite(bc.max().width, bc.min().width);
         let height = finite(bc.max().height, bc.min().height);
-        let content = Size::new(width, (height - top).max(0.0));
+        let pad = insets.padding();
+        let content = Size::new(
+            (width - pad.right).max(0.0),
+            (height - top - pad.bottom).max(0.0),
+        );
         let child = &mut self.child;
-        ctx.with_window_insets(stage_insets(insets), |ctx| {
+        ctx.with_window_insets(stage_content_insets(insets), |ctx| {
             child.layout_child(ctx, &BoxConstraints::tight(content));
         });
         self.child.set_origin(Point::new(0.0, top));
@@ -385,7 +440,8 @@ impl Widget for StageWidget {
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
-        let insets = stage_insets(ctx.window_insets());
+        scene.fill_rect(ctx.origin(), ctx.size(), self.fill);
+        let insets = stage_content_insets(ctx.window_insets());
         let child = &mut self.child;
         ctx.with_window_insets(insets, |ctx| child.paint_child(ctx, scene));
     }
@@ -403,6 +459,13 @@ impl Widget for StageWidget {
     }
 
     frust::authoring::visit_children!(child);
+}
+
+/// What the stage's page reads: the frame leaves the bottom and trailing insets unconsumed so its
+/// columns can paint through them, and the stage keeps its content out of them by consuming them
+/// here.
+fn stage_content_insets(insets: WindowInsets) -> WindowInsets {
+    stage_insets(insets.consuming(false, false, true, true))
 }
 
 fn rail_column<V: View<AppState>>(
@@ -500,13 +563,17 @@ impl Widget for RailColumnWidget {
         } else {
             0.0
         };
+        let bottom = ctx.window_insets().padding().bottom;
         let content = if self.shown {
-            Size::new(width, (height - top).max(0.0))
+            Size::new(width, (height - top - bottom).max(0.0))
         } else {
             Size::ZERO
         };
-        self.child
-            .layout_child(ctx, &BoxConstraints::tight(content));
+        let insets = ctx.window_insets().consuming(false, false, false, true);
+        let child = &mut self.child;
+        ctx.with_window_insets(insets, |ctx| {
+            child.layout_child(ctx, &BoxConstraints::tight(content));
+        });
         self.child.set_origin(Point::new(0.0, top));
         bc.constrain(Size::new(width, height))
     }
@@ -516,7 +583,9 @@ impl Widget for RailColumnWidget {
             return;
         }
         scene.fill_rect(ctx.origin(), ctx.size(), self.fill);
-        self.child.paint_child(ctx, scene);
+        let insets = ctx.window_insets().consuming(false, false, false, true);
+        let child = &mut self.child;
+        ctx.with_window_insets(insets, |ctx| child.paint_child(ctx, scene));
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {

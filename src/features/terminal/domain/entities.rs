@@ -400,6 +400,40 @@ pub enum TerminalCommand {
     },
     /// Opens the rename dialog of the tab at the 1-based position.
     RenameTab(usize),
+    /// Opens the rename dialog of whichever tab is in front.
+    RenameActiveTab,
     RenameSession,
     Detach,
+    ToggleKeyBar,
+    /// The existing fullscreen request, which hides the surrounding chrome.
+    ToggleImmersive,
+}
+
+/// A tab as the tab bar shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabChip {
+    pub index: u32,
+    pub name: String,
+    /// The highest [`AgentStatus::priority`] among the tab's agents; `None` with no agent.
+    pub worst_agent_status: Option<AgentStatus>,
+    pub has_bell: bool,
+    pub active: bool,
+}
+
+/// What the stage's bars read of the mounted terminal. Reading it inside a build tracks the
+/// terminal's signals.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalChrome {
+    pub read_only: bool,
+    pub tabs: Vec<TabChip>,
+    /// Session, space and tab names, the ones that exist.
+    pub crumbs: Vec<String>,
+    /// One-based, among the active tab's panes.
+    pub pane_ordinal: Option<usize>,
+    /// Columns and rows of the live emulator, once the terminal page has published them.
+    pub grid: Option<(u16, u16)>,
+    pub key_bar_visible: bool,
+    pub immersive: bool,
+    /// `None` while no live feed reports one.
+    pub link: Option<crate::features::terminal::domain::feed::LinkStatus>,
 }

@@ -1,6 +1,6 @@
-//! The tablet workbench: a persistent rail beside a stage. `mode` and `state` are framework-free;
-//! `shell` is the frame `shell_page` mounts, `presentation` the live preference it reads and
-//! `navigator` the data its navigator column shows and `switcher` the go-to-anything index and `map` the all-servers overview.
+//! The tablet workbench: a persistent rail beside a stage. `mode` and `state` are framework-free,
+//! `shell` is the frame `shell_page` mounts, and `stage` holds the session's tab bar and status
+//! line; the other modules feed the navigator column, the switcher and the map.
 
 pub mod commands;
 pub mod map;
@@ -8,6 +8,7 @@ pub mod mode;
 pub mod navigator;
 pub mod presentation;
 pub mod shell;
+pub mod stage;
 pub mod state;
 pub mod status;
 pub mod strip;

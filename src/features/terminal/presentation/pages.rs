@@ -29,8 +29,8 @@ use crate::features::terminal::di::{
     park_terminal, register_mounted, stop_parked,
 };
 use crate::features::terminal::domain::entities::{
-    AgentEntry, AttachedView, PaneEntry, ScrollStep, SplitDirection, TabEntry, TerminalCommand,
-    TerminalFacts,
+    AgentEntry, AttachedView, PaneEntry, ScrollStep, SplitDirection, TabEntry, TerminalChrome,
+    TerminalCommand, TerminalFacts,
 };
 use crate::features::terminal::domain::feed::{LinkStatus, WheelKind};
 use crate::responsive::Responsive;
@@ -245,6 +245,33 @@ pub fn terminal_facts() -> Option<TerminalFacts> {
     })
 }
 
+/// `None` unless a terminal is mounted on a session. Tracked: read in a build, it wakes that build
+/// when the terminal's tabs, agents, link or key bar move.
+pub fn terminal_chrome() -> Option<TerminalChrome> {
+    let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone())?;
+    let controller = &actions.controller;
+    controller.session_id()?;
+    let pane_ordinal = controller.pane_in_front().and_then(|front| {
+        let key = controller.active_tab.get();
+        let tabs = controller.tabs.get();
+        let tab = tabs.iter().find(|tab| tab.key == key)?;
+        tab.panes
+            .iter()
+            .position(|pane| pane.id == front.id && pane.is_plugin == front.is_plugin)
+            .map(|at| at + 1)
+    });
+    Some(TerminalChrome {
+        read_only: actions.connection.is_read_only.get(),
+        tabs: controller.tab_chips(),
+        crumbs: controller.crumb_labels(),
+        pane_ordinal,
+        grid: controller.grid_size(),
+        key_bar_visible: controller.key_bar_visible.get(),
+        immersive: controller.fullscreen.get(),
+        link: controller.link.get(),
+    })
+}
+
 /// `false` when no terminal is mounted. Verbs run detached; their outcome is the controller's own.
 pub fn run_terminal_command(command: TerminalCommand) -> bool {
     let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) else {
@@ -297,6 +324,16 @@ pub fn run_terminal_command(command: TerminalCommand) -> bool {
                 actions.open_rename_tab_dialog(tab.tab_id, &tab.label);
             }
         }
+        TerminalCommand::RenameActiveTab => {
+            if let Some(tab) = controller.active_tab_entry() {
+                actions.open_rename_tab_dialog(tab.tab_id, &tab.label);
+            }
+        }
+        TerminalCommand::ToggleKeyBar => {
+            let visible = &controller.key_bar_visible;
+            visible.set(!visible.get_untracked());
+        }
+        TerminalCommand::ToggleImmersive => actions.toggle_fullscreen(),
     }
     true
 }
@@ -574,6 +611,10 @@ impl Component for TerminalScreen {
         let title = active_title(&tabs, &active);
         let link = controller.link.get();
         let pane_gone = link == Some(LinkStatus::PaneGone);
+        publish_grid(
+            &controller,
+            state.live.as_ref().map(|live| live.grid_size()),
+        );
         // Gates every control read-only refuses and puts the grid in its no-byte read-only mode.
         let read_only = state.actions.connection.is_read_only.get();
 
@@ -728,6 +769,16 @@ impl Component for TerminalScreen {
             None => Either::Right(page),
         }
     }
+}
+
+/// Deferred a tick: the stage's bars read the size, and a write inside this build would wake them
+/// into a rebuild of the page that is still building.
+fn publish_grid(controller: &Arc<TerminalController>, grid: Option<(u16, u16)>) {
+    if controller.grid_size() == grid {
+        return;
+    }
+    let controller = Arc::clone(controller);
+    spawn_local(async move { controller.publish_grid_size(grid) });
 }
 
 fn active_title(tabs: &[TabEntry], active: &str) -> String {

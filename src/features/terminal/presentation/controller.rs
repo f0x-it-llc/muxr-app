@@ -22,7 +22,7 @@ use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::data::feeds::grpc_feed::{GrpcTerminalFeed, ResumeSlot};
 use crate::features::terminal::domain::entities::{
     AgentEntry, AgentEventEntry, PaneEntry, RenameRequest, ScrollStep, SettingsCursorStyle, Space,
-    SplitDirection, TabEntry, TermLine, Workspace,
+    SplitDirection, TabChip, TabEntry, TermLine, Workspace,
 };
 use crate::features::terminal::domain::feed::{LinkStatus, TerminalFeed};
 use crate::features::terminal::domain::repositories::{
@@ -1985,14 +1985,16 @@ impl TerminalController {
 
     /// (cols, rows) of the live emulator; `None` before one has been published.
     pub fn grid_size(&self) -> Option<(u16, u16)> {
-        self.grid_cells.get()
+        self.grid_cells.try_get().flatten()
     }
 
     /// Called by the screen that owns the live emulator, with [`LiveSession::grid_size`].
     pub fn publish_grid_size(&self, grid: Option<(u16, u16)>) {
-        if self.grid_cells.get_untracked() != grid {
-            self.grid_cells.set(grid);
+        // A deferred publication can outlive the mount that asked for it.
+        if self.grid_cells.try_get_untracked() == Some(grid) {
+            return;
         }
+        let _ = self.grid_cells.try_set(grid);
     }
 
     /// One chip per tab, each carrying its worst agent status.
@@ -2560,17 +2562,6 @@ impl LiveFeed {
             LiveFeed::Grpc(feed) => Some(feed.borrow().status()),
         }
     }
-}
-
-/// A tab as the tab bar shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TabChip {
-    pub index: u32,
-    pub name: String,
-    /// The highest [`AgentStatus::priority`] among the tab's agents; `None` with no agent.
-    pub worst_agent_status: Option<AgentStatus>,
-    pub has_bell: bool,
-    pub active: bool,
 }
 
 fn tab_chips_of(tabs: &[TabEntry], agents: &[AgentEntry]) -> Vec<TabChip> {

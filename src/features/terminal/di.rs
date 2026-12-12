@@ -18,9 +18,11 @@ use crate::features::terminal::domain::repositories::TerminalRepository;
 use crate::features::terminal::presentation::controller::{LiveSession, TerminalController};
 
 pub use crate::features::terminal::domain::entities::{
-    AttachedTab, TerminalCommand, TerminalFacts,
+    AttachedTab, TabChip, TerminalChrome, TerminalCommand, TerminalFacts,
 };
-pub use crate::features::terminal::presentation::pages::{run_terminal_command, terminal_facts};
+pub use crate::features::terminal::presentation::pages::{
+    run_terminal_command, terminal_chrome, terminal_facts,
+};
 
 /// Context lookup is by exact type, so provide and expect share this alias.
 pub type SharedTerminalRepository = Arc<dyn TerminalRepository + Send + Sync>;
