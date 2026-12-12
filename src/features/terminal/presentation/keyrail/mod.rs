@@ -26,7 +26,9 @@ pub use floats::{
 pub use icons::{
     BACK_TAB_MARK, FLOAT_PANE, MUX_PANES, NEXT_PANE, SHIFT_MARK, SPLIT_DOWN, SPLIT_RIGHT,
 };
+pub(crate) use key::{KeyView, Press};
 pub use mux_panel::{CELL_HEIGHT, PANEL_COLUMNS, PANEL_MARGIN, TAB_CHIP_HEIGHT};
+pub(crate) use nub::nub_with_strip;
 pub use nub::{
     DEAD_ZONE, FAR_REACH, FAST_REPEAT, FIRST_REPEAT, HOLD, NUB_HINT, PAGING_KEYS, SLOW_REPEAT,
     STRIP_HINT, repeat_interval,

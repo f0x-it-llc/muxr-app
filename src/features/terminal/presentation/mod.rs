@@ -10,3 +10,4 @@ pub mod pages;
 pub mod pane_marks;
 pub mod term;
 pub mod widgets;
+pub mod workbench_keybar;

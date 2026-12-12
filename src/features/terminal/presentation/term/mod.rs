@@ -291,6 +291,10 @@ pub struct SelectionSeam {
     pinching: Rc<Cell<bool>>,
     /// Written from the grid's `build`; `None` on a read-only or input-less mount.
     paste_target: Rc<RefCell<Option<InputSeam>>>,
+    /// Set by a host that wants the pane menu; `None` leaves the long press and click as they were.
+    pane_menu: Rc<RefCell<Option<PaneMenuSink>>>,
+    /// The grid's window-space origin, recorded by its paint: the base of a menu's anchor.
+    window_origin: Rc<Cell<Point>>,
 }
 
 impl SelectionSeam {
@@ -301,7 +305,25 @@ impl SelectionSeam {
             pinch: Rc::new(RefCell::new(PinchIntentTracker::new())),
             pinching: Rc::new(Cell::new(false)),
             paste_target: Rc::new(RefCell::new(None)),
+            pane_menu: Rc::new(RefCell::new(None)),
+            window_origin: Rc::new(Cell::new(Point::ZERO)),
         }
+    }
+
+    pub fn set_pane_menu(&self, sink: Option<PaneMenuSink>) {
+        *self.pane_menu.borrow_mut() = sink;
+    }
+
+    pub fn pane_menu(&self) -> Option<PaneMenuSink> {
+        self.pane_menu.borrow().clone()
+    }
+
+    pub(crate) fn set_window_origin(&self, origin: Point) {
+        self.window_origin.set(origin);
+    }
+
+    pub fn window_origin(&self) -> Point {
+        self.window_origin.get()
     }
 
     pub fn set_paste_target(&self, input: Option<InputSeam>) {
@@ -475,6 +497,10 @@ impl SelectionSeam {
 /// surface publishes in the same event pass. `false` leaves the keyboard as-is.
 pub type ContentTapSink = Rc<dyn Fn(u32, u32) -> bool>;
 
+/// Opens the pane menu at a window-space point: where a long press that selected nothing ended,
+/// or a secondary click landed. The seam is the one the point was read on.
+pub type PaneMenuSink = Rc<dyn Fn(&SelectionSeam, Point)>;
+
 /// `(up, col, row)`, one call per line step: the vocabulary `muxrd`'s scroll RPC speaks.
 pub type WheelSink = Rc<dyn Fn(bool, u32, u32)>;
 
@@ -486,12 +512,28 @@ pub fn terminal_surface<State: 'static>(
     chip: CopyChipView,
 ) -> StackView<State> {
     let armed = seam.clone();
-    stack()
-        .child(
-            GestureDetector::<State, _>(grid.selection(seam))
-                .on_long_press(move |_state: &mut State| armed.begin()),
-        )
-        .child(chip)
+    let held_seam = seam.clone();
+    let menu = seam.pane_menu();
+    let mut detector = GestureDetector::<State, _>(grid.selection(seam))
+        .on_long_press(move |_state: &mut State| armed.begin());
+    if let Some(sink) = menu {
+        // A long press that found no word is the pane menu's; the chip it would leave is dropped.
+        let (held, open) = (held_seam.clone(), Rc::clone(&sink));
+        detector = detector.on_long_press_end(move |_state: &mut State, end| {
+            if held.range().is_none() {
+                held.clear();
+                open(&held, end.global_position);
+            }
+        });
+        let clicked = held_seam;
+        detector = detector.on_secondary_tap(move |_state: &mut State, tap| {
+            sink(
+                &clicked,
+                clicked.window_origin() + tap.local_position.to_vec2(),
+            );
+        });
+    }
+    stack().child(detector).child(chip)
 }
 
 /// A recognised pinch's `Begin` steals the grid's gesture with a synthesized `Cancel`.

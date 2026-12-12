@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::authoring::text::FontStyle;
-use frust::authoring::{Rect, Size, WindowInsets};
+use frust::authoring::{Point, Rect, Size, WindowInsets};
 use frust::{
     AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3, FlexView, Get,
     GetUntracked, IconData, NavigatorController, Owner, PopResult, RwSignal, Set, SystemUiMode,
@@ -56,6 +56,9 @@ use super::widgets::card::{CardInk, card_body};
 use super::widgets::link_strip::{link_strip, no_pane_body, read_only_band, workbench_link_band};
 use super::widgets::new_tab_dialog::new_tab_dialog;
 use super::widgets::pane_marks_view::{MarksInk, MarksSpec, PaneMarksView, now_unix_s};
+use super::widgets::pane_menu::{
+    PaneMenuChoice, PaneMenuFacts, pane_header, pane_menu, pane_menu_choice,
+};
 use super::widgets::rail::MiniActions;
 use super::widgets::side_sheet_tree::{
     PressMenu, RowTarget, TabPath, TreeActions, TreeData, TreeMode, TreeMutations,
@@ -66,6 +69,7 @@ use super::widgets::status::{
     terminal_menu_choice,
 };
 use super::widgets::util::{centered_row, h_gap, sized, stretch_column, v_gap};
+use super::workbench_keybar::{BarSpec, STAGE_FOOT, workbench_key_bar};
 
 /// `setTimeout(closeSheet, 260)` in the mock: the selection visibly moves before the sheet closes.
 pub(super) const SHEET_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(260);
@@ -731,6 +735,13 @@ impl Component for TerminalScreen {
                 if let Some(sink) = demo_copy_sink() {
                     chip = chip.copy_sink(sink);
                 }
+                // Only the workbench stage has the menu; elsewhere the seam keeps its old gestures.
+                session.selection.set_pane_menu(workbench.then(|| {
+                    let actions = state.actions.clone();
+                    Rc::new(move |selection: &term::SelectionSeam, at: Point| {
+                        actions.open_pane_menu(at, selection);
+                    }) as term::PaneMenuSink
+                }));
                 let surface =
                     term::terminal_surface_with_pinch(session.selection.clone(), grid, chip, pinch);
                 if workbench {
@@ -830,10 +841,25 @@ impl Component for TerminalScreen {
 
         match state.live.as_ref() {
             Some(session) => {
-                let bar = if tablet {
+                let bar = if workbench {
+                    let home = use_context::<WindowInsets>()
+                        .map(|insets| insets.view_padding.bottom)
+                        .unwrap_or(0.0);
+                    let spec = BarSpec {
+                        toggled_on: controller.key_bar_visible.get(),
+                        available: !pane_gone,
+                        lap: STAGE_FOOT + home,
+                    };
+                    EitherOf3::A(workbench_key_bar::<TerminalState>(
+                        spec,
+                        controller.fn_row_visible,
+                        &session.input,
+                        &state.rail,
+                    ))
+                } else if tablet {
                     let shown = controller.key_bar_visible.get() && !read_only && !pane_gone;
                     let fn_row = controller.fn_row_visible;
-                    Either::Left(keybar::tablet_key_bar(
+                    EitherOf3::B(keybar::tablet_key_bar(
                         shown,
                         responsive.band,
                         fn_row,
@@ -847,7 +873,7 @@ impl Component for TerminalScreen {
                         && !pane_gone;
                     // Tracked here too: the context key reads the alternate screen in this build.
                     let _generation = session.generation.get();
-                    Either::Right(key_rail(keyboard_up, &session.input, &state.rail))
+                    EitherOf3::C(key_rail(keyboard_up, &session.input, &state.rail))
                 };
                 Either::Left(
                     column()
@@ -1326,6 +1352,113 @@ impl Actions {
                 });
             },
         );
+    }
+
+    /// The workbench's pane menu at a window point. It targets the pane under the point, or the
+    /// one in front when the point maps to none, and focuses it before a verb that acts on the
+    /// focused pane. Read-only and pane-attached backends drop the rows they refuse.
+    pub(super) fn open_pane_menu(&self, at: Point, selection: &term::SelectionSeam) {
+        let controller = &self.controller;
+        let Some(tab) = controller.effective_tab_entry() else {
+            return;
+        };
+        let pane_attached = controller.is_pane_attached();
+        let origin = selection.window_origin();
+        let hit = (!pane_attached && !tab_shows_fullscreen(&tab))
+            .then(|| selection.cell_at(Point::new(at.x - origin.x, at.y - origin.y)))
+            .flatten()
+            .and_then(|cell| resolve_tapped_pane(&tab, u32::from(cell.col), u32::from(cell.row)));
+        let front = || tab.panes.iter().find(|pane| pane.focused);
+        let Some(target) = hit.or_else(front).or(tab.panes.first()) else {
+            return;
+        };
+        let ordinal = tab
+            .panes
+            .iter()
+            .position(|pane| pane.id == target.id && pane.is_plugin == target.is_plugin)
+            .map_or(1, |at| at + 1);
+        let read_only = self.connection.is_read_only.get_untracked();
+        let facts = PaneMenuFacts {
+            header: pane_header(ordinal, &target.title),
+            has_selection: selection.range().is_some(),
+            can_paste: !read_only && selection.can_paste(),
+            read_only,
+            pane_attached,
+        };
+        let focus = (!target.focused).then(|| (tab.key.clone(), target.id, target.is_plugin));
+        let renaming = (target.id, target.is_plugin, target.title.clone());
+        let (entries, decode) = (facts.clone(), facts);
+        let (actions, selection) = (self.clone(), selection.clone());
+        let anchor = Rect::new(at.x, at.y, at.x + 1.0, at.y + 1.0);
+        show_glyph_menu(
+            &self.overlays,
+            anchor,
+            move || pane_menu(&entries),
+            move |_app: &mut AppState, result: PopResult| {
+                if let Some(choice) = result
+                    .take::<usize>()
+                    .and_then(|index| pane_menu_choice(&decode, index))
+                {
+                    actions.run_pane_choice(choice, &selection, focus.clone(), &renaming);
+                }
+            },
+        );
+    }
+
+    fn run_pane_choice(
+        &self,
+        choice: PaneMenuChoice,
+        selection: &term::SelectionSeam,
+        focus: Option<(String, u32, bool)>,
+        renaming: &(u32, bool, String),
+    ) {
+        let command = match choice {
+            PaneMenuChoice::Copy => {
+                let sink = demo_copy_sink().unwrap_or_else(term::chip::system_clipboard_sink);
+                let copied = sink(&selection.text());
+                selection.clear();
+                app_toasts().show(if copied {
+                    term::chip::COPIED_TOAST
+                } else {
+                    term::chip::COPY_FAILED_TOAST
+                });
+                return;
+            }
+            PaneMenuChoice::Paste => {
+                if let Some(text) =
+                    (term::chip::system_clipboard_source())().map(zeroize::Zeroizing::new)
+                {
+                    let _ = selection.paste(&text);
+                }
+                return;
+            }
+            PaneMenuChoice::Rename => {
+                let (id, is_plugin, title) = renaming;
+                self.open_rename_pane_dialog(*id, *is_plugin, title);
+                return;
+            }
+            PaneMenuChoice::SplitRight => TerminalCommand::SplitRight,
+            PaneMenuChoice::SplitDown => TerminalCommand::SplitDown,
+            PaneMenuChoice::Zoom => TerminalCommand::ZoomPane,
+            PaneMenuChoice::Float => TerminalCommand::FloatPane,
+            PaneMenuChoice::NextPane => TerminalCommand::NextPane,
+            PaneMenuChoice::Close => TerminalCommand::ClosePane,
+            // The wire's new tab carries no working directory, so there is no "here" to give it.
+            PaneMenuChoice::NewTab => {
+                run_terminal_command(TerminalCommand::NewTab);
+                return;
+            }
+        };
+        let Some((key, pane_id, is_plugin)) = focus else {
+            run_terminal_command(command);
+            return;
+        };
+        let controller = Arc::clone(&self.controller);
+        spawn_local(async move {
+            if controller.commit_pane(key, pane_id, is_plugin).await {
+                run_terminal_command(command);
+            }
+        });
     }
 
     pub fn open_rename_pane_dialog(&self, pane_id: u32, is_plugin: bool, title: &str) {

@@ -34,6 +34,9 @@ use muxr::features::terminal::presentation::term::{
     BarKey, Emission, InputSeam, LatchState, Modifier, ModifierLatch, RailKey, SharedEmulator,
     SharedFeed, TerminalEmulator, TerminalPalette, echo_label, pump_wake, terminal_grid,
 };
+use muxr::features::terminal::presentation::workbench_keybar::{
+    BAR_HEIGHT, BarSpec, workbench_key_bar,
+};
 use muxr::responsive::WidthBand;
 use muxr::ui::palette::Palette;
 
@@ -3079,4 +3082,269 @@ fn a_read_only_rail_floats_nothing() {
     mounted.swipe("Command", RISE, PointerPhase::Up);
     assert_eq!(mounted.showing(&EDITOR_CHIPS), 0);
     assert!(mounted.drain().is_empty());
+}
+
+/// The workbench's key bar over a grid, mounted the way the page does: the bar under the grid in
+/// one column, its visibility from the status line's toggle and the window's keyboard inset.
+struct WbScreen {
+    seam: InputSeam,
+    emulator: SharedEmulator,
+    generation: RwSignal<u64>,
+    toggle: RwSignal<bool>,
+    fn_row: RwSignal<bool>,
+    read_only: bool,
+    rail: KeyRail,
+}
+
+impl Component for WbScreen {
+    type State = ();
+
+    fn init(&self) -> Self::State {}
+
+    fn build(&self, _state: &mut Self::State) -> impl View<Self::State> {
+        let grid = terminal_grid(
+            Rc::clone(&self.emulator),
+            self.generation.get(),
+            TerminalPalette::fallback(),
+            FONT_SIZE,
+        )
+        .label(LABEL)
+        .input(self.seam.clone())
+        .read_only(self.read_only);
+        let spec = BarSpec {
+            toggled_on: self.toggle.get(),
+            available: true,
+            lap: 0.0,
+        };
+        let bar = workbench_key_bar::<Self::State>(spec, self.fn_row, &self.seam, &self.rail);
+        any(FlexView::new(
+            Axis::Vertical,
+            vec![flexible(1, grid), inflexible(bar)],
+        ))
+    }
+}
+
+struct WbMounted {
+    root: RenderRoot<(), AnyView<()>>,
+    logic: Logic,
+    state: (),
+    tcx: TextContext,
+    feed: Rc<RefCell<DemoFeed>>,
+    toggle: RwSignal<bool>,
+    surface: Size,
+}
+
+impl WbMounted {
+    fn new(surface: Size, toggled_on: bool, read_only: bool) -> Self {
+        let feed = Rc::new(RefCell::new(DemoFeed::manual()));
+        let emulator: SharedEmulator = Rc::new(RefCell::new(TerminalEmulator::with_defaults()));
+        let seam = InputSeam::new(Rc::clone(&feed) as SharedFeed);
+        seam.set_read_only(read_only);
+        let generation = RwSignal::new(0u64);
+        let toggle = RwSignal::new(toggled_on);
+        let fn_row = RwSignal::new(false);
+        let rail = KeyRail::new();
+        let logic: Logic = Box::new(move |_state: &mut ()| {
+            any(component(WbScreen {
+                seam: seam.clone(),
+                emulator: Rc::clone(&emulator),
+                generation,
+                toggle,
+                fn_row,
+                read_only,
+                rail: rail.clone(),
+            }))
+        });
+        let mut root = RenderRoot::new();
+        root.set_theme(Box::new(frust_glyph::baseline()));
+        let mut mounted = WbMounted {
+            root,
+            logic,
+            state: (),
+            tcx: TextContext::new(),
+            feed,
+            toggle,
+            surface,
+        };
+        mounted.frame();
+        mounted.drain();
+        mounted
+    }
+
+    fn frame(&mut self) {
+        frame_at_sized(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            self.surface,
+            ms(0.0),
+        );
+    }
+
+    fn bounds(&self, label: &str) -> Option<Rect> {
+        self.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .and_then(|(_, node)| node.bounds())
+            .map(|b| Rect::new(b.x0, b.y0, b.x1, b.y1))
+    }
+
+    fn tap_key(&mut self, label: &str) {
+        let at = self
+            .bounds(label)
+            .unwrap_or_else(|| panic!("no key labelled {label:?}: {:?}", node_labels(&self.root)))
+            .center();
+        self.root
+            .event(&mut self.state, &pointer(PointerPhase::Down, at));
+        self.root
+            .event(&mut self.state, &pointer(PointerPhase::Up, at));
+        self.frame();
+    }
+
+    fn drain_hex(&mut self) -> String {
+        self.drain().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn drain(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.feed
+            .borrow_mut()
+            .drain_output(&mut |bytes| out.extend_from_slice(bytes));
+        out
+    }
+}
+
+const WIDE: Size = Size::new(1600.0, 720.0);
+
+#[test]
+fn the_workbench_bar_keys_send_their_documented_bytes() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut bar = WbMounted::new(WIDE, true, false);
+    let keys = [
+        ("Escape", "1b"),
+        ("Tab", "09"),
+        ("Control C, stop", "03"),
+        ("Control D, exit", "04"),
+        ("Control R, history", "12"),
+        ("Control L, clear", "0c"),
+        ("Control Z, background", "1a"),
+        ("Control A, line start", "01"),
+        ("Control E, line end", "05"),
+        ("Control W, delete word", "17"),
+    ];
+    for (label, hex) in keys {
+        bar.tap_key(label);
+        assert_eq!(bar.drain_hex(), hex, "{label}");
+    }
+}
+
+#[test]
+fn a_latched_ctrl_turns_the_next_typed_letter_into_its_control_byte() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut bar = WbMounted::new(WIDE, true, false);
+    assert!(bar.bounds("Control").is_some());
+    bar.tap_key("Control");
+    assert!(
+        node_labels(&bar.root)
+            .iter()
+            .any(|label| label == "Control"),
+        "the key keeps its name while latched"
+    );
+    let latched = bar
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Control"))
+        .and_then(|(_, node)| node.toggled());
+    assert_eq!(latched, Some(Toggled::True));
+    bar.root.event(
+        &mut bar.state,
+        &InputEvent::Key(KeyEvent {
+            key: Key::Character("c".to_string()),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        }),
+    );
+    assert_eq!(bar.drain_hex(), "03");
+}
+
+#[test]
+fn the_function_key_swaps_the_shortcuts_for_f1_to_f12() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut bar = WbMounted::new(WIDE, true, false);
+    assert!(bar.bounds("F1").is_none());
+    bar.tap_key("Function keys");
+    assert!(bar.bounds("Control C, stop").is_none());
+    for n in 1..=12 {
+        assert!(bar.bounds(&format!("F{n}")).is_some(), "F{n}");
+    }
+    bar.tap_key("F5");
+    assert_eq!(bar.drain_hex(), "1b5b31357e");
+    bar.tap_key("Function keys");
+    assert!(bar.bounds("Control C, stop").is_some());
+}
+
+#[test]
+fn the_workbench_bar_is_absent_for_a_read_only_credential_even_with_the_keyboard_up() {
+    let _serial = serial();
+    let _owner = setup();
+    provide_context(ime_bottom_inset(300.0));
+    let bar = WbMounted::new(WIDE, true, true);
+    for label in ["Escape", "Control", "Paste", "Hide keyboard"] {
+        assert!(bar.bounds(label).is_none(), "{label}");
+    }
+}
+
+#[test]
+fn the_workbench_bar_docks_above_the_keyboard_inset() {
+    let _serial = serial();
+    let _owner = setup();
+    provide_context(ime_bottom_inset(300.0));
+    let bar = WbMounted::new(WIDE, false, false);
+    let key = bar
+        .bounds("Escape")
+        .expect("up with the keyboard, toggle off");
+    let top = WIDE.height - 300.0 - BAR_HEIGHT;
+    assert!(
+        key.y0 >= top && key.y1 <= WIDE.height - 300.0,
+        "inside the band above the keyboard: {key:?}"
+    );
+    assert!(bar.bounds("Hide keyboard").is_some());
+}
+
+#[test]
+fn without_a_keyboard_the_workbench_bar_shows_only_with_the_toggle_on() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut bar = WbMounted::new(WIDE, false, false);
+    assert!(bar.bounds("Escape").is_none(), "toggle off, no keyboard");
+    bar.toggle.set(true);
+    bar.frame();
+    let key = bar.bounds("Escape").expect("toggle on");
+    assert!(key.y1 <= WIDE.height && key.y0 >= WIDE.height - BAR_HEIGHT);
+    assert!(
+        bar.bounds("Hide keyboard").is_none(),
+        "nothing to hide without a keyboard"
+    );
+}
+
+#[test]
+fn a_stage_narrower_than_the_bar_scrolls_it_sideways() {
+    let _serial = serial();
+    let _owner = setup();
+    let bar = WbMounted::new(Size::new(480.0, 720.0), true, false);
+    let first = bar.bounds("Escape").expect("the first key");
+    assert!(first.x0 >= 0.0 && first.x1 <= 480.0);
+    let last = bar.bounds("Paste");
+    assert!(
+        last.is_none_or(|rect| rect.x1 > 480.0),
+        "the far end waits off screen: {last:?}"
+    );
 }

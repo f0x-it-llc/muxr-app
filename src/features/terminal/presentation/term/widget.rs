@@ -398,6 +398,9 @@ impl Widget for TerminalGridWidget {
         };
         let origin = ctx.origin();
         let size = ctx.size();
+        if let Some(seam) = self.selection.as_ref() {
+            seam.set_window_origin(origin);
+        }
 
         // `has_focus` also catches a container-routed blur that never reaches `event`, so a blurred
         // grid stops blinking on the next frame.

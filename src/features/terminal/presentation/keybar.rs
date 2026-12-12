@@ -280,6 +280,18 @@ pub(super) fn band_backdrop<State: 'static, Content: View<State>>(
     pad_y: f64,
     content: Content,
 ) -> impl View<State> + use<State, Content> {
+    band_backdrop_over(ink, pad_x, pad_y, 0.0, content)
+}
+
+/// [`band_backdrop`] for a band that stands `lap` px above the window's foot already: the inset
+/// pads only what the chrome beneath it does not cover, so the band meets the keyboard's top edge.
+pub(super) fn band_backdrop_over<State: 'static, Content: View<State>>(
+    ink: &CardInk,
+    pad_x: f64,
+    pad_y: f64,
+    lap: f64,
+    content: Content,
+) -> impl View<State> + use<State, Content> {
     BarBackdropView {
         fill: ink.head,
         hairline: ink.card_border,
@@ -288,7 +300,7 @@ pub(super) fn band_backdrop<State: 'static, Content: View<State>>(
                 left: pad_x,
                 top: pad_y,
                 right: pad_x,
-                bottom: pad_y + keyboard_inset(),
+                bottom: pad_y + (keyboard_inset() - lap).max(0.0),
             },
             content,
         ),

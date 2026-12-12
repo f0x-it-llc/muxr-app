@@ -18,18 +18,18 @@ use super::{
     SWIPE_THRESHOLD,
 };
 
-pub(super) type Press = Rc<dyn Fn()>;
+pub(crate) type Press = Rc<dyn Fn()>;
 /// A sideways swipe; `true` when it went left.
-pub(super) type Swipe = Rc<dyn Fn(bool)>;
+pub(crate) type Swipe = Rc<dyn Fn(bool)>;
 
 /// What a swipe up on this key sends, and the cell its pop reads.
-pub(super) struct Lift {
+pub(crate) struct Lift {
     pub slot: RailSlot,
     pub lifted: Rc<Cell<Option<RailSlot>>>,
     pub send: Press,
 }
 
-pub(super) struct KeyView<State: 'static> {
+pub(crate) struct KeyView<State: 'static> {
     /// A word, never the glyph the key draws.
     pub name: &'static str,
     pub toggled: Option<Toggled>,
@@ -41,7 +41,7 @@ pub(super) struct KeyView<State: 'static> {
     pub swipe: Option<Swipe>,
 }
 
-pub(super) struct KeyWidget {
+pub(crate) struct KeyWidget {
     name: &'static str,
     toggled: Option<Toggled>,
     expanded: Option<bool>,
@@ -248,7 +248,7 @@ impl Widget for KeyWidget {
 
 /// Mounted for the rail's life and painted only while its key is lifted, so a swipe needs no
 /// rebuild to show or hide it.
-pub(super) struct PopView<State: 'static> {
+pub(crate) struct PopView<State: 'static> {
     pub slot: RailSlot,
     pub lifted: Rc<Cell<Option<RailSlot>>>,
     pub fill: Color,
@@ -256,7 +256,7 @@ pub(super) struct PopView<State: 'static> {
     pub content: AnyView<State>,
 }
 
-pub(super) struct PopWidget {
+pub(crate) struct PopWidget {
     slot: RailSlot,
     lifted: Rc<Cell<Option<RailSlot>>>,
     fill: Color,

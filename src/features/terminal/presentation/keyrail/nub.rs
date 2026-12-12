@@ -6,18 +6,23 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use frust::authoring::text::FontWeight;
 use frust::authoring::{
     Action, BezPath, BoxConstraints, Brush, BuildCtx, ChangeFlags, ChildPod, Color, EventCtx,
     EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, Point, PointerPhase, Rect, Role,
     RoundedRect, SemanticsAction, SemanticsCtx, Shape, Size, Vec2, View, Widget, build_child,
     mark_pending_result_flush, rebuild_child, teardown_child,
 };
-use frust::{AnyView, FrameTime};
+use frust::{
+    AnyView, FrameTime, OverlayBand, OverlayInput, OverlayPlacement, OverlaySide, Theme, any,
+    overlay_portal, text,
+};
 
 use crate::ui::paint::HAIRLINE;
+use crate::ui::palette::Palette;
 
 use super::super::term::{BarKey, InputSeam};
-use super::{KeyRail, NUB_SLOT};
+use super::{KeyRail, NUB_SLOT, POP_SHADOW_ALPHA};
 
 /// How far the finger travels before a drag picks a direction.
 pub const DEAD_ZONE: f64 = 10.0;
@@ -52,7 +57,7 @@ const CHEVRON_HALF: f64 = 4.0;
 const PATH_TOLERANCE: f64 = 0.1;
 
 /// The strip's gap above the band's top edge.
-pub(super) const STRIP_LIFT: f64 = 10.0;
+pub(crate) const STRIP_LIFT: f64 = 10.0;
 const STRIP_PAD: f64 = 8.0;
 const STRIP_RADIUS: f64 = 16.0;
 const CELL_WIDTH: f64 = 46.0;
@@ -98,7 +103,7 @@ fn unit(key: BarKey) -> Vec2 {
 
 /// The strip's state, shared by the nub that drives it and the overlay that paints it.
 #[derive(Default)]
-pub(super) struct Paging {
+pub(crate) struct Paging {
     open: Cell<bool>,
     lit: Cell<Option<usize>>,
     /// Window-space cell rects, recorded by the strip's last open paint.
@@ -106,7 +111,7 @@ pub(super) struct Paging {
 }
 
 impl Paging {
-    pub(super) fn is_open(&self) -> bool {
+    pub(crate) fn is_open(&self) -> bool {
         self.open.get()
     }
 
@@ -125,14 +130,14 @@ impl Paging {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct NubInk {
+pub(crate) struct NubInk {
     pub raised: Color,
     pub outline: Color,
     pub muted: Color,
     pub amber: Color,
 }
 
-pub(super) struct NubView {
+pub(crate) struct NubView {
     pub seam: InputSeam,
     pub rail: KeyRail,
     pub ink: NubInk,
@@ -156,7 +161,7 @@ enum Gesture {
     Paging,
 }
 
-pub(super) struct NubWidget {
+pub(crate) struct NubWidget {
     seam: InputSeam,
     rail: KeyRail,
     ink: NubInk,
@@ -490,7 +495,7 @@ impl Widget for NubWidget {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct StripInk {
+pub(crate) struct StripInk {
     pub panel: Color,
     pub outline: Color,
     pub shadow: Color,
@@ -501,14 +506,14 @@ pub(super) struct StripInk {
 
 /// Mounted for the rail's life and painted only while the strip is open. `labels` holds each
 /// cell's resting label, then each cell's lit one.
-pub(super) struct StripView<State: 'static> {
+pub(crate) struct StripView<State: 'static> {
     pub paging: Rc<Paging>,
     pub ink: StripInk,
     pub labels: Vec<AnyView<State>>,
     pub hint: AnyView<State>,
 }
 
-pub(super) struct StripWidget {
+pub(crate) struct StripWidget {
     paging: Rc<Paging>,
     ink: StripInk,
     labels: Vec<ChildPod>,
@@ -653,4 +658,85 @@ impl Widget for StripWidget {
     }
 
     fn semantics(&self, _ctx: &mut SemanticsCtx) {}
+}
+
+const STRIP_LABEL: f32 = 11.0;
+const STRIP_HINT_SIZE: f32 = 9.5;
+const STRIP_DANGER_ALPHA: f32 = 0.35;
+
+/// The nub with its paging strip floating over the band's top edge, for a host that builds the
+/// rest of its band itself. `band_pad_y` is the host band's vertical padding, so the strip clears
+/// the band's top edge by [`STRIP_LIFT`] whatever band it stands on.
+pub(crate) fn nub_with_strip<State: 'static>(
+    seam: &InputSeam,
+    rail: &KeyRail,
+    theme: &Theme,
+    band_pad_y: f64,
+) -> AnyView<State> {
+    let colors = Palette::from_theme(theme);
+    let on_amber = theme.scheme().on_primary;
+    let style = |size: f32, weight: FontWeight, color: Color| {
+        theme
+            .type_scale
+            .label_large
+            .clone()
+            .with_size(size)
+            .with_weight(weight)
+            .with_color(color)
+    };
+    let nub = NubView {
+        seam: seam.clone(),
+        rail: rail.clone(),
+        ink: NubInk {
+            raised: colors.raised,
+            outline: colors.outline,
+            muted: colors.fg_muted,
+            amber: colors.amber,
+        },
+    };
+    let label = |key: BarKey, weight: FontWeight, ink: Color| {
+        any(text(key.label()).style(style(STRIP_LABEL, weight, ink)))
+    };
+    let rest: Vec<AnyView<State>> = PAGING_KEYS
+        .iter()
+        .map(|&key| {
+            let ink = if key == BarKey::Del {
+                colors.error
+            } else {
+                colors.fg
+            };
+            label(key, FontWeight::MEDIUM, ink)
+        })
+        .collect();
+    let lit: Vec<AnyView<State>> = PAGING_KEYS
+        .iter()
+        .map(|&key| label(key, FontWeight::BOLD, on_amber))
+        .collect();
+    let strip = StripView {
+        paging: Rc::clone(&rail.paging),
+        ink: StripInk {
+            panel: colors.raised,
+            outline: colors.outline,
+            shadow: Color::BLACK.with_alpha(POP_SHADOW_ALPHA),
+            cell: colors.base,
+            danger_border: colors.error.with_alpha(STRIP_DANGER_ALPHA),
+            lit: colors.amber,
+        },
+        labels: rest.into_iter().chain(lit).collect(),
+        hint: any(text(STRIP_HINT).style(style(
+            STRIP_HINT_SIZE,
+            FontWeight::REGULAR,
+            colors.fg_muted,
+        ))),
+    };
+    any(overlay_portal(nub)
+        .overlay(Some(strip))
+        .placement(
+            OverlayPlacement::on(OverlaySide::Top)
+                .offset(band_pad_y + STRIP_LIFT)
+                .flip(false),
+        )
+        .band(OverlayBand::Floating)
+        .input(OverlayInput::Transparent)
+        .preserve_focus(true))
 }

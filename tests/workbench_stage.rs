@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 
 use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers, Role};
 use frust::{AnyView, Component, GetUntracked, PopResult, Set};
-use frust_core::{RenderRoot, WindowEdgeInsets, WindowInsets, WindowMetrics};
+use frust_core::{
+    PointerButton, PointerEvent, PointerPhase, RenderRoot, WindowEdgeInsets, WindowInsets,
+    WindowMetrics,
+};
 use frust_text::TextContext;
 use kurbo::{Point, Size};
 use muxr::features::terminal::presentation::controller::TerminalController;
@@ -32,8 +35,8 @@ use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    RecScene, frame_sized, node_centers_by_label, node_labels, node_values, pump_frames,
-    reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
+    RecScene, frame_sized, ime_bottom_inset, long_press, node_centers_by_label, node_labels,
+    node_values, pump_frames, reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
@@ -104,6 +107,10 @@ struct Harness {
 
 impl Harness {
     fn attached(size: Size, insets: WindowInsets) -> Self {
+        Self::attached_to(SESSION, size, insets)
+    }
+
+    fn attached_to(session: &str, size: Size, insets: WindowInsets) -> Self {
         spend_cold_start();
         reprovide_metrics(metrics(size, insets));
         let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
@@ -121,7 +128,7 @@ impl Harness {
         set_workbench(true);
         h.frame();
         expect_connection_controller().connect(mock_target());
-        app_nav().push(&format!("/terminal?session={SESSION}"));
+        app_nav().push(&format!("/terminal?session={session}"));
         h.settle();
         h.pump_until("the seeded workspace", |h| h.shown("4 devbox"));
         // The agents arrive on their own poll, after the tabs.
@@ -977,5 +984,211 @@ fn the_status_line_keeps_grid_and_latency_whole_and_drops_the_hint_first() {
         (width_of(&narrow, &|l| l.contains('\u{d7}')).expect("grid") - grid).abs() < 0.8
             && (width_of(&narrow, &|l| l == "36ms").expect("latency") - latency).abs() < 0.8,
         "grid and latency stay whole while the path gives way"
+    );
+}
+
+/// The window point at the middle of a grid cell.
+fn cell_centre(h: &Harness, col: u16, row: u16) -> Point {
+    let (origin, geo) = (grid_origin(h), geometry());
+    Point::new(
+        origin.x + (f64::from(col) + 0.5) * geo.width,
+        origin.y + (f64::from(row) + 0.5) * geo.height,
+    )
+}
+
+/// The first cell of the rectangle whose text is (or is not) blank.
+fn find_cell(cols: std::ops::Range<u16>, rows: std::ops::Range<u16>, blank: bool) -> (u16, u16) {
+    let probe = debug_live_probe().expect("live");
+    let emulator = probe.emulator.borrow();
+    let screen = emulator.screen();
+    for row in rows {
+        for col in cols.clone() {
+            let text = screen
+                .cell(row, col)
+                .map(|cell| cell.contents().to_string());
+            if text.is_some_and(|text| text.trim().is_empty() == blank) {
+                return (col, row);
+            }
+        }
+    }
+    panic!(
+        "no {} cell in the rectangle",
+        if blank { "blank" } else { "written" }
+    );
+}
+
+fn secondary_click(h: &mut Harness, at: Point) {
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        h.root.event(
+            &mut h.state,
+            &InputEvent::Pointer(PointerEvent {
+                phase,
+                position: at,
+                button: PointerButton::Secondary,
+            }),
+        );
+    }
+    h.settle();
+}
+
+fn blank_long_press(h: &mut Harness, at: Point) {
+    long_press(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, at);
+    h.settle();
+}
+
+/// Three panes, the first focused; the second's blank cell.
+fn seeded_blank_in_second_pane(h: &mut Harness) -> (std::sync::Arc<TerminalController>, Point) {
+    let controller = go_live(h);
+    seed_three(&controller, 0, [None, None, None]);
+    h.settle();
+    let geo = geometry();
+    let (cols, rows) = (geo.cols, geo.rows);
+    let (col, row) = find_cell(cols / 2 + 1..cols - 1, 0..rows / 2 - 1, true);
+    (controller, cell_centre(h, col, row))
+}
+
+const ALL_PANE_ROWS: [&str; 9] = [
+    "paste",
+    "split right",
+    "split down",
+    "zoom pane",
+    "float pane",
+    "next pane",
+    "rename pane\u{2026}",
+    "new tab here",
+    "close pane",
+];
+/// Header, then paste through new tab here (eight rows), then the separator.
+const CLOSE_PANE_ROW: usize = 10;
+
+#[test]
+fn a_long_press_on_a_blank_part_of_a_pane_opens_its_menu_and_close_pane_records_the_verb() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let (controller, at) = seeded_blank_in_second_pane(&mut h);
+    let title = controller.effective_tab_entry().expect("a tab").panes[1]
+        .title
+        .clone();
+
+    blank_long_press(&mut h, at);
+    h.pump_until("the pane menu", |h| h.menu_row("close pane").is_some());
+    let header = format!("pane 2 \u{b7} {title}");
+    assert!(
+        text_shown(&h, &header),
+        "{header}: {:?}",
+        node_labels(&h.root)
+    );
+    for wanted in ALL_PANE_ROWS {
+        assert!(h.menu_row(wanted).is_some(), "{wanted}");
+    }
+    assert!(h.menu_row("copy").is_none(), "no selection to copy");
+    assert!(
+        h.menu_row("split right").is_some(),
+        "and its shortcut rides the row"
+    );
+
+    clear_verb_log_for_tests();
+    h.choose_menu_row(CLOSE_PANE_ROW);
+    h.expect_verb("close_pane:41");
+}
+
+#[test]
+fn a_long_press_on_a_word_still_selects_it_and_opens_no_menu() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let controller = go_live(&mut h);
+    seed_three(&controller, 0, [None, None, None]);
+    h.settle();
+    debug_live_probe()
+        .expect("live")
+        .emulator
+        .borrow_mut()
+        .feed(b"\x1b[1;1Hhello world");
+    let geo = geometry();
+    let (col, row) = find_cell(0..geo.cols / 2 - 1, 0..1, false);
+    let at = cell_centre(&h, col, row);
+
+    // Checked before any further frame: the demo feed keeps writing and a new generation clears.
+    long_press(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, at);
+    let probe = debug_live_probe().expect("live");
+    assert!(probe.selection.range().is_some(), "the word is selected");
+    h.settle();
+    assert!(h.menu_row("close pane").is_none(), "no menu over a word");
+}
+
+#[test]
+fn a_secondary_click_opens_the_same_menu() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let (_, at) = seeded_blank_in_second_pane(&mut h);
+
+    secondary_click(&mut h, at);
+    h.pump_until("the pane menu", |h| h.menu_row("close pane").is_some());
+    for wanted in ALL_PANE_ROWS {
+        assert!(h.menu_row(wanted).is_some(), "{wanted}");
+    }
+}
+
+#[test]
+fn a_pane_attached_backend_has_no_zoom_or_float_in_the_menu() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached_to("rex:dev", TABLET, plain());
+    go_live(&mut h);
+    let at = cell_centre(&h, 4, 4);
+
+    secondary_click(&mut h, at);
+    h.pump_until("the pane menu", |h| h.menu_row("close pane").is_some());
+    for refused in ["zoom pane", "float pane"] {
+        assert!(h.menu_row(refused).is_none(), "{refused}");
+    }
+    for kept in [
+        "split right",
+        "split down",
+        "next pane",
+        "rename pane\u{2026}",
+    ] {
+        assert!(h.menu_row(kept).is_some(), "{kept}");
+    }
+}
+
+#[test]
+fn a_read_only_credential_gets_a_menu_without_the_mutating_rows() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    go_live(&mut h);
+    expect_connection_controller().is_read_only.set(true);
+    h.pump_until("the tag", |h| h.shown("VIEW ONLY"));
+    let at = cell_centre(&h, 4, 4);
+
+    secondary_click(&mut h, at);
+    h.pump_until("the pane menu", |h| h.menu_row("next pane").is_some());
+    for refused in ALL_PANE_ROWS.iter().filter(|label| **label != "next pane") {
+        assert!(h.menu_row(refused).is_none(), "{refused}");
+    }
+}
+
+#[test]
+fn the_key_bar_docks_on_the_keyboards_top_edge() {
+    let _g = serial();
+    let _ambient = setup();
+    let inset = 300.0;
+    frust::provide_context(ime_bottom_inset(inset));
+    let mut h = Harness::attached(TABLET, plain());
+    go_live(&mut h);
+    h.settle();
+    let key = node_centers_by_label(&h.root, "Escape");
+    let y = key.first().expect("the bar is up with the keyboard").y;
+    let top = TABLET.height
+        - inset
+        - muxr::features::terminal::presentation::workbench_keybar::BAR_HEIGHT;
+    assert!(
+        y > top && y < TABLET.height - inset,
+        "the bar meets the keyboard's top edge: {y} in {top}..{}",
+        TABLET.height - inset
     );
 }
