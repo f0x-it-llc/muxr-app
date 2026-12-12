@@ -251,7 +251,7 @@ mod tests {
             .iter()
             .map(|entry| match entry {
                 MenuEntry::Item(item) => Some((item.label.clone(), item.icon.is_some())),
-                MenuEntry::Separator => None,
+                MenuEntry::Separator | MenuEntry::Header(_) => None,
             })
             .collect();
         assert_eq!(
