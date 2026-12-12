@@ -11,6 +11,50 @@ pub const NAVIGATOR_WIDTH: f32 = 272.0;
 pub const TAB_BAR_HEIGHT: f32 = 40.0;
 pub const STATUS_LINE_HEIGHT: f32 = 28.0;
 
+/// The rail's overlay form, strip and navigator side by side: the peek and the drawer.
+pub const OVERLAY_WIDTH: f64 = (STRIP_WIDTH + NAVIGATOR_WIDTH) as f64;
+/// How deep the left-edge zone is, in logical px.
+pub const EDGE_ZONE: f32 = 24.0;
+/// Release speed, in px/s, past which a swipe decides open or closed whatever its travel.
+const FLING_SPEED: f32 = 500.0;
+
+/// Whether a released swipe leaves the overlay open: a fling decides by its direction, a slow
+/// release by whether it got past halfway. `velocity` is positive toward open.
+pub fn settles_open(progress: f32, velocity: f32) -> bool {
+    if velocity.abs() >= FLING_SPEED {
+        velocity > 0.0
+    } else {
+        progress >= 0.5
+    }
+}
+
+/// What the lost-pane request shows, by the rail state the window has now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reveal {
+    Nothing,
+    /// A Strip rail shows its navigator too, without becoming the remembered state.
+    ExpandRail,
+    /// A hidden rail comes over the stage: the peek or the drawer.
+    Overlay,
+}
+
+pub fn reveal_for(rail: RailState, band: WidthBand) -> Reveal {
+    match (band, rail) {
+        (WidthBand::Collapsed, _) | (WidthBand::Full, RailState::Hidden) => Reveal::Overlay,
+        (WidthBand::Full, RailState::Strip) => Reveal::ExpandRail,
+        (WidthBand::Full, RailState::Expanded) => Reveal::Nothing,
+    }
+}
+
+/// The rail as shown: a revealed Strip reads Expanded.
+pub fn shown_rail(rail: RailState, revealed: bool) -> RailState {
+    if revealed && rail == RailState::Strip {
+        RailState::Expanded
+    } else {
+        rail
+    }
+}
+
 /// The strip column's width: it stays with a collapsed navigator and goes only with the rail.
 pub fn strip_width(rail: RailState) -> f64 {
     match rail {
@@ -108,6 +152,37 @@ mod tests {
 
     fn memory_with(orientation: Orientation, state: RailState) -> RailMemory {
         RailMemory::default().with(orientation, state)
+    }
+
+    #[test]
+    fn a_swipe_settles_by_fling_direction_or_halfway() {
+        assert!(settles_open(0.2, 900.0));
+        assert!(!settles_open(0.9, -900.0));
+        assert!(settles_open(0.5, 0.0));
+        assert!(!settles_open(0.49, 100.0));
+        assert_eq!(OVERLAY_WIDTH, 328.0);
+    }
+
+    #[test]
+    fn a_lost_pane_reveals_what_the_band_and_rail_hide() {
+        for rail in [RailState::Expanded, RailState::Strip, RailState::Hidden] {
+            assert_eq!(reveal_for(rail, WidthBand::Collapsed), Reveal::Overlay);
+        }
+        assert_eq!(
+            reveal_for(RailState::Strip, WidthBand::Full),
+            Reveal::ExpandRail
+        );
+        assert_eq!(
+            reveal_for(RailState::Hidden, WidthBand::Full),
+            Reveal::Overlay
+        );
+        assert_eq!(
+            reveal_for(RailState::Expanded, WidthBand::Full),
+            Reveal::Nothing
+        );
+        assert_eq!(shown_rail(RailState::Strip, true), RailState::Expanded);
+        assert_eq!(shown_rail(RailState::Hidden, true), RailState::Hidden);
+        assert_eq!(shown_rail(RailState::Strip, false), RailState::Strip);
     }
 
     #[test]

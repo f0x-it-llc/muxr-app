@@ -7,25 +7,25 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use frust::{AnyView, Component, GetUntracked};
+use frust::{AnyView, Component, GetUntracked, Update};
 use frust_core::accesskit::{NodeId, Role};
-use frust_core::{CornerInset, CornerInsets, RenderRoot, WindowInsets};
-use frust_reactive::TrackedScope;
+use frust_core::{CornerInset, CornerInsets, PointerPhase, RenderRoot, WindowInsets};
+use frust_reactive::{ReactiveRuntime, TrackedScope};
 use frust_text::TextContext;
-use kurbo::Size;
+use kurbo::{Point, Size};
 
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::features::settings::domain::entities::WorkbenchPrefs;
 use muxr::features::settings::domain::entities::{RailMemory, RailState};
 use muxr::routes::app_nav;
 use muxr::workbench::presentation::workbench_prefs_handle;
-use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL};
+use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    RecScene, frame_sized, metrics_at, ms, node_labels, node_roles, node_values, reprovide_metrics,
-    serial, set_workbench, settle_sized, setup,
+    RecScene, frame_at_sized, frame_sized, metrics_at, ms, node_labels, node_roles, node_values,
+    pointer, reprovide_metrics, serial, set_workbench, settle_sized, setup,
 };
 
 const LANDSCAPE: Size = Size::new(1194.0, 834.0);
@@ -142,6 +142,24 @@ impl Harness {
         converging || self.scope.is_dirty()
     }
 
+    /// Runs the deferred tasks, then frames until nothing asks for another.
+    fn settle_tasks(&mut self) {
+        let runtime = ReactiveRuntime::get().expect("setup() initialises the runtime");
+        for _ in 0..3 {
+            runtime.pump_local();
+            self.park();
+        }
+    }
+
+    /// Whether the stage's fill starts at the window's left edge and spans all of it.
+    fn stage_spans_window(&mut self) -> bool {
+        let scene = self.timed_frame();
+        let page = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline()).page;
+        scene.fills.iter().any(|(origin, size, color)| {
+            *color == page && origin.x.abs() < 0.5 && (size.width - self.size.width).abs() < 0.5
+        })
+    }
+
     fn park(&mut self) {
         for _ in 0..PARK_FRAME_CAP {
             if !self.requested_frame() {
@@ -184,6 +202,49 @@ impl Harness {
 
     fn columns(&self) -> (Option<NodeId>, Option<NodeId>) {
         (self.node_id(STRIP_LABEL), self.node_id(NAVIGATOR_LABEL))
+    }
+
+    /// One frame on the animation clock.
+    fn timed_frame(&mut self) -> RecScene {
+        self.clock += FRAME_MS;
+        frame_at_sized(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            self.size,
+            ms(self.clock),
+        )
+    }
+
+    /// The extents of the strip and navigator columns, read off their painted fills.
+    fn widths(&mut self) -> (f64, f64) {
+        let scene = self.timed_frame();
+        let surface = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline()).surface;
+        let column = |x: f64| {
+            scene
+                .fills
+                .iter()
+                .find(|(origin, size, color)| {
+                    *color == surface
+                        && (origin.x - x).abs() < 0.5
+                        && origin.y < 50.0
+                        && size.height > 400.0
+                })
+                .map_or(0.0, |(_, size, _)| size.width)
+        };
+        let strip = column(0.0);
+        (strip, column(strip))
+    }
+
+    fn event(&mut self, phase: PointerPhase, at: Point) {
+        self.root.event(&mut self.state, &pointer(phase, at));
+    }
+
+    /// Frames until nothing asks for another, then reads the overlay's state.
+    fn overlay_open(&mut self) -> bool {
+        self.park();
+        WorkbenchUi::ensure().overlay_open.get_untracked()
     }
 
     fn outer_generation(&self) -> u64 {
@@ -388,6 +449,168 @@ fn back_on_sessions_still_asks_to_disconnect() {
     );
     assert_eq!(h.state.nav.controller().depth(), depth, "nothing popped");
     assert!(expect_connection_controller().connected.get_untracked());
+}
+
+fn rails(landscape: RailState, portrait: RailState) {
+    workbench_prefs_handle().publish(WorkbenchPrefs {
+        enabled: true,
+        rail: RailMemory::new(landscape, portrait),
+    });
+}
+
+#[test]
+fn the_columns_glide_to_their_widths_and_a_reduced_motion_theme_snaps() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    h.timed_frame();
+    assert_eq!(h.widths(), (56.0, 272.0));
+
+    rails(RailState::Strip, RailState::Hidden);
+    let mut seen = Vec::new();
+    for _ in 0..90 {
+        seen.push(h.widths().1);
+    }
+    assert!(
+        seen.iter().any(|w| *w > 0.0 && *w < 272.0),
+        "the navigator column passed through widths in between: {seen:?}"
+    );
+    assert_eq!(h.widths(), (56.0, 0.0), "and landed");
+
+    let mut reduced = frust_glyph::baseline();
+    reduced.motion.reduce_motion = true;
+    h.root.set_theme(Box::new(reduced));
+    h.timed_frame();
+    rails(RailState::Hidden, RailState::Hidden);
+    h.timed_frame();
+    h.timed_frame();
+    assert_eq!(h.widths(), (0.0, 0.0), "reduce_motion snaps");
+}
+
+#[test]
+fn rotation_restores_the_remembered_state_of_each_orientation() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    rails(RailState::Strip, RailState::Expanded);
+    h.park();
+    assert!(h.has_label(STRIP_LABEL) && !h.has_label(NAVIGATOR_LABEL));
+
+    h.resize(LARGE_PORTRAIT);
+    h.park();
+    assert!(h.has_label(STRIP_LABEL) && h.has_label(NAVIGATOR_LABEL));
+
+    h.resize(LANDSCAPE);
+    h.park();
+    assert!(h.has_label(STRIP_LABEL) && !h.has_label(NAVIGATOR_LABEL));
+}
+
+#[test]
+fn the_peek_follows_the_finger_overlays_the_stage_and_settles_on_release() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    rails(RailState::Hidden, RailState::Hidden);
+    h.park();
+    assert_eq!(h.columns(), (None, None));
+    let ui = WorkbenchUi::ensure();
+    let stage_at = |h: &Harness| h.root.semantics().nodes.len();
+    let before = stage_at(&h);
+    let _ = before;
+
+    h.event(PointerPhase::Down, Point::new(4.0, 400.0));
+    h.event(PointerPhase::Move, Point::new(30.0, 400.0));
+    h.event(PointerPhase::Move, Point::new(140.0, 400.0));
+    h.park();
+    let progress = ui.overlay_progress.get_untracked().expect("a drag");
+    assert!(
+        (progress - 136.0 / 328.0).abs() < 0.02,
+        "the peek is where the finger is: {progress}"
+    );
+    assert!(h.has_label(NAVIGATOR_LABEL), "{:?}", h.labels());
+
+    h.event(PointerPhase::Up, Point::new(300.0, 400.0));
+    assert!(h.overlay_open(), "past halfway settles open");
+    assert_eq!(ui.overlay_progress.get_untracked(), None);
+    assert!(h.has_label(NAVIGATOR_LABEL) && h.has_label(STRIP_LABEL));
+    assert!(
+        h.stage_spans_window(),
+        "the stage keeps the whole window: the peek overlays it"
+    );
+
+    h.event(PointerPhase::Down, Point::new(900.0, 400.0));
+    h.event(PointerPhase::Up, Point::new(900.0, 400.0));
+    assert!(!h.overlay_open(), "a tap in the stage hides it");
+    assert!(!h.has_label(NAVIGATOR_LABEL));
+
+    h.event(PointerPhase::Down, Point::new(4.0, 400.0));
+    h.event(PointerPhase::Move, Point::new(30.0, 400.0));
+    h.event(PointerPhase::Move, Point::new(60.0, 400.0));
+    h.event(PointerPhase::Up, Point::new(60.0, 400.0));
+    assert!(!h.overlay_open(), "short of halfway settles closed");
+}
+
+#[test]
+fn the_drawer_closes_on_the_scrim_on_a_swipe_back_and_on_back() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(PORTRAIT, true);
+    let ui = WorkbenchUi::ensure();
+    assert!(!h.has_label(NAVIGATOR_LABEL));
+
+    ui.open_overlay();
+    assert!(h.overlay_open());
+    assert!(h.has_label(NAVIGATOR_LABEL) && h.has_label(STRIP_LABEL));
+
+    h.event(PointerPhase::Down, Point::new(700.0, 600.0));
+    h.event(PointerPhase::Up, Point::new(700.0, 600.0));
+    assert!(!h.overlay_open(), "scrim tap");
+
+    ui.open_overlay();
+    assert!(h.overlay_open());
+    frust::push_back_press();
+    h.settle();
+    assert!(!h.overlay_open(), "back closes it first");
+    assert!(
+        !node_values(&h.root).iter().any(|v| v == DISCONNECT_TITLE),
+        "and asks nothing else"
+    );
+
+    ui.open_overlay();
+    assert!(h.overlay_open());
+    h.event(PointerPhase::Down, Point::new(300.0, 600.0));
+    h.event(PointerPhase::Move, Point::new(250.0, 600.0));
+    h.event(PointerPhase::Move, Point::new(60.0, 600.0));
+    h.event(PointerPhase::Up, Point::new(60.0, 600.0));
+    assert!(!h.overlay_open(), "a swipe back");
+}
+
+#[test]
+fn a_reveal_request_shows_the_navigator_without_writing_the_remembered_state() {
+    let _g = serial();
+    let _ambient = setup();
+    let ui = WorkbenchUi::ensure();
+    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    rails(RailState::Strip, RailState::Hidden);
+    h.park();
+    assert!(!h.has_label(NAVIGATOR_LABEL));
+    let remembered = workbench_prefs_handle().get_untracked();
+
+    ui.reveal_navigator_requests.update(|n| *n += 1);
+    h.settle_tasks();
+    assert!(h.has_label(NAVIGATOR_LABEL), "{:?}", h.labels());
+    assert_eq!(workbench_prefs_handle().get_untracked(), remembered);
+
+    let mut h = Harness::on_sessions(PORTRAIT, true);
+    assert!(!h.has_label(NAVIGATOR_LABEL));
+    let remembered = workbench_prefs_handle().get_untracked();
+    WorkbenchUi::ensure()
+        .reveal_navigator_requests
+        .update(|n| *n += 1);
+    h.settle_tasks();
+    assert!(WorkbenchUi::ensure().overlay_open.get_untracked());
+    assert!(h.has_label(NAVIGATOR_LABEL), "{:?}", h.labels());
+    assert_eq!(workbench_prefs_handle().get_untracked(), remembered);
 }
 
 fn src_dir() -> PathBuf {

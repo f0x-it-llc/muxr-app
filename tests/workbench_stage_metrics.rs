@@ -6,10 +6,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use frust::{AnyView, Component, GetUntracked};
-use frust_core::{CornerInset, CornerInsets, RenderRoot, WindowInsets, WindowMetrics};
+use frust_core::{
+    CornerInset, CornerInsets, PointerPhase, RenderRoot, WindowInsets, WindowMetrics,
+};
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
-use kurbo::Size;
+use kurbo::{Point, Size};
 
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::features::settings::domain::entities::{RailMemory, RailState, WorkbenchPrefs};
@@ -24,8 +26,8 @@ use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    RecScene, frame_sized, metrics_at, node_labels, reprovide_metrics, serial, set_workbench,
-    settle_sized, setup,
+    RecScene, SETTLE_MS, frame_at_sized, metrics_at, ms, node_center_by_label, node_labels,
+    pointer, reprovide_metrics, serial, set_workbench, setup,
 };
 
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -66,6 +68,7 @@ struct Harness {
     state: AppState,
     tcx: TextContext,
     size: Size,
+    clock: f64,
 }
 
 impl Harness {
@@ -80,6 +83,7 @@ impl Harness {
             state: MuxrApp.init(),
             tcx: TextContext::new(),
             size,
+            clock: 16.0,
         };
         reprovide_metrics(metrics_at(size.width, size.height));
         set_workbench(true);
@@ -96,24 +100,30 @@ impl Harness {
         h
     }
 
+    /// On a clock that runs on: the rail's columns glide, and a frame at a standing time would
+    /// leave them where they were.
     fn frame(&mut self) -> RecScene {
-        frame_sized(
+        self.clock += 16.0;
+        self.frame_now()
+    }
+
+    fn frame_now(&mut self) -> RecScene {
+        frame_at_sized(
             &mut self.root,
             &mut self.logic,
             &mut self.state,
             &mut self.tcx,
             self.size,
+            ms(self.clock),
         )
     }
 
     fn settle(&mut self) -> RecScene {
-        settle_sized(
-            &mut self.root,
-            &mut self.logic,
-            &mut self.state,
-            &mut self.tcx,
-            self.size,
-        )
+        for _ in 0..3 {
+            self.clock += SETTLE_MS;
+            self.frame_now();
+        }
+        self.frame_now()
     }
 
     fn push(&mut self, location: &str) {
@@ -188,6 +198,19 @@ impl Harness {
         controller.enter_live();
         self.pump_until("the live session", |_| debug_live_probe().is_some());
         controller
+    }
+
+    /// `frames` frames on a running animation clock, the last resize the feed saw after each.
+    fn animate(&mut self, frames: usize) -> Vec<Option<(u16, u16)>> {
+        let runtime = ReactiveRuntime::get().expect("setup() initialises the runtime");
+        let mut seen = Vec::new();
+        for _ in 0..frames {
+            runtime.pump_local();
+            self.frame();
+            let feed = debug_live_probe().and_then(|probe| probe.feed);
+            seen.push(feed.and_then(|feed| feed.borrow().last_resize()));
+        }
+        seen
     }
 
     fn resize(&mut self, size: Size, insets: WindowInsets) {
@@ -353,4 +376,63 @@ fn a_hidden_rail_leaves_the_leading_corner_to_the_stage() {
 
     h.resize(LANDSCAPE_WIDE, corner(40.0, 30.0));
     assert_eq!(h.stage_top(0.0), flush + 40.0);
+}
+
+#[test]
+fn a_rail_toggle_animates_the_columns_and_resizes_a_live_terminal_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
+    let first = h.open_terminal();
+    let emulator = debug_live_probe().expect("a live session").emulator;
+    h.animate(5);
+    let before = h.animate(1).pop().flatten().expect("a first resize");
+
+    rails(RailState::Strip, RailState::Hidden);
+    let seen = h.animate(150);
+    let mut changes = vec![before];
+    for size in seen.into_iter().flatten() {
+        if changes.last() != Some(&size) {
+            changes.push(size);
+        }
+    }
+    assert_eq!(
+        changes.len(),
+        2,
+        "one resize, not one per frame of the glide: {changes:?}"
+    );
+    assert_ne!(changes[1], before, "and it is the new grid");
+    assert!(Arc::ptr_eq(&first, &debug_controller().expect("kept")));
+    assert!(Rc::ptr_eq(
+        &emulator,
+        &debug_live_probe().expect("still live").emulator
+    ));
+}
+
+#[test]
+fn the_rail_button_opens_the_drawer_and_a_scrim_tap_closes_it_over_a_live_terminal() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(PORTRAIT_NARROW);
+    h.open_terminal();
+    let ui = WorkbenchUi::ensure();
+    let button = node_center_by_label(&h.root, muxr::workbench::stage::tab_bar::SHOW_RAIL_LABEL)
+        .expect("the rail button");
+    h.root
+        .event(&mut h.state, &pointer(PointerPhase::Down, button));
+    h.root
+        .event(&mut h.state, &pointer(PointerPhase::Up, button));
+    h.pump_for(Duration::from_millis(300));
+    assert!(
+        ui.overlay_open.get_untracked(),
+        "the button opens the drawer"
+    );
+    assert!(h.shown(NAVIGATOR_LABEL), "{:?}", h.labels());
+
+    let pane = Point::new(600.0, 500.0);
+    h.root
+        .event(&mut h.state, &pointer(PointerPhase::Down, pane));
+    h.root.event(&mut h.state, &pointer(PointerPhase::Up, pane));
+    h.pump_for(Duration::from_millis(300));
+    assert!(!ui.overlay_open.get_untracked(), "the scrim tap closes it");
 }

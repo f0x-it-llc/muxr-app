@@ -12,8 +12,8 @@ use frust::authoring::{
     rebuild_child, route_event_single, teardown_child,
 };
 use frust::{
-    Component, CrossAxisAlignment, GetUntracked, NavigatorController, Owner, RwSignal, Set,
-    SizedBox, WindowInsets, WindowMetrics, column, component, navigator, provide_context, row,
+    Component, CrossAxisAlignment, Get, GetUntracked, NavigatorController, Owner, RwSignal, Set,
+    SizedBox, WindowInsets, WindowMetrics, any, column, component, navigator, provide_context, row,
     safe_area, semantics, shortcuts, spawn_local,
 };
 
@@ -26,7 +26,7 @@ use crate::features::settings::di::expect_preferences_repository;
 use crate::features::settings::domain::entities::{Orientation, RailState, WorkbenchPrefs};
 use crate::features::terminal::di::discard_parked_terminal;
 use crate::features::terminal::domain::feed::LinkStatus;
-use crate::responsive::{Responsive, SizeClass};
+use crate::responsive::{Responsive, SizeClass, WidthBand};
 use crate::routes::{Nav, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
 
@@ -35,10 +35,11 @@ use super::mode::mode_of;
 use super::navigator::source::NavigatorSource;
 use super::navigator::view::navigator_view;
 use super::presentation::workbench_prefs_handle;
+use super::rail::{self, OverlayEnv, animated_column, back_host, overlay_frame, rail_column};
 use super::stage::{StageEnv, bars, server_facts, session_chrome};
 use super::state::{
-    corner_clearance, effective_rail, navigator_width, stage_insets, stage_metrics, strip_width,
-    without_bars,
+    NAVIGATOR_WIDTH, Reveal, STRIP_WIDTH, corner_clearance, effective_rail, navigator_width,
+    reveal_for, shown_rail, stage_insets, stage_metrics, strip_width, without_bars,
 };
 use super::strip::strip_view;
 
@@ -60,6 +61,14 @@ pub struct WorkbenchUi {
     /// session's tabs to pick another.
     pub reveal_navigator_requests: RwSignal<u64>,
     pane_gone_seen: RwSignal<bool>,
+    /// The rail's overlay form (the peek, or the drawer on the Collapsed band) is open.
+    pub overlay_open: RwSignal<bool>,
+    /// While a finger drags the overlay, how far out it is, `0.0..=1.0`.
+    pub overlay_progress: RwSignal<Option<f64>>,
+    /// A Strip rail shows its navigator too, without being the remembered state.
+    pub rail_revealed: RwSignal<bool>,
+    /// The last [`Self::reveal_navigator_requests`] value acted on.
+    reveal_seen: RwSignal<u64>,
     /// A sheet a Compact page opens once on its next build: what a transient Tablet surface
     /// becomes when the window crosses the size-class line.
     pub reopen_as_sheet: RwSignal<Option<SheetKind>>,
@@ -102,6 +111,10 @@ impl WorkbenchUi {
                 chord_fired: RwSignal::new(false),
                 reveal_navigator_requests: RwSignal::new(0),
                 pane_gone_seen: RwSignal::new(false),
+                overlay_open: RwSignal::new(false),
+                overlay_progress: RwSignal::new(None),
+                rail_revealed: RwSignal::new(false),
+                reveal_seen: RwSignal::new(0),
                 reopen_as_sheet: RwSignal::new(None),
                 last_arrangement: RwSignal::new(None),
             });
@@ -147,8 +160,7 @@ impl WorkbenchUi {
                     self.inspector_open.set(false);
                     request_info_sheet_reopen();
                 }
-                self.close_rail_peek();
-                self.close_drawer();
+                self.close_overlay();
             }
             SizeClass::Tablet => {
                 // The docked inspector takes the sheet's place; with the workbench off the
@@ -190,11 +202,52 @@ impl WorkbenchUi {
         Some(kind)
     }
 
-    /// The rail peek arrives in a later phase, which fills this in.
-    fn close_rail_peek(&self) {}
+    /// Opens the rail's overlay form; the back navigator takes a page so Back closes it first.
+    pub fn open_overlay(&self) {
+        if self.overlay_open.get_untracked() {
+            return;
+        }
+        self.overlay_open.set(true);
+        rail::hold_back(*self);
+    }
 
-    /// The drawer arrives in a later phase, which fills this in.
-    fn close_drawer(&self) {}
+    pub fn close_overlay(&self) {
+        if self.overlay_open.get_untracked() {
+            self.overlay_open.set(false);
+            rail::release_back();
+        }
+    }
+
+    pub fn toggle_overlay(&self) {
+        if self.overlay_open.get_untracked() {
+            self.close_overlay();
+        } else {
+            self.open_overlay();
+        }
+    }
+
+    /// A swipe was let go: the overlay settles open or closed from where the finger left it.
+    pub fn finish_pan(&self, open: bool) {
+        self.overlay_progress.set(None);
+        if open {
+            self.open_overlay();
+        } else {
+            self.close_overlay();
+        }
+    }
+
+    /// Acts once on the request `requests` numbers, as the frame that saw it decided.
+    fn take_reveal(&self, requests: u64, reveal: Reveal) {
+        if self.reveal_seen.get_untracked() == requests {
+            return;
+        }
+        self.reveal_seen.set(requests);
+        match reveal {
+            Reveal::Nothing => {}
+            Reveal::ExpandRail => self.rail_revealed.set(true),
+            Reveal::Overlay => self.open_overlay(),
+        }
+    }
 
     /// The docked process panel arrives in a later phase, which fills this in.
     fn dock_process(&self) {}
@@ -224,7 +277,9 @@ pub(crate) fn workbench_page(
     }
     switcher.set_strip_mounted(true);
     let landing = nav.clone();
-    let mut pages = navigator(inner, move || landing.landing_page()).transition(stage_transition());
+    let mut pages = navigator(inner, move || landing.landing_page())
+        .transition(stage_transition())
+        .pop_swipe(false);
     if let Some(route) = nav.landing_route() {
         pages = pages.root_route(route);
     }
@@ -235,11 +290,13 @@ pub(crate) fn workbench_page(
     // Tracked: a terminal mounting, leaving or going immersive re-lays the columns.
     let chrome = session_chrome(mode_of(&nav.route_observer().path()));
     let immersive = chrome.as_ref().is_some_and(|chrome| chrome.immersive);
+    let ui = WorkbenchUi::ensure();
+    let revealed = ui.rail_revealed.get();
     let rails = [Orientation::Landscape, Orientation::Portrait].map(|orientation| {
         if immersive {
             RailState::Hidden
         } else {
-            effective_rail(prefs.rail, orientation, rule.band)
+            shown_rail(effective_rail(prefs.rail, orientation, rule.band), revealed)
         }
     });
     // The window's orientation picks the rail the columns lay out by, as `RailColumnWidget` does.
@@ -260,7 +317,16 @@ pub(crate) fn workbench_page(
     });
     let colors = Palette::from_theme(&active_theme());
     let orientation = Rc::new(Cell::new(Orientation::Landscape));
-    let ui = WorkbenchUi::ensure();
+    let overlay_ok = rails[index] == RailState::Hidden;
+    if !overlay_ok && ui.overlay_open.get_untracked() {
+        spawn_local(async move { ui.close_overlay() });
+    }
+    let requests = ui.reveal_navigator_requests.get();
+    if requests != ui.reveal_seen.get_untracked() {
+        let reveal = reveal_for(rails[index], rule.band);
+        spawn_local(async move { ui.take_reveal(requests, reveal) });
+    }
+    let band = Rc::new(Cell::new(rule.band));
     ui.note_pane_gone(
         chrome
             .as_ref()
@@ -272,6 +338,7 @@ pub(crate) fn workbench_page(
         workbench_prefs_handle(),
         expect_preferences_repository(),
         Rc::clone(&orientation),
+        Rc::clone(&band),
     ));
     let (server, latency_ms) = server_facts(&source);
     let env = StageEnv {
@@ -292,6 +359,7 @@ pub(crate) fn workbench_page(
     let stage = StageView {
         child: page,
         metrics,
+        window_width: window.map(|window| window.size.width),
         leading_hidden: rails.map(|rail| strip_width(rail) == 0.0),
         fill: if chrome.is_some() && !immersive {
             colors.void
@@ -299,28 +367,61 @@ pub(crate) fn workbench_page(
             colors.page
         },
     };
-    let frame = safe_area(
+    let panel_source = Rc::clone(&source);
+    let columns = safe_area(
         row()
-            .child(rail_column(
+            .child(animated_column(
                 strip_view(nav),
-                rails.map(strip_width),
+                f64::from(STRIP_WIDTH),
+                strip_width(rails[index]),
                 true,
                 &colors,
                 &orientation,
             ))
-            .child(rail_column(
+            .child(animated_column(
                 semantics(navigator_view(nav, inner, &source)).label(NAVIGATOR_LABEL),
-                rails.map(navigator_width),
+                f64::from(NAVIGATOR_WIDTH),
+                navigator_width(rails[index]),
                 false,
                 &colors,
                 &orientation,
             ))
             .flex(1, stage)
-            .child(component(SourceLifetime(source, switcher)))
+            .child(component(SourceLifetime(source, switcher, ui)))
+            .child(back_host())
             .cross_axis(CrossAxisAlignment::Stretch),
     )
     .bottom(false)
     .right(false);
+    // The overlay's own copy of the rail, mounted only while the rail is out of the layout.
+    let panel = if overlay_ok {
+        any(row::<AppState>()
+            .child(rail_column(
+                strip_view(nav),
+                f64::from(STRIP_WIDTH),
+                true,
+                &colors,
+                &orientation,
+            ))
+            .child(rail_column(
+                semantics(navigator_view(nav, inner, &panel_source)).label(NAVIGATOR_LABEL),
+                f64::from(NAVIGATOR_WIDTH),
+                false,
+                &colors,
+                &orientation,
+            ))
+            .cross_axis(CrossAxisAlignment::Stretch))
+    } else {
+        any(SizedBox::<AppState>(Some(0.0), Some(0.0)))
+    };
+    let env = OverlayEnv {
+        ui,
+        available: overlay_ok,
+        edge: overlay_ok && !immersive,
+        handle: overlay_ok && !immersive && rule.band == WidthBand::Full,
+        colors: &colors,
+    };
+    let frame = overlay_frame(columns, panel, &env);
     bind_commands(frame, &runner)
 }
 
@@ -350,14 +451,25 @@ fn bind_commands<V: View<AppState>>(frame: V, runner: &Rc<Runner>) -> impl View<
 
 /// Holds the frame's [`NavigatorSource`] for as long as the frame is mounted, disposing it with
 /// the frame.
-struct SourceLifetime(Rc<NavigatorSource>, Arc<ServersSwitcherController>);
+struct SourceLifetime(
+    Rc<NavigatorSource>,
+    Arc<ServersSwitcherController>,
+    WorkbenchUi,
+);
 
-struct SourceGuard(Rc<NavigatorSource>, Arc<ServersSwitcherController>);
+struct SourceGuard(
+    Rc<NavigatorSource>,
+    Arc<ServersSwitcherController>,
+    WorkbenchUi,
+);
 
 impl Drop for SourceGuard {
     fn drop(&mut self) {
         self.0.dispose();
         self.1.set_strip_mounted(false);
+        if self.2.overlay_open.try_get_untracked() == Some(true) {
+            self.2.overlay_open.set(false);
+        }
     }
 }
 
@@ -365,7 +477,7 @@ impl Component for SourceLifetime {
     type State = SourceGuard;
 
     fn init(&self) -> SourceGuard {
-        SourceGuard(Rc::clone(&self.0), Arc::clone(&self.1))
+        SourceGuard(Rc::clone(&self.0), Arc::clone(&self.1), self.2)
     }
 
     fn build(&self, _state: &mut SourceGuard) -> impl View<SourceGuard> {
@@ -379,6 +491,8 @@ impl Component for SourceLifetime {
 struct StageView<V> {
     child: V,
     metrics: Option<WindowMetrics>,
+    /// The window width `metrics` was derived from: they apply only while the window still has it.
+    window_width: Option<f64>,
     /// `[landscape, portrait]`: no strip column stands at the top-leading corner.
     leading_hidden: [bool; 2],
     /// Painted under the page and through the bottom and trailing insets, which the frame leaves
@@ -389,6 +503,9 @@ struct StageView<V> {
 struct StageWidget {
     child: ChildPod,
     owner: Owner,
+    /// The width the stage is heading for, which its content is laid out at all along.
+    target_width: Option<f64>,
+    window_width: Option<f64>,
     leading_hidden: [bool; 2],
     fill: Color,
 }
@@ -407,6 +524,8 @@ impl<State: 'static, V: View<State>> View<State> for StageView<V> {
         StageWidget {
             child,
             owner,
+            target_width: self.metrics.map(|metrics| metrics.size.width),
+            window_width: self.window_width,
             leading_hidden: self.leading_hidden,
             fill: self.fill,
         }
@@ -425,6 +544,12 @@ impl<State: 'static, V: View<State>> View<State> for StageView<V> {
             }
             rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
         });
+        let target_width = self.metrics.map(|metrics| metrics.size.width);
+        if element.target_width != target_width || element.window_width != self.window_width {
+            element.target_width = target_width;
+            element.window_width = self.window_width;
+            flags |= ChangeFlags::LAYOUT;
+        }
         if prev.leading_hidden != self.leading_hidden {
             element.leading_hidden = self.leading_hidden;
             flags |= ChangeFlags::LAYOUT;
@@ -461,8 +586,15 @@ impl Widget for StageWidget {
         let width = finite(bc.max().width, bc.min().width);
         let height = finite(bc.max().height, bc.min().height);
         let pad = insets.padding();
+        // The columns beside the stage glide while the content is already at its final width, so a
+        // terminal in it is resized once, not once per frame of the glide; the box clips it.
+        let current = self
+            .window_width
+            .is_some_and(|built| (built - window.width).abs() < 0.5);
         let content = Size::new(
-            (width - pad.right).max(0.0),
+            self.target_width
+                .filter(|_| current)
+                .unwrap_or((width - pad.right).max(0.0)),
             (height - top - pad.bottom).max(0.0),
         );
         let child = &mut self.child;
@@ -477,7 +609,9 @@ impl Widget for StageWidget {
         scene.fill_rect(ctx.origin(), ctx.size(), self.fill);
         let insets = stage_content_insets(ctx.window_insets());
         let child = &mut self.child;
+        scene.push_clip(ctx.origin(), ctx.size());
         ctx.with_window_insets(insets, |ctx| child.paint_child(ctx, scene));
+        scene.pop_clip();
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
@@ -500,152 +634,6 @@ impl Widget for StageWidget {
 /// here.
 fn stage_content_insets(insets: WindowInsets) -> WindowInsets {
     stage_insets(insets.consuming(false, false, true, true))
-}
-
-fn rail_column<V: View<AppState>>(
-    child: V,
-    widths: [f64; 2],
-    clears_corner: bool,
-    colors: &Palette,
-    orientation: &Rc<Cell<Orientation>>,
-) -> RailColumnView<V> {
-    RailColumnView {
-        child,
-        widths,
-        clears_corner,
-        fill: colors.surface,
-        orientation: Rc::clone(orientation),
-    }
-}
-
-/// `widths` is `[landscape, portrait]`; a zero width hides the column from paint, input and the
-/// accessibility tree. The leading column starts its content below the top-leading window control.
-struct RailColumnView<V> {
-    child: V,
-    widths: [f64; 2],
-    clears_corner: bool,
-    fill: Color,
-    /// Written at layout with the window's orientation, for the commands that act on the rail.
-    orientation: Rc<Cell<Orientation>>,
-}
-
-struct RailColumnWidget {
-    child: ChildPod,
-    widths: [f64; 2],
-    clears_corner: bool,
-    fill: Color,
-    shown: bool,
-    orientation: Rc<Cell<Orientation>>,
-}
-
-impl<State: 'static, V: View<State>> View<State> for RailColumnView<V> {
-    type Element = RailColumnWidget;
-
-    fn build(&self, ctx: &mut BuildCtx<'_>) -> RailColumnWidget {
-        RailColumnWidget {
-            child: build_child(&self.child, ctx),
-            widths: self.widths,
-            clears_corner: self.clears_corner,
-            fill: self.fill,
-            shown: false,
-            orientation: Rc::clone(&self.orientation),
-        }
-    }
-
-    fn rebuild(
-        &self,
-        prev: &Self,
-        element: &mut RailColumnWidget,
-        ctx: &mut BuildCtx<'_>,
-    ) -> ChangeFlags {
-        let mut flags = rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
-        element.orientation = Rc::clone(&self.orientation);
-        if prev.widths != self.widths || prev.clears_corner != self.clears_corner {
-            element.widths = self.widths;
-            element.clears_corner = self.clears_corner;
-            flags |= ChangeFlags::LAYOUT;
-        }
-        if prev.fill != self.fill {
-            element.fill = self.fill;
-            flags |= ChangeFlags::PAINT;
-        }
-        flags
-    }
-
-    fn teardown(&self, element: &mut RailColumnWidget, ctx: &mut BuildCtx<'_>) {
-        teardown_child(&self.child, &mut element.child, ctx);
-    }
-}
-
-impl Widget for RailColumnWidget {
-    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let window = ctx.window_size();
-        let orientation = Orientation::of(window.width, window.height);
-        self.orientation.set(orientation);
-        let width = match orientation {
-            Orientation::Landscape => self.widths[0],
-            Orientation::Portrait => self.widths[1],
-        };
-        self.shown = width > 0.0;
-        let height = if bc.max().height.is_finite() {
-            bc.max().height
-        } else {
-            bc.min().height
-        };
-        let top = if self.clears_corner {
-            ctx.window_insets().corner_insets.top_left.height.max(0.0)
-        } else {
-            0.0
-        };
-        let bottom = ctx.window_insets().padding().bottom;
-        let content = if self.shown {
-            Size::new(width, (height - top - bottom).max(0.0))
-        } else {
-            Size::ZERO
-        };
-        let insets = ctx.window_insets().consuming(false, false, false, true);
-        let child = &mut self.child;
-        ctx.with_window_insets(insets, |ctx| {
-            child.layout_child(ctx, &BoxConstraints::tight(content));
-        });
-        self.child.set_origin(Point::new(0.0, top));
-        bc.constrain(Size::new(width, height))
-    }
-
-    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
-        if !self.shown {
-            return;
-        }
-        scene.fill_rect(ctx.origin(), ctx.size(), self.fill);
-        let insets = ctx.window_insets().consuming(false, false, false, true);
-        let child = &mut self.child;
-        ctx.with_window_insets(insets, |ctx| child.paint_child(ctx, scene));
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        if !self.shown {
-            return EventResult::Ignored;
-        }
-        route_event_single(&mut self.child, ctx, event)
-    }
-
-    fn semantics(&self, ctx: &mut SemanticsCtx) {
-        if self.shown {
-            self.child.semantics_child(ctx);
-        }
-    }
-
-    fn hit_test_self(&self) -> bool {
-        self.shown
-    }
-
-    fn visit_focus_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
-        if self.shown {
-            visitor(&self.child);
-        }
-    }
-
-    frust::authoring::visit_children!(child);
 }
 
 #[cfg(test)]

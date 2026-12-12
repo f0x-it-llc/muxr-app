@@ -7,6 +7,7 @@ pub mod map;
 pub mod mode;
 pub mod navigator;
 pub mod presentation;
+pub mod rail;
 pub mod shell;
 pub mod stage;
 pub mod state;

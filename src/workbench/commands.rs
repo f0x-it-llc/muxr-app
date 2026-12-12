@@ -7,18 +7,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use clean_signals::UseCase;
-use frust::{Set, Update, spawn_local};
+use frust::{GetUntracked, Set, Update, spawn_local};
 
 use crate::features::settings::di::SharedPreferencesRepository;
 use crate::features::settings::domain::entities::{Orientation, RailMemory, WorkbenchPrefs};
 use crate::features::settings::domain::use_cases::UpdateWorkbenchPrefs;
 use crate::features::terminal::di::{TerminalCommand, run_terminal_command, terminal_facts};
+use crate::responsive::WidthBand;
 use crate::routes::Nav;
 
 use super::mode::{self, StageMode, mode_of};
 use super::presentation::WorkbenchPrefsHandle;
 use super::shell::WorkbenchUi;
-use super::state::{toggle_focus, toggle_navigator};
+use super::state::{shown_rail, toggle_focus, toggle_navigator};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CommandId {
@@ -275,6 +276,8 @@ pub struct Runner {
     store: SharedPreferencesRepository,
     /// Written by the rail's layout, so a rotation is seen without a rebuild.
     orientation: Rc<Cell<Orientation>>,
+    /// Written by the frame's build with the window's band: the Collapsed band has a drawer, not a rail.
+    band: Rc<Cell<WidthBand>>,
     /// Counts rail changes; only the newest one's save may republish.
     rail_saves: Rc<Cell<u64>>,
 }
@@ -286,6 +289,7 @@ impl Runner {
         prefs: WorkbenchPrefsHandle,
         store: SharedPreferencesRepository,
         orientation: Rc<Cell<Orientation>>,
+        band: Rc<Cell<WidthBand>>,
     ) -> Runner {
         Runner {
             nav,
@@ -293,6 +297,7 @@ impl Runner {
             prefs,
             store,
             orientation,
+            band,
             rail_saves: Rc::new(Cell::new(0)),
         }
     }
@@ -338,6 +343,9 @@ impl Runner {
             CommandId::GoToAnything => self.ui.palette_open.set(true),
             CommandId::FilterSessions => self.ui.filter_focus_requests.update(|n| *n += 1),
             CommandId::Inspector => self.ui.inspector_open.update(|open| *open = !*open),
+            CommandId::ToggleNavigator if self.band.get() == WidthBand::Collapsed => {
+                self.ui.toggle_overlay();
+            }
             CommandId::ToggleNavigator => self.update_rail(toggle_navigator),
             CommandId::Focus => self.update_rail(toggle_focus),
             CommandId::Map => self.go(StageMode::Map, &ctx),
@@ -378,10 +386,18 @@ impl Runner {
     /// The new rail applies at once; the store catches up, and what it answers is the live value.
     fn update_rail(&self, change: fn(RailMemory, Orientation) -> RailMemory) {
         let current = self.prefs.get_untracked();
+        let orientation = self.orientation.get();
+        // A revealed Strip reads as Expanded, so the change starts from what the user sees.
+        let seen = shown_rail(
+            current.rail.get(orientation),
+            self.ui.rail_revealed.get_untracked(),
+        );
         let next = WorkbenchPrefs {
-            rail: change(current.rail, self.orientation.get()),
+            rail: change(current.rail.with(orientation, seen), orientation),
             ..current
         };
+        self.ui.rail_revealed.set(false);
+        self.ui.close_overlay();
         self.prefs.publish(next);
         let save = UpdateWorkbenchPrefs::new(Arc::clone(&self.store));
         let live = self.prefs;
