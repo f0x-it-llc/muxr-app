@@ -17,6 +17,7 @@ use muxr::failure::AppFailure;
 use muxr::features::sessions::data::repositories::MockSessionsRepository;
 use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_DEV_ID;
 use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_HERDR_ID;
+use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_PEACH_ID;
 use muxr::features::sessions::di::{
     SharedSessionsRepository, ShellSessionsHolders, is_shared_sessions, join_shell_sessions,
     shell_sessions_holders,
@@ -858,4 +859,60 @@ fn a_page_that_mounted_first_leaving_for_the_frame_mid_load_drops_its_reply() {
     h.pump_until("the frame's list", |h| {
         !node_centers_by_value(&h.root, DEV).is_empty()
     });
+}
+
+/// Attaching a second session from the navigator while a terminal is mounted must leave exactly
+/// one publisher: the first terminal rebuilding on its own signals may not take the view back.
+#[test]
+fn attaching_a_second_session_leaves_one_terminal_publishing_the_attached_view() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(true);
+    h.attach_dev();
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    h.pump_until("the first attached tabs", |_| {
+        !tab_rows_of(&source, SEEDED_DEV_ID).is_empty()
+    });
+    let first = debug_controller().expect("the first terminal");
+
+    h.tap_label("jumping-peach");
+    h.let_the_terminal_load();
+    let second = debug_controller().expect("the second terminal");
+    assert!(
+        !Arc::ptr_eq(&first, &second),
+        "a second session, a second controller"
+    );
+    let source = NavigatorSource::current().expect("the frame owns a source");
+
+    let attached_id = || source.attached.get_untracked().map(|view| view.session_id);
+    assert_eq!(attached_id().as_deref(), Some(SEEDED_PEACH_ID));
+    for round in 0..12 {
+        first.lines.update(|_| {});
+        second.lines.update(|_| {});
+        for _ in 0..4 {
+            h.pump();
+        }
+        assert_eq!(
+            attached_id().as_deref(),
+            Some(SEEDED_PEACH_ID),
+            "round {round}: the attached view stays the second session's"
+        );
+    }
+
+    app_nav().pop();
+    h.settle();
+    h.pump_until("the first session to be attached again", |_| {
+        attached_id().as_deref() == Some(SEEDED_DEV_ID)
+    });
+    for round in 0..6 {
+        first.lines.update(|_| {});
+        for _ in 0..4 {
+            h.pump();
+        }
+        assert_eq!(
+            attached_id().as_deref(),
+            Some(SEEDED_DEV_ID),
+            "back, round {round}: the first session owns the view again"
+        );
+    }
 }

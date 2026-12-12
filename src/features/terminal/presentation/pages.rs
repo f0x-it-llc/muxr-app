@@ -219,13 +219,41 @@ pub fn debug_controller() -> Option<Arc<TerminalController>> {
     })
 }
 
+thread_local! {
+    /// The mounted terminal pages by [`Actions::id`], newest last. A page stacked under another
+    /// stays mounted and keeps rebuilding, but only the newest owns the navigator's attached view.
+    static MOUNT_ORDER: RefCell<Vec<(u64, Arc<TerminalController>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn is_top_mount(id: u64) -> bool {
+    MOUNT_ORDER.with(|order| order.borrow().last().is_some_and(|(top, _)| *top == id))
+}
+
 /// Publishes the attached session's tabs through [`crate::features::terminal::di`]; nothing
-/// happens while no workbench frame listens.
-fn publish_attached_view(controller: &TerminalController, tabs: &[TabEntry]) {
+/// happens while no workbench frame listens, nor while a newer terminal covers this mount.
+fn publish_attached_view(mount: u64, controller: &TerminalController, tabs: &[TabEntry]) {
+    if !is_top_mount(mount) {
+        return;
+    }
     let Some(session_id) = controller.session_id() else {
         return;
     };
     di::publish_attached_view(AttachedView::from_terminal_tabs(&session_id, tabs));
+}
+
+/// Takes `mount` off the order; the terminal it uncovered publishes again.
+fn leave_mount_order(mount: u64) {
+    let was_top = is_top_mount(mount);
+    let below = MOUNT_ORDER.with(|order| {
+        let mut order = order.borrow_mut();
+        order.retain(|(id, _)| *id != mount);
+        order.last().cloned()
+    });
+    if let (true, Some((id, controller))) = (was_top, below) {
+        let tabs = controller.tabs.get_untracked();
+        publish_attached_view(id, &controller, &tabs);
+    }
 }
 
 /// Only this mount's own publication: a successor terminal may already have published.
@@ -425,6 +453,11 @@ impl Component for TerminalScreen {
             menu_anchor: Rc::new(Cell::new(Rect::ZERO)),
         };
         TERMINAL_CHROME.with(|cell| *cell.borrow_mut() = Some(actions.clone()));
+        MOUNT_ORDER.with(|order| {
+            order
+                .borrow_mut()
+                .push((actions.id, Arc::clone(&actions.controller)));
+        });
 
         // `on_cleanup` needs `Send + Sync`, which the `Rc`-backed `Nav` cannot satisfy.
         let bar_fullscreen = actions.app_nav.fullscreen();
@@ -442,6 +475,7 @@ impl Component for TerminalScreen {
                 }
             });
             withdraw_attached_view(&session_id);
+            leave_mount_order(id);
         });
 
         let holding = Rc::new(Holding {
@@ -607,7 +641,7 @@ impl Component for TerminalScreen {
         let active = controller.active_tab.get();
         // Tracked, so an agent change republishes with the tabs.
         let _ = controller.agents.get();
-        publish_attached_view(&controller, &tabs);
+        publish_attached_view(state.actions.id, &controller, &tabs);
         let title = active_title(&tabs, &active);
         let link = controller.link.get();
         let pane_gone = link == Some(LinkStatus::PaneGone);
