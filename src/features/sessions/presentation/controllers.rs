@@ -167,7 +167,9 @@ impl SessionsController {
                 },
             )
             .await;
-        if self.generation.load(Ordering::SeqCst) != my_generation {
+        // A page that mounted first leaves for the frame with its first load still out; its
+        // owner has freed the signals by the time the reply lands.
+        if !self.alive() || self.generation.load(Ordering::SeqCst) != my_generation {
             return None;
         }
         if let Err(failure) = &result

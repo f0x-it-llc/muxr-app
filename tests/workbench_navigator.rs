@@ -2,12 +2,12 @@
 //! one list poll serves the `/sessions` page and the navigator beside every stage; with it off the
 //! page polls alone and pauses under the terminal as it always has.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers};
-use frust::{AnyView, Component, GetUntracked, Update, provide_context};
+use frust::{AnyView, Component, GetUntracked, Set, Update, provide_context};
 use frust_core::RenderRoot;
 use frust_text::TextContext;
 use kurbo::Size;
@@ -57,6 +57,10 @@ struct CountingSessions {
     lists: AtomicU32,
     agent_fetches: Mutex<Vec<String>>,
     inner: MockSessionsRepository,
+    /// While set, a list call waits for `release` before it replies.
+    held: AtomicBool,
+    waiting: AtomicU32,
+    release: tokio::sync::Notify,
 }
 
 impl CountingSessions {
@@ -70,6 +74,14 @@ impl CountingSessions {
 impl SessionsRepository for CountingSessions {
     async fn list_sessions(&self) -> Result<Vec<Session>, AppFailure> {
         self.lists.fetch_add(1, Ordering::SeqCst);
+        if self.held.load(Ordering::SeqCst) {
+            let reply = self.release.notified();
+            tokio::pin!(reply);
+            reply.as_mut().enable();
+            self.waiting.fetch_add(1, Ordering::SeqCst);
+            reply.await;
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+        }
         self.inner.list_sessions().await
     }
 
@@ -158,6 +170,29 @@ struct Harness {
 
 impl Harness {
     fn on_sessions(workbench: bool) -> Self {
+        Self::mount(workbench, false)
+    }
+
+    /// Mounted with the first list reply withheld, so the page's first load is in flight.
+    fn first_load_in_flight(workbench: bool) -> Self {
+        let mut h = Self::boot(workbench, false, true);
+        h.pump_until("the first load waiting", |h| {
+            h.repo.waiting.load(Ordering::SeqCst) > 0
+        });
+        h
+    }
+
+    /// `landed`: the connection and the route are set before the first frame, so the frame and
+    /// the `/sessions` page mount in one build, as an unlock lands.
+    fn mount(workbench: bool, landed: bool) -> Self {
+        let mut h = Self::boot(workbench, landed, false);
+        h.pump_until("the first load", |h| {
+            h.repo.lists() >= 1 && !node_centers_by_value(&h.root, DEV).is_empty()
+        });
+        h
+    }
+
+    fn boot(workbench: bool, landed: bool, held: bool) -> Self {
         spend_cold_start();
         reprovide_metrics(metrics_at(LANDSCAPE.width, LANDSCAPE.height));
         let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
@@ -167,6 +202,9 @@ impl Harness {
             lists: AtomicU32::new(0),
             agent_fetches: Mutex::new(Vec::new()),
             inner: MockSessionsRepository::seeded(),
+            held: AtomicBool::new(held),
+            waiting: AtomicU32::new(0),
+            release: tokio::sync::Notify::new(),
         });
         provide_context(Arc::clone(&repo) as SharedSessionsRepository);
         provide_context(Arc::new(FastPoll { workbench }) as SharedPreferencesRepository);
@@ -179,13 +217,15 @@ impl Harness {
             repo,
         };
         set_workbench(workbench);
-        h.frame();
-        expect_connection_controller().connect(mock_target());
-        app_nav().push("/sessions");
+        if landed {
+            expect_connection_controller().connect(mock_target());
+            app_nav().push("/sessions");
+        } else {
+            h.frame();
+            expect_connection_controller().connect(mock_target());
+            app_nav().push("/sessions");
+        }
         h.settle();
-        h.pump_until("the first load", |h| {
-            h.repo.lists() >= 1 && !node_centers_by_value(&h.root, DEV).is_empty()
-        });
         h
     }
 
@@ -758,4 +798,64 @@ fn read_only_hides_every_mutating_affordance() {
     h.tap_label("dev actions");
     assert!(has_label(&h, "Info"));
     assert!(!has_label(&h, "Kill"), "no kill while read-only");
+}
+
+#[test]
+fn a_refresh_in_flight_survives_the_navigator_inputs_changing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount(true, true);
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    let controller = source.sessions().controller;
+
+    h.repo.held.store(true, Ordering::SeqCst);
+    h.pump_until("a poll waiting on its reply", |h| {
+        h.repo.waiting.load(Ordering::SeqCst) > 0
+    });
+
+    h.mod_p();
+    h.type_text("ops");
+    source.view.set(NavView::Agents);
+    h.settle();
+
+    assert!(
+        Arc::ptr_eq(
+            &NavigatorSource::current()
+                .expect("source")
+                .sessions()
+                .controller,
+            &controller
+        ),
+        "the frame's controller is the one the refresh holds"
+    );
+    h.repo.held.store(false, Ordering::SeqCst);
+    h.repo.release.notify_waiters();
+    h.pump_until("the reply landing", |h| {
+        h.repo.waiting.load(Ordering::SeqCst) == 0
+    });
+    for _ in 0..5 {
+        h.pump();
+    }
+}
+
+#[test]
+fn a_page_that_mounted_first_leaving_for_the_frame_mid_load_drops_its_reply() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::first_load_in_flight(false);
+    set_workbench(true);
+    h.settle();
+    assert!(
+        NavigatorSource::current().is_some(),
+        "the frame took over from the page"
+    );
+
+    h.repo.held.store(false, Ordering::SeqCst);
+    h.repo.release.notify_waiters();
+    h.pump_until("the reply landing", |h| {
+        h.repo.waiting.load(Ordering::SeqCst) == 0
+    });
+    h.pump_until("the frame's list", |h| {
+        !node_centers_by_value(&h.root, DEV).is_empty()
+    });
 }
