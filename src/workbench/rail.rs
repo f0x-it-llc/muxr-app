@@ -11,15 +11,16 @@ use frust::authoring::{
 };
 use frust::motion::animated_size;
 use frust::{
-    EdgePanEdge, EdgePanEnd, EdgePanUpdate, Get, NavigatorController, PopResult, Set, SizedBox,
-    edge_pan, stack,
+    CrossAxisAlignment, EdgePanEdge, EdgePanEnd, EdgePanUpdate, Get, NavigatorController,
+    PopResult, Set, SizedBox, column, container, edge_pan, icon, icons, safe_area, stack,
 };
-use frust_glyph::{GlyphDockMode, GlyphDockSide, glyph_docked};
+use frust_glyph::{GlyphDockMode, GlyphDockSide, glyph_docked, glyph_list_row};
 
 use crate::AppState;
 use crate::features::settings::domain::entities::Orientation;
 use crate::ui::palette::Palette;
 
+use super::commands::{CommandId, Runner};
 use super::shell::WorkbenchUi;
 use super::state::{EDGE_ZONE, OVERLAY_WIDTH, settles_open};
 
@@ -27,6 +28,8 @@ const HANDLE_WIDTH: f64 = 5.0;
 const HANDLE_HEIGHT: f64 = 72.0;
 const HANDLE_ALPHA: f32 = 0.45;
 pub const OVERLAY_LABEL: &str = "Rail";
+pub const EXIT_IMMERSIVE_LABEL: &str = "Exit immersive";
+const EXIT_ICON_SIZE: f64 = 20.0;
 
 thread_local! {
     static BACK: RefCell<Option<NavigatorController<AppState>>> = const { RefCell::new(None) };
@@ -86,11 +89,36 @@ pub struct OverlayEnv<'a> {
     pub ui: WorkbenchUi,
     /// The rail is out of the layout, so there is an overlay form to open.
     pub available: bool,
-    /// A swipe from the edge may open it (not while immersive).
+    /// A swipe from the edge may open it.
     pub edge: bool,
     /// The Full band draws a handle hint where the swipe starts.
     pub handle: bool,
     pub colors: &'a Palette,
+}
+
+/// The panel's foot while immersive: the strip and navigator above, an "Exit immersive" row
+/// below. The press runs the command the palette runs, then closes the overlay.
+pub fn with_exit_row<P: View<AppState>>(
+    panel: P,
+    runner: &Rc<Runner>,
+    colors: &Palette,
+) -> impl View<AppState> + use<P> {
+    let runner = Rc::clone(runner);
+    let row = glyph_list_row::<AppState>(EXIT_IMMERSIVE_LABEL)
+        .leading(
+            icon(icons::FULLSCREEN_EXIT)
+                .size(EXIT_ICON_SIZE)
+                .color(colors.fg),
+        )
+        .divider(false)
+        .on_press(move |_state: &mut AppState| {
+            runner.run(CommandId::Immersive);
+            runner.ui().close_overlay();
+        });
+    column::<AppState>()
+        .cross_axis(CrossAxisAlignment::Stretch)
+        .flex(1, panel)
+        .child(container(safe_area(row).top(false).left(false).right(false)).fill(colors.surface))
 }
 
 /// `content` with the rail's overlay form over its leading edge: a swipe from the edge pulls it

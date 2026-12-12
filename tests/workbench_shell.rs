@@ -13,6 +13,9 @@ use frust_core::{CornerInset, CornerInsets, PointerPhase, RenderRoot, WindowInse
 use frust_reactive::{ReactiveRuntime, TrackedScope};
 use frust_text::TextContext;
 use kurbo::{Point, Size};
+use muxr::features::terminal::di::{TerminalCommand, run_terminal_command};
+use muxr::features::terminal::presentation::pages::debug_page_metrics;
+use std::time::{Duration, Instant};
 
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::features::settings::domain::entities::WorkbenchPrefs;
@@ -24,8 +27,9 @@ use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    RecScene, frame_at_sized, frame_sized, metrics_at, ms, node_labels, node_roles, node_values,
-    pointer, reprovide_metrics, serial, set_workbench, settle_sized, setup,
+    RecScene, frame_at_sized, frame_sized, metrics_at, ms, node_centers_by_label, node_labels,
+    node_roles, node_values, pointer, pump_frames, reprovide_metrics, serial, set_workbench,
+    settle_sized, setup, tap,
 };
 
 const LANDSCAPE: Size = Size::new(1194.0, 834.0);
@@ -245,6 +249,49 @@ impl Harness {
     fn overlay_open(&mut self) -> bool {
         self.park();
         WorkbenchUi::ensure().overlay_open.get_untracked()
+    }
+
+    /// Mounts the mock terminal on the stage; its feed keeps asking for frames, so this pumps by
+    /// time instead of parking.
+    fn attach_terminal(&mut self) {
+        app_nav().push("/terminal?session=zellij:dev");
+        self.settle();
+        self.pump_until("the tab bar", |h| h.has_label("Go to anything"));
+    }
+
+    fn pump_until(&mut self, what: &str, done: impl Fn(&Harness) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done(self) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}: {:?}",
+                self.labels()
+            );
+            self.pump_for(Duration::from_millis(20));
+        }
+    }
+
+    fn pump_for(&mut self, span: Duration) {
+        let until = Instant::now() + span;
+        while Instant::now() < until {
+            pump_frames(
+                &mut self.root,
+                &mut self.logic,
+                &mut self.state,
+                &mut self.tcx,
+                1,
+            );
+            self.clock += FRAME_MS;
+        }
+        self.settle();
+    }
+
+    fn tap_label(&mut self, label: &str) {
+        let at = *node_centers_by_label(&self.root, label)
+            .first()
+            .unwrap_or_else(|| panic!("nothing labelled {label}: {:?}", self.labels()));
+        tap(&mut self.root, &mut self.state, at);
+        self.pump_for(Duration::from_millis(400));
     }
 
     fn outer_generation(&self) -> u64 {
@@ -735,4 +782,84 @@ fn a_leading_edge_drag_on_the_stage_does_not_pop_a_pushed_route() {
     h.event(PointerPhase::Up, Point::new(600.0, 400.0));
     h.settle();
     assert_eq!(app_nav().inner_stack_for_tests(), stack, "nothing popped");
+}
+
+const EXIT_IMMERSIVE: &str = "Exit immersive";
+
+/// An attached terminal gone immersive under a hidden rail, with the peek pulled out by a left-edge drag.
+fn immersive_peek(h: &mut Harness) {
+    run_terminal_command(TerminalCommand::ToggleImmersive);
+    h.pump_for(Duration::from_millis(200));
+    drag_peek(h);
+}
+
+/// A left-edge drag from x=0 past halfway, then time for the peek to settle.
+fn drag_peek(h: &mut Harness) {
+    h.event(PointerPhase::Down, Point::new(4.0, 400.0));
+    h.event(PointerPhase::Move, Point::new(30.0, 400.0));
+    h.event(PointerPhase::Move, Point::new(140.0, 400.0));
+    h.event(PointerPhase::Up, Point::new(300.0, 400.0));
+    h.pump_for(Duration::from_millis(500));
+}
+
+fn handle_hint_painted(scene: &RecScene) -> bool {
+    scene
+        .rounded_fills
+        .iter()
+        .any(|(_, size, _, _)| (size.width - 5.0).abs() < 0.1 && (size.height - 72.0).abs() < 0.1)
+}
+
+#[test]
+fn the_edge_peek_opens_while_immersive_and_carries_exit_immersive() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    rails(RailState::Hidden, RailState::Hidden);
+    h.attach_terminal();
+    assert!(!h.has_label(EXIT_IMMERSIVE), "not immersive: no exit row");
+    immersive_peek(&mut h);
+    assert!(WorkbenchUi::ensure().overlay_open.get_untracked());
+    assert!(h.has_label(EXIT_IMMERSIVE), "{:?}", h.labels());
+    assert!(h.has_label(STRIP_LABEL) && h.has_label(NAVIGATOR_LABEL));
+}
+
+#[test]
+fn pressing_exit_immersive_leaves_immersive_and_closes_the_peek() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    rails(RailState::Hidden, RailState::Hidden);
+    h.attach_terminal();
+    immersive_peek(&mut h);
+    let full = debug_page_metrics().expect("the page built").size.height;
+    assert_eq!(full, LANDSCAPE.height, "immersive has no bars");
+
+    h.tap_label(EXIT_IMMERSIVE);
+    h.pump_until("the bars", |h| h.has_label("Go to anything"));
+    assert!(!WorkbenchUi::ensure().overlay_open.get_untracked());
+    assert!(!h.has_label(EXIT_IMMERSIVE));
+    let height = debug_page_metrics().expect("the page built").size.height;
+    assert!(height < LANDSCAPE.height, "the bars take height: {height}");
+}
+
+#[test]
+fn the_handle_hint_stays_off_while_immersive() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    rails(RailState::Hidden, RailState::Hidden);
+    h.attach_terminal();
+    h.pump_for(Duration::from_millis(300));
+    assert!(
+        handle_hint_painted(&h.timed_frame()),
+        "the hint, not immersive"
+    );
+
+    run_terminal_command(TerminalCommand::ToggleImmersive);
+    h.pump_until("no bars", |h| !h.has_label("Go to anything"));
+    h.pump_for(Duration::from_millis(300));
+    assert!(
+        !handle_hint_painted(&h.timed_frame()),
+        "no hint while immersive"
+    );
 }

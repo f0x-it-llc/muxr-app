@@ -52,6 +52,7 @@ The canvas carries four notes. They are reproduced verbatim.
 • hidden: swipe from the left edge peeks the rail over the stage; it hides again on the next tap in a pane
 • the state is remembered per orientation; portrait starts hidden
 • immersive (existing) also hides tab bar + status line
+• the left-edge swipe still peeks the rail, whose foot carries Exit immersive
 ```
 
 ### Hardware keyboard

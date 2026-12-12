@@ -35,7 +35,9 @@ use super::mode::mode_of;
 use super::navigator::source::NavigatorSource;
 use super::navigator::view::navigator_view;
 use super::presentation::workbench_prefs_handle;
-use super::rail::{self, OverlayEnv, animated_column, back_host, overlay_frame, rail_column};
+use super::rail::{
+    self, OverlayEnv, animated_column, back_host, overlay_frame, rail_column, with_exit_row,
+};
 use super::stage::{StageEnv, bars, server_facts, session_chrome};
 use super::state::{
     NAVIGATOR_WIDTH, Reveal, STRIP_WIDTH, corner_clearance, effective_rail, navigator_width,
@@ -412,7 +414,7 @@ pub(crate) fn workbench_page(
     .right(false);
     // The overlay's own copy of the rail, mounted only while the rail is out of the layout.
     let panel = if overlay_ok {
-        any(row::<AppState>()
+        let rail_panel = row::<AppState>()
             .child(rail_column(
                 strip_view(nav),
                 f64::from(STRIP_WIDTH),
@@ -427,14 +429,19 @@ pub(crate) fn workbench_page(
                 &colors,
                 &orientation,
             ))
-            .cross_axis(CrossAxisAlignment::Stretch))
+            .cross_axis(CrossAxisAlignment::Stretch);
+        if immersive {
+            any(with_exit_row(rail_panel, &runner, &colors))
+        } else {
+            any(rail_panel)
+        }
     } else {
         any(SizedBox::<AppState>(Some(0.0), Some(0.0)))
     };
     let env = OverlayEnv {
         ui,
         available: overlay_ok,
-        edge: overlay_ok && !immersive,
+        edge: overlay_ok,
         handle: overlay_ok && !immersive && rule.band == WidthBand::Full,
         colors: &colors,
     };
