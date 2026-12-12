@@ -392,6 +392,14 @@ pub enum TerminalCommand {
     PreviousPane,
     NewTab,
     GoToTab(usize),
+    /// Moves to the tab at 0-based position `tab` and puts focus on its pane `pane`, as an agent
+    /// row's commit does.
+    FocusPane {
+        tab: u32,
+        pane: u32,
+    },
+    /// Opens the rename dialog of the tab at the 1-based position.
+    RenameTab(usize),
     RenameSession,
     Detach,
 }

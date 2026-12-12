@@ -25,6 +25,7 @@ pub enum NavView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavAgent {
     pub session_id: String,
+    pub pane_id: u32,
     pub tab_position: Option<u32>,
     pub tab_name: String,
     pub kind: String,
@@ -38,6 +39,7 @@ impl NavAgent {
     pub fn from_session_agent(session_id: &str, agent: &SessionAgent) -> NavAgent {
         NavAgent {
             session_id: session_id.to_string(),
+            pane_id: agent.pane_id,
             tab_position: agent.tab_position,
             tab_name: agent.tab_name.clone(),
             kind: agent.kind.clone(),
@@ -51,6 +53,7 @@ impl NavAgent {
     pub fn from_terminal_agent(session_id: &str, agent: &AgentEntry) -> NavAgent {
         NavAgent {
             session_id: session_id.to_string(),
+            pane_id: agent.pane_id,
             tab_position: None,
             tab_name: agent.tab_name.clone(),
             kind: agent.kind.clone(),
@@ -129,6 +132,7 @@ pub struct NavHeader {
     pub chips: Vec<BackendChip>,
     pub session_count: usize,
     pub agents: Option<AgentSummary>,
+    pub read_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,6 +176,7 @@ pub struct NavSection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentRow {
     pub session_id: String,
+    pub pane_id: u32,
     pub tab_position: Option<u32>,
     pub status: AgentStatus,
     pub kind: String,
@@ -262,6 +267,7 @@ fn header(sessions: &[Session], server: &ServerInfo) -> NavHeader {
             })
             .collect(),
         session_count: sessions.len(),
+        read_only: server.is_read_only,
         agents: (!live_agents.is_empty()).then(|| summed(&live_agents)),
     }
 }
@@ -494,6 +500,7 @@ fn agent_rows(sessions: &[Session], agents: &NavAgents, filter: &str) -> Vec<Age
                 .map_or(agent.session_id.as_str(), |session| session.name.as_str());
             AgentRow {
                 session_id: agent.session_id.clone(),
+                pane_id: agent.pane_id,
                 tab_position: agent.tab_position,
                 status: agent.status,
                 kind: agent.kind.clone(),
@@ -655,6 +662,7 @@ mod tests {
     fn agent(name: &str, status: AgentStatus, tab: u32, seq: u64) -> NavAgent {
         NavAgent {
             session_id: "zellij:dev".to_string(),
+            pane_id: tab,
             tab_position: Some(tab),
             tab_name: format!("tab{tab}"),
             kind: "claude".to_string(),

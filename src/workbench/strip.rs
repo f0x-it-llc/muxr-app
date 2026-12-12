@@ -170,7 +170,7 @@ fn mode_rail(nav: &Nav) -> impl View<AppState> + use<> {
 }
 
 /// Monitor keeps the Sessions vitals row's gate: an unentitled tap meets the upgrade sheet.
-fn open_mode(state: &mut AppState, nav: &Nav, mode: StageMode) {
+pub(super) fn open_mode(state: &mut AppState, nav: &Nav, mode: StageMode) {
     if mode == StageMode::Monitor {
         let pro = expect_pro_controller();
         let feature = ProFeature::ServerMonitor;
@@ -227,6 +227,19 @@ pub fn strip_view(nav: &Nav) -> impl View<AppState> + use<> {
         .on_select(on_tile)
         .trailing(mode_rail(&nav));
     semantics(rail).label(super::shell::STRIP_LABEL)
+}
+
+/// The live server's menu, as the header of the navigator opens it; nothing when no server is live.
+pub(super) fn open_server_menu(state: &mut AppState, nav: &Nav) {
+    let switcher = expect_servers_controller();
+    let Some(face) = switcher
+        .strip_faces()
+        .into_iter()
+        .find(|face| face.kind == FaceKind::Live)
+    else {
+        return;
+    };
+    open_live_menu(state, &switcher, nav, &face);
 }
 
 fn open_live_menu(

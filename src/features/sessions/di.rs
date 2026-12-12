@@ -14,7 +14,7 @@ use crate::features::sessions::domain::repositories::{
     GroupCollapseRepository, SessionsRepository,
 };
 pub use crate::features::sessions::presentation::controllers::SessionsController;
-pub use crate::features::sessions::presentation::pages::start_shell_sessions;
+pub use crate::features::sessions::presentation::pages::{NavigatorActions, start_shell_sessions};
 use crate::ui::SheetHandle;
 
 pub type SharedSessionsRepository = Arc<dyn SessionsRepository + Send + Sync>;

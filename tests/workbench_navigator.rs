@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use frust::{AnyView, Component, GetUntracked, provide_context};
+use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers};
+use frust::{AnyView, Component, GetUntracked, Update, provide_context};
 use frust_core::RenderRoot;
 use frust_text::TextContext;
 use kurbo::Size;
@@ -15,6 +16,7 @@ use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::failure::AppFailure;
 use muxr::features::sessions::data::repositories::MockSessionsRepository;
 use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_DEV_ID;
+use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_HERDR_ID;
 use muxr::features::sessions::di::{
     SharedSessionsRepository, ShellSessionsHolders, is_shared_sessions, join_shell_sessions,
     shell_sessions_holders,
@@ -26,15 +28,20 @@ use muxr::features::sessions::domain::repositories::SessionsRepository;
 use muxr::features::settings::di::SharedPreferencesRepository;
 use muxr::features::settings::domain::entities::{AppearancePrefs, PollPrefs, Preferences};
 use muxr::features::settings::domain::repositories::PreferencesRepository;
+use muxr::features::terminal::data::repositories::mock_terminal_repository::{
+    clear_verb_log_for_tests, verb_log_for_tests,
+};
+use muxr::features::terminal::presentation::pages::debug_controller;
 use muxr::routes::app_nav;
-use muxr::workbench::navigator::model::{NavRow, TabRow};
+use muxr::workbench::navigator::model::{NavRow, NavView, TabRow};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    RecScene, frame_sized, metrics_at, node_centers_by_label, node_centers_by_value, pump_frames,
-    reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
+    RecScene, char_key, frame_sized, metrics_at, node_centers_by_label, node_centers_by_value,
+    node_labels, node_values, pump_frames, reprovide_metrics, serial, set_workbench, settle_sized,
+    setup, tap,
 };
 
 const LANDSCAPE: Size = Size::new(1194.0, 834.0);
@@ -238,15 +245,18 @@ impl Harness {
         self.settle();
     }
 
-    /// The real attach path: select the row, then the detail header's Attach.
+    /// The real attach path: the navigator's row attaches at once; without the workbench the
+    /// row is selected and the detail header's Attach follows.
     fn attach_dev(&mut self) {
         let row = node_centers_by_value(&self.root, DEV);
         self.tap_first(row, "the dev row");
-        self.pump_until("the detail's attach", |h| {
-            !node_centers_by_label(&h.root, ATTACH).is_empty()
-        });
-        let attach = node_centers_by_label(&self.root, ATTACH);
-        self.tap_first(attach, ATTACH);
+        if app_nav().on_sessions() {
+            self.pump_until("the detail's attach", |h| {
+                !node_centers_by_label(&h.root, ATTACH).is_empty()
+            });
+            let attach = node_centers_by_label(&self.root, ATTACH);
+            self.tap_first(attach, ATTACH);
+        }
         assert!(!app_nav().on_sessions(), "Attach pushed the terminal");
         self.let_the_terminal_load();
     }
@@ -522,4 +532,230 @@ fn leaving_the_terminal_collapses_the_expansion() {
         tab_rows_of(&source, SEEDED_DEV_ID).is_empty(),
         "no terminal, no expanded rows"
     );
+}
+
+fn has_label(h: &Harness, label: &str) -> bool {
+    node_labels(&h.root).iter().any(|l| l == label)
+}
+
+fn has_value(h: &Harness, value: &str) -> bool {
+    node_values(&h.root).iter().any(|v| v == value)
+}
+
+impl Harness {
+    fn tap_label(&mut self, label: &str) {
+        let points = node_centers_by_label(&self.root, label);
+        self.tap_first(points, label);
+    }
+
+    fn mod_p(&mut self) {
+        let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+        let modifiers = Modifiers {
+            ctrl: !apple,
+            meta: apple,
+            ..Modifiers::default()
+        };
+        self.root.event(
+            &mut self.state,
+            &InputEvent::Key(KeyEvent {
+                key: Key::Character("p".to_string()),
+                modifiers,
+                repeat: false,
+            }),
+        );
+        self.settle();
+    }
+
+    fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            self.root.event(&mut self.state, &char_key(&c.to_string()));
+            self.settle();
+        }
+    }
+}
+
+#[test]
+fn the_navigator_shows_the_server_header_chips_filter_and_counts() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::on_sessions(true);
+
+    assert!(has_value(&h, "mock.example"), "the server label");
+    assert!(
+        node_values(&h.root)
+            .iter()
+            .any(|v| v.starts_with("muxrd ") && v.contains("ms")),
+        "version and latency"
+    );
+    assert!(has_label(&h, "mock.example server menu"));
+    assert!(has_label(&h, "tls"), "the trust posture");
+    assert!(has_label(&h, "zellij 0.44.3"), "a backend version chip");
+    assert!(has_label(&h, "Filter sessions, tabs and panes"));
+    assert!(has_label(&h, "\u{2318}P"), "the key cap");
+    assert!(has_label(&h, "sessions 5"));
+    assert!(has_label(&h, "agents 4"));
+}
+
+#[test]
+fn the_sessions_view_groups_rows_by_backend() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::on_sessions(true);
+
+    for label in [
+        "zellij",
+        "dev",
+        "jumping-peach",
+        "herdr",
+        "tmux",
+        "ops",
+        "rex",
+        "api server",
+        "New zellij session",
+        "New tmux session",
+        "New rex session",
+        "dev actions",
+    ] {
+        assert!(has_label(&h, label), "{label}");
+    }
+    assert!(!has_label(&h, "New herdr session"), "herdr takes no create");
+    assert!(has_value(&h, "one session"), "herdr's caption");
+    assert!(has_value(&h, "saved"), "the saved row's caption");
+}
+
+#[test]
+fn typing_in_the_filter_narrows_the_rows_and_mod_p_focuses_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(true);
+    assert!(has_label(&h, "jumping-peach actions"));
+
+    h.mod_p();
+    h.type_text("ops");
+
+    assert!(has_label(&h, "ops actions"), "the match stays");
+    assert!(
+        !has_label(&h, "jumping-peach actions"),
+        "the rest narrows away"
+    );
+    assert!(!has_label(&h, "dev actions"));
+}
+
+#[test]
+fn the_agents_view_lists_agents_and_a_row_attaches_to_its_pane() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(true);
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    source
+        .sessions()
+        .controller
+        .select_and_refresh_agents(SEEDED_HERDR_ID);
+    h.pump_until("the agents", |h| {
+        source
+            .model()
+            .is_some_and(|model| model.view == NavView::Sessions)
+            && !source
+                .sessions()
+                .controller
+                .agents
+                .get_untracked()
+                .is_empty()
+            && h.repo
+                .agent_fetches
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|id| id == SEEDED_HERDR_ID)
+    });
+
+    h.tap_label("agents 4");
+    assert!(!has_label(&h, "dev actions"), "no session rows");
+    for name in ["reviewer", "planner", "scout", "notes"] {
+        assert!(has_label(&h, name), "{name}");
+    }
+
+    h.tap_label("scout");
+    assert!(
+        !app_nav().on_sessions(),
+        "an agent of another session attaches"
+    );
+}
+
+#[test]
+fn tapping_a_session_row_navigates_to_its_terminal() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(true);
+    assert!(app_nav().on_sessions());
+
+    h.tap_label("dev");
+
+    assert!(!app_nav().on_sessions(), "attached");
+    assert!(debug_controller().is_some(), "the terminal mounted");
+}
+
+#[test]
+fn tapping_a_tab_of_the_attached_session_moves_the_terminal_without_navigating() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(true);
+    h.attach_dev();
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    h.pump_until("the attached tabs", |_| {
+        !tab_rows_of(&source, SEEDED_DEV_ID).is_empty()
+    });
+    let before = debug_controller().expect("the terminal");
+    clear_verb_log_for_tests();
+
+    h.tap_label("btop");
+    h.let_the_terminal_load();
+
+    assert!(
+        verb_log_for_tests()
+            .iter()
+            .any(|v| v.starts_with("go_to_tab")),
+        "{:?}",
+        verb_log_for_tests()
+    );
+    assert!(
+        Arc::ptr_eq(&before, &debug_controller().expect("still mounted")),
+        "no navigation: the same terminal"
+    );
+}
+
+#[test]
+fn the_overflow_menu_of_a_session_row_offers_info_rename_and_kill() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(true);
+
+    h.tap_label("dev actions");
+
+    for entry in ["Info", "Rename", "Kill"] {
+        assert!(has_label(&h, entry), "{entry}");
+    }
+}
+
+#[test]
+fn read_only_hides_every_mutating_affordance() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(true);
+    h.attach_dev();
+    h.pump_until("the new tab row", |h| has_label(h, "+ new tab"));
+
+    expect_connection_controller().server_info.update(|info| {
+        if let Some(info) = info {
+            info.is_read_only = true;
+        }
+    });
+    h.settle();
+
+    assert!(!has_label(&h, "+ new tab"));
+    assert!(!has_label(&h, "New zellij session"));
+    assert!(!has_label(&h, "New tmux session"));
+    h.tap_label("dev actions");
+    assert!(has_label(&h, "Info"));
+    assert!(!has_label(&h, "Kill"), "no kill while read-only");
 }

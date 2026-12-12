@@ -1303,6 +1303,89 @@ impl Actions {
     }
 }
 
+/// The session actions the workbench navigator calls: [`Actions`] over the frame's shared
+/// controller, assembled where an owner is ambient and completed with the overlays of the
+/// `AppState` a press handler holds.
+#[derive(Clone)]
+pub struct NavigatorActions {
+    nav: NavigatorController<AppState>,
+    app_nav: Nav,
+    controller: Arc<SessionsController>,
+    keyring: KeyringHandle,
+    vitals: Arc<VitalsHold>,
+}
+
+impl NavigatorActions {
+    /// `nav` is the stage's own navigator, whose depth the poll pause measures.
+    pub fn new(nav: &NavigatorController<AppState>, controller: Arc<SessionsController>) -> Self {
+        NavigatorActions {
+            nav: nav.clone(),
+            app_nav: app_nav(),
+            controller,
+            keyring: expect_keyring(),
+            vitals: Arc::new(VitalsHold::new(expect_vitals_summary())),
+        }
+    }
+
+    fn actions(&self, state: &AppState) -> Actions {
+        Actions {
+            nav: self.nav.clone(),
+            overlays: state.overlays.clone(),
+            app_nav: self.app_nav.clone(),
+            controller: Arc::clone(&self.controller),
+            keyring: self.keyring.clone(),
+            vitals: Arc::clone(&self.vitals),
+        }
+    }
+
+    pub fn attach(&self, state: &AppState, id: &str) {
+        self.actions(state).attach(id);
+    }
+
+    /// Attach to `id` with `tab` (0-based position) in front.
+    pub fn attach_tab(&self, state: &AppState, id: &str, tab: u32) {
+        let actions = self.actions(state);
+        if actions.controller.is_offline() {
+            return;
+        }
+        actions.pause_for_push();
+        actions.app_nav.push(&terminal_tab_location(id, tab));
+    }
+
+    /// Attach to `id` aimed at the pane of the agent `pane_id` the poll lists for it.
+    pub fn attach_agent(&self, state: &AppState, id: &str, pane_id: u32) {
+        if self.controller.agents_of.get_untracked().as_deref() != Some(id) {
+            return;
+        }
+        let agent = self
+            .controller
+            .agents
+            .get_untracked()
+            .into_iter()
+            .find(|agent| agent.pane_id == pane_id);
+        match agent {
+            Some(agent) => self.actions(state).attach_agent(id, &agent),
+            None => self.attach(state, id),
+        }
+    }
+
+    pub fn open_create_dialog(&self, state: &AppState, backend: SessionBackend) {
+        self.actions(state).open_create_dialog(backend);
+    }
+
+    pub fn open_rename_dialog(&self, state: &AppState, id: &str) {
+        self.actions(state).open_rename_dialog(id);
+    }
+
+    pub fn open_kill_dialog(&self, state: &AppState, id: &str) {
+        self.actions(state).open_kill_dialog(id);
+    }
+
+    pub fn open_info_sheet(&self, state: &AppState, id: &str, read_only: bool) {
+        self.actions(state).open_info_sheet(id, read_only);
+    }
+}
+
 /// The inspector a Tablet window had open when it shrank to Compact, as the info sheet of the
 /// selected session. Taken once, so the next build finds nothing; a no-op while it is unset.
 fn open_carried_info_sheet(state: &SessionsState) {
@@ -1401,6 +1484,14 @@ fn terminal_location(id: &str, pane: Option<(u32, u32)>) -> String {
         ));
     }
     location
+}
+
+/// The `/terminal` location for `id` aimed at one tab, with no pane.
+fn terminal_tab_location(id: &str, tab: u32) -> String {
+    format!(
+        "{}&{TERMINAL_TAB_QUERY_KEY}={tab}",
+        terminal_location(id, None)
+    )
 }
 
 /// [`terminal_location`] for an agent row: its tab position and pane id, and `space`

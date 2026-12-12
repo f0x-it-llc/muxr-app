@@ -13,8 +13,8 @@ use frust::authoring::{
 };
 use frust::{
     Component, CrossAxisAlignment, GetUntracked, NavigatorController, Owner, RwSignal, Set,
-    SizedBox, WindowMetrics, colored_box, component, navigator, provide_context, row, safe_area,
-    semantics, shortcuts,
+    SizedBox, WindowMetrics, component, navigator, provide_context, row, safe_area, semantics,
+    shortcuts,
 };
 
 use crate::AppState;
@@ -31,6 +31,7 @@ use crate::ui::palette::{Palette, active_theme};
 
 use super::commands::{COMMANDS, Group, Runner};
 use super::navigator::source::NavigatorSource;
+use super::navigator::view::navigator_view;
 use super::presentation::workbench_prefs_handle;
 use super::state::{
     corner_clearance, effective_rail, navigator_width, stage_insets, stage_metrics, strip_width,
@@ -238,7 +239,7 @@ pub(crate) fn workbench_page(
                 &orientation,
             ))
             .child(rail_column(
-                semantics(colored_box::<AppState>()).label(NAVIGATOR_LABEL),
+                semantics(navigator_view(nav, inner, &source)).label(NAVIGATOR_LABEL),
                 rails.map(navigator_width),
                 false,
                 &colors,
