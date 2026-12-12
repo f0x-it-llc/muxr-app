@@ -514,9 +514,6 @@ fn the_peek_follows_the_finger_overlays_the_stage_and_settles_on_release() {
     h.park();
     assert_eq!(h.columns(), (None, None));
     let ui = WorkbenchUi::ensure();
-    let stage_at = |h: &Harness| h.root.semantics().nodes.len();
-    let before = stage_at(&h);
-    let _ = before;
 
     h.event(PointerPhase::Down, Point::new(4.0, 400.0));
     h.event(PointerPhase::Move, Point::new(30.0, 400.0));
@@ -697,4 +694,45 @@ fn the_reference_scan_reads_the_enclosing_fn_and_skips_imports_and_comments() {
             (7, Some("other".to_string()))
         ]
     );
+}
+
+#[test]
+fn a_navigation_from_the_open_drawer_closes_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(PORTRAIT, true);
+    let ui = WorkbenchUi::ensure();
+    let stack = app_nav().inner_stack_for_tests();
+
+    ui.open_overlay();
+    assert!(h.overlay_open());
+    h.push("/settings");
+    h.settle_tasks();
+    assert_ne!(app_nav().inner_stack_for_tests(), stack, "the route moved");
+    assert!(!h.overlay_open(), "the drawer closed after the navigation");
+
+    ui.open_overlay();
+    assert!(h.overlay_open());
+    h.settle_tasks();
+    assert!(h.overlay_open(), "and stays open while nothing navigates");
+}
+
+#[test]
+fn a_leading_edge_drag_on_the_stage_does_not_pop_a_pushed_route() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    rails(RailState::Hidden, RailState::Hidden);
+    h.park();
+    h.push("/monitor");
+    let stack = app_nav().inner_stack_for_tests();
+    assert!(stack.len() > 1, "a route is pushed: {stack:?}");
+
+    h.event(PointerPhase::Down, Point::new(4.0, 400.0));
+    h.event(PointerPhase::Move, Point::new(30.0, 400.0));
+    h.event(PointerPhase::Move, Point::new(200.0, 400.0));
+    h.event(PointerPhase::Move, Point::new(600.0, 400.0));
+    h.event(PointerPhase::Up, Point::new(600.0, 400.0));
+    h.settle();
+    assert_eq!(app_nav().inner_stack_for_tests(), stack, "nothing popped");
 }

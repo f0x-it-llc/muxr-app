@@ -69,6 +69,8 @@ pub struct WorkbenchUi {
     pub rail_revealed: RwSignal<bool>,
     /// The last [`Self::reveal_navigator_requests`] value acted on.
     reveal_seen: RwSignal<u64>,
+    /// The stage location the last frame build saw: a different one means something navigated.
+    route_seen: RwSignal<String>,
     /// A sheet a Compact page opens once on its next build: what a transient Tablet surface
     /// becomes when the window crosses the size-class line.
     pub reopen_as_sheet: RwSignal<Option<SheetKind>>,
@@ -115,6 +117,7 @@ impl WorkbenchUi {
                 overlay_progress: RwSignal::new(None),
                 rail_revealed: RwSignal::new(false),
                 reveal_seen: RwSignal::new(0),
+                route_seen: RwSignal::new(String::new()),
                 reopen_as_sheet: RwSignal::new(None),
                 last_arrangement: RwSignal::new(None),
             });
@@ -236,6 +239,16 @@ impl WorkbenchUi {
         }
     }
 
+    /// Every navigation from the overlay (a session, tab or pane pick, a strip pick, a command)
+    /// changes the stage's location, so this one check closes the overlay after any of them.
+    fn note_location(&self, location: String) {
+        if self.route_seen.get_untracked() == location {
+            return;
+        }
+        self.route_seen.set(location);
+        self.close_overlay();
+    }
+
     /// Acts once on the request `requests` numbers, as the frame that saw it decided.
     fn take_reveal(&self, requests: u64, reveal: Reveal) {
         if self.reveal_seen.get_untracked() == requests {
@@ -320,6 +333,10 @@ pub(crate) fn workbench_page(
     let overlay_ok = rails[index] == RailState::Hidden;
     if !overlay_ok && ui.overlay_open.get_untracked() {
         spawn_local(async move { ui.close_overlay() });
+    }
+    let location = format!("{:?}", nav.route_observer().current());
+    if location != ui.route_seen.get_untracked() {
+        spawn_local(async move { ui.note_location(location) });
     }
     let requests = ui.reveal_navigator_requests.get();
     if requests != ui.reveal_seen.get_untracked() {
