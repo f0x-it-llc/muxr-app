@@ -2,7 +2,7 @@
 //! Every push goes through [`Actions`], which pauses the controller's mock poll first; both cadence
 //! loops re-resolve `layout_refresh_secs` before every sleep.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -99,6 +99,30 @@ pub fn rain_overlay_builds_for_tests() -> usize {
 /// Opts the process out of the loading rain: page-level suites tap under a pinned frame clock an overlay never advances.
 pub fn set_loading_rain_for_tests(enabled: bool) {
     LOADING_RAIN.store(enabled, Ordering::Relaxed);
+}
+
+/// What a body slot is handed: the page's own handles, none of them workbench types.
+#[derive(Clone)]
+pub struct BodyInput {
+    pub actions: Actions,
+    pub connection: Arc<ConnectionController>,
+    pub rule: Responsive,
+}
+
+/// Answers the view to show in place of the Tablet master-detail body, or `None` to keep it.
+pub type BodySlot = Rc<dyn Fn(&BodyInput) -> Option<AnyView<SessionsState>>>;
+
+thread_local! {
+    static BODY_SLOT: RefCell<Option<BodySlot>> = const { RefCell::new(None) };
+}
+
+pub fn install_body_slot(slot: BodySlot) {
+    BODY_SLOT.with(|cell| *cell.borrow_mut() = Some(slot));
+}
+
+fn body_from_slot(input: &BodyInput) -> Option<AnyView<SessionsState>> {
+    let slot = BODY_SLOT.with(|cell| cell.borrow().clone())?;
+    slot(input)
 }
 
 pub fn sessions_page(
@@ -898,13 +922,26 @@ impl Component for SessionsScreen {
             colors.base
         };
 
-        let live_scroller = list_view(
-            list_pieces(&sessions, loaded, settled, &rows, &colors, &layout),
-            &layout,
-            true,
-        );
+        let slot_body = rule
+            .is_tablet()
+            .then(|| {
+                body_from_slot(&BodyInput {
+                    actions: state.actions.clone(),
+                    connection: Arc::clone(&state.connection),
+                    rule,
+                })
+            })
+            .flatten();
+        let has_slot_body = slot_body.is_some();
         // Always a `Stack`: an erased child type flipping Some to None tears the pod under it down.
-        let mut children = vec![any(live_scroller)]; // erasure: keep accumulator into Vec<AnyView>
+        let mut children = vec![match slot_body {
+            Some(body) => body,
+            None => any(list_view(
+                list_pieces(&sessions, loaded, settled, &rows, &colors, &layout),
+                &layout,
+                true,
+            )),
+        }]; // erasure: keep accumulator into Vec<AnyView>
         if !loading_done {
             RAIN_BUILDS.fetch_add(1, Ordering::SeqCst);
             let (overlay_pieces, stale) = if settled {
@@ -943,6 +980,7 @@ impl Component for SessionsScreen {
         );
         let list = Stack(children);
         let mut bands = match layout {
+            _ if has_slot_body => vec![flexible(1, list)],
             ListLayout::Compact { .. } => vec![inflexible(strip), flexible(1, list)],
             ListLayout::Tablet { full, .. } => {
                 let detail = widgets::detail_pane(
@@ -1175,6 +1213,15 @@ impl Actions {
         }
         self.pause_for_push();
         self.app_nav.open_terminal(&terminal_location(id, None));
+    }
+
+    /// Attach to `id` with `tab` (0-based position) in front.
+    pub fn attach_tab(&self, id: &str, tab: u32) {
+        if self.controller.is_offline() {
+            return;
+        }
+        self.pause_for_push();
+        self.app_nav.open_terminal(&terminal_tab_location(id, tab));
     }
 
     /// Attach to `id` carrying a Tablet pane pill's `(tab, pane id)` target; until attach-into-pane

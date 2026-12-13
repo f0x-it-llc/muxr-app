@@ -19,8 +19,9 @@ use crate::AppState;
 use crate::connection::ConnectionController;
 use crate::features::connect::presentation::pages::{add_server_page, connect_page};
 use crate::features::monitor::presentation::pages::monitor_page;
-use crate::features::sessions::presentation::pages::sessions_page;
+use crate::features::sessions::presentation::pages::{BodyInput, install_body_slot, sessions_page};
 use crate::features::sessions::presentation::widgets::host_of;
+use crate::features::settings::di::workbench_prefs;
 use crate::features::settings::presentation::app_pages::app_settings_page;
 use crate::features::settings::presentation::pages::settings_page;
 use crate::features::settings::presentation::theme_credits_page::theme_credits_page;
@@ -837,11 +838,46 @@ pub(crate) fn session_guard_with(
 
 /// `/` is declared first: the pathless shell matches the empty segment list too, and the first
 /// match wins.
+/// Goes to the map: the stage's own switch to the sessions page, as the Map mode does.
+pub fn open_map() {
+    app_nav().switch_leaf(SESSIONS_ROUTE);
+}
+
+/// With the workbench on, the sessions page shows the map in place of its master-detail.
+fn install_map_body() {
+    install_body_slot(Rc::new(|input: &BodyInput| {
+        if !(input.rule.is_tablet() && workbench_prefs().enabled) {
+            return None;
+        }
+        let actions = input.actions.clone();
+        let env = crate::workbench::map::view::MapEnv {
+            sessions: Arc::clone(&actions.controller),
+            connection: Arc::clone(&input.connection),
+            overlays: actions.overlays.clone(),
+            open_tab: {
+                let actions = actions.clone();
+                Rc::new(move |id: &str, tab| actions.attach_tab(id, tab))
+            },
+            attach: {
+                let actions = actions.clone();
+                Rc::new(move |id: &str| actions.attach(id))
+            },
+            rename: {
+                let actions = actions.clone();
+                Rc::new(move |id: &str| actions.open_rename_dialog(id))
+            },
+            kill: Rc::new(move |id: &str| actions.open_kill_dialog(id)),
+        };
+        Some(crate::workbench::map::view::map_body(env))
+    }));
+}
+
 pub(crate) fn build_routes(
     inner: &NavigatorController<AppState>,
     overlays: &NavigatorController<AppState>,
     connection: Arc<ConnectionController>,
 ) -> Vec<Route<AppState>> {
+    install_map_body();
     vec![
         Route::new(CONNECT_LOCATION, {
             let overlays = overlays.clone();

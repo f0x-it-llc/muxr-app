@@ -178,6 +178,12 @@ pub fn tab_shows_fullscreen(tab: &TabEntry) -> bool {
     tab.fullscreen_active || tab.panes.iter().any(|pane| pane.is_fullscreen)
 }
 
+/// Whether a converging pinch goes to the map: only while no pane is fullscreen, which keeps the
+/// pinch that exits one.
+pub fn pinch_opens_map(tab: Option<&TabEntry>) -> bool {
+    !tab.is_some_and(tab_shows_fullscreen)
+}
+
 /// A full relist under a live agents stream, as a safety net.
 const AGENTS_SAFETY_RELIST: Duration = Duration::from_secs(30);
 

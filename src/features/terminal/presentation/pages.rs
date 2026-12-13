@@ -45,7 +45,7 @@ use crate::ui::topbar::{BAR_HEIGHT, icon_button};
 
 use super::actions::{AfterCommit, rail_view};
 use super::chrome::WRAP_PAD;
-use super::controller::{LiveSession, TerminalController, tab_shows_fullscreen};
+use super::controller::{LiveSession, TerminalController, pinch_opens_map, tab_shows_fullscreen};
 use super::keybar;
 use super::keyrail::{KeyRail, key_rail};
 use super::term;
@@ -614,19 +614,33 @@ impl Component for TerminalScreen {
                 })
             };
             // Read-only is fixed for the mount, so this untracked read is the whole gate.
-            let on_pinch: Option<term::PinchSink> = if controller.is_pane_attached()
-                || state.actions.connection.is_read_only.get_untracked()
-            {
+            let fullscreen_blocked = controller.is_pane_attached()
+                || state.actions.connection.is_read_only.get_untracked();
+            let map_pinch = Responsive::of(use_context::<WindowMetrics>()).is_tablet()
+                && workbench_prefs().enabled;
+            let on_pinch: Option<term::PinchSink> = if fullscreen_blocked && !map_pinch {
                 None
             } else {
                 let controller = Arc::clone(&controller);
                 let selection = session.selection.clone();
                 Some(Rc::new(
                     move |intent: term::PinchIntent, focal: frust::authoring::Point| {
+                        let tab = controller.effective_tab_entry();
+                        if map_pinch
+                            && intent == term::PinchIntent::ExitFullscreen
+                            && pinch_opens_map(tab.as_ref())
+                        {
+                            frust::perform_haptic(frust::HapticFeedback::Selection);
+                            crate::routes::open_map();
+                            return;
+                        }
+                        if fullscreen_blocked {
+                            return;
+                        }
                         let Some(cell) = selection.cell_at(focal) else {
                             return;
                         };
-                        let Some(tab) = controller.effective_tab_entry() else {
+                        let Some(tab) = tab else {
                             return;
                         };
                         let Some((pane_id, is_plugin)) =
