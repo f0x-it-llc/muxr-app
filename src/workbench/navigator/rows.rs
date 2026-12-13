@@ -9,8 +9,8 @@ use frust::authoring::{
     route_event_single, teardown_child,
 };
 use frust::{
-    AnyView, CrossAxisAlignment, EdgeInsets, NavigatorController, Padding, PopResult, Set,
-    SizedBox, View, any, icons, row, text,
+    AnyView, CrossAxisAlignment, EdgeInsets, GetUntracked, NavigatorController, Padding, PopResult,
+    Set, SizedBox, View, any, icons, row, text,
 };
 use frust_glyph::{
     BadgeVariant, MenuEntry, avatar, glyph_list_row, menu_item, menu_item_danger, menu_separator,
@@ -18,6 +18,7 @@ use frust_glyph::{
 };
 
 use crate::AppState;
+use crate::connection::CAP_ATTACH_VIEW_ONLY;
 use crate::features::sessions::di::NavigatorActions;
 use crate::features::sessions::domain::entities::SessionBackend;
 use crate::features::terminal::di::{TerminalCommand, run_terminal_command};
@@ -30,11 +31,14 @@ use crate::ui::topbar::icon_button;
 use crate::workbench::mode::{StageMode, mode_of};
 use crate::workbench::shell::WorkbenchUi;
 
+use super::source::NavigatorSource;
+
 use super::model::{AgentRow, NavRow, NavSection, SessionRow, TabRow};
 
 pub const SAVED_CAPTION: &str = "saved";
 pub const ONE_SESSION_CAPTION: &str = "one session";
 pub const MENU_INFO: &str = "Info";
+pub const MENU_VIEW_ONLY: &str = "Attach view only";
 pub const MENU_RENAME: &str = "Rename";
 pub const MENU_KILL: &str = "Kill";
 const TAB_INDENT: f64 = 20.0;
@@ -250,6 +254,7 @@ pub fn agent_row(agent: &AgentRow, ctx: &Rc<RowCtx>) -> AnyView<AppState> {
 #[derive(Clone, Copy)]
 enum SessionChoice {
     Info,
+    ViewOnly,
     Rename,
     Kill,
 }
@@ -258,12 +263,13 @@ fn session_menu_button(session: &SessionRow, ctx: &Rc<RowCtx>) -> impl View<AppS
     let anchor = Rc::new(Cell::new(Rect::ZERO));
     let at = Rc::clone(&anchor);
     let (id, read_only) = (session.id.clone(), ctx.read_only);
+    let can_watch = can_attach_view_only(read_only);
     let actions = ctx.actions.clone();
     let button = icon_button(
         icons::MORE_HORIZ,
         session_actions_label(&session.name),
         move |state: &mut AppState| {
-            open_session_menu(state, &actions, &id, read_only, at.get());
+            open_session_menu(state, &actions, &id, (read_only, can_watch), at.get());
         },
     )
     .ink(ctx.colors.fg_dim)
@@ -276,9 +282,26 @@ fn session_menu_button(session: &SessionRow, ctx: &Rc<RowCtx>) -> impl View<AppS
     }
 }
 
-fn session_menu(read_only: bool) -> (Vec<MenuEntry>, Vec<Option<SessionChoice>>) {
+/// A read-write credential on a server that honours `AttachReq.view_only`.
+fn can_attach_view_only(read_only: bool) -> bool {
+    !read_only
+        && NavigatorSource::current().is_some_and(|source| {
+            source
+                .sessions()
+                .connection
+                .server_info
+                .get_untracked()
+                .is_some_and(|info| info.supports(CAP_ATTACH_VIEW_ONLY))
+        })
+}
+
+fn session_menu(read_only: bool, can_watch: bool) -> (Vec<MenuEntry>, Vec<Option<SessionChoice>>) {
     let mut entries = vec![menu_item(MENU_INFO)];
     let mut choices = vec![Some(SessionChoice::Info)];
+    if can_watch {
+        entries.push(menu_item(MENU_VIEW_ONLY));
+        choices.push(Some(SessionChoice::ViewOnly));
+    }
     if !read_only {
         entries.push(menu_item(MENU_RENAME));
         choices.push(Some(SessionChoice::Rename));
@@ -294,20 +317,26 @@ fn open_session_menu(
     state: &mut AppState,
     actions: &NavigatorActions,
     id: &str,
-    read_only: bool,
+    (read_only, can_watch): (bool, bool),
     anchor: Rect,
 ) {
     let (actions, id) = (actions.clone(), id.to_string());
     show_glyph_menu(
         &state.overlays,
         anchor,
-        move || session_menu(read_only).0,
+        move || session_menu(read_only, can_watch).0,
         move |state: &mut AppState, result: PopResult| {
             let Some(index) = result.take::<usize>() else {
                 return;
             };
-            match session_menu(read_only).1.get(index).copied().flatten() {
+            match session_menu(read_only, can_watch)
+                .1
+                .get(index)
+                .copied()
+                .flatten()
+            {
                 Some(SessionChoice::Info) => open_info(&id),
+                Some(SessionChoice::ViewOnly) => actions.attach_view_only(state, &id),
                 Some(SessionChoice::Rename) => actions.open_rename_dialog(state, &id),
                 Some(SessionChoice::Kill) => actions.open_kill_dialog(state, &id),
                 None => {}

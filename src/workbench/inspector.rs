@@ -19,7 +19,7 @@ use frust_glyph::{
 };
 
 use crate::AppState;
-use crate::connection::{BackendVersion, CAP_SESSION_CLIENTS};
+use crate::connection::{BackendVersion, CAP_ATTACH_VIEW_ONLY, CAP_SESSION_CLIENTS};
 use crate::features::sessions::di::{NavigatorActions, SessionsController, ShellSessions};
 use crate::features::sessions::domain::entities::{
     Session, SessionAgent, SessionBackend, SessionClient, TabSummary, ThirdMetric,
@@ -39,6 +39,7 @@ pub const INSPECTOR_LABEL: &str = "Session inspector";
 pub const CLOSE_LABEL: &str = "Close inspector";
 pub const RENAME_LABEL: &str = "rename\u{2026}";
 pub const DETACH_LABEL: &str = "detach";
+pub const VIEW_ONLY_LABEL: &str = "attach view only";
 pub const KILL_LABEL: &str = "kill\u{2026}";
 pub const THIS_DEVICE: &str = "this device";
 pub const INSPECTOR_WIDTH: f64 = 360.0;
@@ -73,6 +74,7 @@ struct Inspected {
     /// The terminal holds this session.
     attached: bool,
     read_only: bool,
+    can_view_only: bool,
     backend_version: Option<String>,
     clients_listed: bool,
     clients: Vec<SessionClient>,
@@ -123,6 +125,9 @@ fn inspect(env: &InspectorEnv) -> Option<Inspected> {
     Some(Inspected {
         attached: attached_id(&env.source).as_deref() == Some(id.as_str()),
         read_only: info.as_ref().is_some_and(|info| info.is_read_only),
+        can_view_only: info
+            .as_ref()
+            .is_some_and(|info| !info.is_read_only && info.supports(CAP_ATTACH_VIEW_ONLY)),
         backend_version: info
             .as_ref()
             .and_then(|info| version_of(&info.backend_versions, session.backend)),
@@ -488,7 +493,19 @@ fn footer(env: &InspectorEnv, found: &Inspected) -> impl View<AppState> + use<> 
             .style(ButtonStyle::Danger),
         );
     }
-    Padding(EdgeInsets::all(PAD), actions)
+    let mut footer = column::<AppState>()
+        .gap(spacing::SM)
+        .cross_axis(CrossAxisAlignment::Stretch);
+    if found.can_view_only {
+        let (watch, at) = (env.actions.clone(), session.id.clone());
+        footer = footer.child(
+            button(VIEW_ONLY_LABEL, move |state: &mut AppState| {
+                watch.attach_view_only(state, &at)
+            })
+            .style(ButtonStyle::Secondary),
+        );
+    }
+    Padding(EdgeInsets::all(PAD), footer.child(actions))
 }
 
 /// The dock around `stage`: closed it is the stage alone; open, the panel lies over its trailing

@@ -47,7 +47,8 @@ use crate::net::wake::WakeReason;
 use crate::responsive::Responsive;
 use crate::routes::{
     MONITOR_ROUTE, Nav, TERMINAL_PANE_QUERY_KEY, TERMINAL_SESSION_QUERY_KEY,
-    TERMINAL_SPACE_QUERY_KEY, TERMINAL_TAB_QUERY_KEY, app_nav, sessions_back_signal,
+    TERMINAL_SPACE_QUERY_KEY, TERMINAL_TAB_QUERY_KEY, TERMINAL_VIEW_ONLY, TERMINAL_VIEW_QUERY_KEY,
+    app_nav, sessions_back_signal,
 };
 use crate::ui::dialogs::{confirm_dialog, name_input_dialog};
 use crate::ui::palette::Palette;
@@ -228,6 +229,18 @@ fn toggled(collapsed: &[SessionBackend], backend: SessionBackend) -> Vec<Session
     } else {
         collapsed.iter().copied().chain([backend]).collect()
     }
+}
+
+/// The served backends a create can land on, in display order; zellij when the server advertises none.
+fn creatable_backends(available: &[SessionBackend]) -> Vec<SessionBackend> {
+    if available.is_empty() {
+        return vec![SessionBackend::Zellij];
+    }
+    group_by_backend(&[], available)
+        .into_iter()
+        .filter(BackendGroup::can_create)
+        .map(|group| group.backend)
+        .collect()
 }
 
 /// The backend a create without a group behind it lands on: the first available one that offers a
@@ -1250,6 +1263,51 @@ impl Actions {
         self.app_nav.open_terminal(&location);
     }
 
+    /// Attach to `id` as a watcher for this attach alone.
+    pub fn attach_view_only(&self, id: &str) {
+        if self.controller.is_offline() {
+            return;
+        }
+        self.pause_for_push();
+        self.app_nav.open_terminal(&terminal_view_only_location(id));
+    }
+
+    /// The create dialog for a place no group fixes a backend for: it offers the served backends
+    /// that can create, and `Create & attach` lands on the new session's terminal. Nothing opens
+    /// for a read-only credential.
+    pub fn open_new_session_dialog(&self) {
+        let connection = expect_connection_controller();
+        let info = connection.server_info.get_untracked();
+        let read_only = connection.is_read_only.get_untracked()
+            || info.as_ref().is_some_and(|info| info.is_read_only);
+        if self.controller.is_offline() || read_only {
+            return;
+        }
+        let served = widgets::available_backends(info.as_ref());
+        let backends = creatable_backends(&served);
+        self.pause_for_push();
+        let actions = self.clone();
+        widgets::open_new_session_dialog_for(
+            &self.overlays,
+            widgets::BackendChoice::Pick(backends),
+            move |_app: &mut AppState, name: String, backend: SessionBackend| {
+                let actions = actions.clone();
+                spawn_local(async move {
+                    actions.controller.create(name.clone(), backend).await;
+                    let made = actions
+                        .controller
+                        .sessions
+                        .get_untracked()
+                        .into_iter()
+                        .find(|session| session.name == name && session.backend == backend);
+                    if let Some(made) = made {
+                        actions.attach(&made.id);
+                    }
+                });
+            },
+        );
+    }
+
     pub fn open_create_dialog(&self, backend: SessionBackend) {
         if self.controller.is_offline() {
             return;
@@ -1425,6 +1483,16 @@ impl NavigatorActions {
         self.actions(state).open_create_dialog(backend);
     }
 
+    /// The create dialog with a multiplexer choice, for places no backend group fixes.
+    pub fn open_new_session_dialog(&self, state: &AppState) {
+        self.actions(state).open_new_session_dialog();
+    }
+
+    /// Attach to `id` as a watcher; the terminal sends no input for it.
+    pub fn attach_view_only(&self, state: &AppState, id: &str) {
+        self.actions(state).attach_view_only(id);
+    }
+
     pub fn open_rename_dialog(&self, state: &AppState, id: &str) {
         self.actions(state).open_rename_dialog(id);
     }
@@ -1559,6 +1627,13 @@ fn terminal_location(id: &str, pane: Option<(u32, u32)>) -> String {
 }
 
 /// The `/terminal` location for `id` aimed at one tab, with no pane.
+fn terminal_view_only_location(id: &str) -> String {
+    format!(
+        "{}&{TERMINAL_VIEW_QUERY_KEY}={TERMINAL_VIEW_ONLY}",
+        terminal_location(id, None)
+    )
+}
+
 fn terminal_tab_location(id: &str, tab: u32) -> String {
     format!(
         "{}&{TERMINAL_TAB_QUERY_KEY}={tab}",

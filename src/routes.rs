@@ -62,6 +62,9 @@ pub const TERMINAL_SESSION_QUERY_KEY: &str = "session";
 pub const TERMINAL_TAB_QUERY_KEY: &str = "tab";
 pub const TERMINAL_PANE_QUERY_KEY: &str = "pane";
 pub const TERMINAL_SPACE_QUERY_KEY: &str = "space";
+/// `view=only` attaches as a watcher for that attach alone.
+pub const TERMINAL_VIEW_QUERY_KEY: &str = "view";
+pub const TERMINAL_VIEW_ONLY: &str = "only";
 
 pub const CONNECT_MODE_QUERY_KEY: &str = "mode";
 pub const CONNECT_MODE_ADD: &str = "add";
@@ -297,6 +300,11 @@ impl BarFullscreen {
 }
 
 impl Nav {
+    /// The shell's inner navigator, whose depth the sessions poll pause measures.
+    pub(crate) fn inner_navigator(&self) -> NavigatorController<AppState> {
+        self.inner.clone()
+    }
+
     /// Guarded; an in-shell push lands on the inner navigator and issues no outer op.
     pub fn push(&self, location: &str) {
         self.navigate(location, Verb::Push);
@@ -864,7 +872,11 @@ fn install_map_body() {
                 let actions = actions.clone();
                 Rc::new(move |id: &str| actions.open_rename_dialog(id))
             },
-            kill: Rc::new(move |id: &str| actions.open_kill_dialog(id)),
+            kill: {
+                let actions = actions.clone();
+                Rc::new(move |id: &str| actions.open_kill_dialog(id))
+            },
+            new_session: Rc::new(move || actions.open_new_session_dialog()),
         };
         Some(crate::workbench::map::view::map_body(env))
     }));

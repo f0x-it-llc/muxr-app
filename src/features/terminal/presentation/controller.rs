@@ -82,6 +82,8 @@ pub struct TerminalController {
     /// Entered once per mount; there is no path back.
     pub live: RwSignal<bool>,
     live_attached: AtomicBool,
+    /// Set once from the route's `view=only` before the first attach; the feed asks for a watcher.
+    view_only: AtomicBool,
     pub link: RwSignal<Option<LinkStatus>>,
     /// The retry schedule while the link is down, `next_in` in whole seconds so a countdown writes
     /// once a second.
@@ -389,6 +391,7 @@ impl TerminalController {
             next_epoch: AtomicU64::new(1),
             live: RwSignal::new(false),
             live_attached: AtomicBool::new(false),
+            view_only: AtomicBool::new(false),
             link: RwSignal::new(None),
             reconnect: RwSignal::new(None),
             grid_cells: RwSignal::new(None),
@@ -2079,6 +2082,15 @@ impl TerminalController {
         self.live.set(true);
     }
 
+    /// Whether this attach was asked to watch only; the credential's own read-only flag is separate.
+    pub fn is_view_only(&self) -> bool {
+        self.view_only.load(Ordering::Relaxed)
+    }
+
+    pub fn set_view_only(&self, view_only: bool) {
+        self.view_only.store(view_only, Ordering::Relaxed);
+    }
+
     pub fn attached_session(&self) -> Option<String> {
         if self.live_attached.load(Ordering::Relaxed) {
             self.session_id.clone()
@@ -2747,7 +2759,7 @@ impl LiveSession {
                 auth_expired: Arc::new(AtomicBool::new(false)),
                 resume: controller.resume_slot(),
                 client: Arc::new(Mutex::new(None)),
-                view_only: false,
+                view_only: controller.is_view_only(),
             };
             let (cols, rows) = emulator.borrow().size();
             let feed = spec.attach(cols, rows)?;

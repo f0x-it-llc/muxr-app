@@ -315,7 +315,7 @@ pub fn terminal_chrome() -> Option<TerminalChrome> {
     controller.session_id()?;
     let pane_ordinal = controller.stage_pane_ordinal();
     Some(TerminalChrome {
-        read_only: actions.connection.is_read_only.get(),
+        read_only: actions.connection.is_read_only.get() || controller.is_view_only(),
         tabs: controller.tab_chips(),
         crumbs: controller.stage_crumb_labels(),
         pane_ordinal,
@@ -422,6 +422,9 @@ impl Component for TerminalScreen {
         let space = app_nav
             .param(crate::routes::TERMINAL_SPACE_QUERY_KEY)
             .filter(|value| !value.is_empty());
+        let view_only = app_nav
+            .param(crate::routes::TERMINAL_VIEW_QUERY_KEY)
+            .is_some_and(|value| value == crate::routes::TERMINAL_VIEW_ONLY);
         let placement = app_nav.placement();
         let adopted = adopt_terminal(&session, placement);
         let swapped_in = adopted.is_some();
@@ -444,6 +447,7 @@ impl Component for TerminalScreen {
                     })
                 });
                 controller.set_attach_target_in_space(space, tab, pane);
+                controller.set_view_only(view_only);
                 (owner, controller, None)
             }
         };

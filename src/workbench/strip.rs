@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use frust::{
-    ButtonStyle, CrossAxisAlignment, Get, IconSource, NavigatorController, PopResult, SizedBox,
-    View, button, column, icons, semantics, text,
+    ButtonStyle, CrossAxisAlignment, Get, GetUntracked, IconSource, NavigatorController, PopResult,
+    SizedBox, View, button, column, icons, semantics, text,
 };
 use frust_glyph::{
     BadgeVariant, RailItem, avatar, glyph_dialog, glyph_rail, rail_item, show_glyph_dialog,
@@ -23,6 +23,7 @@ use crate::features::servers::di::{
     strip_gate,
 };
 use crate::features::servers::domain::entities::{FaceKind, ServerFace, SessionGlimpse};
+use crate::features::sessions::di::NavigatorActions;
 use crate::features::terminal::di::terminal_facts;
 use crate::routes::Nav;
 use crate::ui::palette::{Palette, active_theme, inked};
@@ -45,9 +46,11 @@ const SWITCH_LABEL_PREFIX: &str = "switch to ";
 const CANCEL_LABEL: &str = "Cancel";
 pub const LOCK_LABEL: &str = "Lock keyring";
 pub const DISCONNECT_LABEL: &str = "Disconnect";
+pub const NEW_SESSION_LABEL: &str = "New session\u{2026}";
 
 #[derive(Clone, Copy)]
 enum LiveChoice {
+    NewSession,
     Lock,
     Disconnect,
 }
@@ -249,6 +252,15 @@ fn open_live_menu(
     face: &ServerFace,
 ) {
     let (title, posture) = (face.label.clone(), posture_text(face.trust_mode));
+    let can_create = !face.read_only
+        && NavigatorSource::current().is_some_and(|source| {
+            let connection = source.sessions().connection;
+            !connection.is_read_only.get_untracked()
+                && !connection
+                    .server_info
+                    .get_untracked()
+                    .is_some_and(|info| info.is_read_only)
+        });
     let page = state.overlays.clone();
     let (switcher, nav) = (Arc::clone(switcher), nav.clone());
     show_glyph_dialog(
@@ -259,14 +271,19 @@ fn open_live_menu(
                 move |_state: &mut AppState| page.pop_with_result(PopResult::of(choice))
             };
             let cancel = page.clone();
-            glyph_dialog()
-                .title(title.clone())
-                .body(posture)
-                .action(
-                    button(CANCEL_LABEL, move |_state: &mut AppState| cancel.pop())
-                        .style(ButtonStyle::Ghost)
+            let mut dialog = glyph_dialog().title(title.clone()).body(posture).action(
+                button(CANCEL_LABEL, move |_state: &mut AppState| cancel.pop())
+                    .style(ButtonStyle::Ghost)
+                    .small(),
+            );
+            if can_create {
+                dialog = dialog.action(
+                    button(NEW_SESSION_LABEL, choose(LiveChoice::NewSession))
+                        .style(ButtonStyle::Secondary)
                         .small(),
-                )
+                );
+            }
+            dialog
                 .action(
                     button(DISCONNECT_LABEL, choose(LiveChoice::Disconnect))
                         .style(ButtonStyle::Ghost)
@@ -278,12 +295,23 @@ fn open_live_menu(
                         .small(),
                 )
         },
-        move |_state: &mut AppState, result: PopResult| match result.take::<LiveChoice>() {
+        move |state: &mut AppState, result: PopResult| match result.take::<LiveChoice>() {
+            Some(LiveChoice::NewSession) => open_new_session(state, &nav),
             Some(LiveChoice::Lock) => switcher.lock(&nav),
             Some(LiveChoice::Disconnect) => switcher.disconnect_live(&nav),
             None => {}
         },
     );
+}
+
+/// The live server's new-session dialog with its multiplexer choice; nothing without a frame's
+/// session list to create into.
+fn open_new_session(state: &mut AppState, nav: &Nav) {
+    let Some(source) = NavigatorSource::current() else {
+        return;
+    };
+    NavigatorActions::new(&nav.inner_navigator(), source.sessions().controller)
+        .open_new_session_dialog(state);
 }
 
 /// What the peek shows beside its title, from the cached face.

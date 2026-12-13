@@ -41,6 +41,7 @@ use super::thumb::{THUMB_W, ThumbHandlers, tab_thumb};
 pub const MAP_TITLE: &str = "map";
 pub const ALL_SERVERS_LABEL: &str = "all servers";
 pub const CLOSE_LABEL: &str = "close \u{2318}\u{21e7}M";
+pub const NEW_SESSION_LABEL: &str = "new session";
 pub const ZOOM_OUT_LABEL: &str = "Zoom out";
 pub const ZOOM_IN_LABEL: &str = "Zoom in";
 pub const UNLOCK_CAPTION: &str = "tap to unlock";
@@ -71,6 +72,8 @@ pub struct MapEnv {
     pub attach: Rc<dyn Fn(&str)>,
     pub rename: Rc<dyn Fn(&str)>,
     pub kill: Rc<dyn Fn(&str)>,
+    /// Opens the new-session dialog with its multiplexer choice.
+    pub new_session: Rc<dyn Fn()>,
 }
 
 #[derive(Clone)]
@@ -202,7 +205,10 @@ pub fn map_body<S: 'static>(env: MapEnv) -> AnyView<S> {
     let counts = chip_counts(&input);
     let this_server = live_label(&faces, &env.connection);
     let env = Rc::new(env);
-    let header = header_view::<S>(&ui, &this_server, &counts, &colors);
+    let read_only =
+        env.connection.is_read_only.get() || info.as_ref().is_some_and(|info| info.is_read_only);
+    let new_session = (!read_only).then(|| Rc::clone(&env.new_session));
+    let header = header_view::<S>(&ui, &this_server, &counts, &colors, new_session);
     let regions: Vec<AnyView<S>> = regions
         .iter()
         .map(|region| region_view(region, &env, &colors))
@@ -259,6 +265,7 @@ fn header_view<S: 'static>(
     this_server: &str,
     counts: &super::model::ChipCounts,
     colors: &Palette,
+    new_session: Option<Rc<dyn Fn()>>,
 ) -> impl View<S> + use<S> {
     let theme = active_theme();
     let scope = ui.scope;
@@ -328,6 +335,14 @@ fn header_view<S: 'static>(
             level.can_zoom_in(),
             level.zoomed_in(),
         ));
+    let create = new_session.map(|open| {
+        let press = GestureDetector(Padding(
+            EdgeInsets::symmetric(10.0, 6.0),
+            text("+").style(inked(&theme.type_scale.title_small, colors.amber)),
+        ))
+        .on_tap(move |_state: &mut S| open());
+        semantics(press).label(NEW_SESSION_LABEL).role(Role::Button)
+    });
     let nav = app_nav();
     let close = {
         let press = GestureDetector(Padding(
@@ -341,17 +356,20 @@ fn header_view<S: 'static>(
         });
         semantics(press).label("Close map").role(Role::Button)
     };
+    let mut bar = row::<S>()
+        .cross_axis(CrossAxisAlignment::Center)
+        .child(text(MAP_TITLE).style(inked(&theme.type_scale.title_small, colors.fg)));
+    if let Some(create) = create {
+        bar = bar.child(create);
+    }
+    let bar = bar
+        .child(SizedBox::<S>(Some(12.0), None))
+        .child(scope_control)
+        .child(SizedBox::<S>(Some(12.0), None))
+        .flex(1, chips);
     SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(Padding(
         EdgeInsets::symmetric(16.0, 0.0),
-        row::<S>()
-            .cross_axis(CrossAxisAlignment::Center)
-            .child(text(MAP_TITLE).style(inked(&theme.type_scale.title_small, colors.fg)))
-            .child(SizedBox::<S>(Some(12.0), None))
-            .child(scope_control)
-            .child(SizedBox::<S>(Some(12.0), None))
-            .flex(1, chips)
-            .child(zoom)
-            .child(close),
+        bar.child(zoom).child(close),
     ))
 }
 
