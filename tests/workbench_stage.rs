@@ -17,7 +17,6 @@ use muxr::features::terminal::presentation::controller::TerminalController;
 
 use muxr::agents::AgentStatus;
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
-use muxr::features::sessions::di::expect_mock_sessions_repository;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
 };
@@ -118,10 +117,6 @@ impl Harness {
         root.set_theme(Box::new(frust_glyph::baseline()));
         root.set_insets(insets);
         let state = MuxrApp.init();
-        if session != "herdr:herdr" {
-            // The mock's one blocked agent would raise a needs-you card over the stage.
-            expect_mock_sessions_repository().seed_agents_for_tests("herdr:herdr", None);
-        }
         reprovide_metrics(metrics(size, insets));
         let mut h = Harness {
             root,
@@ -800,6 +795,9 @@ fn a_tap_inside_a_pane_under_its_chip_still_focuses_it() {
     h.pump_until("the chip", |h| {
         label_starting(h, "\u{25c6} needs you \u{b7} ")
     });
+    // The server's own blocked agent raises a card at the top right; dismiss it first.
+    h.pump_until("the needs-you card", |h| h.shown("Dismiss"));
+    h.tap_label("Dismiss");
     let geo = geometry();
     let tab = controller.effective_tab_entry().expect("a tab");
     let marks = pane_marks(&tab.panes, geo, false, false, false);

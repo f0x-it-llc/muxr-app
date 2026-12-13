@@ -19,7 +19,9 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     seed_pane_text_for_tests, verb_log_for_tests,
 };
 use muxr::features::terminal::domain::entities::PaneText;
-use muxr::routes::app_nav;
+use muxr::features::terminal::domain::feed::LinkStatus;
+use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
+use muxr::routes::{SETTINGS_ROUTE, app_nav};
 use muxr::workbench::needs_you::{
     ESC_LABEL, NeedsYou, OPEN_LABEL, SEND_LABEL, SWITCHER_LABEL, fetches_for_tests,
 };
@@ -395,4 +397,73 @@ fn the_open_palette_suppresses_the_cards() {
     h.pump_until("the card", |h| h.shown(OPEN_LABEL));
     WorkbenchUi::ensure().palette_open.set(true);
     h.pump_until("the card hidden", |h| !h.shown(SEND_LABEL));
+}
+
+const CARD: &str = "\u{25c6} codex needs you";
+
+fn top_of(h: &Harness, label: &str) -> f64 {
+    node_by_label(&h.root, label)
+        .and_then(|node| node.bounds())
+        .unwrap_or_else(|| panic!("no bounds for {label:?} in {:?}", labels(h)))
+        .y0
+}
+
+fn bottom_of(h: &Harness, label: &str) -> f64 {
+    node_by_label(&h.root, label)
+        .and_then(|node| node.bounds())
+        .unwrap_or_else(|| panic!("no bounds for {label:?} in {:?}", labels(h)))
+        .y1
+}
+
+#[test]
+fn a_disconnected_band_keeps_its_retry_above_the_card_and_reachable() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh(HERDR, true);
+    let controller = debug_controller().expect("mounted");
+    controller.enter_live();
+    h.settle();
+    h.pump_until("the live grid", |_| debug_live_probe().is_some());
+    inject(vec![blocked(1, 7, 9)]);
+    controller.link.set(Some(LinkStatus::Disconnected));
+    h.pump_until("the band and the card", |h| {
+        h.shown("Retry") && h.shown(CARD)
+    });
+    h.settle();
+    assert!(
+        top_of(&h, CARD) >= bottom_of(&h, "Retry"),
+        "the card starts at {} under the band's action ending at {}",
+        top_of(&h, CARD),
+        bottom_of(&h, "Retry")
+    );
+    let probe = debug_live_probe().expect("live");
+    assert_eq!(probe.retries.get(), 0);
+    h.tap_label("Retry");
+    assert_eq!(probe.retries.get(), 1, "one press, one retry");
+}
+
+#[test]
+fn the_read_only_band_keeps_server_settings_above_the_card_and_reachable() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh(HERDR, true);
+    inject(vec![blocked(1, 7, 9)]);
+    expect_connection_controller().is_read_only.set(true);
+    h.pump_until("the band and the card", |h| {
+        h.shown("server settings") && h.shown(CARD)
+    });
+    h.settle();
+    assert!(
+        top_of(&h, CARD) >= bottom_of(&h, "server settings"),
+        "the card starts at {} under the link ending at {}",
+        top_of(&h, CARD),
+        bottom_of(&h, "server settings")
+    );
+    h.tap_label("server settings");
+    h.pump_until("settings", |_| {
+        app_nav()
+            .inner_stack_for_tests()
+            .last()
+            .is_some_and(|top| top.starts_with(SETTINGS_ROUTE))
+    });
 }

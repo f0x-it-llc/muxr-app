@@ -36,7 +36,7 @@ use super::inspector::{InspectorEnv, InspectorFeed, InspectorSync, dock, inspect
 use super::mode::mode_of;
 use super::navigator::source::NavigatorSource;
 use super::navigator::view::navigator_view;
-use super::needs_you::needs_you_host;
+use super::needs_you::{band_reserve, needs_you_host};
 use super::presentation::workbench_prefs_handle;
 use super::rail::{
     self, OverlayEnv, animated_column, back_host, overlay_frame, rail_column, with_exit_row,
@@ -380,10 +380,18 @@ pub(crate) fn workbench_page(
         latency_ms,
     };
     let bars = bars(&env, chrome.as_ref());
+    let reserve = chrome
+        .as_ref()
+        .map_or(0.0, |chrome| band_reserve(chrome.read_only, chrome.link));
     let page = column::<AppState>()
         .cross_axis(CrossAxisAlignment::Stretch)
         .child(bars.top)
-        .flex(1, stack().child(scaffold).child(needs_you_host(nav, ui)))
+        .flex(
+            1,
+            stack()
+                .child(scaffold)
+                .child(needs_you_host(nav, ui, reserve)),
+        )
         .child(bars.bottom);
     let inspector = InspectorEnv {
         ui,

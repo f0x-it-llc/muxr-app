@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use frust::{
-    Component, Get, GetUntracked, Owner, RwSignal, Set, Update, View, component, spawn_local, text,
+    Component, EdgeInsets, Get, GetUntracked, Owner, Padding, RwSignal, Set, Update, View,
+    component, spawn_local, text,
 };
 use frust_glyph::{ToastAnchor, ToastDismiss, ToastSpec, toast_host_with, toast_spec};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -24,6 +25,7 @@ use crate::features::sessions::domain::entities::{
 use crate::features::terminal::di::{
     SharedTerminalRepository, TerminalCommand, expect_terminal_repository, run_terminal_command,
 };
+use crate::features::terminal::domain::feed::LinkStatus;
 use crate::routes::{
     Nav, TERMINAL_PANE_QUERY_KEY, TERMINAL_ROUTE, TERMINAL_SESSION_QUERY_KEY,
     TERMINAL_SPACE_QUERY_KEY, TERMINAL_TAB_QUERY_KEY, app_nav,
@@ -411,11 +413,32 @@ pub struct NeedsYouHost {
     pub ui: WorkbenchUi,
 }
 
-pub fn needs_you_host(nav: &Nav, ui: WorkbenchUi) -> impl View<AppState> + use<> {
-    component(NeedsYouHost {
-        nav: nav.clone(),
-        ui,
-    })
+/// Height of one health band (the read-only notice, the link alert) the terminal draws at the top
+/// of the stage body. The cards sit below it, so the band's action stays reachable.
+pub const BAND_HEIGHT: f64 = 64.0;
+
+/// How far the cards drop below the stage's top edge: one band per notice the terminal shows.
+pub fn band_reserve(read_only: bool, link: Option<LinkStatus>) -> f64 {
+    let link_band = matches!(
+        link,
+        Some(LinkStatus::Reconnecting | LinkStatus::Disconnected | LinkStatus::Closed)
+    );
+    BAND_HEIGHT * (usize::from(read_only) + usize::from(link_band)) as f64
+}
+
+pub fn needs_you_host(nav: &Nav, ui: WorkbenchUi, reserve: f64) -> impl View<AppState> + use<> {
+    Padding(
+        EdgeInsets {
+            left: 0.0,
+            top: reserve,
+            right: 0.0,
+            bottom: 0.0,
+        },
+        component(NeedsYouHost {
+            nav: nav.clone(),
+            ui,
+        }),
+    )
 }
 
 pub struct HostState;
