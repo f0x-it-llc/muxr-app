@@ -48,6 +48,8 @@ use support::{
 const LANDSCAPE: Size = Size::new(1194.0, 834.0);
 const ATTACH: &str = "\u{2192} attach";
 const DEV: &str = "dev";
+/// The navigator's overflow button for the dev row: on screen once the list has loaded.
+const DEV_ROW: &str = "dev actions";
 /// One poll period is one second here, so this window holds three or four ticks of one poller.
 const WINDOW: Duration = Duration::from_millis(3_500);
 const ONE_POLLER: std::ops::RangeInclusive<u32> = 2..=4;
@@ -188,9 +190,19 @@ impl Harness {
     fn mount(workbench: bool, landed: bool) -> Self {
         let mut h = Self::boot(workbench, landed, false);
         h.pump_until("the first load", |h| {
-            h.repo.lists() >= 1 && !node_centers_by_value(&h.root, DEV).is_empty()
+            h.repo.lists() >= 1 && h.dev_row_shown(workbench)
         });
         h
+    }
+
+    /// The dev row as this mode shows it: the navigator's row with the workbench on (the stage then
+    /// shows the map), the page's row without.
+    fn dev_row_shown(&self, workbench: bool) -> bool {
+        if workbench {
+            !node_centers_by_label(&self.root, DEV_ROW).is_empty()
+        } else {
+            !node_centers_by_value(&self.root, DEV).is_empty()
+        }
     }
 
     fn boot(workbench: bool, landed: bool, held: bool) -> Self {
@@ -289,7 +301,11 @@ impl Harness {
     /// The real attach path: the navigator's row attaches at once; without the workbench the
     /// row is selected and the detail header's Attach follows.
     fn attach_dev(&mut self) {
-        let row = node_centers_by_value(&self.root, DEV);
+        let row = if NavigatorSource::current().is_some() {
+            node_centers_by_label(&self.root, DEV)
+        } else {
+            node_centers_by_value(&self.root, DEV)
+        };
         self.tap_first(row, "the dev row");
         if app_nav().on_sessions() {
             self.pump_until("the detail's attach", |h| {
@@ -320,6 +336,10 @@ fn with_the_workbench_on_one_list_poll_runs_on_sessions_and_keeps_running_under_
     assert!(
         NavigatorSource::current().is_some(),
         "the frame owns a source"
+    );
+    assert!(
+        !node_centers_by_label(&h.root, "Close map").is_empty(),
+        "/sessions shows the map, which joins the frame's poll"
     );
 
     let on_sessions = h.lists_over_window();
@@ -661,7 +681,19 @@ fn the_sessions_view_groups_rows_by_backend() {
     }
     assert!(!has_label(&h, "New herdr session"), "herdr takes no create");
     assert!(has_value(&h, "one session"), "herdr's caption");
-    assert!(has_value(&h, "saved"), "the saved row's caption");
+    // The saved caption is painted meta text, which semantics do not publish: the model carries it.
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    let saved: Vec<String> = source
+        .model()
+        .into_iter()
+        .flat_map(|model| model.sections)
+        .flat_map(|section| section.rows)
+        .filter_map(|row| match row {
+            NavRow::Saved(session) => Some(session.name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved, ["jumping-peach"], "the saved row");
 }
 
 #[test]
@@ -856,9 +888,7 @@ fn a_page_that_mounted_first_leaving_for_the_frame_mid_load_drops_its_reply() {
     h.pump_until("the reply landing", |h| {
         h.repo.waiting.load(Ordering::SeqCst) == 0
     });
-    h.pump_until("the frame's list", |h| {
-        !node_centers_by_value(&h.root, DEV).is_empty()
-    });
+    h.pump_until("the frame's list", |h| h.dev_row_shown(true));
 }
 
 /// Attaching a second session from the navigator while a terminal is mounted must leave exactly

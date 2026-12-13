@@ -36,10 +36,8 @@ use support::{
 };
 
 const DEADLINE: Duration = Duration::from_secs(5);
-/// The tablet Sessions page's empty detail pane; the Compact page has none.
-const TABLET_ONLY: &str = "Select a session";
-/// The detail pane of a selected session.
-const DETAIL_ONLY: &str = "clients";
+/// The map's close button; the Compact page has none.
+const MAP_ONLY: &str = "Close map";
 /// A row action only the Compact page shows.
 const COMPACT_ONLY: &str = "Info";
 const TERMINAL_AT: &str = "/terminal?session=zellij:dev&tab=2&pane=31";
@@ -171,8 +169,8 @@ impl Harness {
     fn stage_is_tablet(&self) -> bool {
         let phone = self.shown(COMPACT_ONLY);
         assert!(
-            phone || self.shown(TABLET_ONLY) || self.shown(DETAIL_ONLY),
-            "one of the two layouts: {:?}",
+            phone != self.shown(MAP_ONLY),
+            "exactly one of the map and the Compact page: {:?}",
             self.labels()
         );
         !phone

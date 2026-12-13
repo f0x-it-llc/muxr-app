@@ -836,8 +836,6 @@ pub(crate) fn session_guard_with(
     }
 }
 
-/// `/` is declared first: the pathless shell matches the empty segment list too, and the first
-/// match wins.
 /// Goes to the map: the stage's own switch to the sessions page, as the Map mode does.
 pub fn open_map() {
     app_nav().switch_leaf(SESSIONS_ROUTE);
@@ -872,6 +870,8 @@ fn install_map_body() {
     }));
 }
 
+/// `/` is declared first: the pathless shell matches the empty segment list too, and the first
+/// match wins.
 pub(crate) fn build_routes(
     inner: &NavigatorController<AppState>,
     overlays: &NavigatorController<AppState>,
