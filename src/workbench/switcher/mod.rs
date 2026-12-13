@@ -2,3 +2,5 @@
 //! cached tabs and commands, and matches a query over them. Framework-free.
 
 pub mod model;
+pub mod preview;
+pub mod view;

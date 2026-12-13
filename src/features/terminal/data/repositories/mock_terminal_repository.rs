@@ -318,6 +318,23 @@ fn pane_text_cap(max_lines: u32) -> usize {
     }
 }
 
+static REFUSE_PANE_WRITES: AtomicBool = AtomicBool::new(false);
+static PANE_TEXT_IN_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// Makes `write_to_pane` answer a refused ack (`ok: false`) until cleared.
+pub fn refuse_pane_writes_for_tests(refuse: bool) {
+    REFUSE_PANE_WRITES.store(refuse, Ordering::SeqCst);
+}
+
+/// How many `pane_text_in` reads were made since the last clear.
+pub fn pane_text_in_calls_for_tests() -> usize {
+    PANE_TEXT_IN_CALLS.load(Ordering::SeqCst)
+}
+
+pub fn clear_pane_text_in_calls_for_tests() {
+    PANE_TEXT_IN_CALLS.store(0, Ordering::SeqCst);
+}
+
 const VERB_LOG_CAP: usize = 64;
 
 /// Capped at [`VERB_LOG_CAP`]; the oldest verb drops first.
@@ -842,17 +859,60 @@ impl TerminalRepository for MockTerminalRepository {
                 "unsupported: a plugin pane has no text".to_string(),
             ));
         }
-        let mut text = lock_test_pane_text()
-            .as_ref()
-            .and_then(|seeded| seeded.get(&pane_id).cloned())
-            .unwrap_or_default();
-        let cap = pane_text_cap(max_lines);
-        if text.lines.len() > cap {
-            text.lines.drain(..text.lines.len() - cap);
-            text.truncated = true;
-        }
-        Ok(text)
+        Ok(seeded_pane_text(pane_id, max_lines))
     }
+
+    async fn write_to_pane(
+        &self,
+        session: String,
+        pane_id: u32,
+        is_plugin: bool,
+        data: Vec<u8>,
+    ) -> Result<(), AppFailure> {
+        clean_signals::time::sleep(MOCK_LATENCY).await;
+        let bytes: String = data.iter().map(|byte| format!("{byte:02x}")).collect();
+        log_verb(
+            "write_to_pane",
+            format!("{session}:{pane_id}:{is_plugin}:{bytes}"),
+        );
+        if REFUSE_PANE_WRITES.load(Ordering::SeqCst) {
+            return Err(AppFailure::Network(
+                "unsupported: this backend takes no writes".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn pane_text_in(
+        &self,
+        session: String,
+        pane_id: u32,
+        is_plugin: bool,
+        max_lines: u32,
+    ) -> Result<PaneText, AppFailure> {
+        clean_signals::time::sleep(MOCK_LATENCY).await;
+        PANE_TEXT_IN_CALLS.fetch_add(1, Ordering::SeqCst);
+        log_verb("pane_text_in", format!("{session}:{pane_id}:{is_plugin}"));
+        if is_plugin {
+            return Err(AppFailure::Network(
+                "unsupported: a plugin pane has no text".to_string(),
+            ));
+        }
+        Ok(seeded_pane_text(pane_id, max_lines))
+    }
+}
+
+fn seeded_pane_text(pane_id: u32, max_lines: u32) -> PaneText {
+    let mut text = lock_test_pane_text()
+        .as_ref()
+        .and_then(|seeded| seeded.get(&pane_id).cloned())
+        .unwrap_or_default();
+    let cap = pane_text_cap(max_lines);
+    if text.lines.len() > cap {
+        text.lines.drain(..text.lines.len() - cap);
+        text.truncated = true;
+    }
+    text
 }
 
 #[cfg(test)]
@@ -1410,6 +1470,23 @@ mod tests {
             ["1 logs", "2 worker"],
             "list_tabs now answers the newly-selected space"
         );
+    }
+
+    #[test]
+    fn a_named_session_write_and_read_are_logged_and_a_refusal_fails() {
+        let repo = MockTerminalRepository::seeded();
+        clear_verb_log_for_tests();
+        clear_pane_text_in_calls_for_tests();
+        refuse_pane_writes_for_tests(false);
+        block_on(repo.write_to_pane("herdr:x".to_string(), 3, false, vec![0x1b])).expect("ok");
+        assert!(verb_log_for_tests().contains(&"write_to_pane:herdr:x:3:false:1b".to_string()));
+        refuse_pane_writes_for_tests(true);
+        let refused = block_on(repo.write_to_pane("herdr:x".to_string(), 3, false, vec![0x31]));
+        refuse_pane_writes_for_tests(false);
+        assert!(refused.is_err());
+        block_on(repo.pane_text_in("herdr:x".to_string(), 3, false, 40)).expect("blank");
+        assert_eq!(pane_text_in_calls_for_tests(), 1);
+        clear_pane_text_in_calls_for_tests();
     }
 
     #[test]

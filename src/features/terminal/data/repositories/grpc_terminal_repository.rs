@@ -29,7 +29,7 @@ use crate::net::proto::{
     NewPaneReq, NewTabReq, PaneMsg, PaneTarget, PaneText as WirePaneText, PaneTextReq,
     RenamePaneReq, RenameSpaceReq, RenameTabReq, ScrollDirection, ScrollReq, SessionRef, SpaceList,
     SplitDirection as WireSplitDirection, SwitchSpaceReq, TabTarget, ToggleFullscreenReq,
-    agent_event,
+    WriteToPaneReq, agent_event,
 };
 use crate::net::pump::{Nap, Stop, Winner, race};
 use crate::net::{MuxrClient, error};
@@ -716,6 +716,66 @@ impl TerminalRepository for GrpcTerminalRepository {
             .map_err(|status| self.map_status(&client, status))?
             .into_inner();
         map_pane_text(text)
+    }
+
+    async fn write_to_pane(
+        &self,
+        session: String,
+        pane_id: u32,
+        is_plugin: bool,
+        data: Vec<u8>,
+    ) -> Result<(), AppFailure> {
+        let client = self.client()?;
+        let ack = client
+            .authed()
+            .write_to_pane(write_to_pane_request(session, pane_id, is_plugin, data))
+            .await
+            .map_err(|status| self.map_status(&client, status))?
+            .into_inner();
+        error::ack_result(&ack)
+    }
+
+    async fn pane_text_in(
+        &self,
+        session: String,
+        pane_id: u32,
+        is_plugin: bool,
+        max_lines: u32,
+    ) -> Result<PaneText, AppFailure> {
+        let client = self.client()?;
+        let text = client
+            .authed()
+            .get_pane_text(pane_text_request(
+                named_session(session),
+                pane_id,
+                is_plugin,
+                max_lines,
+            ))
+            .await
+            .map_err(|status| self.map_status(&client, status))?
+            .into_inner();
+        map_pane_text(text)
+    }
+}
+
+/// Empty `connection_id` is legacy routing, scoped to the session.
+fn named_session(session: String) -> SessionRef {
+    SessionRef {
+        session,
+        connection_id: String::new(),
+        space_id: String::new(),
+    }
+}
+
+fn write_to_pane_request(
+    session: String,
+    pane_id: u32,
+    is_plugin: bool,
+    data: Vec<u8>,
+) -> WriteToPaneReq {
+    WriteToPaneReq {
+        target: Some(pane_target(session, String::new(), pane_id, is_plugin)),
+        data,
     }
 }
 
@@ -2360,6 +2420,30 @@ mod tests {
             (request.pane_id, request.is_plugin, request.max_lines),
             (3, true, 12)
         );
+    }
+
+    #[test]
+    fn a_named_pane_text_request_carries_that_session_with_legacy_routing() {
+        let request = pane_text_request(named_session("herdr:other".to_string()), 4, false, 40);
+        let session = request.session.expect("PaneTextReq.session is populated");
+        assert_eq!(
+            (session.session.as_str(), session.connection_id.as_str()),
+            ("herdr:other", "")
+        );
+        assert_eq!(
+            (request.pane_id, request.is_plugin, request.max_lines),
+            (4, false, 40)
+        );
+    }
+
+    #[test]
+    fn a_write_to_pane_request_carries_the_named_session_the_pane_and_no_connection_id() {
+        let request = write_to_pane_request("herdr:other".to_string(), 4, false, vec![0x31]);
+        let target = request.target.expect("WriteToPaneReq.target is populated");
+        assert_eq!(target.session, "herdr:other");
+        assert_eq!((target.pane_id, target.is_plugin), (4, false));
+        assert_eq!(target.connection_id, "");
+        assert_eq!(request.data, vec![0x31]);
     }
 
     #[test]

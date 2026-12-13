@@ -14,7 +14,7 @@ use frust::authoring::{
 use frust::{
     Component, CrossAxisAlignment, Get, GetUntracked, NavigatorController, Owner, RwSignal, Set,
     SizedBox, WindowInsets, WindowMetrics, any, column, component, navigator, provide_context, row,
-    safe_area, semantics, shortcuts, spawn_local,
+    safe_area, semantics, shortcuts, spawn_local, stack,
 };
 
 use crate::AppState;
@@ -44,12 +44,13 @@ use super::state::{
     reveal_for, shown_rail, stage_insets, stage_metrics, strip_width, without_bars,
 };
 use super::strip::strip_view;
+use super::switcher::view::{PaletteSync, palette_host};
 
 pub const STRIP_LABEL: &str = "Servers and modes";
 pub const NAVIGATOR_LABEL: &str = "Navigator";
 
-/// What the commands that open a later surface ask for. Nothing renders from it yet: the
-/// palette, the sessions filter and the inspector read these when they land.
+/// What the commands that open a later surface ask for. The palette renders from `palette_open`;
+/// the sessions filter and the inspector read the rest when they land.
 #[derive(Clone, Copy)]
 pub struct WorkbenchUi {
     pub palette_open: RwSignal<bool>,
@@ -446,7 +447,14 @@ pub(crate) fn workbench_page(
         colors: &colors,
     };
     let frame = overlay_frame(columns, panel, &env);
-    bind_commands(frame, &runner)
+    let sync = PaletteSync {
+        ui,
+        runner: Rc::clone(&runner),
+    };
+    stack()
+        .child(bind_commands(frame, &runner))
+        .child(palette_host())
+        .child(component(sync))
 }
 
 /// Every chord of the registry, global, so a focused widget that handles the key still wins.

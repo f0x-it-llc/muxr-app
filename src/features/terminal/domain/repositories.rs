@@ -231,6 +231,29 @@ pub trait TerminalRepository {
     ) -> Result<PaneText, AppFailure> {
         Err(unsupported("pane_text"))
     }
+
+    /// Writes raw bytes to a pane of the named session, not the bound one: the switcher replies
+    /// to panes of sessions it is not attached to. A refused ack fails like the other pane verbs.
+    async fn write_to_pane(
+        &self,
+        _session: String,
+        _pane_id: u32,
+        _is_plugin: bool,
+        _data: Vec<u8>,
+    ) -> Result<(), AppFailure> {
+        Err(unsupported("write_to_pane"))
+    }
+
+    /// [`Self::pane_text`] for the named session rather than the bound one. Gate on `pane-text`.
+    async fn pane_text_in(
+        &self,
+        _session: String,
+        _pane_id: u32,
+        _is_plugin: bool,
+        _max_lines: u32,
+    ) -> Result<PaneText, AppFailure> {
+        Err(unsupported("pane_text_in"))
+    }
 }
 
 #[cfg(test)]
