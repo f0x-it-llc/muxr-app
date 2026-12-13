@@ -42,6 +42,9 @@ pub type SharedPreferencesRepository = Arc<dyn PreferencesRepository + Send + Sy
 pub fn provide() {
     provide_context(platform_auth_tokens_repository());
     provide_context(platform_preferences_repository());
+    // A phone window never reads the preference, so its load starts here, not on the first
+    // tablet-class build: an unfold then finds the stored value already published.
+    workbench_prefs_handle();
 }
 
 /// Runs where the Pro controller is resolved and its cached entitlement not yet refreshed, so the

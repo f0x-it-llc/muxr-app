@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use frust::{AnyView, Component, GetUntracked, Set, provide_context};
 use frust_core::RenderRoot;
 use frust_core::accesskit::Role;
+use frust_reactive::{ReactiveRuntime, TrackedScope};
 use frust_text::TextContext;
 use kurbo::{Point, Size};
 
@@ -76,6 +77,21 @@ fn mock_target() -> ConnectTarget {
         remember: false,
         fingerprint: None,
     }
+}
+
+/// Saves the preference through the repository the app loads from, without publishing it.
+fn store_workbench_enabled() {
+    let repository = expect_preferences_repository();
+    let prefs = WorkbenchPrefs {
+        enabled: true,
+        ..WorkbenchPrefs::default()
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a current-thread runtime")
+        .block_on(repository.save_workbench_prefs(prefs))
+        .expect("the store accepts the preference");
 }
 
 fn spend_cold_start() {
@@ -161,10 +177,16 @@ struct Harness {
     tcx: TextContext,
     size: Size,
     lists: Option<Arc<CountingSessions>>,
+    scope: Rc<TrackedScope>,
 }
 
 impl Harness {
     fn mount(size: Size, count_lists: bool) -> Self {
+        Harness::mount_with(size, count_lists, true)
+    }
+
+    /// With `published` false the workbench preference is left in the store, as a launch finds it.
+    fn mount_with(size: Size, count_lists: bool, published: bool) -> Self {
         spend_cold_start();
         reprovide_metrics(metrics_at(size.width, size.height));
         let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
@@ -189,9 +211,21 @@ impl Harness {
             tcx: TextContext::new(),
             size,
             lists,
+            scope: Rc::new(TrackedScope::new()),
         };
-        set_workbench(true);
+        if published {
+            set_workbench(true);
+        } else {
+            store_workbench_enabled();
+        }
         h.frame();
+        h
+    }
+
+    /// A launch whose stored preference is on and not yet read: `open` then connects and pushes.
+    fn at_stored(size: Size, locations: &[&str]) -> Self {
+        let mut h = Harness::mount_with(size, false, false);
+        h.open(locations);
         h
     }
 
@@ -242,6 +276,23 @@ impl Harness {
             &mut self.tcx,
             self.size,
         )
+    }
+
+    /// One frame as a device shell runs it: the rebuild under the frame's tracked scope.
+    fn device_frame(&mut self) {
+        let scope = Rc::clone(&self.scope);
+        scope.track(|| self.frame());
+    }
+
+    /// The device's frame gate: the local tasks first, then a frame only when a signal the last
+    /// frame read has changed. A write nothing tracked reads never reaches the screen.
+    fn gated_pump(&mut self) {
+        let runtime = ReactiveRuntime::get().expect("the reactive runtime");
+        runtime.pump_local();
+        if runtime.take_signals_dirty() {
+            self.device_frame();
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
 
     fn settle(&mut self) -> RecScene {
@@ -507,6 +558,95 @@ fn a_phone_terminal_unfolds_to_the_workbench_with_its_selection() {
         NavigatorSource::current().is_some(),
         "the frame owns a source"
     );
+}
+
+#[test]
+fn a_phone_launch_with_the_stored_preference_unfolds_to_the_workbench() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at_stored(PHONE, &["/sessions"]);
+    assert!(!h.workbench_mounted());
+    let outer = app_nav().outer_generation_for_tests();
+
+    h.resize(TABLET);
+    h.pump_until("the workbench frame", |h| h.workbench_mounted());
+
+    assert_eq!(paths(), [SESSIONS_ROUTE]);
+    assert_eq!(app_nav().outer_generation_for_tests(), outer, "no outer op");
+}
+
+#[test]
+fn a_phone_launch_loads_the_stored_preference_before_any_unfold() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at_stored(PHONE, &["/sessions"]);
+    h.pump_for(Duration::from_millis(100));
+    assert!(!h.workbench_mounted());
+    assert!(
+        muxr::workbench::presentation::workbench_prefs_handle()
+            .get_untracked()
+            .enabled,
+        "the phone launch read the store"
+    );
+}
+
+#[test]
+fn a_phone_launch_unfolds_when_only_signal_writes_wake_the_frame() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at_stored(PHONE, &["/sessions"]);
+    assert!(!h.workbench_mounted());
+    h.device_frame();
+    ReactiveRuntime::get()
+        .expect("runtime")
+        .take_signals_dirty();
+
+    reprovide_metrics(metrics_at(TABLET.width, TABLET.height));
+    h.size = TABLET;
+    h.device_frame();
+    let deadline = Instant::now() + DEADLINE;
+    while !h.workbench_mounted() {
+        assert!(Instant::now() < deadline, "the workbench never mounted");
+        h.gated_pump();
+    }
+}
+
+#[test]
+fn a_phone_launch_with_a_terminal_unfolds_when_only_signal_writes_wake_the_frame() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at_stored(PHONE, &["/sessions", TERMINAL_AT]);
+    let before = selection().expect("a terminal is mounted");
+    h.device_frame();
+    ReactiveRuntime::get()
+        .expect("runtime")
+        .take_signals_dirty();
+
+    reprovide_metrics(metrics_at(TABLET.width, TABLET.height));
+    h.size = TABLET;
+    h.device_frame();
+    let deadline = Instant::now() + DEADLINE;
+    while !(h.workbench_mounted() && selection().as_ref() == Some(&before)) {
+        assert!(Instant::now() < deadline, "the workbench never mounted");
+        h.gated_pump();
+    }
+}
+
+#[test]
+fn a_phone_launch_with_a_terminal_unfolds_to_the_workbench_with_its_selection() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at_stored(PHONE, &["/sessions", TERMINAL_AT]);
+    assert!(!h.workbench_mounted());
+    let before = selection().expect("a terminal is mounted");
+    let outer = app_nav().outer_generation_for_tests();
+
+    h.resize(TABLET);
+    h.pump_until("the workbench frame", |h| h.workbench_mounted());
+    h.await_selection(&before);
+
+    assert_eq!(paths(), [SESSIONS_ROUTE, TERMINAL_ROUTE]);
+    assert_eq!(app_nav().outer_generation_for_tests(), outer, "no outer op");
 }
 
 #[test]
