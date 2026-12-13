@@ -185,7 +185,7 @@ pub(super) fn hidden_caption(panes: &[PaneSummary]) -> Option<String> {
 }
 
 /// A `width` x `height` map whose tiles take no tap.
-pub(super) fn pane_map<S: 'static>(
+pub(in crate::features::sessions::presentation) fn pane_map<S: 'static>(
     panes: &[PaneSummary],
     width: f64,
     height: f64,

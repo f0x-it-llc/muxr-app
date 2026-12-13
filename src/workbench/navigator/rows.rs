@@ -9,8 +9,8 @@ use frust::authoring::{
     route_event_single, teardown_child,
 };
 use frust::{
-    AnyView, CrossAxisAlignment, EdgeInsets, NavigatorController, Padding, PopResult, SizedBox,
-    View, any, icons, row, text,
+    AnyView, CrossAxisAlignment, EdgeInsets, NavigatorController, Padding, PopResult, Set,
+    SizedBox, View, any, icons, row, text,
 };
 use frust_glyph::{
     BadgeVariant, MenuEntry, avatar, glyph_list_row, menu_item, menu_item_danger, menu_separator,
@@ -28,6 +28,7 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 use crate::ui::topbar::icon_button;
 use crate::workbench::mode::{StageMode, mode_of};
+use crate::workbench::shell::WorkbenchUi;
 
 use super::model::{AgentRow, NavRow, NavSection, SessionRow, TabRow};
 
@@ -306,13 +307,21 @@ fn open_session_menu(
                 return;
             };
             match session_menu(read_only).1.get(index).copied().flatten() {
-                Some(SessionChoice::Info) => actions.open_info_sheet(state, &id, read_only),
+                Some(SessionChoice::Info) => open_info(&id),
                 Some(SessionChoice::Rename) => actions.open_rename_dialog(state, &id),
                 Some(SessionChoice::Kill) => actions.open_kill_dialog(state, &id),
                 None => {}
             }
         },
     );
+}
+
+/// The navigator column exists only inside the workbench frame, where Info docks the inspector on
+/// `id` instead of opening the phone's sheet.
+fn open_info(id: &str) {
+    let ui = WorkbenchUi::ensure();
+    ui.inspected.set(Some(id.to_string()));
+    ui.inspector_open.set(true);
 }
 
 fn tab_menu_button(tab: &TabRow, ctx: &Rc<RowCtx>) -> impl View<AppState> + use<> {

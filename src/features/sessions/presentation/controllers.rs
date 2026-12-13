@@ -15,7 +15,7 @@ use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::servers::di::{LastSeenHandle, use_last_seen};
 use crate::features::servers::domain::entities::{PageSnapshot, SeenServer, SessionGlimpse};
 use crate::features::sessions::domain::entities::{
-    CreateSessionParams, RenameRequest, Session, SessionAgent, SessionBackend,
+    CreateSessionParams, RenameRequest, Session, SessionAgent, SessionBackend, SessionClient,
 };
 use crate::features::sessions::domain::repositories::SessionsRepository;
 use crate::features::sessions::domain::use_cases::{
@@ -559,6 +559,22 @@ impl SessionsController {
             .is_ok()
         {
             self.refresh().await;
+        }
+    }
+
+    /// The attaches the server lists for session `id`; `None` when the call failed or the
+    /// controller is gone, so the caller keeps what it showed.
+    pub async fn list_clients(&self, id: &str) -> Option<Vec<SessionClient>> {
+        let answer = self.repository.list_clients(id.to_string()).await;
+        if !self.alive() {
+            return None;
+        }
+        match answer {
+            Ok(clients) => Some(clients),
+            Err(failure) => {
+                log::debug!("sessions: list_clients failed, keeping the rows: {failure}");
+                None
+            }
         }
     }
 

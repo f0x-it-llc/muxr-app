@@ -264,7 +264,10 @@ fn body_height(session: &Session, mutable: bool, width: f64) -> f64 {
 }
 
 /// The server refuses rename and kill for herdr, and a read-only token may not change anything.
-fn mutable(session: &Session, read_only: bool) -> bool {
+pub(in crate::features::sessions::presentation) fn mutable(
+    session: &Session,
+    read_only: bool,
+) -> bool {
     !read_only && session.backend != SessionBackend::Herdr
 }
 

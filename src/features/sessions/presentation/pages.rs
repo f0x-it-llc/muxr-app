@@ -38,7 +38,9 @@ use crate::features::sessions::di::{
     expect_sessions_repository, join_shell_sessions, leave_page_sessions, offer_page_sessions,
     take_info_sheet_reopen,
 };
-use crate::features::sessions::domain::entities::{Session, SessionAgent, SessionBackend};
+use crate::features::sessions::domain::entities::{
+    PaneSummary, Session, SessionAgent, SessionBackend,
+};
 use crate::features::sessions::domain::groups::{BackendGroup, group_by_backend};
 use crate::features::settings::di::{SharedPreferencesRepository, expect_preferences_repository};
 use crate::net::wake::WakeReason;
@@ -1433,6 +1435,26 @@ impl NavigatorActions {
 
     pub fn open_info_sheet(&self, state: &AppState, id: &str, read_only: bool) {
         self.actions(state).open_info_sheet(id, read_only);
+    }
+
+    /// Attach to `id` aimed at `pane` of the tab at 0-based position `tab`.
+    pub fn attach_pane(&self, state: &AppState, id: &str, tab: u32, pane: u32) {
+        self.actions(state).attach_pane(id, tab, pane);
+    }
+
+    /// Whether rename and kill apply: not read-only, and not herdr, which the server refuses.
+    pub fn can_change(session: &Session, read_only: bool) -> bool {
+        widgets::mutable(session, read_only)
+    }
+
+    /// The info sheet's pane map, `width` x `height`, for a surface that shows one tab's layout.
+    pub fn pane_map<S: 'static>(
+        panes: &[PaneSummary],
+        width: f64,
+        height: f64,
+        colors: &Palette,
+    ) -> impl View<S> + use<S> {
+        widgets::pane_map::<S>(panes, width, height, colors)
     }
 }
 

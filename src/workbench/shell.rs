@@ -20,8 +20,9 @@ use frust::{
 use crate::AppState;
 use crate::features::servers::di::{ServersSwitcherController, expect_servers_controller};
 use crate::features::sessions::di::{
-    close_info_sheet, request_info_sheet_reopen, take_info_sheet_reopen,
+    NavigatorActions, close_info_sheet, request_info_sheet_reopen, take_info_sheet_reopen,
 };
+use crate::features::sessions::domain::entities::SessionClient;
 use crate::features::settings::di::expect_preferences_repository;
 use crate::features::settings::domain::entities::{Orientation, RailState, WorkbenchPrefs};
 use crate::features::terminal::di::discard_parked_terminal;
@@ -31,6 +32,7 @@ use crate::routes::{Nav, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
 
 use super::commands::{COMMANDS, Group, Runner};
+use super::inspector::{InspectorEnv, InspectorFeed, InspectorSync, dock, inspector_host};
 use super::mode::mode_of;
 use super::navigator::source::NavigatorSource;
 use super::navigator::view::navigator_view;
@@ -57,6 +59,10 @@ pub struct WorkbenchUi {
     /// Bumped by each request, so a repeat request is seen.
     pub filter_focus_requests: RwSignal<u64>,
     pub inspector_open: RwSignal<bool>,
+    /// The session the navigator's Info chose for the inspector; `None` follows the attached one.
+    pub inspected: RwSignal<Option<String>>,
+    /// The attaches the server last listed, with the session they belong to.
+    pub inspector_clients: RwSignal<Option<(String, Vec<SessionClient>)>>,
     /// Set once a workbench chord has fired: evidence of a hardware keyboard, which nothing else
     /// reports, so the status line's shortcut hint waits for it.
     pub chord_fired: RwSignal<bool>,
@@ -113,6 +119,8 @@ impl WorkbenchUi {
                 palette_open: RwSignal::new(false),
                 filter_focus_requests: RwSignal::new(0),
                 inspector_open: RwSignal::new(false),
+                inspected: RwSignal::new(None),
+                inspector_clients: RwSignal::new(None),
                 chord_fired: RwSignal::new(false),
                 reveal_navigator_requests: RwSignal::new(0),
                 pane_gone_seen: RwSignal::new(false),
@@ -376,6 +384,18 @@ pub(crate) fn workbench_page(
         .child(bars.top)
         .flex(1, scaffold)
         .child(bars.bottom);
+    let inspector = InspectorEnv {
+        ui,
+        source: Rc::clone(&source),
+        actions: NavigatorActions::new(inner, source.sessions().controller),
+    };
+    // Closed while immersive: the signal follows, so leaving fullscreen does not bring it back.
+    if immersive && ui.inspector_open.get_untracked() {
+        spawn_local(async move { ui.inspector_open.set(false) });
+    }
+    let collapsed = rule.band == WidthBand::Collapsed;
+    let docked = !immersive && !collapsed && ui.inspector_open.get();
+    let sheet_form = !immersive && collapsed;
     let stage = StageView {
         child: page,
         metrics,
@@ -406,7 +426,7 @@ pub(crate) fn workbench_page(
                 &colors,
                 &orientation,
             ))
-            .flex(1, stage)
+            .flex(1, dock(stage, &inspector, docked))
             .child(component(SourceLifetime(source, switcher, ui)))
             .child(back_host())
             .cross_axis(CrossAxisAlignment::Stretch),
@@ -454,7 +474,16 @@ pub(crate) fn workbench_page(
     stack()
         .child(bind_commands(frame, &runner))
         .child(palette_host())
+        .child(inspector_host())
         .child(component(sync))
+        .child(component(InspectorSync {
+            env: inspector.clone(),
+            sheet_form,
+        }))
+        .child(component(InspectorFeed {
+            ui,
+            source: Rc::clone(&panel_source),
+        }))
 }
 
 /// Every chord of the registry, global, so a focused widget that handles the key still wins.
