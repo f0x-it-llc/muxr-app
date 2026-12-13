@@ -19,7 +19,10 @@ use muxr::features::connect::di::{expect_saved_servers, mock_credentials};
 use muxr::features::connect::domain::entities::{SavedServer, epoch_millis};
 use muxr::features::sessions::di::expect_mock_sessions_repository;
 use muxr::features::sessions::domain::entities::SessionBackend;
-use muxr::features::terminal::presentation::pages::debug_controller;
+use muxr::features::terminal::data::repositories::mock_terminal_repository::{
+    clear_verb_log_for_tests, verb_log_for_tests,
+};
+use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
 use muxr::routes::app_nav;
 use muxr::workbench::inspector::VIEW_ONLY_LABEL;
 use muxr::workbench::shell::WorkbenchUi;
@@ -461,4 +464,75 @@ fn a_normal_attach_stays_read_write() {
     assert!(debug_controller().is_some_and(|c| !c.is_view_only()));
     h.wait_for("RW");
     assert!(!h.shown("VIEW ONLY"));
+}
+
+/// A tap on the stage's grid, with the mutating tools tried, then what the attach did about it.
+fn tap_grid_and_try_tools(h: &mut Harness) -> bool {
+    debug_controller().expect("a terminal").enter_live();
+    h.settle();
+    h.pump_until("the live grid", |_| debug_live_probe().is_some());
+    h.settle();
+    let grid = node_center_by_role(&h.root, Role::Terminal).expect("the grid");
+    clear_verb_log_for_tests();
+    h.tap_at(grid);
+    let keyboard = h.root.ime_state().is_some_and(|ime| ime.active);
+    for tool in ["Split right", "Split down", "New tab"] {
+        if h.shown(tool) {
+            h.tap_label(tool);
+        }
+    }
+    keyboard
+}
+
+#[test]
+fn a_view_only_attach_sends_no_input_and_leaves_the_mutating_tools_dead() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::new(TABLET);
+    h.allow_view_only();
+
+    h.push("/terminal?session=tmux:ops&view=only");
+    h.lands_on("tmux:ops");
+    h.wait_for("VIEW ONLY");
+    assert!(
+        !h.shown("New tab"),
+        "no plus, as for a read-only credential"
+    );
+
+    let keyboard = tap_grid_and_try_tools(&mut h);
+
+    assert!(!keyboard, "a tap on a watcher's grid raises no keyboard");
+    assert!(
+        verb_log_for_tests()
+            .iter()
+            .all(|verb| !verb.contains("split")
+                && !verb.contains("tab")
+                && !verb.contains("input")),
+        "no mutating verb reaches the server: {:?}",
+        verb_log_for_tests()
+    );
+}
+
+#[test]
+fn a_normal_attach_raises_the_keyboard_and_keeps_the_tools_live() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::new(TABLET);
+    h.allow_view_only();
+
+    h.push("/terminal?session=tmux:ops");
+    h.lands_on("tmux:ops");
+    h.wait_for("RW");
+    assert!(h.shown("New tab"));
+
+    let keyboard = tap_grid_and_try_tools(&mut h);
+
+    assert!(keyboard, "a tap on the grid raises the keyboard");
+    assert!(
+        verb_log_for_tests()
+            .iter()
+            .any(|verb| verb.starts_with("split_pane:")),
+        "the split tool acts: {:?}",
+        verb_log_for_tests()
+    );
 }

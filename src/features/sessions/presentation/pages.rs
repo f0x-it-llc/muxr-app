@@ -1626,7 +1626,7 @@ fn terminal_location(id: &str, pane: Option<(u32, u32)>) -> String {
     location
 }
 
-/// The `/terminal` location for `id` aimed at one tab, with no pane.
+/// The `/terminal` location for `id` that attaches view only.
 fn terminal_view_only_location(id: &str) -> String {
     format!(
         "{}&{TERMINAL_VIEW_QUERY_KEY}={TERMINAL_VIEW_ONLY}",
@@ -1634,6 +1634,7 @@ fn terminal_view_only_location(id: &str) -> String {
     )
 }
 
+/// The `/terminal` location for `id` aimed at one tab, with no pane.
 fn terminal_tab_location(id: &str, tab: u32) -> String {
     format!(
         "{}&{TERMINAL_TAB_QUERY_KEY}={tab}",

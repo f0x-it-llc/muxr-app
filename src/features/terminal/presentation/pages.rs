@@ -301,7 +301,7 @@ pub fn terminal_facts() -> Option<TerminalFacts> {
     let controller = &actions.controller;
     controller.session_id()?;
     Some(TerminalFacts {
-        read_only: actions.connection.is_read_only.get_untracked(),
+        read_only: actions.read_only_untracked(),
         pane_attached: controller.is_pane_attached(),
         has_pane: controller.pane_in_front().is_some(),
     })
@@ -315,7 +315,7 @@ pub fn terminal_chrome() -> Option<TerminalChrome> {
     controller.session_id()?;
     let pane_ordinal = controller.stage_pane_ordinal();
     Some(TerminalChrome {
-        read_only: actions.connection.is_read_only.get() || controller.is_view_only(),
+        read_only: actions.read_only(),
         tabs: controller.tab_chips(),
         crumbs: controller.stage_crumb_labels(),
         pane_ordinal,
@@ -618,8 +618,8 @@ impl Component for TerminalScreen {
                 })
             };
             // Read-only is fixed for the mount, so this untracked read is the whole gate.
-            let fullscreen_blocked = controller.is_pane_attached()
-                || state.actions.connection.is_read_only.get_untracked();
+            let fullscreen_blocked =
+                controller.is_pane_attached() || state.actions.read_only_untracked();
             let map_pinch = Responsive::of(use_context::<WindowMetrics>()).is_tablet()
                 && workbench_prefs().enabled;
             let on_pinch: Option<term::PinchSink> = if fullscreen_blocked && !map_pinch {
@@ -698,7 +698,7 @@ impl Component for TerminalScreen {
             state.live.as_ref().map(|live| live.grid_size()),
         );
         // Gates every control read-only refuses and puts the grid in its no-byte read-only mode.
-        let read_only = state.actions.connection.is_read_only.get();
+        let read_only = state.actions.read_only();
 
         let theme = active_theme();
         let colors = Palette::from_theme(&theme);
@@ -1063,6 +1063,16 @@ fn restore_system_ui() {
 }
 
 impl Actions {
+    /// The credential is read-only, or this attach was asked to watch only.
+    pub fn read_only(&self) -> bool {
+        self.connection.is_read_only.get() || self.controller.is_view_only()
+    }
+
+    /// [`Self::read_only`] without subscribing, for press handlers.
+    pub fn read_only_untracked(&self) -> bool {
+        self.connection.is_read_only.get_untracked() || self.controller.is_view_only()
+    }
+
     /// The flag outlives this screen, so `init`'s [`on_cleanup`] clears it on unmount.
     pub fn toggle_fullscreen(&self) {
         let on = self.controller.toggle_fullscreen();
@@ -1100,7 +1110,7 @@ impl Actions {
         }
         let controller = Arc::clone(&self.controller);
         let id = id.to_string();
-        let can_create = !self.connection.is_read_only.get_untracked();
+        let can_create = !self.read_only_untracked();
         spawn_local(async move {
             controller.expand_space(id.clone()).await;
             // Every read is `try_*`: the screen can unmount across either await, and a plain read of a
@@ -1253,7 +1263,7 @@ impl Actions {
     /// credential is refused here: the row stays and says why.
     pub fn open_rename_dialog(&self) {
         // Untracked throughout: a press handler has no reactive owner on desktop.
-        if self.connection.is_read_only.get_untracked() {
+        if self.read_only_untracked() {
             app_toasts().show(READ_ONLY_TOAST);
             return;
         }
@@ -1408,7 +1418,7 @@ impl Actions {
             .iter()
             .position(|pane| pane.id == target.id && pane.is_plugin == target.is_plugin)
             .map_or(1, |at| at + 1);
-        let read_only = self.connection.is_read_only.get_untracked();
+        let read_only = self.read_only_untracked();
         let facts = PaneMenuFacts {
             header: pane_header(ordinal, &target.title),
             has_selection: selection.range().is_some(),
@@ -1594,7 +1604,7 @@ pub(super) fn tree_view<S: 'static>(
 }
 
 fn tree_actions<S: 'static>(actions: &Actions, after: AfterCommit, docked: bool) -> TreeActions<S> {
-    let read_only = actions.connection.is_read_only.get();
+    let read_only = actions.read_only();
 
     let toggle_space_actions = actions.clone();
     let toggle_tab_actions = actions.clone();
