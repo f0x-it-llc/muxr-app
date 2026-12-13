@@ -451,6 +451,25 @@ impl SessionsController {
         }
     }
 
+    /// The agents of any one session, most urgent first, without touching the published list;
+    /// `None` when the call failed or the controller is gone.
+    pub async fn list_agents_of(&self, id: &str) -> Option<Vec<SessionAgent>> {
+        let answer = self.repository.list_agents(id.to_string()).await;
+        if !self.alive() {
+            return None;
+        }
+        match answer {
+            Ok(mut agents) => {
+                agents.sort_by_key(|agent| agent_sort_key(agent.status, agent.change_seq));
+                Some(agents)
+            }
+            Err(failure) => {
+                log::debug!("sessions: list_agents_of failed: {failure}");
+                None
+            }
+        }
+    }
+
     fn alive(&self) -> bool {
         !self.core.is_disposed() && self.agents.try_with_untracked(|_| ()).is_some()
     }

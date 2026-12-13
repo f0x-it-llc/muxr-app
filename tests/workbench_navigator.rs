@@ -567,8 +567,10 @@ fn the_attached_session_expands_into_its_tabs_and_its_agents_are_fetched() {
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     assert!(
-        fetched.iter().all(|id| id == SEEDED_DEV_ID),
-        "the agents fetch targets the attached session: {fetched:?}"
+        fetched
+            .iter()
+            .all(|id| id == SEEDED_DEV_ID || id == SEEDED_HERDR_ID),
+        "only the attached session and a blocking one are fetched: {fetched:?}"
     );
 }
 

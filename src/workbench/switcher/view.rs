@@ -585,6 +585,16 @@ fn send(ui: &SwitcherUi, request: PeekRequest, backend: Option<SessionBackend>, 
     });
 }
 
+/// The backends that refused a write, shared with every other quick-reply surface. Tracked.
+pub fn reply_refusals() -> Vec<SessionBackend> {
+    SwitcherUi::ensure().refused.get()
+}
+
+/// Takes the reply buttons away for `backend` everywhere and says why once.
+pub fn note_reply_refused(backend: SessionBackend) {
+    refuse(&SwitcherUi::ensure(), Some(backend));
+}
+
 fn refuse(ui: &SwitcherUi, backend: Option<SessionBackend>) {
     let Some(backend) = backend else {
         return;

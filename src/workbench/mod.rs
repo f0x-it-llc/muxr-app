@@ -7,6 +7,7 @@ pub mod inspector;
 pub mod map;
 pub mod mode;
 pub mod navigator;
+pub mod needs_you;
 pub mod presentation;
 pub mod rail;
 pub mod shell;

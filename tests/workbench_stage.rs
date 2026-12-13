@@ -17,6 +17,7 @@ use muxr::features::terminal::presentation::controller::TerminalController;
 
 use muxr::agents::AgentStatus;
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::sessions::di::expect_mock_sessions_repository;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
 };
@@ -117,6 +118,10 @@ impl Harness {
         root.set_theme(Box::new(frust_glyph::baseline()));
         root.set_insets(insets);
         let state = MuxrApp.init();
+        if session != "herdr:herdr" {
+            // The mock's one blocked agent would raise a needs-you card over the stage.
+            expect_mock_sessions_repository().seed_agents_for_tests("herdr:herdr", None);
+        }
         reprovide_metrics(metrics(size, insets));
         let mut h = Harness {
             root,
