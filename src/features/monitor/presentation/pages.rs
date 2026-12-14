@@ -85,12 +85,10 @@ pub struct MonitorState {
     panel_sheet: PanelSheetGuard,
     /// This mount holds the per-core follow the stage arrangement needs.
     follows: Arc<AtomicBool>,
-    /// This mount has drawn the workbench stage and is counted in [`STAGES`].
+    /// This mount has drawn the workbench stage and is counted in `ProcessLists::stages`.
     staged: Arc<AtomicBool>,
+    stages: Arc<AtomicUsize>,
 }
-
-/// The mounts drawing the workbench stage: the docked inspector goes with the last of them.
-static STAGES: AtomicUsize = AtomicUsize::new(0);
 
 impl MonitorState {
     /// Nothing of this mount streams or toasts.
@@ -278,10 +276,12 @@ impl Component for MonitorScreen {
         });
         let follows = Arc::new(AtomicBool::new(false));
         let staged = Arc::new(AtomicBool::new(false));
-        let (following, held, staged_mount) = (
+        let stages = Arc::clone(&expect_process_lists().stages);
+        let (following, held, staged_mount, counted) = (
             Arc::clone(&follows),
             Arc::clone(&controller),
             Arc::clone(&staged),
+            Arc::clone(&stages),
         );
         on_cleanup(move || {
             if following.swap(false, Ordering::SeqCst) {
@@ -289,7 +289,7 @@ impl Component for MonitorScreen {
                 held.select_range(HistoryRange::OneMinute);
             }
             if staged_mount.swap(false, Ordering::SeqCst)
-                && STAGES.fetch_sub(1, Ordering::SeqCst) == 1
+                && counted.fetch_sub(1, Ordering::SeqCst) == 1
             {
                 close_docked_process();
             }
@@ -314,6 +314,7 @@ impl Component for MonitorScreen {
             panel_sheet: PanelSheetGuard::default(),
             follows,
             staged,
+            stages,
         }
     }
 
@@ -323,7 +324,7 @@ impl Component for MonitorScreen {
         // The workbench frame hosts the stage on a tablet-class window with the preference on.
         let stage = responsive.is_tablet() && workbench_prefs().enabled;
         if stage && !state.staged.swap(true, Ordering::SeqCst) {
-            STAGES.fetch_add(1, Ordering::SeqCst);
+            state.stages.fetch_add(1, Ordering::SeqCst);
         }
         self.apply_guard(state, stage);
         if state.guard != Guard::Allowed {

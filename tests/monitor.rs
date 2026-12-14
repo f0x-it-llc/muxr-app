@@ -68,8 +68,9 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::set_workbench;
 use support::{
-    char_key, metrics_at, node_center_by_label, node_center_by_role, node_centers_by_label,
-    node_centers_by_value, node_labels, node_roles, node_values, serial, settle_sized, setup, tap,
+    char_key, metrics_at, node_by_label, node_center_by_label, node_center_by_role,
+    node_centers_by_label, node_centers_by_value, node_labels, node_roles, node_values, serial,
+    settle_sized, setup, tap,
 };
 
 const HOST: &str = "mock.example";
@@ -2390,15 +2391,18 @@ impl Harness {
         h.until("the stage header", |h| {
             h.shows(STAGE_TITLE) && h.shows(LIVE_3S)
         });
-        // The frame's needs-you banner lies over the stage's top-trailing corner.
-        for _ in 0..30 {
-            if h.shows(DISMISS_BANNER) {
-                h.tap(DISMISS_BANNER);
-                break;
-            }
-            h.pump();
-        }
         h
+    }
+
+    /// Dismisses the needs-you card, which lies over the table's top rows and the docked inspector.
+    fn dismiss_card(&mut self) {
+        for _ in 0..30 {
+            if self.shows(DISMISS_BANNER) {
+                self.tap(DISMISS_BANNER);
+                return;
+            }
+            self.pump();
+        }
     }
 
     fn stage_with_table(layout: Layout) -> Self {
@@ -2407,6 +2411,7 @@ impl Harness {
         mock.push_sample(overview_sample(8));
         h.until("the readings", |h| h.shows("63"));
         h.show_stage_table(process_table());
+        h.dismiss_card();
         h
     }
 
@@ -2497,6 +2502,36 @@ fn the_stage_header_names_the_server_host_range_link_and_pause() {
             "{layout:?}: the stage's own header is the top"
         );
         assert!(!h.shows(MENU_BUTTON), "{layout:?}");
+    }
+}
+
+#[test]
+fn a_needs_you_card_seats_below_the_stage_header_and_pause_still_reaches_its_action() {
+    let _g = serial();
+    let _ambient = setup();
+    for layout in [Layout::WorkbenchFull, Layout::WorkbenchNarrow] {
+        let mut h = Harness::stage(layout);
+        for _ in 0..30 {
+            if h.shows(DISMISS_BANNER) {
+                break;
+            }
+            h.pump();
+        }
+        assert!(h.shows(DISMISS_BANNER), "{layout:?}: {:?}", h.texts());
+        let bounds = |h: &Harness, label: &str| {
+            node_by_label(&h.root, label)
+                .and_then(|node| node.bounds())
+                .unwrap_or_else(|| panic!("no bounds for {label:?}: {:?}", h.texts()))
+        };
+        let header = bounds(&h, PAUSE_BUTTON).y1;
+        let card = bounds(&h, DISMISS_BANNER).y0;
+        assert!(
+            card >= header,
+            "{layout:?}: card top {card} over header {header}"
+        );
+        h.tap(PAUSE_BUTTON);
+        assert!(h.shows(RESUME_BUTTON), "{layout:?}: {:?}", h.texts());
+        assert!(h.shows(DISMISS_BANNER), "{layout:?}: the card stayed");
     }
 }
 

@@ -19,8 +19,9 @@ use frust::{
 
 use crate::AppState;
 use crate::features::monitor::di::{
-    StageHostGuard, close_docked_process, close_process_sheet, dock_process as dock_monitor_pid,
-    register_stage_host, request_process_sheet_reopen, take_process_sheet_reopen,
+    STAGE_HEADER_HEIGHT, StageHostGuard, close_docked_process, close_process_sheet,
+    dock_process as dock_monitor_pid, register_stage_host, request_process_sheet_reopen,
+    take_process_sheet_reopen,
 };
 use crate::features::servers::di::{ServersSwitcherController, expect_servers_controller};
 use crate::features::sessions::di::{
@@ -37,7 +38,7 @@ use crate::ui::palette::{Palette, active_theme};
 
 use super::commands::{COMMANDS, Group, Runner};
 use super::inspector::{InspectorEnv, InspectorFeed, InspectorSync, dock, inspector_host};
-use super::mode::mode_of;
+use super::mode::{StageMode, mode_of};
 use super::navigator::source::NavigatorSource;
 use super::navigator::view::navigator_view;
 use super::needs_you::{band_reserve, needs_you_host};
@@ -398,9 +399,14 @@ pub(crate) fn workbench_page(
         latency_ms,
     };
     let bars = bars(&env, chrome.as_ref());
-    let reserve = chrome
-        .as_ref()
-        .map_or(0.0, |chrome| band_reserve(chrome.read_only, chrome.link));
+    // The monitor's own header is its top bar, so the cards seat below it as they do below a band.
+    let reserve = if mode_of(&nav.route_observer().path()) == Some(StageMode::Monitor) {
+        STAGE_HEADER_HEIGHT
+    } else {
+        chrome
+            .as_ref()
+            .map_or(0.0, |chrome| band_reserve(chrome.read_only, chrome.link))
+    };
     let page = column::<AppState>()
         .cross_axis(CrossAxisAlignment::Stretch)
         .child(bars.top)

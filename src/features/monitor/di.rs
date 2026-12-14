@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use frust::{Get, GetUntracked, RwSignal, Set, provide_context, use_context};
 
@@ -15,6 +15,7 @@ use crate::features::monitor::presentation::controllers::{
 pub use crate::features::monitor::presentation::controllers::{
     SUMMARY_CPU, SUMMARY_DISK, SUMMARY_MEMORY, VitalsSummary, VitalsSummaryController,
 };
+pub use crate::features::monitor::presentation::widgets::HEADER_HEIGHT as STAGE_HEADER_HEIGHT;
 use crate::features::monitor::presentation::widgets::OVERVIEW_ROWS;
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
@@ -103,6 +104,8 @@ pub struct ProcessLists {
     pub top: Arc<ProcessesController>,
     /// The pid the workbench's docked inspector shows.
     pub docked: RwSignal<Option<u32>>,
+    /// The mounts drawing the workbench stage: the docked inspector goes with the last of them.
+    pub stages: Arc<AtomicUsize>,
 }
 
 pub fn provide_process_lists() -> ProcessLists {
@@ -115,6 +118,7 @@ pub fn provide_process_lists() -> ProcessLists {
         shared: Arc::new(ProcessesController::new(monitor_env())),
         top: Arc::new(ProcessesController::with_query(monitor_env(), top)),
         docked: RwSignal::new(None),
+        stages: Arc::default(),
     };
     provide_context(lists.clone());
     lists
