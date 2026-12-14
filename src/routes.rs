@@ -22,8 +22,8 @@ use crate::features::monitor::presentation::pages::monitor_page;
 use crate::features::sessions::presentation::pages::{BodyInput, install_body_slot, sessions_page};
 use crate::features::sessions::presentation::widgets::host_of;
 use crate::features::settings::di::workbench_prefs;
-use crate::features::settings::presentation::app_pages::app_settings_page;
-use crate::features::settings::presentation::pages::settings_page;
+use crate::features::settings::presentation::app_pages::app_settings_page_at;
+use crate::features::settings::presentation::pages::settings_page_at;
 use crate::features::settings::presentation::theme_credits_page::theme_credits_page;
 use crate::features::settings::presentation::theme_page::theme_page;
 use crate::features::settings::presentation::token_pages::tokens_page;
@@ -37,6 +37,9 @@ pub const APP_SETTINGS_ROUTE: &str = "/settings/app";
 pub const TOKENS_ROUTE: &str = "/settings/tokens";
 pub const THEME_ROUTE: &str = "/settings/app/theme";
 pub const THEME_CREDITS_ROUTE: &str = "/settings/app/theme-credits";
+/// The workbench's settings sections: `/settings/app` and `/settings` carry the one the stage
+/// shows, and a bare route opens that route's first section.
+pub const SETTINGS_SECTION_QUERY_KEY: &str = "section";
 pub const MONITOR_ROUTE: &str = "/monitor";
 pub const MONITOR_CPU_ROUTE: &str = "/monitor/cpu";
 pub const MONITOR_PROCESSES_ROUTE: &str = "/monitor/processes";
@@ -54,6 +57,12 @@ pub const fn monitor_location(view: MonitorView) -> &'static str {
         MonitorView::Cpu => MONITOR_CPU_ROUTE,
         MonitorView::Processes => MONITOR_PROCESSES_ROUTE,
     }
+}
+
+/// `route` with the settings section `section` named; the keys are plain ASCII, so nothing is
+/// encoded.
+pub fn settings_section_location(route: &str, section: &str) -> String {
+    format!("{route}?{SETTINGS_SECTION_QUERY_KEY}={section}")
 }
 
 /// The `/terminal` query keys, shared by the screens that push it and the one that reads it.
@@ -926,11 +935,21 @@ pub(crate) fn build_routes(
                 }),
                 Route::new(SETTINGS_ROUTE, {
                     let overlays = overlays.clone();
-                    move |_params: &RouteParams| settings_page(overlays.clone())
+                    move |params: &RouteParams| {
+                        settings_page_at(
+                            overlays.clone(),
+                            params.get(SETTINGS_SECTION_QUERY_KEY).cloned(),
+                        )
+                    }
                 }),
                 Route::new(APP_SETTINGS_ROUTE, {
                     let overlays = overlays.clone();
-                    move |_params: &RouteParams| app_settings_page(overlays.clone())
+                    move |params: &RouteParams| {
+                        app_settings_page_at(
+                            overlays.clone(),
+                            params.get(SETTINGS_SECTION_QUERY_KEY).cloned(),
+                        )
+                    }
                 }),
                 Route::new(TOKENS_ROUTE, {
                     let overlays = overlays.clone();

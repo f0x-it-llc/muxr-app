@@ -3,8 +3,9 @@
 
 use frust::icons::CHECK;
 use frust::{
-    Align, Alignment, Color, CrossAxisAlignment, EdgeInsets, GestureDetector, Padding, View,
-    colored_box, column, container, divider, flexible, icon, inflexible, row, semantics, text,
+    Align, Alignment, Color, CrossAxisAlignment, EdgeInsets, GestureDetector, Padding, SizedBox,
+    View, colored_box, column, container, divider, flexible, icon, inflexible, row, semantics,
+    text,
 };
 use frust_glyph::{segmented_control, tag};
 
@@ -27,6 +28,7 @@ pub const LIGHT_TAB: &str = "light";
 const THEME_TABS: [(ThemeMode, &str); 2] =
     [(ThemeMode::Dark, DARK_TAB), (ThemeMode::Light, LIGHT_TAB)];
 
+const TILE_HEIGHT: f64 = 84.0;
 const SWATCH_WIDTH: f64 = 44.0;
 const SWATCH_HEIGHT: f64 = 30.0;
 const SWATCH_BAR_HEIGHT: f64 = 3.0;
@@ -83,6 +85,55 @@ pub(in super::super) fn theme_row<S: 'static>(
         ),
         divider(colors.rule),
     ));
+    let node = semantics(GestureDetector(body).on_tap(on_tap))
+        .button()
+        .label(model.info.name);
+    match model.accessible_value() {
+        value if value.is_empty() => node,
+        value => node.value(value),
+    }
+}
+
+/// The workbench's picker cell: the swatch over the name, with the Pro tag and the check beside it.
+pub(in super::super) fn theme_tile<S: 'static>(
+    model: &ThemeRow,
+    colors: &Palette,
+    on_tap: impl Fn(&mut S) + 'static,
+) -> impl View<S> {
+    let theme = active_theme();
+    let ink = if model.current {
+        colors.amber
+    } else {
+        colors.fg
+    };
+    let mut caption = vec![flexible(
+        1,
+        text(model.info.name).style(inked(&theme.type_scale.label_small, ink)),
+    )];
+    if model.locked {
+        caption.push(inflexible(tag::<S>(PRO_TAG_LABEL)));
+    }
+    if model.current {
+        caption.push(inflexible(icon(CHECK).size(CHECK_SIZE).color(colors.amber)));
+    }
+    let border = if model.current {
+        colors.amber
+    } else {
+        colors.rule
+    };
+    let body = SizedBox::<S>(None, Some(TILE_HEIGHT)).child(
+        container(Padding(
+            EdgeInsets::all(spacing::SM),
+            stretch_column((
+                swatch::<S>(&model.info.swatch, colors),
+                centered_row(caption).gap(spacing::XS),
+            ))
+            .gap(spacing::SM),
+        ))
+        .fill(colors.raised)
+        .border(border, HAIRLINE)
+        .radius(theme.shape.small),
+    );
     let node = semantics(GestureDetector(body).on_tap(on_tap))
         .button()
         .label(model.info.name);

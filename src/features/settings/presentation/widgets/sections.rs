@@ -1,0 +1,84 @@
+//! The workbench's settings details that are not a page of their own: the scrolling column every
+//! detail but the token table sits in, and the behaviour section's refresh choices and bell.
+
+use frust::{
+    Align, Alignment, AnyView, Axis, CrossAxisAlignment, EdgeInsets, FlexView, Padding,
+    ScrollController, any, inflexible, scroll_view, text,
+};
+use frust_glyph::segmented_control;
+
+use crate::features::settings::domain::entities::PollPrefs;
+use crate::features::settings::presentation::app_pages::AppSettingsState;
+use crate::ui::palette::{Palette, active_theme, inked};
+
+use super::misc::bell_notifications_row;
+use super::rows::{ROW_PAD_X, ROW_PAD_Y, SCROLL_PAD_BOTTOM, SCROLL_PAD_TOP, group_label};
+
+const REFRESH_LABEL: &str = "layout refresh";
+const REFRESH_CAPTION: &str = "how often the session list is polled";
+
+pub(in super::super) fn scrolled<S: 'static>(
+    rows: Vec<AnyView<S>>,
+    controller: Option<ScrollController>,
+) -> AnyView<S> // erasure: one return type for the detail
+{
+    let column = FlexView::new(Axis::Vertical, rows.into_iter().map(inflexible).collect())
+        .cross_axis(CrossAxisAlignment::Stretch);
+    let view = scroll_view(Padding(
+        EdgeInsets {
+            left: 0.0,
+            top: SCROLL_PAD_TOP,
+            right: 0.0,
+            bottom: SCROLL_PAD_BOTTOM,
+        },
+        column,
+    ));
+    match controller {
+        Some(controller) => any(view.controller(controller)),
+        None => any(view),
+    }
+}
+
+/// The refresh choices as one segmented control, then the bell row, then `extra`.
+pub(in super::super) fn behaviour_rows(
+    poll: &PollPrefs,
+    extra: Vec<AnyView<AppSettingsState>>,
+    colors: &Palette,
+) -> Vec<AnyView<AppSettingsState>> {
+    let theme = active_theme();
+    let labels = PollPrefs::REFRESH_CHOICES_SECS
+        .iter()
+        .map(|secs| format!("{secs}s"))
+        .collect();
+    let selected = PollPrefs::REFRESH_CHOICES_SECS
+        .iter()
+        .position(|secs| *secs == poll.layout_refresh_secs)
+        .unwrap_or(0);
+    let refresh = Padding(
+        EdgeInsets::symmetric(ROW_PAD_X, ROW_PAD_Y),
+        Align(
+            Alignment::new(-1.0, 0.0),
+            segmented_control(
+                labels,
+                selected,
+                |state: &mut AppSettingsState, index: usize| state.actions.set_refresh(index),
+            ),
+        ),
+    );
+    let mut rows = vec![
+        any(group_label(REFRESH_LABEL, colors)),
+        any(refresh),
+        any(Padding(
+            EdgeInsets::symmetric(ROW_PAD_X, 0.0),
+            text(REFRESH_CAPTION).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
+        )),
+        any(group_label("bell", colors)),
+        bell_notifications_row(
+            poll.bell_notifications,
+            colors,
+            |state: &mut AppSettingsState| state.actions.toggle_bell(),
+        ),
+    ];
+    rows.extend(extra);
+    rows
+}

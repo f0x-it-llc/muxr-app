@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use frust::authoring::text::TextOverflow;
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
     PaintCtx, PaintScene, Point, Rect, SemanticsCtx, Size, Widget, build_child, rebuild_child,
@@ -17,8 +18,9 @@ use frust::{
     safe_area, scroll_view, text, text_input,
 };
 use frust_glyph::{
-    MenuEntry, glyph_card, glyph_dialog, menu_item, menu_item_danger, menu_separator,
-    segmented_control, show_glyph_dialog, toggle,
+    BadgeVariant, MenuEntry, TableAlign, TableWidth, badge, glyph_card, glyph_dialog, glyph_table,
+    menu_item, menu_item_danger, menu_separator, segmented_control, show_glyph_dialog,
+    table_column, table_text, table_view, toggle,
 };
 
 use crate::AppState;
@@ -54,6 +56,7 @@ const DIALOG_FIELD_GAP: f64 = spacing::XL;
 pub const FILTER_PLACEHOLDER: &str = "filter tokens";
 pub const NO_MATCH_LABEL: &str = "no tokens match";
 pub const THIS_DEVICE_PREFIX: &str = "this device \u{b7} ";
+const NO_TOKENS_LABEL: &str = "no tokens";
 pub const NEW_TOKEN_ACTION: &str = "+ new token";
 const TOKENS_LOADING: &str = "loading\u{2026}";
 const TOKENS_FAILED: &str = "couldn't load tokens";
@@ -459,6 +462,191 @@ pub(in super::super) fn tokens_card(
         FlexView::new(Axis::Vertical, list.into_iter().map(inflexible).collect())
             .cross_axis(CrossAxisAlignment::Stretch),
     ))
+}
+
+const COLUMN_NAME: &str = "name";
+const COLUMN_SCOPE: &str = "scope";
+const COLUMN_CREATED: &str = "created";
+const COLUMN_ACTIONS: &str = "actions";
+const COPY_NAME_LABEL: &str = "copy name";
+const REVOKE_LABEL: &str = "revoke\u{2026}";
+const THIS_DEVICE_BADGE: &str = "this device";
+const SCOPE_COLUMN_WIDTH: f64 = 110.0;
+const CREATED_COLUMN_WIDTH: f64 = 120.0;
+const ACTIONS_COLUMN_WIDTH: f64 = 210.0;
+const DOCKED_PAD: f64 = spacing::XL;
+
+/// The tokens detail's header action; a read-only session shows it dimmed and the press toasts.
+pub(in super::super) fn new_token_action(
+    read_only: bool,
+    colors: &Palette,
+) -> AnyView<SettingsState> {
+    let theme = active_theme();
+    let ink = if read_only {
+        colors.fg_faintest
+    } else {
+        colors.amber
+    };
+    any(GestureDetector(Padding(
+        EdgeInsets::symmetric(spacing::SM, spacing::SM),
+        text(NEW_TOKEN_ACTION).style(inked(&theme.type_scale.label_large, ink)),
+    ))
+    .on_tap(pages::open_create_token_dialog))
+}
+
+struct TableToken {
+    name: String,
+    this_device: bool,
+    scope: TokenScope,
+    created: String,
+}
+
+/// The tokens as a table: name (with `this device`), scope, created, then copy and revoke.
+fn tokens_table(frame: &TokenFrame, colors: &Palette) -> AnyView<SettingsState> {
+    let theme = active_theme();
+    let rows: Vec<TableToken> = frame
+        .view
+        .rows
+        .iter()
+        .map(|row| TableToken {
+            name: row.token.name.clone(),
+            this_device: row.this_device,
+            scope: row.token.scope,
+            created: row.token.created_label(),
+        })
+        .collect();
+    let columns = vec![
+        table_column(COLUMN_NAME).width(TableWidth::Flex(3.0)),
+        table_column(COLUMN_SCOPE).width(TableWidth::Fixed(SCOPE_COLUMN_WIDTH)),
+        table_column(COLUMN_CREATED).width(TableWidth::Fixed(CREATED_COLUMN_WIDTH)),
+        table_column(COLUMN_ACTIONS)
+            .width(TableWidth::Fixed(ACTIONS_COLUMN_WIDTH))
+            .align(TableAlign::End),
+    ];
+    let count = rows.len();
+    let palette = *colors;
+    let empty = token_list_status(frame, colors).unwrap_or_else(|| {
+        any(text(NO_TOKENS_LABEL).style(inked(&theme.type_scale.label_small, colors.fg_dim)))
+    });
+    any(
+        glyph_table::<SettingsState>(columns, count, move |row, column| {
+            let token = &rows[row];
+            match column {
+                0 => {
+                    let mut cells = vec![flexible(
+                        1,
+                        text(token.name.clone())
+                            .style(inked(&active_theme().type_scale.body_small, palette.fg))
+                            .max_lines(1)
+                            .overflow(TextOverflow::Ellipsis),
+                    )];
+                    if token.this_device {
+                        cells.push(inflexible(badge(THIS_DEVICE_BADGE, BadgeVariant::Accent)));
+                    }
+                    table_view(centered_row(cells).gap(spacing::SM))
+                }
+                1 => table_view(scope_chip(token.scope, &palette)),
+                2 => table_text(token.created.clone()).muted(true),
+                _ => {
+                    let (copying, revoking) = (token.name.clone(), token.name.clone());
+                    table_view(centered_row(vec![
+                        inflexible(
+                            button(COPY_NAME_LABEL, move |_state: &mut SettingsState| {
+                                copy_token_name(&copying)
+                            })
+                            .style(ButtonStyle::Ghost)
+                            .small(),
+                        ),
+                        inflexible(
+                            button(REVOKE_LABEL, move |state: &mut SettingsState| {
+                                pages::open_revoke_dialog(state, &revoking)
+                            })
+                            .style(ButtonStyle::Danger)
+                            .small(),
+                        ),
+                    ]))
+                }
+            }
+        })
+        .row_height(ROW_HEIGHT)
+        .empty(empty),
+    )
+}
+
+/// The create result, docked under the header: the secret once, a copy and a done.
+fn docked_secret(minted: &MintedToken, colors: &Palette) -> AnyView<SettingsState> {
+    let theme = active_theme();
+    let secret = minted.token.to_string();
+    let copy_secret = secret.clone();
+    let scope = minted.scope;
+    let head = centered_row(vec![
+        flexible(
+            1,
+            text(format!("Created {}", minted.name))
+                .style(inked(&theme.type_scale.label_large, colors.fg)),
+        ),
+        inflexible(scope_chip(scope, colors)),
+    ])
+    .gap(spacing::SM);
+    let actions = centered_row(vec![
+        inflexible(
+            button(COPY_SECRET_LABEL, move |_state: &mut SettingsState| {
+                let copied = frust_clipboard::Clipboard::set_text_sensitive(&copy_secret).is_ok();
+                app_toasts().show(if copied {
+                    COPIED_TOAST
+                } else {
+                    COPY_FAILED_TOAST
+                });
+            })
+            .style(ButtonStyle::Primary)
+            .small(),
+        ),
+        inflexible(
+            button(SECRET_DONE_LABEL, |state: &mut SettingsState| {
+                pages::dismiss_secret(state)
+            })
+            .style(ButtonStyle::Ghost)
+            .small(),
+        ),
+    ])
+    .gap(spacing::SM);
+    any(Padding(
+        EdgeInsets {
+            left: ROW_PAD_X,
+            top: spacing::LG,
+            right: ROW_PAD_X,
+            bottom: 0.0,
+        },
+        glyph_card::<SettingsState>().desc(
+            stretch_column((
+                head,
+                text(SECRET_REVEAL_TITLE.to_uppercase())
+                    .style(inked(&theme.type_scale.label_small, colors.fg_dim)),
+                container(Padding(
+                    EdgeInsets::all(DOCKED_PAD),
+                    text(secret).style(inked(&theme.type_scale.title_small, colors.fg)),
+                ))
+                .fill(colors.raised)
+                .radius(theme.shape.small),
+                text(SECRET_CAPTION).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
+                actions,
+            ))
+            .gap(spacing::SM),
+        ),
+    ))
+}
+
+/// The detail: the docked create result, the filter, then the table filling the rest.
+pub(in super::super) fn tokens_detail(
+    frame: &TokenFrame,
+    minted: Option<&MintedToken>,
+    colors: &Palette,
+) -> AnyView<SettingsState> {
+    let mut children: Vec<_> = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
+    children.extend(minted.map(|minted| inflexible(docked_secret(minted, colors))));
+    children.extend(token_list_header(frame).into_iter().map(inflexible));
+    children.push(flexible(1, tokens_table(frame, colors)));
+    any(FlexView::new(Axis::Vertical, children).cross_axis(CrossAxisAlignment::Stretch))
 }
 
 /// A Glyph menu anchors in window space, and only paint learns where a widget landed.

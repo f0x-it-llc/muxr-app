@@ -28,7 +28,9 @@ use crate::features::sessions::di::{
     NavigatorActions, close_info_sheet, request_info_sheet_reopen, take_info_sheet_reopen,
 };
 use crate::features::sessions::domain::entities::SessionClient;
-use crate::features::settings::di::expect_preferences_repository;
+use crate::features::settings::di::{
+    SETTINGS_BACK_ROW_HEIGHT, SETTINGS_HEADER_HEIGHT, expect_preferences_repository,
+};
 use crate::features::settings::domain::entities::{Orientation, RailState, WorkbenchPrefs};
 use crate::features::terminal::di::discard_parked_terminal;
 use crate::features::terminal::domain::feed::LinkStatus;
@@ -400,12 +402,20 @@ pub(crate) fn workbench_page(
     };
     let bars = bars(&env, chrome.as_ref());
     // The monitor's own header is its top bar, so the cards seat below it as they do below a band.
-    let reserve = if mode_of(&nav.route_observer().path()) == Some(StageMode::Monitor) {
-        STAGE_HEADER_HEIGHT
-    } else {
-        chrome
+    let reserve = match mode_of(&nav.route_observer().path()) {
+        Some(StageMode::Monitor) => STAGE_HEADER_HEIGHT,
+        // The settings detail header is the top bar, under the scaffold's back row when one pane shows.
+        Some(StageMode::Settings) => {
+            let back = if rule.band == WidthBand::Collapsed {
+                SETTINGS_BACK_ROW_HEIGHT
+            } else {
+                0.0
+            };
+            SETTINGS_HEADER_HEIGHT + back
+        }
+        _ => chrome
             .as_ref()
-            .map_or(0.0, |chrome| band_reserve(chrome.read_only, chrome.link))
+            .map_or(0.0, |chrome| band_reserve(chrome.read_only, chrome.link)),
     };
     let page = column::<AppState>()
         .cross_axis(CrossAxisAlignment::Stretch)

@@ -2,17 +2,22 @@
 //! host, then the bundled `NOTICE.md`. A `#` line is a title; the lines between are one
 //! selectable monospace block each, not one widget per line.
 use frust::{
-    Axis, Component, CrossAxisAlignment, EdgeInsets, FlexView, Padding, View, WindowMetrics, any,
-    component, flexible, inflexible, semantics, text, use_context,
+    Axis, ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, Either, FlexView, Padding, View,
+    WindowMetrics, any, button, column, component, flexible, inflexible, semantics, text,
+    use_context,
 };
 use frust::{rich_text, span};
 
 use crate::AppState;
 use crate::responsive::Responsive;
+use crate::routes::{Nav, app_nav};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::themes::{self, ThemeInfo};
 
 use super::widgets::{self, ROW_PAD_X};
+use super::workbench_prefs::workbench_prefs;
+
+const BACK_LABEL: &str = "\u{2039} Back";
 
 /// One family of the community themes, as the list at the top of the page shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,8 +141,42 @@ impl Component for ThemeCreditsScreen {
                 NoticeBlock::Body(lines) => any(body_block(&lines, &colors)),
             });
         }
-        widgets::page_tone(
+        let page = widgets::page_tone(
             widgets::phone_scroller(body, responsive.wide_clamp),
+            &colors,
+        );
+        if responsive.is_tablet() && workbench_prefs().enabled {
+            Either::Left(
+                column::<()>()
+                    .cross_axis(CrossAxisAlignment::Stretch)
+                    .child(component(CreditsBack))
+                    .flex(1, page),
+            )
+        } else {
+            Either::Right(page)
+        }
+    }
+}
+
+/// The workbench stage's pushed detail has no bar, so the page carries its own way back.
+struct CreditsBack;
+
+impl Component for CreditsBack {
+    type State = Nav;
+
+    fn init(&self) -> Nav {
+        app_nav()
+    }
+
+    fn build(&self, _state: &mut Nav) -> impl View<Nav> {
+        let colors = Palette::from_theme(&active_theme());
+        widgets::page_tone(
+            Padding(
+                EdgeInsets::symmetric(ROW_PAD_X, 0.0),
+                button(BACK_LABEL, |nav: &mut Nav| nav.pop())
+                    .style(ButtonStyle::Ghost)
+                    .small(),
+            ),
             &colors,
         )
     }

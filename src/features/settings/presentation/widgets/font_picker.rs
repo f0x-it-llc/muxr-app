@@ -6,8 +6,8 @@ use std::rc::Rc;
 use frust::authoring::Color;
 use frust::icons::CHECK;
 use frust::{
-    EdgeInsets, Either, GestureDetector, Padding, SizedBox, View, any, flexible, icon, inflexible,
-    text,
+    AnyView, EdgeInsets, Either, GestureDetector, Padding, SizedBox, View, any, flexible, icon,
+    inflexible, text,
 };
 
 use crate::AppState;
@@ -27,6 +27,8 @@ const FONT_SECTION_AVAILABLE: &str = "available";
 pub(in super::super) const FONT_META_BUILT_IN: &str = "built-in";
 pub(in super::super) const FONT_META_DOWNLOADED: &str = "downloaded";
 pub(super) const FONT_ACTION_DOWNLOAD: &str = "download";
+const FONT_INLINE_DOWNLOAD: &str = "download \u{2193}";
+const FONT_LIST_HEIGHT: f64 = 264.0;
 pub(super) const FONT_ACTION_RETRY: &str = "retry";
 const FONT_ROW_PROGRESS_WIDTH: f64 = 56.0;
 pub(super) const FONT_CATALOG_LOADING: &str = "loading\u{2026}";
@@ -55,7 +57,7 @@ pub(in super::super) struct FontPicker {
     pub(in super::super) max_height: Option<f64>,
 }
 
-type OnFont = Rc<dyn Fn(&mut AppState, String)>;
+type OnFont<S> = Rc<dyn Fn(&mut S, String)>;
 
 pub(in super::super) fn font_picker_sheet<S, D>(
     picker: &FontPicker,
@@ -68,8 +70,8 @@ where
     D: Fn(&mut AppState, String) + 'static,
 {
     let theme = active_theme();
-    let on_select: OnFont = Rc::new(on_select);
-    let on_download: OnFont = Rc::new(on_download);
+    let on_select: OnFont<AppState> = Rc::new(on_select);
+    let on_download: OnFont<AppState> = Rc::new(on_download);
 
     let mut body = vec![any(font_section_label(FONT_SECTION_INSTALLED, colors))]; // erasure: keep accumulator into Vec<AnyView>
     let last_installed = picker.installed.len().saturating_sub(1);
@@ -81,6 +83,7 @@ where
             row,
             selected,
             index < last_installed,
+            FONT_ACTION_DOWNLOAD,
             colors,
             move |state: &mut AppState| on_select(state, family.clone()),
         )));
@@ -101,6 +104,7 @@ where
             row,
             false,
             index < last_available,
+            FONT_ACTION_DOWNLOAD,
             colors,
             move |state: &mut AppState| on_download(state, family.clone()),
         )));
@@ -122,6 +126,57 @@ where
         SizedBox::<AppState>(None, Some(FONT_CAPTION_GAP)),
         scroll_body,
     ))
+}
+
+/// Everything the sheet lists, as rows of the screen's own state: installed faces, then the
+/// catalog; a tap on an installed row selects it and a tap on an available one downloads it.
+pub(in super::super) fn inline_font_list<S: 'static>(
+    picker: &FontPicker,
+    colors: &Palette,
+    on_select: OnFont<S>,
+    on_download: OnFont<S>,
+) -> AnyView<S> // erasure: keep accumulator into Vec<AnyView>
+{
+    let theme = active_theme();
+    let mut body: Vec<AnyView<S>> = Vec::new();
+    let last_installed = picker.installed.len().saturating_sub(1);
+    for (index, row) in picker.installed.iter().enumerate() {
+        let on_select = Rc::clone(&on_select);
+        let family = row.family.clone();
+        body.push(any(font_pick_row(
+            row,
+            row.family == picker.selected,
+            index < last_installed || !picker.available.is_empty(),
+            FONT_INLINE_DOWNLOAD,
+            colors,
+            move |state: &mut S| on_select(state, family.clone()),
+        )));
+    }
+    if let Some(note) = catalog_note(picker) {
+        body.push(any(Padding(
+            EdgeInsets::symmetric(PICK_PAD_X, PICK_PAD_Y),
+            text(note).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
+        )));
+    }
+    let last_available = picker.available.len().saturating_sub(1);
+    for (index, row) in picker.available.iter().enumerate() {
+        let on_download = Rc::clone(&on_download);
+        let family = row.family.clone();
+        body.push(any(font_pick_row(
+            row,
+            false,
+            index < last_available,
+            FONT_INLINE_DOWNLOAD,
+            colors,
+            move |state: &mut S| on_download(state, family.clone()),
+        )));
+    }
+    let list = frust::FlexView::new(
+        frust::Axis::Vertical,
+        body.into_iter().map(inflexible).collect(),
+    )
+    .cross_axis(frust::CrossAxisAlignment::Stretch);
+    any(SizedBox::<S>(None, Some(FONT_LIST_HEIGHT)).child(frust::scroll_view(list)))
 }
 
 fn catalog_note(picker: &FontPicker) -> Option<&'static str> {
@@ -146,18 +201,19 @@ fn font_section_label(label: &str, colors: &Palette) -> impl View<AppState> {
     )
 }
 
-fn font_pick_row(
+fn font_pick_row<S: 'static>(
     entry: &FontRow,
     selected: bool,
     ruled: bool,
+    download_label: &'static str,
     colors: &Palette,
-    on_tap: impl Fn(&mut AppState) + 'static,
-) -> impl View<AppState> {
+    on_tap: impl Fn(&mut S) + 'static,
+) -> impl View<S> {
     let theme = active_theme();
     let ink = if selected { colors.amber } else { colors.fg };
     let body = stretch_column((
         text(entry.display.clone()).style(inked(&theme.type_scale.label_large, ink)),
-        SizedBox::<AppState>(None, Some(ROW_LINE_GAP)),
+        SizedBox::<S>(None, Some(ROW_LINE_GAP)),
         text(entry.meta.clone()).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
     ));
     let mut children = vec![flexible(1, body)];
@@ -166,8 +222,8 @@ fn font_pick_row(
         children.push(inflexible(icon(CHECK).size(CHECK_SIZE).color(colors.amber)));
     } else if entry.state == FontState::Downloading {
         children.push(h_gap(ROW_GAP));
-        children.push(font_row_progress(entry.download_progress));
-    } else if let Some((action, tone)) = font_row_action(entry.state, colors) {
+        children.push(font_row_progress::<S>(entry.download_progress));
+    } else if let Some((action, tone)) = font_row_action(entry.state, download_label, colors) {
         children.push(h_gap(ROW_GAP));
         children.push(inflexible(
             text(action).style(inked(&theme.type_scale.label_small, tone)),
@@ -197,18 +253,22 @@ fn font_pick_row(
 }
 
 /// Text, not a vector: `frust::icons` has no download glyph.
-fn font_row_action(state: FontState, colors: &Palette) -> Option<(&'static str, Color)> {
+fn font_row_action(
+    state: FontState,
+    download_label: &'static str,
+    colors: &Palette,
+) -> Option<(&'static str, Color)> {
     match state {
         FontState::Installed | FontState::Downloading => None,
-        FontState::Available => Some((FONT_ACTION_DOWNLOAD, colors.amber)),
+        FontState::Available => Some((download_label, colors.amber)),
         FontState::Failed => Some((FONT_ACTION_RETRY, colors.error)),
     }
 }
 
-fn font_row_progress(fraction: Option<f64>) -> frust::FlexChild<AppState> {
+fn font_row_progress<S: 'static>(fraction: Option<f64>) -> frust::FlexChild<S> {
     match fraction {
         Some(fraction) => inflexible(
-            SizedBox::<AppState>(Some(FONT_ROW_PROGRESS_WIDTH), None)
+            SizedBox::<S>(Some(FONT_ROW_PROGRESS_WIDTH), None)
                 .child(frust_glyph::progress(fraction)),
         ),
         None => inflexible(frust_glyph::dots_loader()),
