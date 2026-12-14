@@ -1,7 +1,9 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use frust::{provide_context, use_context};
+use frust::{Get, GetUntracked, RwSignal, Set, provide_context, use_context};
 
 use crate::connection::expect_connection_controller;
 use crate::features::monitor::data::repositories::{GrpcMonitorRepository, MockMonitorRepository};
@@ -16,6 +18,7 @@ pub use crate::features::monitor::presentation::controllers::{
 use crate::features::monitor::presentation::widgets::OVERVIEW_ROWS;
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
+use crate::ui::sheet::SheetHandle;
 
 pub type SharedMonitorRepository = Arc<dyn MonitorRepository + Send + Sync>;
 
@@ -98,6 +101,8 @@ pub fn expect_monitor_controller() -> Arc<MonitorController> {
 pub struct ProcessLists {
     pub shared: Arc<ProcessesController>,
     pub top: Arc<ProcessesController>,
+    /// The pid the workbench's docked inspector shows.
+    pub docked: RwSignal<Option<u32>>,
 }
 
 pub fn provide_process_lists() -> ProcessLists {
@@ -109,6 +114,7 @@ pub fn provide_process_lists() -> ProcessLists {
     let lists = ProcessLists {
         shared: Arc::new(ProcessesController::new(monitor_env())),
         top: Arc::new(ProcessesController::with_query(monitor_env(), top)),
+        docked: RwSignal::new(None),
     };
     provide_context(lists.clone());
     lists
@@ -119,4 +125,117 @@ pub fn expect_process_lists() -> ProcessLists {
         "expect_process_lists: features::monitor::di::provide_process_lists() must run first \
          (MuxrApp::init calls it)",
     )
+}
+
+thread_local! {
+    /// The process sheet a Compact monitor page last opened, with its pid.
+    static PROCESS_SHEET: RefCell<Option<(u32, SheetHandle)>> = const { RefCell::new(None) };
+    static PROCESS_SHEET_REOPEN: Cell<Option<u32>> = const { Cell::new(None) };
+    static STAGE_HOST: RefCell<Option<StageHost>> = const { RefCell::new(None) };
+}
+
+static NEXT_HOST_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The pid docked beside the dashboard, read tracked; `None` outside a mounted app.
+pub fn docked_process() -> Option<u32> {
+    use_context::<ProcessLists>()?.docked.try_get()?
+}
+
+/// Docks `pid`, pinning its row in the shared list when that lists it.
+pub fn dock_process(pid: u32) {
+    let Some(lists) = use_context::<ProcessLists>() else {
+        return;
+    };
+    lists.docked.set(Some(pid));
+    let start = lists
+        .shared
+        .snapshot
+        .try_get_untracked()
+        .flatten()
+        .and_then(|snapshot| {
+            snapshot
+                .rows
+                .iter()
+                .find(|row| row.pid == pid)
+                .map(|row| row.start_unix_s)
+        });
+    if let Some(start) = start {
+        lists.shared.select(Some((pid, start)));
+    }
+}
+
+/// Closes the docked inspector and releases its pin; the pid it showed, when one was docked.
+pub fn close_docked_process() -> Option<u32> {
+    let lists = use_context::<ProcessLists>()?;
+    let pid = lists.docked.try_get_untracked().flatten()?;
+    lists.docked.set(None);
+    lists.shared.select(None);
+    Some(pid)
+}
+
+pub(in crate::features::monitor) fn track_process_sheet(pid: u32, sheet: SheetHandle) {
+    PROCESS_SHEET.with(|cell| *cell.borrow_mut() = Some((pid, sheet)));
+}
+
+/// Closes the process sheet when one is still open; the pid it showed, when it was.
+pub fn close_process_sheet() -> Option<u32> {
+    let (pid, sheet) = PROCESS_SHEET.with(|cell| cell.borrow().clone())?;
+    sheet.close().then_some(pid)
+}
+
+pub fn request_process_sheet_reopen(pid: u32) {
+    PROCESS_SHEET_REOPEN.with(|slot| slot.set(Some(pid)));
+}
+
+/// Taken once: the next Compact monitor build gets the pid, the one after nothing.
+pub fn take_process_sheet_reopen() -> Option<u32> {
+    PROCESS_SHEET_REOPEN.with(Cell::take)
+}
+
+/// What a workbench frame lends the monitor while it is mounted.
+#[derive(Clone)]
+pub struct StageHost {
+    id: u64,
+    /// Whether the rail's navigator column is out, as the frame shows it.
+    pub expanded: RwSignal<bool>,
+    /// Asks the frame to show the navigator.
+    pub reveal: Rc<dyn Fn()>,
+}
+
+/// Withdraws its registration when dropped, unless a newer frame has replaced it.
+pub struct StageHostGuard(u64);
+
+impl Drop for StageHostGuard {
+    fn drop(&mut self) {
+        STAGE_HOST.with(|cell| {
+            let mut host = cell.borrow_mut();
+            if host.as_ref().is_some_and(|host| host.id == self.0) {
+                *host = None;
+            }
+        });
+    }
+}
+
+pub fn register_stage_host(expanded: RwSignal<bool>, reveal: Rc<dyn Fn()>) -> StageHostGuard {
+    let id = NEXT_HOST_ID.fetch_add(1, Ordering::Relaxed);
+    STAGE_HOST.with(|cell| {
+        *cell.borrow_mut() = Some(StageHost {
+            id,
+            expanded,
+            reveal,
+        });
+    });
+    StageHostGuard(id)
+}
+
+/// The registered frame, when one is mounted.
+pub fn stage_host() -> Option<StageHost> {
+    STAGE_HOST.with(|cell| cell.borrow().clone())
+}
+
+impl StageHost {
+    /// Tracked: false once the frame has gone.
+    pub fn rail_expanded(&self) -> bool {
+        self.expanded.try_get().unwrap_or(false)
+    }
 }

@@ -18,6 +18,10 @@ use frust::{
 };
 
 use crate::AppState;
+use crate::features::monitor::di::{
+    StageHostGuard, close_docked_process, close_process_sheet, dock_process as dock_monitor_pid,
+    register_stage_host, request_process_sheet_reopen, take_process_sheet_reopen,
+};
 use crate::features::servers::di::{ServersSwitcherController, expect_servers_controller};
 use crate::features::sessions::di::{
     NavigatorActions, close_info_sheet, request_info_sheet_reopen, take_info_sheet_reopen,
@@ -175,6 +179,11 @@ impl WorkbenchUi {
                     self.inspector_open.set(false);
                     request_info_sheet_reopen();
                 }
+                // The docked process inspector becomes the process sheet on the phone page.
+                if let Some(pid) = close_docked_process() {
+                    request_process_sheet_reopen(pid);
+                    self.reopen_as_sheet.set(Some(SheetKind::Process));
+                }
                 self.close_overlay();
             }
             SizeClass::Tablet => {
@@ -186,6 +195,11 @@ impl WorkbenchUi {
                 // A sheet that was never opened is dropped: a docked panel takes its place.
                 if take_info_sheet_reopen() {
                     self.inspector_open.set(true);
+                }
+                if workbench_prefs_handle().get_untracked().enabled
+                    && let Some(pid) = close_process_sheet()
+                {
+                    dock_monitor_pid(pid);
                 }
                 if self.reopen_as_sheet.get_untracked() == Some(SheetKind::Process) {
                     self.dock_process();
@@ -274,8 +288,12 @@ impl WorkbenchUi {
         }
     }
 
-    /// The docked process panel arrives in a later phase, which fills this in.
-    fn dock_process(&self) {}
+    /// A process sheet that was queued but never opened docks as the inspector.
+    fn dock_process(&self) {
+        if let Some(pid) = take_process_sheet_reopen() {
+            dock_monitor_pid(pid);
+        }
+    }
 }
 
 fn in_root_owner<T>(make: impl FnOnce() -> T) -> T {
@@ -493,6 +511,49 @@ pub(crate) fn workbench_page(
             ui,
             source: Rc::clone(&panel_source),
         }))
+        .child(component(StageHostSync {
+            expanded: rails[index] == RailState::Expanded,
+            requests: ui.reveal_navigator_requests,
+        }))
+}
+
+/// Lends the monitor the frame's rail state and a way to ask for the navigator while the frame is
+/// mounted. Zero size.
+struct StageHostSync {
+    expanded: bool,
+    requests: RwSignal<u64>,
+}
+
+struct HostState {
+    expanded: RwSignal<bool>,
+    _registered: StageHostGuard,
+}
+
+impl Component for StageHostSync {
+    type State = HostState;
+
+    fn init(&self) -> HostState {
+        let expanded = RwSignal::new(self.expanded);
+        let requests = self.requests;
+        // A task: the bump must not happen inside the build that reads it.
+        let reveal = Rc::new(move || {
+            spawn_local(async move { requests.set(requests.get_untracked() + 1) });
+        });
+        HostState {
+            expanded,
+            _registered: register_stage_host(expanded, reveal),
+        }
+    }
+
+    fn build(&self, state: &mut HostState) -> impl View<HostState> {
+        let (signal, wanted) = (state.expanded, self.expanded);
+        if signal.get_untracked() != wanted {
+            spawn_local(async move {
+                let _ = signal.try_set(wanted);
+            });
+        }
+        SizedBox::<HostState>(Some(0.0), Some(0.0))
+    }
 }
 
 /// Every chord of the registry, global, so a focused widget that handles the key still wins.

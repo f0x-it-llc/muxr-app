@@ -5,20 +5,25 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use clean_signals_frust::use_failure_listener;
 use frust::{
     Align, Alignment, AnyView, Axis, Component, CrossAxisAlignment, Either, FlexView, Get,
-    NavigatorController, RwSignal, Set, SizedBox, View, WindowMetrics, any, component, container,
-    flexible, inflexible, on_cleanup, safe_area, scroll_view, spawn_local, use_context,
+    GetUntracked, NavigatorController, RwSignal, Set, SizedBox, View, WindowMetrics, any,
+    component, container, flexible, inflexible, on_cleanup, safe_area, scroll_view, spawn_local,
+    use_context,
 };
+use frust_glyph::{GlyphDockMode, GlyphDockSide, TableSort, glyph_docked};
 
 use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller, host_of};
 use crate::failure::AppFailure;
-use crate::features::monitor::di::{expect_monitor_controller, expect_process_lists};
+use crate::features::monitor::di::{
+    close_docked_process, dock_process, docked_process, expect_monitor_controller,
+    expect_process_lists, stage_host, take_process_sheet_reopen,
+};
 use crate::features::monitor::domain::entities::HistoryRange;
 use crate::features::monitor::presentation::controllers::{Link, MonitorController, ProcessesHold};
 use crate::features::pro::di::expect_pro_controller;
@@ -26,19 +31,23 @@ use crate::features::pro::domain::entities::ProFeature;
 use crate::features::pro::presentation::UpgradeContext;
 use crate::features::pro::presentation::controller::ProController;
 use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
+use crate::features::settings::di::workbench_prefs;
 use crate::responsive::Responsive;
-use crate::routes::{MONITOR_ROUTE, MonitorView, Nav, app_nav, monitor_location};
+use crate::routes::{MONITOR_ROUTE, MonitorView, Nav, SESSIONS_ROUTE, app_nav, monitor_location};
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::show_sheet;
 use crate::ui::toasts::app_toasts;
 
-use super::actions::{CLOCK_OFFSET_S, SheetOpener, choose_sort, now_ms};
+use super::actions::{
+    CLOCK_OFFSET_S, PanelSheetGuard, ProcessPanelScreen, SheetOpener, choose_sort, now_ms,
+};
 use super::widgets::{
-    CpuReadings, Dashboard, DashboardTaps, HostStrip, Overview, OverviewTaps, ProcessList,
-    ProcessTable, ProcessTaps, TableTaps, branded_identity, cpu_detail, cpu_identity, cpu_reading,
+    CpuReadings, Dashboard, DashboardTaps, HeaderTaps, HostStrip, Overview, OverviewTaps,
+    PANEL_LABEL, PANEL_WIDTH, ProcessList, ProcessTable, ProcessTaps, StageBody, StageHeader,
+    StageTable, StageTableTaps, TableTaps, branded_identity, cpu_detail, cpu_identity, cpu_reading,
     dashboard, deciding_state, dimmed, disabled_state, host_strip, menu_body, offline_state,
-    overview, processes_identity, processes_meta, processes_view, unsupported_state,
-    unverified_state,
+    overview, processes_identity, processes_meta, processes_view, stage_body, stage_header,
+    unsupported_state, unverified_state,
 };
 
 const CLAMP_WIDTH: f64 = 640.0;
@@ -71,7 +80,17 @@ pub struct MonitorState {
     cover: Arc<Cover>,
     chips: Arc<AtomicBool>,
     bar_pending: RwSignal<bool>,
+    /// The client's own order over the received rows, set by the user column's header.
+    user_sort: RwSignal<Option<TableSort>>,
+    panel_sheet: PanelSheetGuard,
+    /// This mount holds the per-core follow the stage arrangement needs.
+    follows: Arc<AtomicBool>,
+    /// This mount has drawn the workbench stage and is counted in [`STAGES`].
+    staged: Arc<AtomicBool>,
 }
+
+/// The mounts drawing the workbench stage: the docked inspector goes with the last of them.
+static STAGES: AtomicUsize = AtomicUsize::new(0);
 
 impl MonitorState {
     /// Nothing of this mount streams or toasts.
@@ -201,14 +220,20 @@ fn toast_range_failures(controller: &MonitorController) -> Arc<AtomicBool> {
     chips
 }
 
-/// Pops rather than going: a `go` would replace the retained Sessions page under the monitor.
+/// Pops rather than going: a `go` would replace the retained Sessions page under the monitor. The
+/// workbench stage has no page under it, so it switches to the map instead.
 fn redirect_to_sessions(
     nav: Nav,
     overlays: NavigatorController<AppState>,
     pro: Arc<ProController>,
+    stage: bool,
 ) {
     spawn_local(async move {
-        nav.pop();
+        if stage {
+            nav.switch_leaf(SESSIONS_ROUTE);
+        } else {
+            nav.pop();
+        }
         let unlocked = nav.clone();
         show_upgrade_sheet_for(
             &overlays,
@@ -251,6 +276,24 @@ impl Component for MonitorScreen {
                 top.run(false);
             }
         });
+        let follows = Arc::new(AtomicBool::new(false));
+        let staged = Arc::new(AtomicBool::new(false));
+        let (following, held, staged_mount) = (
+            Arc::clone(&follows),
+            Arc::clone(&controller),
+            Arc::clone(&staged),
+        );
+        on_cleanup(move || {
+            if following.swap(false, Ordering::SeqCst) {
+                held.follow_cores(false);
+                held.select_range(HistoryRange::OneMinute);
+            }
+            if staged_mount.swap(false, Ordering::SeqCst)
+                && STAGES.fetch_sub(1, Ordering::SeqCst) == 1
+            {
+                close_docked_process();
+            }
+        });
         let pro = expect_pro_controller();
         let deciding = DecidingWait::mounted();
         deciding.begin(&pro);
@@ -267,19 +310,28 @@ impl Component for MonitorScreen {
             cover: Arc::default(),
             chips,
             bar_pending: RwSignal::new(false),
+            user_sort: RwSignal::new(None),
+            panel_sheet: PanelSheetGuard::default(),
+            follows,
+            staged,
         }
     }
 
     fn build(&self, state: &mut MonitorState) -> impl View<MonitorState> {
-        self.apply_guard(state);
+        let responsive = Responsive::of(use_context::<WindowMetrics>());
+        let full = responsive.is_full();
+        // The workbench frame hosts the stage on a tablet-class window with the preference on.
+        let stage = responsive.is_tablet() && workbench_prefs().enabled;
+        if stage && !state.staged.swap(true, Ordering::SeqCst) {
+            STAGES.fetch_add(1, Ordering::SeqCst);
+        }
+        self.apply_guard(state, stage);
         if state.guard != Guard::Allowed {
             state.idle();
         }
-        let responsive = Responsive::of(use_context::<WindowMetrics>());
-        let full = responsive.is_full();
         let colors = Palette::from_theme(&active_theme());
         let body: AnyView<MonitorState> = match state.guard {
-            Guard::Allowed => self.body(state, full, &colors),
+            Guard::Allowed => self.body(state, full, stage, &colors),
             Guard::Deciding => any(deciding_state::<MonitorState>(&colors)),
             Guard::Unverified => any(unverified_state(|state: &mut MonitorState| {
                 state.deciding.begin(&state.pro);
@@ -300,7 +352,7 @@ impl Component for MonitorScreen {
 
 impl MonitorScreen {
     /// Tracked on every build, so a revocation while mounted redirects once, and the pop disposes the stream.
-    fn apply_guard(&self, state: &mut MonitorState) {
+    fn apply_guard(&self, state: &mut MonitorState, stage: bool) {
         if state.guard == Guard::Redirected {
             return;
         }
@@ -316,7 +368,12 @@ impl MonitorScreen {
             }
         } else if !unknown {
             state.guard = Guard::Redirected;
-            redirect_to_sessions(app_nav(), self.overlays.clone(), Arc::clone(&state.pro));
+            redirect_to_sessions(
+                app_nav(),
+                self.overlays.clone(),
+                Arc::clone(&state.pro),
+                stage,
+            );
         } else if elapsed {
             state.guard = Guard::Unverified;
         } else {
@@ -324,7 +381,13 @@ impl MonitorScreen {
         }
     }
 
-    fn body(&self, state: &MonitorState, full: bool, colors: &Palette) -> AnyView<MonitorState> {
+    fn body(
+        &self,
+        state: &MonitorState,
+        full: bool,
+        stage: bool,
+        colors: &Palette,
+    ) -> AnyView<MonitorState> {
         state.controller.observe();
         let link = state.controller.link.get();
         if !matches!(link, Link::Live | Link::Stale { .. }) {
@@ -342,23 +405,28 @@ impl MonitorScreen {
             }
             Link::Disabled => any(disabled_state()),
             Link::Disconnected => any(offline_state()),
-            Link::Live | Link::Stale { .. } => self.live_body(state, link, full, colors),
+            Link::Live | Link::Stale { .. } => self.live_body(state, link, full, stage, colors),
         }
     }
 
     /// Paused, no list streams; what each list last showed stays on screen.
-    fn run_lists(&self, state: &MonitorState, full: bool) {
+    fn run_lists(&self, state: &MonitorState, full: bool, stage: bool) {
         let paused = state.controller.paused.get();
         let on_top = state.nav.route_observer().path() == monitor_location(self.view);
-        let chips = full || self.view == MonitorView::Cpu;
+        let chips = full || stage || self.view == MonitorView::Cpu;
         state.chips.store(chips && on_top, Ordering::SeqCst);
-        let shared = full || self.view == MonitorView::Processes;
+        // The stage shows one arrangement whichever route is open, so the route on top runs it.
+        let shared = if stage {
+            on_top
+        } else {
+            full || self.view == MonitorView::Processes
+        };
         state.list.run(shared && !paused);
         if shared {
             state.list.list().observe();
         }
         if let Some(top) = &state.top {
-            let uncovered = !full && state.cover.uncovered(on_top);
+            let uncovered = !full && !stage && state.cover.uncovered(on_top);
             top.run(uncovered && !paused);
         }
     }
@@ -549,6 +617,168 @@ impl MonitorScreen {
         )
     }
 
+    /// A docked inspector that turned into a sheet on the way to Compact comes back as the sheet.
+    fn reopen_process_sheet(&self, state: &MonitorState) {
+        if state.nav.route_observer().path() != monitor_location(self.view) {
+            return;
+        }
+        let Some(pid) = take_process_sheet_reopen() else {
+            return;
+        };
+        let opener = SheetOpener::new(
+            self.overlays.clone(),
+            Arc::clone(state.list.list()),
+            Arc::clone(&state.connection),
+            false,
+        );
+        let list = Arc::clone(state.list.list());
+        spawn_local(async move {
+            let listed = list
+                .snapshot
+                .try_get_untracked()
+                .flatten()
+                .and_then(|snapshot| snapshot.rows.iter().find(|row| row.pid == pid).cloned());
+            if let Some(row) = listed {
+                opener.open(&row);
+            }
+        });
+    }
+
+    /// The workbench stage: the header, the cards and the table on both bands, with the process
+    /// inspector docked over the trailing edge (Full) or in a side sheet (Collapsed).
+    fn stage_page(
+        &self,
+        state: &MonitorState,
+        link: Link,
+        full: bool,
+        colors: &Palette,
+    ) -> AnyView<MonitorState> {
+        let controller = &state.controller;
+        if !state.follows.swap(true, Ordering::SeqCst) {
+            controller.follow_cores(true);
+        }
+        let rows = state.list.list();
+        let readings = CpuReadings::of(controller);
+        let disks = controller.disks.get();
+        let paused = controller.paused.get();
+        let (snapshot, query, filter) = (rows.snapshot.get(), rows.query.get(), rows.filter.get());
+        let docked = docked_process();
+        let host = stage_host();
+        let server = state
+            .connection
+            .server_info
+            .get()
+            .map(|info| host_of(&info.endpoint).to_string())
+            .unwrap_or_default();
+        let clock_ms = readings
+            .sample
+            .as_ref()
+            .map_or_else(now_ms, |sample| sample.unix_ms);
+        let (ranger, pauser) = (Arc::clone(controller), Arc::clone(controller));
+        let reveal = host.as_ref().map(|host| Rc::clone(&host.reveal));
+        let header = stage_header::<MonitorState>(
+            &StageHeader {
+                server: &server,
+                link,
+                host: readings.host.as_ref(),
+                clock_ms,
+                interval_ms: controller.interval_ms.get(),
+                paused,
+                range: readings.selected,
+                navigator: host.as_ref().is_some_and(|host| !host.rail_expanded()),
+            },
+            &HeaderTaps {
+                on_navigator: Rc::new(move || {
+                    if let Some(reveal) = &reveal {
+                        reveal();
+                    }
+                }),
+                on_range: Rc::new(move |range| ranger.select_range(range)),
+                on_pause: Rc::new(move || pauser.set_paused(!pauser.paused.get_untracked())),
+            },
+            colors,
+        );
+        let (filtering, sorting) = (Arc::clone(rows), Arc::clone(rows));
+        let user_sort = state.user_sort;
+        let taps = StageTableTaps {
+            on_filter: Rc::new(move |typed| filtering.set_filter(typed)),
+            on_sort: Rc::new(move |sort| {
+                if user_sort.get_untracked().is_some() {
+                    user_sort.set(None);
+                    sorting.set_order(sort, false);
+                } else {
+                    choose_sort(&sorting, sort);
+                }
+            }),
+            on_user_sort: Rc::new(move |direction| user_sort.set(Some(direction))),
+            on_open: Rc::new(|row| dock_process(row.pid)),
+        };
+        let body = stage_body::<MonitorState>(
+            &StageBody {
+                overview: Overview {
+                    sample: readings.sample.as_ref(),
+                    host: readings.host.as_ref(),
+                    live: &readings.live,
+                    cores: &readings.cores,
+                    meters: &controller.meters,
+                    disks: &disks,
+                    processes: snapshot.as_ref(),
+                },
+                cpu: readings.detail(now_ms()),
+                table: StageTable {
+                    snapshot: snapshot.as_ref(),
+                    sort: query.sort,
+                    reverse: query.reverse,
+                    user_sort: state.user_sort.get(),
+                    filter: &filter,
+                    docked,
+                },
+                full,
+            },
+            &taps,
+            colors,
+        );
+        let opener = SheetOpener::new(
+            self.overlays.clone(),
+            Arc::clone(rows),
+            Arc::clone(&state.connection),
+            true,
+        );
+        state
+            .panel_sheet
+            .0
+            .sync(&self.overlays, &opener, !full && docked.is_some());
+        let dashboard = dimmed(body, link.is_stale());
+        let content: AnyView<MonitorState> = if full {
+            let open = docked.is_some();
+            let panel: AnyView<MonitorState> = if open {
+                any(component(ProcessPanelScreen {
+                    opener,
+                    header: true,
+                }))
+            } else {
+                any(SizedBox::<MonitorState>(Some(0.0), Some(0.0)))
+            };
+            any(glyph_docked(dashboard, panel)
+                .side(GlyphDockSide::Trailing)
+                .mode(GlyphDockMode::Overlay)
+                .width(PANEL_WIDTH)
+                .open(open)
+                .animate(false)
+                .semantics_label(PANEL_LABEL)
+                .on_request_close(|_: &mut MonitorState| {
+                    close_docked_process();
+                }))
+        } else {
+            any(dashboard)
+        };
+        any(FlexView::new(
+            Axis::Vertical,
+            vec![inflexible(header), flexible(1, content)],
+        )
+        .cross_axis(CrossAxisAlignment::Stretch))
+    }
+
     fn publish_menu(&self, controller: &Arc<MonitorController>) {
         let id = NEXT_CHROME_ID.fetch_add(1, Ordering::Relaxed);
         MONITOR_CHROME.with(|cell| {
@@ -573,9 +803,15 @@ impl MonitorScreen {
         state: &MonitorState,
         link: Link,
         full: bool,
+        stage: bool,
         colors: &Palette,
     ) -> AnyView<MonitorState> {
-        self.run_lists(state, full);
+        self.run_lists(state, full, stage);
+        if stage {
+            return self.stage_page(state, link, full, colors);
+        }
+        self.reopen_process_sheet(state);
+        state.panel_sheet.0.release_if_open();
         let host = state.controller.host.get();
         let (identity, reading) = match self.view {
             _ if full => (host.as_ref().map(|h| branded_identity(h, now_ms())), None),
