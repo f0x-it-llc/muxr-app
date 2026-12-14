@@ -13,17 +13,18 @@ use frust::{NavigatorController, provide_context, use_context};
 use frust_glyph::SwitcherBack;
 
 use super::data::{MockLastSeenStore, PrefsLastSeenStore};
-use super::domain::entities::{LastSeen, SeenServer, SessionGlimpse};
+use super::domain::entities::{LastSeen, SeenServer, ServerFace, SessionGlimpse, faces_for};
 use super::domain::repositories::LastSeenStore;
 use super::presentation::controller::install_landing;
 pub use super::presentation::controller::{ServersSwitcherController, SwitchGate};
 pub use super::presentation::widgets::faces::last_seen_label;
+pub use super::presentation::widgets::strip_tile::{STRIP_WIDTH, strip_tile, strip_tile_label};
 use crate::AppState;
 use crate::connection::{SessionRenewer, expect_connection_controller};
 use crate::features::connect::di::{
     expect_credential_service, expect_keyring, expect_saved_servers, saved_servers,
 };
-use crate::features::connect::domain::entities::epoch_millis;
+use crate::features::connect::domain::entities::{SavedServer, epoch_millis};
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
 use crate::features::pro::presentation::UpgradeContext;
@@ -436,6 +437,14 @@ pub fn show_monitor_upgrade(overlays: &NavigatorController<AppState>) {
             server_limit: None,
         },
     );
+}
+
+/// The faces Connect's strip draws, for the route and the splash alike: the switcher's when it is provided, else `saved` as never-connected tiles.
+pub fn connect_strip_faces(saved: &[SavedServer]) -> Vec<ServerFace> {
+    match use_context::<Arc<ServersSwitcherController>>() {
+        Some(switcher) => switcher.strip_faces(),
+        None => faces_for(saved, &[], None, false, &LastSeen::new(), &BTreeMap::new()),
+    }
 }
 
 pub fn expect_servers_controller() -> Arc<ServersSwitcherController> {

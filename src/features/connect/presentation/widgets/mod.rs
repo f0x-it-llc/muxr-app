@@ -17,6 +17,7 @@ pub mod qr_sheet;
 pub mod saved;
 pub mod tablet;
 pub mod trust;
+pub mod workbench;
 
 use std::rc::Rc;
 use std::sync::Arc;

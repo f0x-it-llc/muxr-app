@@ -6,7 +6,7 @@ use frust::{WindowInsets, WindowMetrics};
 use crate::features::settings::domain::entities::{Orientation, RailMemory, RailState};
 use crate::responsive::WidthBand;
 
-pub const STRIP_WIDTH: f32 = 56.0;
+pub use crate::features::servers::di::STRIP_WIDTH;
 pub const NAVIGATOR_WIDTH: f32 = 272.0;
 pub const TAB_BAR_HEIGHT: f32 = 40.0;
 pub const STATUS_LINE_HEIGHT: f32 = 28.0;

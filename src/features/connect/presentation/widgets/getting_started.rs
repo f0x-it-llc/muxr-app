@@ -5,14 +5,15 @@
 use frust::authoring::Size;
 use frust::{
     Align, Alignment, ButtonStyle, EdgeInsets, IconSource, Padding, PopResult, Theme, View,
-    WindowMetrics, button, icons, rich_text, safe_area, span, text, use_context,
+    WindowMetrics, button, container, icons, rich_text, safe_area, span, text, use_context,
 };
-use frust_glyph::{glyph_card, glyph_dialog, show_glyph_dialog};
+use frust_glyph::{glyph_card, glyph_dialog, glyph_list_row, show_glyph_dialog};
 
 use super::block_column;
 use crate::AppState;
 use crate::links::open_external;
 use crate::routes::{APP_SETTINGS_ROUTE, Nav};
+use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 use crate::ui::topbar::{IconButtonView, icon_button};
@@ -133,6 +134,31 @@ pub(crate) fn getting_started_card<S: 'static>(theme: &Theme, colors: &Palette) 
                 .style(ButtonStyle::Secondary)
                 .small(),
         ))
+}
+
+pub const GETTING_STARTED_HINT: &str = "pair a server in three steps";
+pub const GETTING_STARTED_CUE: &str = "open guide \u{2192}";
+
+/// The workbench's inline entry to the orientation dialog, reachable on both width bands; the splash passes no overlays and the row only paints.
+pub(crate) fn getting_started_row<S: 'static>(
+    theme: &Theme,
+    colors: &Palette,
+    overlays: Option<&frust::NavigatorController<AppState>>,
+) -> impl View<S> + use<S> {
+    let overlays = overlays.cloned();
+    let mut row = glyph_list_row::<S>(INFO_LABEL)
+        .leading(text("?").style(inked(&theme.type_scale.body_medium, colors.amber)))
+        .sub(GETTING_STARTED_HINT)
+        .trailing(
+            text(GETTING_STARTED_CUE).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
+        )
+        .divider(false);
+    if let Some(overlays) = overlays {
+        row = row.on_press(move |_state: &mut S| open_getting_started(&overlays));
+    }
+    container(row)
+        .radius(theme.shape.medium)
+        .border(colors.outline, HAIRLINE)
 }
 
 pub fn open_getting_started(overlays: &frust::NavigatorController<AppState>) {

@@ -5,18 +5,18 @@ use std::rc::Rc;
 
 use frust::authoring::Size;
 use frust::{
-    Align, Alignment, EdgeInsets, Either, FlexChild, GestureDetector, Padding, SizedBox, Theme,
-    View, any, colored_box, container, flexible, icon, icons, inflexible, text,
+    Align, Alignment, AnyView, EdgeInsets, Either, FlexChild, GestureDetector, Get, Padding,
+    SizedBox, Theme, View, any, colored_box, container, flexible, icon, icons, inflexible, text,
 };
-use frust_glyph::{BadgeVariant, avatar, badge};
+use frust_glyph::{BadgeVariant, avatar, badge, glyph_list_row, tag};
 
 use super::super::controller::DockState;
-use super::keyring_dock::{DockActions, keyring_dock};
+use super::keyring_dock::{DockActions, keyring_dock, reset_link};
 use super::pairing::READ_ONLY_CHIP;
 use super::pro_gate::row_is_locked;
 use super::{Live, backed, block_column, centered_row, h_gap, v_gap};
 use crate::connection::TrustMode;
-use crate::features::connect::di::saved_servers;
+use crate::features::connect::di::{expect_keyring, saved_servers};
 use crate::features::connect::domain::entities::{SavedServer, epoch_millis};
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, inked};
@@ -94,15 +94,18 @@ fn trust_meta_label(mode: TrustMode) -> &'static str {
     }
 }
 
+/// The row tap exists only on a device with no biometric gate, where each row keeps its own tap-to-unlock.
+fn row_tap(live: Option<&Live>) -> Option<Rc<dyn Fn(usize)>> {
+    live.filter(|live| !live.controller.biometrics_available())
+        .map(|live| Rc::clone(&live.on_saved_tap))
+}
+
 fn tappable<S: 'static, V: View<S>>(
     body: V,
     live: Option<&Live>,
     index: usize,
 ) -> impl View<S> + use<S, V> {
-    let row_tap = live
-        .filter(|live| !live.controller.biometrics_available())
-        .map(|live| Rc::clone(&live.on_saved_tap));
-    match row_tap {
+    match row_tap(live) {
         None => Either::Left(body),
         Some(on_tap) => {
             Either::Right(GestureDetector(body).on_tap(move |_state: &mut S| on_tap(index)))
@@ -250,6 +253,132 @@ fn tablet_saved_row<S: 'static>(
         .fill(colors.surface)
         .radius(theme.shape.medium)
         .border(colors.outline, HAIRLINE)
+}
+
+const CARD_PAD: f64 = 14.0;
+const CARD_GAP: f64 = 6.0;
+pub const KEYRING_LOCKED: &str = "locked";
+pub const KEYRING_UNLOCKED: &str = "unlocked";
+
+/// The workbench's saved-servers card: one Glyph row per server, closed by the unlock dock and the reset link.
+pub fn workbench_saved_card<S: 'static>(
+    theme: &Theme,
+    colors: &Palette,
+    servers: &[SavedServer],
+    live: Option<&Live>,
+) -> impl View<S> + use<S> {
+    let mut children: Vec<AnyView<S>> = vec![any(workbench_saved_header::<S>(
+        theme, colors, servers, live,
+    ))];
+    if servers.is_empty() {
+        children.push(any(
+            text(NO_SAVED_SERVERS).style(inked(&theme.type_scale.body_small, colors.fg_muted))
+        ));
+    }
+    for (index, server) in servers.iter().enumerate() {
+        children.push(any(workbench_saved_row(
+            colors, server, servers, index, live,
+        )));
+    }
+    if !servers.is_empty() {
+        children.push(any(dock(theme, colors, servers, live)));
+        let on_reset = live.map(|live| Rc::clone(&live.on_reset_credentials));
+        children.push(any(reset_link(on_reset)));
+    }
+    container(Padding(
+        EdgeInsets::all(CARD_PAD),
+        block_column::<S, _>(children),
+    ))
+    .fill(colors.surface)
+    .radius(theme.shape.large)
+    .border(colors.rule, HAIRLINE)
+}
+
+/// Nothing is unlocked at a cold start, so the splash (no `live`) reads locked whenever a row holds a credential.
+fn keyring_state(servers: &[SavedServer], live: Option<&Live>) -> Option<&'static str> {
+    if !servers.iter().any(|server| server.has_credential) {
+        return None;
+    }
+    let unlocked = live.is_some_and(|_| expect_keyring().unlocked.get());
+    Some(if unlocked {
+        KEYRING_UNLOCKED
+    } else {
+        KEYRING_LOCKED
+    })
+}
+
+fn workbench_saved_header<S: 'static>(
+    theme: &Theme,
+    colors: &Palette,
+    servers: &[SavedServer],
+    live: Option<&Live>,
+) -> impl View<S> + use<S> {
+    let mut items = vec![
+        inflexible(
+            text("SAVED SERVERS").style(inked(&theme.type_scale.label_small, colors.fg_dim)),
+        ),
+        flexible(1, h_gap::<S>(spacing::SM)),
+    ];
+    if let Some(state) = keyring_state(servers, live) {
+        items.push(inflexible(
+            text(state).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
+        ));
+    }
+    Padding(
+        EdgeInsets {
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: CARD_GAP,
+        },
+        centered_row::<S>(items),
+    )
+}
+
+fn workbench_saved_row<S: 'static>(
+    colors: &Palette,
+    server: &SavedServer,
+    servers: &[SavedServer],
+    index: usize,
+    live: Option<&Live>,
+) -> impl View<S> + use<S> {
+    let initial: String = server
+        .label
+        .chars()
+        .chain(server.host.chars())
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default();
+    let mut items = Vec::new();
+    if server.read_only {
+        items.push(inflexible(badge(READ_ONLY_CHIP, BadgeVariant::Neutral)));
+        items.push(inflexible(h_gap::<S>(spacing::SM)));
+    }
+    if locked(server, servers, live) {
+        items.push(inflexible(tag::<S>(PRO_TAG)));
+        items.push(inflexible(h_gap::<S>(spacing::SM)));
+    }
+    if server.has_credential {
+        items.push(inflexible(
+            icon(icons::LOCK).size(LOCK_MARK).color(colors.fg_dim),
+        ));
+    }
+    items.push(inflexible(delete_affordance(colors, server, index, live)));
+    let mut row = glyph_list_row::<S>(server.label.clone())
+        .leading(avatar(initial).size(AVATAR).decorative())
+        .sub(format!(
+            "{} \u{b7} {}",
+            server.endpoint(),
+            trust_meta_label(server.trust_mode)
+        ))
+        .trailing(centered_row::<S>(items))
+        .divider(false);
+    if let Some(on_tap) = row_tap(live) {
+        row = row
+            .chevron(!server.has_credential)
+            .on_press(move |_state: &mut S| on_tap(index));
+    }
+    row
 }
 
 fn delete_affordance<S: 'static>(

@@ -26,6 +26,7 @@ use crate::ui::splash::spec::{DOCK_GAP, DOCK_HEIGHT};
 pub const UNLOCKING_LABEL: &str = "Unlocking…";
 pub const TRY_AGAIN_LABEL: &str = "Try again";
 pub const RESET_LABEL: &str = "Reset saved credentials";
+pub const RESET_LINK_LABEL: &str = "reset saved credentials";
 
 /// A ring rather than a fingerprint or a face: the gate is either, per platform.
 const BIOMETRIC_MARK: IconSource = IconSource {
@@ -164,6 +165,20 @@ pub fn keyring_dock<S: 'static>(
             ))
         }),
         reset.map(|reset| block_column::<S, _>((v_gap::<S>(spacing::TIGHT), reset))),
+    ))
+}
+
+/// The quiet reset beneath the dock; the splash passes no action and the link does nothing.
+pub fn reset_link<S: 'static>(on_reset: Option<Rc<dyn Fn()>>) -> impl View<S> + use<S> {
+    block_column::<S, _>((
+        v_gap::<S>(spacing::TIGHT),
+        button(RESET_LINK_LABEL, move |_state: &mut S| {
+            if let Some(on_reset) = &on_reset {
+                on_reset();
+            }
+        })
+        .style(ButtonStyle::Ghost)
+        .small(),
     ))
 }
 

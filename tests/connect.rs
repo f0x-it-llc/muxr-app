@@ -6017,3 +6017,420 @@ fn an_add_mode_offer_saves_through_its_own_controller_with_no_saver_installed() 
     });
     assert_eq!(creds.connection.credential_offer.get_untracked(), None);
 }
+
+const WB_LANDSCAPE: Size = Size::new(1194.0, 834.0);
+const WB_PORTRAIT: Size = Size::new(834.0, 1194.0);
+const WB_A: &str = "wb-a.example:50051";
+const WB_B: &str = "wb-b.example:50051";
+const WB_C: &str = "wb-c.example:50051";
+const WB_BANDS: [(Size, bool); 2] = [(WB_LANDSCAPE, true), (WB_PORTRAIT, false)];
+const WB_ADD_LABEL: &str = "Add server";
+const WB_SETTINGS_LABEL: &str = "Settings";
+const WB_CONNECT_LABEL: &str = "Connect \u{2192}";
+const WB_RESET_LINK: &str = "reset saved credentials";
+const WB_GUIDE_HINT: &str = "pair a server in three steps";
+const WB_URL_HINT: &str =
+    "host:port. A bare host uses :443 under Public domain (CA) and :50051 under Trust anyway.";
+const WB_LIVE_ENDPOINT: &str = "mock.example:7777";
+
+fn wb_rows(credential: bool) -> Vec<SavedServer> {
+    vec![
+        limit_row(WB_A, "Alpha", credential),
+        older_limit_row(WB_B, "Bravo", credential),
+        SavedServer {
+            trust_mode: TrustMode::NoVerification,
+            ..older_limit_row(WB_C, "Charlie", credential)
+        },
+    ]
+}
+
+fn wb_mount(size: Size, tier: Tier, rows: Vec<SavedServer>, seed: impl FnOnce()) -> Harness {
+    sized(size, move || {
+        Harness::mount_tiered(tier, move || {
+            support::set_workbench(true);
+            only_saved(rows);
+            seed();
+        })
+    })
+}
+
+fn wb_tile_label(label: &str) -> String {
+    format!("{label}, not connected yet, tap to connect")
+}
+
+fn wb_has_label(harness: &Harness, label: &str) -> bool {
+    harness
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .any(|(_, node)| node.label() == Some(label))
+}
+
+fn wb_mentions(harness: &Harness, needle: &str) -> bool {
+    harness.root.semantics().nodes.iter().any(|(_, node)| {
+        node.label().is_some_and(|label| label.contains(needle))
+            || node.value().is_some_and(|value| value.contains(needle))
+            || node
+                .description()
+                .is_some_and(|description| description.contains(needle))
+    })
+}
+
+fn wb_labelled(label: String) -> impl Fn(&Node) -> bool {
+    move |node| node.label() == Some(label.as_str())
+}
+
+#[test]
+fn the_workbench_connect_screen_draws_the_strip_and_both_columns_on_both_bands() {
+    let _g = serial();
+    let _ambient = setup();
+    for (size, _full) in WB_BANDS {
+        let harness = wb_mount(size, Tier::Pro, wb_rows(false), || {});
+        let device = muxr::features::connect::presentation::widgets::workbench::device_word();
+
+        for label in [
+            WB_ADD_LABEL,
+            WB_SETTINGS_LABEL,
+            "Alpha",
+            "Bravo",
+            "Charlie",
+            INFO_LABEL,
+            WB_RESET_LINK,
+            WB_CONNECT_LABEL,
+            QR_LABEL,
+            SYSTEM_TRUST,
+            INSECURE_TRUST,
+        ] {
+            assert!(
+                wb_has_label(&harness, label),
+                "{size:?}: {label:?} is on the screen: {:?}",
+                node_labels(&harness.root)
+            );
+        }
+        for tile in ["Alpha", "Bravo", "Charlie"] {
+            assert!(
+                wb_has_label(&harness, &wb_tile_label(tile)),
+                "{size:?}: the strip carries a tile for {tile}"
+            );
+        }
+        for copy in [
+            "Your terminal sessions,",
+            &format!("on this {device}."),
+            SAVED_HEADER,
+            WB_GUIDE_HINT,
+            "Connect to server",
+            "or pair with a QR code",
+            "SERVER URL",
+            WB_URL_HINT,
+            "LOGIN TOKEN",
+            "Remember for 4 weeks",
+        ] {
+            assert!(
+                wb_mentions(&harness, copy),
+                "{size:?}: {copy:?} is on the screen: {:?}",
+                node_labels(&harness.root)
+            );
+        }
+        assert!(harness.shows_chip(INSECURE_CHIP), "{size:?}");
+        assert_eq!(
+            count(&harness, gear_button),
+            0,
+            "{size:?}: the strip holds Settings"
+        );
+        assert_eq!(
+            count(&harness, info_button),
+            1,
+            "{size:?}: one way to the guide"
+        );
+        let strip = harness.bounds("the Add server tile", wb_labelled(WB_ADD_LABEL.into()));
+        let card = harness.bounds("the connect CTA", wb_labelled(WB_CONNECT_LABEL.into()));
+        let row = harness.bounds("the Alpha row", |node| {
+            node.role() == Role::Button && node.label() == Some("Alpha")
+        });
+        assert!(
+            strip.x1 <= 56.0 + EPSILON,
+            "{size:?}: the strip is the left rail: {strip:?}"
+        );
+        assert!(
+            row.x0 > strip.x1,
+            "{size:?}: the saved rows sit beside the strip"
+        );
+        if size == WB_LANDSCAPE {
+            assert!(
+                row.x1 <= card.x0,
+                "{size:?}: the left column sits left of the card"
+            );
+        } else {
+            assert!(
+                row.y1 <= card.y0,
+                "{size:?}: the left column folds above the card"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_workbench_off_keeps_the_existing_tablet_arrangement() {
+    let _g = serial();
+    let _ambient = setup();
+    let harness = sized(WB_LANDSCAPE, || {
+        Harness::mount_tiered(Tier::Pro, || support::set_workbench(false))
+    });
+
+    assert!(!wb_has_label(&harness, WB_ADD_LABEL), "no strip");
+    assert_eq!(count(&harness, gear_button), 1, "the gear stays");
+    assert!(harness.shows_value(SAVED_HEADER));
+}
+
+#[test]
+fn a_strip_tile_and_a_saved_row_each_fill_the_form_on_both_bands() {
+    let _g = serial();
+    let _ambient = setup();
+    for (size, _full) in WB_BANDS {
+        let mut harness = wb_mount(size, Tier::Pro, wb_rows(false), || {});
+
+        harness.tap_node("Bravo's strip tile", wb_labelled(wb_tile_label("Bravo")));
+        assert_eq!(
+            harness.field_values().first().map(String::as_str),
+            Some(WB_B),
+            "{size:?}: the tile selected its server into the form"
+        );
+
+        harness.tap_node("Alpha's saved row", |node| {
+            node.role() == Role::Button && node.label() == Some("Alpha")
+        });
+        assert_eq!(
+            harness.field_values().first().map(String::as_str),
+            Some(WB_A),
+            "{size:?}: the row selected its server into the form"
+        );
+
+        harness.tap_node(
+            "Charlie's strip tile",
+            wb_labelled(wb_tile_label("Charlie")),
+        );
+        assert_eq!(
+            harness.field_values().first().map(String::as_str),
+            Some(WB_C),
+            "{size:?}"
+        );
+        assert!(
+            harness.trust_selected(INSECURE_TRUST),
+            "{size:?}: the tile carries the row's trust posture too"
+        );
+    }
+}
+
+#[test]
+fn the_add_item_starts_a_blank_form() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = wb_mount(WB_LANDSCAPE, Tier::Pro, wb_rows(false), || {});
+
+    type_url(&mut harness, VALID_URL);
+    assert_eq!(harness.field_values()[0], VALID_URL);
+    harness.tap_node("the Add server item", wb_labelled(WB_ADD_LABEL.into()));
+
+    assert_eq!(harness.field_values()[0], String::new());
+}
+
+#[test]
+fn the_pro_tag_marks_rows_beyond_the_free_tier_only() {
+    let _g = serial();
+    let _ambient = setup();
+    for (size, _full) in WB_BANDS {
+        let free = wb_mount(size, Tier::Free, wb_rows(false), || {});
+        assert!(
+            free.root
+                .semantics()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Label && node.label() == Some(PRO_TAG)),
+            "{size:?}: a free install tags the rows past its allowance"
+        );
+        let pro = wb_mount(size, Tier::Pro, wb_rows(false), || {});
+        assert!(
+            !pro.root
+                .semantics()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Label && node.label() == Some(PRO_TAG)),
+            "{size:?}: a Pro install tags nothing"
+        );
+    }
+}
+
+#[test]
+fn the_workbench_unlock_button_runs_the_dock_path_on_both_bands() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    for (size, _full) in WB_BANDS {
+        let mut harness = wb_mount(size, Tier::Pro, wb_rows(true), || {
+            dock_credentials().seed_vault(&[
+                (WB_A, "wb-token-a"),
+                (WB_B, "wb-token-b"),
+                (WB_C, "wb-token-c"),
+            ]);
+        });
+        assert!(
+            harness.shows_value("locked"),
+            "{size:?}: the card names the keyring state"
+        );
+
+        harness.tap_node("the dock", button_labelled("Unlock 3 servers"));
+        harness.pump_until("the dock's connect", |_| connected());
+        harness.settle();
+
+        assert_eq!(
+            dock_credentials().prompts().last().map(String::as_str),
+            Some("Unlock 3 servers"),
+            "{size:?}: one prompt, named for the dock"
+        );
+        assert!(expect_keyring().is_unlocked(), "{size:?}");
+        expect_connection_controller().disconnect();
+        expect_keyring().lock();
+    }
+}
+
+#[test]
+fn the_reset_link_confirms_before_it_forgets_anything() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = wb_mount(WB_LANDSCAPE, Tier::Pro, wb_rows(true), || {});
+    let before = harness.nav.depth();
+
+    harness.tap_node("the reset link", button_labelled(WB_RESET_LINK));
+
+    assert_eq!(
+        harness.nav.depth(),
+        before + 1,
+        "the confirmation is pushed"
+    );
+    assert!(shows_text(&harness, RESET_TITLE));
+}
+
+#[test]
+fn the_getting_started_row_opens_the_dialog_on_both_bands() {
+    let _g = serial();
+    let _ambient = setup();
+    for (size, _full) in WB_BANDS {
+        let mut harness = wb_mount(size, Tier::Pro, wb_rows(false), || {});
+        let before = harness.nav.depth();
+
+        harness.tap_node("the getting-started row", info_button);
+        assert_eq!(harness.nav.depth(), before + 1, "{size:?}");
+        assert!(shows_text(&harness, GETTING_STARTED_TITLE), "{size:?}");
+
+        harness.tap_node("the dialog's Close action", |node| {
+            node.role() == Role::Button && node.label() == Some(CLOSE_LABEL)
+        });
+        assert_eq!(harness.nav.depth(), before, "{size:?}");
+    }
+}
+
+#[test]
+fn the_trust_radio_remember_toggle_and_qr_button_behave_as_on_the_plain_tablet() {
+    let _g = serial();
+    let _ambient = setup();
+    for (size, _full) in WB_BANDS {
+        let mut harness = wb_mount(size, Tier::Pro, wb_rows(false), || {});
+
+        assert!(harness.trust_selected(SYSTEM_TRUST), "{size:?}");
+        harness.tap_node("the trust-anyway row", |node| {
+            node.role() == Role::RadioButton && node.label() == Some(INSECURE_TRUST)
+        });
+        assert!(harness.trust_selected(INSECURE_TRUST), "{size:?}");
+        assert!(!harness.trust_selected(SYSTEM_TRUST), "{size:?}");
+
+        assert!(harness.remember_on(), "{size:?}");
+        harness.tap_node("the remember toggle", |node| node.role() == Role::Switch);
+        assert!(!harness.remember_on(), "{size:?}");
+
+        let before = harness.nav.depth();
+        harness.tap_node("the QR button", qr_action);
+        assert_eq!(harness.nav.depth(), before + 1, "{size:?}: the sheet opens");
+        harness.tap(SCRIM_POINT);
+        harness.settle();
+        harness.settle();
+        assert_eq!(
+            harness.nav.depth(),
+            before,
+            "{size:?}: a scrim tap closes it"
+        );
+    }
+}
+
+#[test]
+fn the_connect_button_connects_with_the_typed_endpoint() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = wb_mount(WB_LANDSCAPE, Tier::Pro, wb_rows(false), || {});
+
+    type_url(&mut harness, VALID_URL);
+    harness.tap_node("the connect button", wb_labelled(WB_CONNECT_LABEL.into()));
+
+    assert!(connected());
+}
+
+#[test]
+fn the_settings_icon_opens_app_settings_on_both_bands() {
+    let _g = serial();
+    let _ambient = setup();
+    for (size, _full) in WB_BANDS {
+        let mut harness = wb_mount(size, Tier::Pro, wb_rows(false), || {});
+
+        harness.tap_node("the Settings icon", wb_labelled(WB_SETTINGS_LABEL.into()));
+        harness.settle();
+
+        assert_eq!(
+            top_path(&harness).as_deref(),
+            Some(APP_SETTINGS_ROUTE),
+            "{size:?}"
+        );
+    }
+}
+
+#[test]
+fn the_add_mode_uses_the_same_arrangement_and_shows_the_live_tile() {
+    let _g = serial();
+    let _ambient = setup();
+    for (size, _full) in WB_BANDS {
+        let harness = sized(size, || {
+            Harness::mount_add_page(Tier::Pro, || {
+                support::set_workbench(true);
+                let mut rows = wb_rows(false);
+                rows.push(SavedServer {
+                    host: "mock.example".to_string(),
+                    port: 7777,
+                    label: "Mock rig".to_string(),
+                    ..limit_row(WB_LIVE_ENDPOINT, "Mock rig", false)
+                });
+                only_saved(rows);
+                expect_connection_controller().connect(mock_target());
+            })
+        });
+
+        assert!(
+            wb_has_label(&harness, "Mock rig, connected"),
+            "{size:?}: the live server's tile: {:?}",
+            node_labels(&harness.root)
+        );
+        for label in [
+            WB_ADD_LABEL,
+            WB_SETTINGS_LABEL,
+            WB_CONNECT_LABEL,
+            QR_LABEL,
+            INFO_LABEL,
+        ] {
+            assert!(wb_has_label(&harness, label), "{size:?}: {label:?}");
+        }
+        assert!(harness.shows_value("Connect to another server"), "{size:?}");
+        assert!(
+            !harness.shows_value(ADD_SERVER_TITLE),
+            "{size:?}: no phone bar"
+        );
+        expect_connection_controller().disconnect();
+    }
+}

@@ -9,9 +9,7 @@ use frust::{
     ButtonStyle, CrossAxisAlignment, Get, GetUntracked, IconSource, NavigatorController, PopResult,
     SizedBox, View, button, column, icons, semantics, text,
 };
-use frust_glyph::{
-    BadgeVariant, RailItem, avatar, glyph_dialog, glyph_rail, rail_item, show_glyph_dialog,
-};
+use frust_glyph::{RailItem, glyph_dialog, glyph_rail, rail_item, show_glyph_dialog};
 
 use crate::AppState;
 use crate::features::connect::domain::entities::epoch_millis;
@@ -19,8 +17,8 @@ use crate::features::monitor::di::expect_vitals_summary;
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
 use crate::features::servers::di::{
-    ServersSwitcherController, expect_servers_controller, last_seen_label, show_monitor_upgrade,
-    strip_gate,
+    STRIP_WIDTH, ServersSwitcherController, expect_servers_controller, last_seen_label,
+    show_monitor_upgrade, strip_gate, strip_tile as tile,
 };
 use crate::features::servers::domain::entities::{FaceKind, ServerFace, SessionGlimpse};
 use crate::features::sessions::di::NavigatorActions;
@@ -31,7 +29,6 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use super::mode::{StageMode, go, mode_of};
 use super::navigator::model::posture_text;
 use super::navigator::source::NavigatorSource;
-use super::state::STRIP_WIDTH;
 
 pub const ADD_SERVER_LABEL: &str = "Add server";
 pub const SESSIONS_LABEL: &str = "Sessions";
@@ -39,7 +36,6 @@ pub const MAP_LABEL: &str = "Map";
 pub const MONITOR_LABEL: &str = "Monitor";
 pub const SETTINGS_LABEL: &str = "Settings";
 const MAX_PEEK_SESSIONS: usize = 3;
-const TILE: f64 = 32.0;
 const RAIL_PAD: f64 = 8.0;
 const ITEM_PITCH: f64 = 48.0;
 const SWITCH_LABEL_PREFIX: &str = "switch to ";
@@ -53,57 +49,6 @@ enum LiveChoice {
     NewSession,
     Lock,
     Disconnect,
-}
-
-/// The accessibility label of a server tile.
-pub fn tile_label(face: &ServerFace, needs_you: u32, now_ms: i64) -> String {
-    let label = &face.label;
-    match &face.kind {
-        FaceKind::Live => match needs_you {
-            0 => format!("{label}, connected"),
-            1 => format!("{label}, connected, 1 agent needs you"),
-            n => format!("{label}, connected, {n} agents need you"),
-        },
-        FaceKind::Cached { last_seen_ms, .. } => {
-            format!(
-                "{label}, {}, tap to connect",
-                last_seen_label(*last_seen_ms, now_ms)
-            )
-        }
-        FaceKind::Never => format!("{label}, not connected yet, tap to connect"),
-        FaceKind::Locked => format!("{label}, locked, tap to unlock"),
-        FaceKind::Failed { .. } => format!("{label}, connection failed, tap to retry"),
-    }
-}
-
-fn initial_of(label: &str) -> String {
-    label
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_else(|| "?".to_string())
-}
-
-fn tile(face: &ServerFace, needs_you: u32, now_ms: i64, colors: &Palette) -> RailItem<AppState> {
-    let item = rail_item(tile_label(face, needs_you, now_ms));
-    let letter = initial_of(&face.label);
-    match &face.kind {
-        FaceKind::Live => {
-            let item = item.view(avatar(letter).size(TILE).status(BadgeVariant::Success));
-            if needs_you > 0 { item.badge("") } else { item }
-        }
-        FaceKind::Cached { .. } => {
-            item.view(avatar(letter).size(TILE).status(BadgeVariant::Neutral))
-        }
-        FaceKind::Never => item.view(avatar(letter).size(TILE).foreground(colors.fg_faintest)),
-        FaceKind::Failed { .. } => item.view(
-            avatar(letter)
-                .size(TILE)
-                .foreground(colors.fg_faintest)
-                .status(BadgeVariant::Error),
-        ),
-        FaceKind::Locked => item.icon(icons::LOCK),
-    }
 }
 
 fn blocked_agents() -> u32 {
@@ -425,6 +370,7 @@ fn peek_dialog(
 mod tests {
     use super::*;
     use crate::connection::TrustMode;
+    use crate::features::servers::di::strip_tile_label as tile_label;
 
     fn face(kind: FaceKind) -> ServerFace {
         ServerFace {
