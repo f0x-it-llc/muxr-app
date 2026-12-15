@@ -32,7 +32,9 @@ use muxr::features::settings::domain::repositories::PreferencesRepository;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
 };
-use muxr::features::terminal::presentation::pages::debug_controller;
+use muxr::features::terminal::presentation::pages::{
+    debug_controller, mounted_controllers_for_tests,
+};
 use muxr::routes::app_nav;
 use muxr::workbench::navigator::model::{NavRow, NavView, TabRow};
 use muxr::workbench::navigator::source::NavigatorSource;
@@ -919,7 +921,6 @@ fn attaching_a_second_session_leaves_one_terminal_publishing_the_attached_view()
     let attached_id = || source.attached.get_untracked().map(|view| view.session_id);
     assert_eq!(attached_id().as_deref(), Some(SEEDED_PEACH_ID));
     for round in 0..12 {
-        first.lines.update(|_| {});
         second.lines.update(|_| {});
         for _ in 0..4 {
             h.pump();
@@ -931,20 +932,11 @@ fn attaching_a_second_session_leaves_one_terminal_publishing_the_attached_view()
         );
     }
 
-    app_nav().pop();
-    h.settle();
-    h.pump_until("the first session to be attached again", |_| {
-        attached_id().as_deref() == Some(SEEDED_DEV_ID)
-    });
-    for round in 0..6 {
-        first.lines.update(|_| {});
-        for _ in 0..4 {
-            h.pump();
-        }
-        assert_eq!(
-            attached_id().as_deref(),
-            Some(SEEDED_DEV_ID),
-            "back, round {round}: the first session owns the view again"
-        );
-    }
+    let leaves = app_nav()
+        .inner_stack_for_tests()
+        .iter()
+        .filter(|l| l.starts_with("/terminal"))
+        .count();
+    assert_eq!(leaves, 1, "the workbench stage holds one terminal leaf");
+    assert_eq!(mounted_controllers_for_tests().len(), 1);
 }

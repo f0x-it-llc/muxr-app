@@ -145,6 +145,13 @@ impl WorkbenchUi {
         })
     }
 
+    /// Whether the last `shell_page` build mounted the workbench frame rather than the phone tree.
+    pub fn workbench_mounted(&self) -> bool {
+        self.last_arrangement
+            .get_untracked()
+            .is_some_and(|(_, arrangement)| arrangement.workbench)
+    }
+
     /// Records what this build mounts and answers the arrangement the previous build of the same
     /// shell `placement` mounted: `None` on a placement's first build, which also drops any
     /// terminal parked by an earlier shell. Calls [`Self::on_class_change`] when the class moved.

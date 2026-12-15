@@ -392,22 +392,15 @@ impl Nav {
         });
     }
 
-    /// A pick of a terminal target: over a terminal leaf of the same session (the workbench, where
-    /// the navigator stays beside the stage) it replaces that leaf, so the inner stack never holds
-    /// two terminals of one session; from any other page, the phone's sessions list included, and
-    /// over another session's terminal it is a [`Self::push`].
+    /// A pick of a terminal target. In the workbench (frame mounted, shell not covered) it replaces the
+    /// stage leaf whatever the top was, so the inner stack stays `/sessions` plus one terminal and
+    /// a fold never exposes hidden terminal pages; anywhere else, the phone included, it is a
+    /// [`Self::push`].
     pub fn open_terminal(&self, location: &str) {
-        let wanted = Location::parse(location);
-        let over_same_session = self.shell_is_placed()
+        if self.shell_is_placed()
             && !self.shell_is_covered()
-            && self.current_inner_shape().top.is_some_and(|top| {
-                let top = Location::parse(&top);
-                let session = top.query.get(TERMINAL_SESSION_QUERY_KEY);
-                top.path == TERMINAL_ROUTE
-                    && session.is_some()
-                    && session == wanted.query.get(TERMINAL_SESSION_QUERY_KEY)
-            });
-        if over_same_session {
+            && crate::workbench::shell::WorkbenchUi::ensure().workbench_mounted()
+        {
             self.switch_leaf(location);
         } else {
             self.push(location);

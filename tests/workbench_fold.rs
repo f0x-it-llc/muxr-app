@@ -1231,3 +1231,67 @@ fn picks_of_one_session_in_the_workbench_never_stack_terminals() {
 fn terminal_leaves() -> usize {
     paths().iter().filter(|p| *p == TERMINAL_ROUTE).count()
 }
+
+const OTHER_SESSION_AT: &str = "/terminal?session=zellij:jumping-peach";
+
+fn pick(h: &mut Harness, location: &str) {
+    app_nav().open_terminal(location);
+    h.settle();
+    h.await_terminal();
+    h.pump_for(Duration::from_millis(300));
+}
+
+#[test]
+fn mode_round_trips_then_a_pick_leave_one_terminal_leaf() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    for round in 0..3 {
+        mode::go(&app_nav(), StageMode::Monitor, true);
+        h.settle();
+        mode::go(&app_nav(), StageMode::Session, true);
+        h.settle();
+        pick(&mut h, TERMINAL_AT);
+        assert_eq!(terminal_leaves(), 1, "round {round}: {:?}", stack());
+        assert_eq!(paths()[0], SESSIONS_ROUTE);
+        assert_eq!(mounted_controllers_for_tests().len(), 1, "round {round}");
+    }
+    h.resize(PHONE);
+    h.pump_for(Duration::from_millis(500));
+    assert_mounted_alive("after the fold");
+    pop_back_to_sessions(&mut h);
+}
+
+#[test]
+fn a_different_session_pick_in_the_workbench_replaces_the_leaf_and_its_feed() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    let (opened, closed, _) = live_counts_for_tests();
+    for target in [TERMINAL_AT, OTHER_SESSION_AT] {
+        pick(&mut h, target);
+        debug_controller().expect("a terminal").enter_live();
+        h.pump_until("the live session", |_| debug_live_probe().is_some());
+    }
+    assert_eq!(terminal_leaves(), 1, "{:?}", stack());
+    assert_eq!(paths()[0], SESSIONS_ROUTE);
+    assert!(stack()[1].contains("jumping-peach"), "{:?}", stack());
+    assert_eq!(mounted_controllers_for_tests().len(), 1);
+    let (now_opened, now_closed, _) = live_counts_for_tests();
+    assert_eq!((now_opened - opened) - (now_closed - closed), 1);
+    h.resize(PHONE);
+    h.pump_for(Duration::from_millis(500));
+    assert_mounted_alive("after the fold");
+    pop_back_to_sessions(&mut h);
+}
+
+#[test]
+fn on_the_phone_terminal_picks_still_push() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(PHONE, &["/sessions"]);
+    pick(&mut h, TERMINAL_AT);
+    assert_eq!(stack().len(), 2, "{:?}", stack());
+    pick(&mut h, OTHER_SESSION_AT);
+    assert_eq!(stack().len(), 3, "{:?}", stack());
+}
