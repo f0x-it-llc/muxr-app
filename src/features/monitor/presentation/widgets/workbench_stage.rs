@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use frust::authoring::text::TextOverflow;
 use frust::{
-    Axis, ButtonStyle, CrossAxisAlignment, EdgeInsets, FlexView, Padding, SizedBox, View,
-    WrapAlignment, WrapView, any, button, column, container, divider, flexible, inflexible, row,
-    scroll_view, text, wrap,
+    Align, Alignment, Axis, ButtonStyle, CrossAxisAlignment, EdgeInsets, FlexView, Padding,
+    SizedBox, View, WrapAlignment, WrapView, any, button, column, container, divider, flexible,
+    inflexible, row, scroll_view, text, wrap,
 };
 use frust_glyph::{glyph_search_field, segmented_control};
 
@@ -20,9 +20,10 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::recency::age_label;
 use crate::ui::spacing;
 
-use super::card::{CardHead, key_value, monitor_card};
+use super::card::{CardHead, key_value, monitor_card, tappable_card};
 use super::cpu_detail::{self, CpuDetail, legend, usage_chart};
 use super::host_strip::frequency_label;
+use super::overview::CPU_CARD_LABEL;
 use super::overview::PROCESSES_TITLE;
 use super::overview::{
     self, CPU_TITLE, Overview, cores_view, cpu_meta, cpu_top, disks_card, memory_card,
@@ -34,6 +35,9 @@ use super::processes::FILTER_PLACEHOLDER;
 pub const HEADER_HEIGHT: f64 = 52.0;
 pub const SHOW_NAVIGATOR: &str = "Show navigator";
 pub const STAGE_TITLE: &str = "monitor";
+/// The header's title while the cpu detail is on the stage.
+pub const STAGE_CPU_TITLE: &str = "monitor \u{b7} cpu";
+pub const BACK_BUTTON: &str = "Back";
 pub const PAUSE_BUTTON: &str = "pause";
 pub const RESUME_BUTTON: &str = "resume";
 pub const TASKS_KEY: &str = "tasks";
@@ -57,9 +61,12 @@ pub struct StageHeader<'a> {
     pub paused: bool,
     pub range: HistoryRange,
     pub navigator: bool,
+    /// The cpu detail is on the stage: a leading Back and the cpu title.
+    pub cpu: bool,
 }
 
 pub struct HeaderTaps {
+    pub on_back: Rc<dyn Fn()>,
     pub on_navigator: Rc<dyn Fn()>,
     pub on_range: Rc<dyn Fn(HistoryRange)>,
     pub on_pause: Rc<dyn Fn()>,
@@ -72,6 +79,8 @@ pub struct StageBody<'a> {
     pub table: StageTable<'a>,
     /// The Full band lays the cards beside the table; the Collapsed one stacks them.
     pub full: bool,
+    /// The cpu card's tap, which opens the cpu detail over the stage.
+    pub on_cpu: Rc<dyn Fn()>,
 }
 
 /// `live · 3s`, `paused`, or the stale line with its age.
@@ -119,11 +128,27 @@ pub fn stage_header<S: 'static>(
     let mut line = row()
         .gap(spacing::LG)
         .cross_axis(CrossAxisAlignment::Center);
+    if data.cpu {
+        let back = Rc::clone(&taps.on_back);
+        line = line.child(
+            button(BACK_BUTTON, move |_: &mut S| back())
+                .style(ButtonStyle::Secondary)
+                .small(),
+        );
+    }
     if data.navigator {
         let reveal = Rc::clone(&taps.on_navigator);
-        line = line
-            .child(button(SHOW_NAVIGATOR, move |_: &mut S| reveal()).style(ButtonStyle::Secondary));
+        line = line.child(
+            button(SHOW_NAVIGATOR, move |_: &mut S| reveal())
+                .style(ButtonStyle::Secondary)
+                .small(),
+        );
     }
+    let title = if data.cpu {
+        STAGE_CPU_TITLE
+    } else {
+        STAGE_TITLE
+    };
     line = line
         .child(
             text(data.server.to_string())
@@ -131,7 +156,7 @@ pub fn stage_header<S: 'static>(
                 .max_lines(1)
                 .overflow(TextOverflow::Ellipsis),
         )
-        .child(text(STAGE_TITLE).style(inked(&theme.type_scale.label_large, colors.amber)));
+        .child(text(title).style(inked(&theme.type_scale.label_large, colors.amber)));
     let identity = data
         .host
         .map(|host| format::host_line(host, data.clock_ms))
@@ -175,17 +200,28 @@ pub fn stage_header<S: 'static>(
             ))
             .style(inked(&theme.type_scale.body_small, ink)),
         )
-        .child(button(toggle, move |_: &mut S| on_pause()).style(ButtonStyle::Secondary));
+        .child(
+            button(toggle, move |_: &mut S| on_pause())
+                .style(ButtonStyle::Secondary)
+                .small(),
+        );
     column()
-        .child(SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(
-            container(Padding(EdgeInsets::symmetric(HEADER_PAD, 0.0), line)).fill(colors.base),
-        ))
+        .child(
+            SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(
+                container(Padding(
+                    EdgeInsets::symmetric(HEADER_PAD, 0.0),
+                    Align(Alignment::CENTER, line),
+                ))
+                .fill(colors.base),
+            ),
+        )
         .child(divider(colors.rule))
         .cross_axis(CrossAxisAlignment::Stretch)
 }
 
 /// The overview's reading, load and tasks, then the chart and the per-core bars.
 fn cpu_card<S: 'static>(data: &StageBody<'_>, colors: &Palette) -> impl View<S> + use<S> {
+    let on_cpu = Rc::clone(&data.on_cpu);
     let (kit, detail) = (overview::Kit::new(colors), cpu_detail::Kit::new(colors));
     let sample = data.overview.sample;
     let mut top = cpu_top::<S>(sample, &kit);
@@ -213,15 +249,16 @@ fn cpu_card<S: 'static>(data: &StageBody<'_>, colors: &Palette) -> impl View<S> 
         .child(cores_view::<S>(data.overview.cores, &kit))
         .gap(spacing::MD)
         .cross_axis(CrossAxisAlignment::Stretch);
-    monitor_card(
+    let card = monitor_card(
         &CardHead {
             title: CPU_TITLE,
             meta: stage_cpu_meta(sample, data.overview.host),
-            chevron: false,
+            chevron: true,
         },
         body,
         colors,
-    )
+    );
+    tappable_card(card, CPU_CARD_LABEL, on_cpu)
 }
 
 fn process_card<S: 'static>(

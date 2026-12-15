@@ -419,7 +419,7 @@ impl MonitorScreen {
         state.chips.store(chips && on_top, Ordering::SeqCst);
         // The stage shows one arrangement whichever route is open, so the route on top runs it.
         let shared = if stage {
-            on_top
+            on_top && self.view != MonitorView::Cpu
         } else {
             full || self.view == MonitorView::Processes
         };
@@ -676,6 +676,8 @@ impl MonitorScreen {
             .sample
             .as_ref()
             .map_or_else(now_ms, |sample| sample.unix_ms);
+        let cpu_view = self.view == MonitorView::Cpu;
+        let backer = state.nav.clone();
         let (ranger, pauser) = (Arc::clone(controller), Arc::clone(controller));
         let reveal = host.as_ref().map(|host| Rc::clone(&host.reveal));
         let header = stage_header::<MonitorState>(
@@ -688,8 +690,10 @@ impl MonitorScreen {
                 paused,
                 range: readings.selected,
                 navigator: host.as_ref().is_some_and(|host| !host.rail_expanded()),
+                cpu: cpu_view,
             },
             &HeaderTaps {
+                on_back: Rc::new(move || backer.pop()),
                 on_navigator: Rc::new(move || {
                     if let Some(reveal) = &reveal {
                         reveal();
@@ -715,6 +719,15 @@ impl MonitorScreen {
             on_user_sort: Rc::new(move |direction| user_sort.set(Some(direction))),
             on_open: Rc::new(|row| dock_process(row.pid)),
         };
+        if cpu_view {
+            let detail = dimmed(scroll_view(self.cpu_page(state, colors)), link.is_stale());
+            return any(FlexView::new(
+                Axis::Vertical,
+                vec![inflexible(header), flexible(1, detail)],
+            )
+            .cross_axis(CrossAxisAlignment::Stretch));
+        }
+        let opener_cpu = state.nav.clone();
         let body = stage_body::<MonitorState>(
             &StageBody {
                 overview: Overview {
@@ -736,6 +749,7 @@ impl MonitorScreen {
                     docked,
                 },
                 full,
+                on_cpu: Rc::new(move || opener_cpu.push(monitor_location(MonitorView::Cpu))),
             },
             &taps,
             colors,

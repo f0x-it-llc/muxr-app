@@ -51,6 +51,7 @@ use muxr::features::monitor::presentation::widgets::{
     CPU_HEADING, DETAILS, MEM_HEADING, PID_HEADING, PROCESS_HEADING, SELECTED, USER_HEADING,
     action_meta,
 };
+use muxr::features::monitor::presentation::widgets::{HEADER_HEIGHT, STAGE_CPU_TITLE};
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::servers::di::expect_servers_controller;
@@ -62,6 +63,7 @@ use muxr::routes::{
     monitor_location,
 };
 use muxr::ui::palette::Palette;
+use muxr::ui::spacing;
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
 
@@ -2574,16 +2576,102 @@ fn every_route_shows_one_arrangement_and_the_cards_and_table_arrive_on_both_band
         let screens = full_opens();
         let lists = expect_mock_monitor_repository().process_opens().len();
         h.push(monitor_location(MonitorView::Cpu));
-        h.until("the cpu route", |h| h.shows(PID_HEADING));
-        assert!(h.shows(&CPU_TITLE.to_uppercase()), "{layout:?}");
-        assert!(h.shows(&PROCESSES_TITLE.to_uppercase()), "{layout:?}");
+        h.until("the cpu route", |h| h.shows(STAGE_CPU_TITLE));
+        assert!(
+            !h.shows(PID_HEADING),
+            "{layout:?}: no table on the cpu view"
+        );
         assert_eq!(full_opens(), screens, "{layout:?}: one vitals stream");
         assert_eq!(
             expect_mock_monitor_repository().process_opens().len(),
-            lists + 1,
-            "{layout:?}: the new route's own list hold opens one stream"
+            lists,
+            "{layout:?}: the cpu view opens no list of its own"
         );
     }
+}
+
+/// The range tabs' and the pause button's bounds.
+fn header_controls(h: &Harness) -> Vec<frust_core::accesskit::Rect> {
+    let update = h.root.semantics();
+    let tab = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Tab && node.label() == Some("60s"))
+        .and_then(|(_, node)| node.bounds())
+        .unwrap_or_else(|| panic!("no range tabs: {:?}", h.texts()));
+    let pause = node_by_label(&h.root, PAUSE_BUTTON)
+        .and_then(|node| node.bounds())
+        .expect("the pause button");
+    vec![tab, pause]
+}
+
+#[test]
+fn the_header_controls_keep_breathing_room_above_and_below() {
+    let _g = serial();
+    let _ambient = setup();
+    for layout in [Layout::WorkbenchDuo, Layout::WorkbenchFull] {
+        let h = Harness::stage(layout);
+        for bounds in header_controls(&h) {
+            assert!(
+                bounds.y0 >= spacing::SM && bounds.y1 <= HEADER_HEIGHT - spacing::SM,
+                "{layout:?}: {bounds:?} in a {HEADER_HEIGHT} header"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_cpu_card_opens_the_cpu_detail_on_the_stage_and_back_returns() {
+    let _g = serial();
+    let _ambient = setup();
+    for layout in [Layout::WorkbenchFull, Layout::WorkbenchDuo] {
+        let mut h = Harness::stage_with_table(layout);
+        let screens = full_opens();
+        assert!(h.shows(PID_HEADING), "{layout:?}");
+
+        h.tap(CPU_CARD_LABEL);
+        h.until("the cpu detail", |h| h.shows(STAGE_CPU_TITLE));
+        assert_eq!(
+            app_nav().inner_stack_for_tests(),
+            ["/sessions", MONITOR_ROUTE, MONITOR_CPU_ROUTE],
+            "{layout:?}"
+        );
+        assert!(h.shows(BACK), "{layout:?}: {:?}", h.texts());
+        assert!(
+            h.shows(&CORES_TITLE.to_uppercase()) || h.shows(CORE_GRID_LABEL),
+            "{layout:?}: {:?}",
+            h.texts()
+        );
+        assert!(h.shows(&SYSTEM_TITLE.to_uppercase()), "{layout:?}");
+        assert!(!h.shows(PID_HEADING), "{layout:?}: no process table");
+        assert_eq!(full_opens(), screens, "{layout:?}: one vitals stream");
+
+        h.tap(BACK);
+        h.until("the overview stage", |h| h.shows(PID_HEADING));
+        assert_eq!(
+            app_nav().inner_stack_for_tests(),
+            ["/sessions", MONITOR_ROUTE],
+            "{layout:?}"
+        );
+        assert!(!h.shows(STAGE_CPU_TITLE), "{layout:?}");
+        assert_eq!(full_opens(), screens, "{layout:?}: still one stream");
+    }
+}
+
+#[test]
+fn folding_from_the_stage_cpu_detail_lands_on_the_phone_cpu_page() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_table(Layout::WorkbenchFull);
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu detail", |h| h.shows(STAGE_CPU_TITLE));
+
+    h.resize(Layout::Compact);
+    h.until("the phone cpu page", |h| {
+        h.shows(&USAGE_TITLE.to_uppercase()) && !h.shows(STAGE_CPU_TITLE)
+    });
+    h.back_to_the_overview();
+    assert!(h.shows(CPU_CARD_LABEL), "{:?}", h.texts());
 }
 
 #[test]
