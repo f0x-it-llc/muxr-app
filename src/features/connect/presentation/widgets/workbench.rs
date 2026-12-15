@@ -47,6 +47,7 @@ pub const CONNECT_LABEL: &str = "Connect \u{2192}";
 const LEFT_WIDTH: f64 = 420.0;
 const CARD_WIDTH: f64 = 470.0;
 const COLUMN_GAP: f64 = 40.0;
+const MIN_CARD_WIDTH: f64 = 340.0;
 const CARD_PAD: f64 = 22.0;
 const CARD_GAP: f64 = 16.0;
 const SIDE_PAD: f64 = 48.0;
@@ -69,14 +70,8 @@ pub fn workbench_connect_on(tablet: bool) -> bool {
     tablet && use_context::<SharedPreferencesRepository>().is_some() && workbench_prefs().enabled
 }
 
-/// The device the headline names.
-pub fn device_word() -> &'static str {
-    if cfg!(target_os = "ios") {
-        "iPad"
-    } else {
-        "tablet"
-    }
-}
+/// The amber run of the headline; it names no device, since none can be told apart.
+pub const HEADLINE_RUN: &str = "on this device.";
 
 pub fn workbench_screen<S: 'static, Q: View<S>>(
     theme: &Theme,
@@ -127,15 +122,14 @@ pub fn workbench_layout<S: 'static>(
         unreachable!("`workbench_pieces` yields exactly `PIECE_COUNT` pieces");
     };
     let top = corner_top();
-    let body = if full {
-        let left = SizedBox::<S>(Some(LEFT_WIDTH), None)
-            .child(gapped(vec![headline, saved, guide], spacing::XXL));
-        let card = SizedBox::<S>(Some(CARD_WIDTH), None).child(card);
-        let pair = SizedBox::<S>(Some(LEFT_WIDTH + COLUMN_GAP + CARD_WIDTH), None).child(
+    let pair_width = if full { pair_width() } else { None };
+    let body = if let Some(width) = pair_width {
+        let left = gapped(vec![headline, saved, guide], spacing::XXL);
+        let pair = SizedBox::<S>(Some(width), None).child(
             row()
-                .child(left)
+                .flex(LEFT_WIDTH as u32, left)
                 .child(h_gap::<S>(COLUMN_GAP))
-                .child(card)
+                .flex(CARD_WIDTH as u32, card)
                 .cross_axis(CrossAxisAlignment::Start),
         );
         any(Align(CENTER_TOP, pair))
@@ -162,6 +156,25 @@ pub fn workbench_layout<S: 'static>(
             .flex(1, body)
             .cross_axis(CrossAxisAlignment::Stretch),
     ))
+}
+
+/// Width of the two-column pair: the design width when the body has room, shrunk in proportion
+/// to what it has otherwise, `None` once the card column would fall under [`MIN_CARD_WIDTH`].
+fn pair_width() -> Option<f64> {
+    let design = LEFT_WIDTH + COLUMN_GAP + CARD_WIDTH;
+    let Some(metrics) = use_context::<WindowMetrics>() else {
+        return Some(design);
+    };
+    let pad = metrics.insets.padding();
+    let body = metrics.size.width
+        - f64::from(STRIP_WIDTH)
+        - HAIRLINE
+        - 2.0 * SIDE_PAD
+        - pad.left
+        - pad.right;
+    let width = body.min(design);
+    let card = (width - COLUMN_GAP) * CARD_WIDTH / (LEFT_WIDTH + CARD_WIDTH);
+    (card >= MIN_CARD_WIDTH).then_some(width)
 }
 
 /// Height the iPadOS window control claims at the top-left; zero elsewhere.
@@ -258,7 +271,7 @@ fn headline_block<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S> +
         v_gap::<S>(HEADLINE_GAP),
         rich_text([
             run(format!("{HEADLINE_LEAD} "), colors.fg),
-            run(format!("on this {}.", device_word()), colors.amber),
+            run(HEADLINE_RUN.to_string(), colors.amber),
         ]),
         v_gap::<S>(HEADLINE_GAP),
         text(BODY).style(inked(&theme.type_scale.body_small, colors.fg_muted)),

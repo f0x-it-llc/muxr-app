@@ -6087,7 +6087,6 @@ fn the_workbench_connect_screen_draws_the_strip_and_both_columns_on_both_bands()
     let _ambient = setup();
     for (size, _full) in WB_BANDS {
         let harness = wb_mount(size, Tier::Pro, wb_rows(false), || {});
-        let device = muxr::features::connect::presentation::widgets::workbench::device_word();
 
         for label in [
             WB_ADD_LABEL,
@@ -6116,7 +6115,7 @@ fn the_workbench_connect_screen_draws_the_strip_and_both_columns_on_both_bands()
         }
         for copy in [
             "Your terminal sessions,",
-            &format!("on this {device}."),
+            "on this device.",
             SAVED_HEADER,
             WB_GUIDE_HINT,
             "Connect to server",
@@ -6168,6 +6167,91 @@ fn the_workbench_connect_screen_draws_the_strip_and_both_columns_on_both_bands()
             );
         }
     }
+}
+
+fn wb_mount_inset(size: Size, right: f64) -> Harness {
+    let insets = WindowInsets::new(
+        frust_core::WindowEdgeInsets::new(0.0, 0.0, right, 0.0),
+        frust_core::WindowEdgeInsets::ZERO,
+    );
+    let metrics = WindowMetrics::new(size, 1.0, insets);
+    let mut harness = support::mount_with_metrics(Some(metrics), || {
+        Harness::mount_tiered(Tier::Pro, || {
+            support::set_workbench(true);
+            only_saved(wb_rows(false));
+        })
+    });
+    harness.surface = size;
+    harness.settle();
+    harness
+}
+
+fn wb_value_bounds(harness: &Harness, needle: &str) -> Rect {
+    harness.bounds(needle, |node| {
+        node.label().is_some_and(|label| label.contains(needle))
+            || node.value().is_some_and(|value| value.contains(needle))
+    })
+}
+
+#[test]
+fn a_narrow_full_window_shrinks_both_columns_inside_the_safe_area() {
+    let _g = serial();
+    let _ambient = setup();
+    let duo = Size::new(951.0, 669.0);
+    let harness = wb_mount_inset(duo, 84.0);
+    let cta = harness.bounds("the connect CTA", wb_labelled(WB_CONNECT_LABEL.into()));
+    let hint = wb_value_bounds(&harness, "host:port.");
+    let safe_right = duo.width - 84.0;
+    assert!(cta.x1 <= safe_right + EPSILON, "{cta:?} past {safe_right}");
+    assert!(
+        hint.x1 <= safe_right + EPSILON,
+        "{hint:?} past {safe_right}"
+    );
+    let row = harness.bounds("the Alpha row", |node| {
+        node.role() == Role::Button && node.label() == Some("Alpha")
+    });
+    assert!(row.x1 <= cta.x0, "still two columns: {row:?} {cta:?}");
+}
+
+#[test]
+fn a_wide_full_window_keeps_the_design_column_widths() {
+    let _g = serial();
+    let _ambient = setup();
+    let harness = wb_mount_inset(Size::new(1180.0, 820.0), 0.0);
+    let title = wb_value_bounds(&harness, "Connect to server");
+    let saved = wb_value_bounds(&harness, SAVED_HEADER);
+    let cta = harness.bounds("the connect CTA", wb_labelled(WB_CONNECT_LABEL.into()));
+    assert!(
+        cta.x1 <= 1180.0 + EPSILON,
+        "the card stays inside the window: {cta:?}"
+    );
+    let card_left = title.x0 - 22.0;
+    let card_right = cta.x1 + 22.0;
+    assert!(
+        (card_right - card_left - 470.0).abs() <= 1.0,
+        "the card is 470 wide: {card_left} to {card_right}"
+    );
+    let pair_left = (57.0 + 48.0) + (1180.0 - 57.0 - 96.0 - 930.0) / 2.0;
+    assert!(
+        (card_left - (pair_left + 420.0 + 40.0)).abs() <= 1.0,
+        "the card starts after a 420 column and a 40 gap: {card_left} from {pair_left}"
+    );
+    assert!(saved.x0 >= pair_left - EPSILON && saved.x1 <= pair_left + 420.0 + EPSILON);
+}
+
+#[test]
+fn a_full_window_too_narrow_for_the_card_stacks_the_columns() {
+    let _g = serial();
+    let _ambient = setup();
+    let harness = wb_mount_inset(Size::new(860.0, 1600.0), 120.0);
+    let headline = wb_value_bounds(&harness, "Your terminal sessions,");
+    let saved = wb_value_bounds(&harness, SAVED_HEADER);
+    let guide = harness.bounds("the guide row", wb_labelled(INFO_LABEL.into()));
+    let card = wb_value_bounds(&harness, "Connect to server");
+    assert!(
+        headline.y1 <= saved.y0 && saved.y1 <= guide.y0 && guide.y1 <= card.y0,
+        "headline, saved, guide, card top to bottom: {headline:?} {saved:?} {guide:?} {card:?}"
+    );
 }
 
 #[test]
