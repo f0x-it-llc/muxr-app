@@ -83,6 +83,8 @@ const USER_AGENT: &str = concat!("muxr/", env!("CARGO_PKG_VERSION"));
 fn client() -> Result<&'static reqwest::Client, AppFailure> {
     CLIENT
         .get_or_init(|| {
+            // reqwest's `-no-provider` TLS panics in `build` until a process default is set.
+            crate::net::tls::crypto_provider();
             reqwest::Client::builder()
                 .user_agent(USER_AGENT)
                 .timeout(FETCH_TIMEOUT)
@@ -247,6 +249,11 @@ impl FontSource for OfflineFontSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_http_client_builds_before_any_connection_installs_a_provider() {
+        assert!(client().is_ok());
+    }
 
     #[test]
     fn the_offline_source_fails_every_fetch_as_a_network_error() {
