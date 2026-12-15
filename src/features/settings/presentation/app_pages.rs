@@ -32,7 +32,7 @@ use crate::features::settings::di::{
 use crate::features::settings::domain::entities::{
     AppearancePrefs, CursorStyle, PollPrefs, WorkbenchPrefs, font_size_label, refresh_label,
 };
-use crate::responsive::Responsive;
+use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{
     Nav, PageMark, SETTINGS_ROUTE, THEME_CREDITS_ROUTE, THEME_ROUTE, add_server_location, app_nav,
 };
@@ -183,7 +183,9 @@ impl Component for AppSettingsScreen {
 
     fn build(&self, state: &mut AppSettingsState) -> impl View<AppSettingsState> {
         let responsive = Responsive::of(use_context::<WindowMetrics>());
-        if responsive.is_tablet() && workbench_prefs().enabled {
+        if OnWorkbenchStage::of(use_context())
+            || (responsive.is_tablet() && workbench_prefs().enabled)
+        {
             let colors = Palette::from_theme(&active_theme());
             return Either::Left(self.stage(state, responsive, &colors));
         }

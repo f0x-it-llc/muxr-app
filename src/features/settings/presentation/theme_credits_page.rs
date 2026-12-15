@@ -9,7 +9,7 @@ use frust::{
 use frust::{rich_text, span};
 
 use crate::AppState;
-use crate::responsive::Responsive;
+use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{Nav, app_nav};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::themes::{self, ThemeInfo};
@@ -145,7 +145,9 @@ impl Component for ThemeCreditsScreen {
             widgets::phone_scroller(body, responsive.wide_clamp),
             &colors,
         );
-        if responsive.is_tablet() && workbench_prefs().enabled {
+        if OnWorkbenchStage::of(use_context())
+            || (responsive.is_tablet() && workbench_prefs().enabled)
+        {
             Either::Left(
                 column::<()>()
                     .cross_axis(CrossAxisAlignment::Stretch)

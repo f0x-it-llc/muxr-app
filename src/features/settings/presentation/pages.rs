@@ -21,7 +21,7 @@ use crate::features::connect::di::{KeyringHandle, expect_keyring};
 use crate::features::connect::domain::entities::SavedServer;
 use crate::features::settings::di::expect_auth_tokens_repository;
 use crate::features::settings::domain::entities::TokenScope;
-use crate::responsive::Responsive;
+use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{APP_SETTINGS_ROUTE, Nav, PageMark, TOKENS_ROUTE, app_nav};
 use crate::ui::dialogs::confirm_dialog;
 use crate::ui::palette::{Palette, active_theme};
@@ -150,7 +150,8 @@ impl Component for SettingsScreen {
         let colors = Palette::from_theme(&theme);
 
         let responsive = Responsive::of(use_context::<WindowMetrics>());
-        let stage = responsive.is_tablet() && workbench_prefs().enabled;
+        let stage = OnWorkbenchStage::of(use_context())
+            || (responsive.is_tablet() && workbench_prefs().enabled);
         state.actions.docked.set(stage);
         if stage {
             let (section, open) = Section::of_server(self.section.as_deref());

@@ -34,7 +34,7 @@ use crate::features::settings::di::{
 use crate::features::settings::domain::entities::{Orientation, RailState, WorkbenchPrefs};
 use crate::features::terminal::di::discard_parked_terminal;
 use crate::features::terminal::domain::feed::LinkStatus;
-use crate::responsive::{Responsive, SizeClass, WidthBand};
+use crate::responsive::{OnWorkbenchStage, Responsive, SizeClass, WidthBand};
 use crate::routes::{Nav, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
 
@@ -673,6 +673,7 @@ impl<State: 'static, V: View<State>> View<State> for StageView<V> {
             if let Some(metrics) = self.metrics {
                 provide_context(metrics);
             }
+            provide_context(OnWorkbenchStage);
             build_child(&self.child, ctx)
         });
         StageWidget {
@@ -696,6 +697,7 @@ impl<State: 'static, V: View<State>> View<State> for StageView<V> {
             if let Some(metrics) = self.metrics {
                 provide_context(metrics);
             }
+            provide_context(OnWorkbenchStage);
             rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
         });
         let target_width = self.metrics.map(|metrics| metrics.size.width);

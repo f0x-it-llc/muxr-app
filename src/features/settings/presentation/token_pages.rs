@@ -10,7 +10,7 @@ use frust::{
 };
 
 use crate::AppState;
-use crate::responsive::Responsive;
+use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::ui::palette::{Palette, active_theme};
 
 use super::pages::{Actions, SettingsState, connected_row};
@@ -67,7 +67,8 @@ impl Component for TokensScreen {
         let theme = active_theme();
         let colors = Palette::from_theme(&theme);
         let responsive = Responsive::of(use_context::<WindowMetrics>());
-        let stage = responsive.is_tablet() && workbench_prefs().enabled;
+        let stage = OnWorkbenchStage::of(use_context())
+            || (responsive.is_tablet() && workbench_prefs().enabled);
         state.actions.docked.set(stage);
         if stage {
             return Either::Left(state.stage(Section::Tokens, true, responsive, &colors));

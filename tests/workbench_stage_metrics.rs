@@ -1,12 +1,13 @@
 //! The workbench stage's pages lay out for the stage, not the window: the window's size less the
 //! columns beside it and the safe area the frame consumed.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use frust::authoring::Role;
-use frust::{AnyView, Component, GetUntracked, Set};
+use frust::{AnyView, Component, GetUntracked, Set, spawn_local};
 use frust_core::{
     CornerInset, CornerInsets, PointerPhase, RenderRoot, WindowInsets, WindowMetrics,
 };
@@ -14,7 +15,10 @@ use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
 use kurbo::{Point, Size};
 
+use muxr::connection::CAP_HOST_VITALS;
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
+use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::settings::domain::entities::{RailMemory, RailState, WorkbenchPrefs};
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
@@ -578,4 +582,76 @@ fn a_tap_that_closes_the_peek_is_not_a_focus_tap_for_the_terminal() {
             .iter()
             .any(|verb| verb == "focus_pane:41")
     });
+}
+
+fn grant_pro(h: &mut Harness) {
+    mock_entitlement()
+        .expect("mock entitlement")
+        .set_entitlement(Entitlement::Pro);
+    let pro = expect_pro_controller();
+    let refreshing = Arc::clone(&pro);
+    spawn_local(async move { refreshing.refresh().await });
+    h.pump_until("Pro", |_| pro.is_pro_untracked());
+}
+
+fn give_host_vitals() {
+    let connection = expect_connection_controller();
+    let mut info = connection
+        .server_info
+        .get_untracked()
+        .expect("a connected server reports its info");
+    info.capabilities = BTreeSet::from([CAP_HOST_VITALS.to_string()]);
+    connection.server_info.set(Some(info));
+}
+
+/// Opens `route` on a 572 pt stage (a 900 pt window with the navigator expanded), which reads as
+/// a phone by its own size, and returns the harness with Pro and host vitals in place.
+fn narrow_stage_at(route: &str) -> Harness {
+    let mut h = Harness::on_sessions(CROSSING);
+    grant_pro(&mut h);
+    give_host_vitals();
+    h.push(route);
+    h.pump_for(Duration::from_millis(300));
+    h
+}
+
+#[test]
+fn a_narrow_stage_still_hosts_the_monitor_stage_page() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = narrow_stage_at("/monitor");
+    assert!(
+        h.shown("60s") && h.shown("5m") && h.shown("pause"),
+        "the stage header, not the phone overview: {:?}",
+        h.labels()
+    );
+    assert_eq!(
+        app_nav().inner_stack_for_tests(),
+        vec!["/sessions", "/monitor"]
+    );
+}
+
+#[test]
+fn a_narrow_stage_still_hosts_the_workbench_settings() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = narrow_stage_at("/settings");
+    assert!(
+        h.shown("terminal & appearance") && h.shown("lock & disconnect"),
+        "the stage's section list: {:?}",
+        h.labels()
+    );
+}
+
+#[test]
+fn a_narrow_stage_hosts_the_workbench_terminal() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = narrow_stage_at("/sessions");
+    let _ = h.open_terminal();
+    assert!(
+        h.shown("Hide key bar") && h.shown("More pane actions"),
+        "the stage's key bar and pane menu: {:?}",
+        h.labels()
+    );
 }

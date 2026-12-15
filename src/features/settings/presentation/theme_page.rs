@@ -18,7 +18,7 @@ use crate::features::pro::presentation::UpgradeContext;
 use crate::features::pro::presentation::controller::ProController;
 use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
 use crate::features::settings::di::{expect_preferences_repository, expect_theme_selection};
-use crate::responsive::Responsive;
+use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::themes::{self, MUXR_DARK_ID, ThemeInfo, ThemeMode};
 use crate::ui::toasts::app_toasts;
@@ -47,7 +47,9 @@ impl Component for ThemeRoute {
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
         let responsive = Responsive::of(use_context::<WindowMetrics>());
-        if responsive.is_tablet() && workbench_prefs().enabled {
+        if OnWorkbenchStage::of(use_context())
+            || (responsive.is_tablet() && workbench_prefs().enabled)
+        {
             Either::Left(component(AppSettingsScreen::at_themes(
                 self.overlays.clone(),
             )))

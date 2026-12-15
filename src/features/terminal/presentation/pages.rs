@@ -33,7 +33,7 @@ use crate::features::terminal::domain::entities::{
     TerminalCommand, TerminalFacts,
 };
 use crate::features::terminal::domain::feed::{LinkStatus, WheelKind};
-use crate::responsive::Responsive;
+use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{Nav, app_nav};
 use crate::ui::dialogs::name_input_dialog;
 use crate::ui::palette::{Palette, active_theme};
@@ -620,8 +620,9 @@ impl Component for TerminalScreen {
             // Read-only is fixed for the mount, so this untracked read is the whole gate.
             let fullscreen_blocked =
                 controller.is_pane_attached() || state.actions.read_only_untracked();
-            let map_pinch = Responsive::of(use_context::<WindowMetrics>()).is_tablet()
-                && workbench_prefs().enabled;
+            let map_pinch = OnWorkbenchStage::of(use_context())
+                || (Responsive::of(use_context::<WindowMetrics>()).is_tablet()
+                    && workbench_prefs().enabled);
             let on_pinch: Option<term::PinchSink> = if fullscreen_blocked && !map_pinch {
                 None
             } else {
@@ -708,8 +709,9 @@ impl Component for TerminalScreen {
         let responsive = Responsive::of(use_context::<WindowMetrics>());
         let tablet = responsive.is_tablet();
         // The workbench frame mounts only for the preference on a tablet-class window.
-        let workbench = tablet && workbench_prefs().enabled;
-        state.actions.tablet.set(tablet);
+        let on_stage = OnWorkbenchStage::of(use_context());
+        let workbench = on_stage || (tablet && workbench_prefs().enabled);
+        state.actions.tablet.set(tablet || on_stage);
         if let Some(metrics) = use_context::<WindowMetrics>() {
             state.actions.menu_anchor.set(bar_trailing_slot(&metrics));
             state.actions.seen_metrics.set(Some(metrics));
