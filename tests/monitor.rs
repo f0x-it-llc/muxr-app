@@ -98,6 +98,9 @@ enum Layout {
     WorkbenchFull,
     /// A tablet window narrow enough that the stage is on the Collapsed band.
     WorkbenchNarrow,
+    /// The unfolded iPhone Duo in landscape, less its status-bar inset: the open navigator leaves
+    /// the stage under 600 pt.
+    WorkbenchDuo,
 }
 
 macro_rules! both_layouts {
@@ -125,6 +128,7 @@ impl Layout {
             Layout::TabletPortrait => Size::new(768.0, 1_024.0),
             Layout::WorkbenchFull => Size::new(1_194.0, 834.0),
             Layout::WorkbenchNarrow => Size::new(700.0, 900.0),
+            Layout::WorkbenchDuo => Size::new(867.0, 669.0),
         }
     }
 }
@@ -2852,6 +2856,32 @@ fn a_read_only_token_docks_the_inspector_without_signals() {
     assert!(h.shows(READ_ONLY_NOTE));
     for absent in [SEND_A_SIGNAL, "Terminate", "Kill"] {
         assert!(!h.shows(absent), "{absent}");
+    }
+}
+
+#[test]
+fn the_cpu_legend_stays_inside_its_card_on_a_narrow_stage() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::stage_with_table(Layout::WorkbenchDuo);
+    let update = h.root.semantics();
+    let bounds_of = |wanted: &dyn Fn(&str) -> bool| {
+        update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label().or(node.value()).is_some_and(wanted))
+            .and_then(|(_, node)| node.bounds())
+    };
+    let chart = bounds_of(&|text| text == USAGE_CHART_LABEL).expect("the usage chart");
+    for entry in ["user ", "system ", "idle "] {
+        let legend = bounds_of(&|text| text.starts_with(entry))
+            .unwrap_or_else(|| panic!("no {entry:?} legend: {:?}", h.texts()));
+        assert!(
+            legend.x1 <= chart.x1 + 0.5,
+            "{entry:?} ends at {} past the card's {}",
+            legend.x1,
+            chart.x1
+        );
     }
 }
 

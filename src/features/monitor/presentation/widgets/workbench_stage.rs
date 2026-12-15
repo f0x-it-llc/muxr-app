@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use frust::authoring::text::TextOverflow;
 use frust::{
-    Axis, ButtonStyle, CrossAxisAlignment, EdgeInsets, FlexView, Padding, SizedBox, View, any,
-    button, column, container, divider, flexible, inflexible, row, scroll_view, text,
+    Axis, ButtonStyle, CrossAxisAlignment, EdgeInsets, FlexView, Padding, SizedBox, View,
+    WrapAlignment, WrapView, any, button, column, container, divider, flexible, inflexible, row,
+    scroll_view, text, wrap,
 };
 use frust_glyph::{glyph_search_field, segmented_control};
 
@@ -196,11 +197,18 @@ fn cpu_card<S: 'static>(data: &StageBody<'_>, colors: &Palette) -> impl View<S> 
             colors,
         ));
     }
-    if let Some(split) = data.cpu.sample.and_then(|s| legend::<S>(s, &detail)) {
-        top = top.flex(1, SizedBox::<S>(None, Some(0.0))).child(split);
-    }
-    let body = column()
+    // Space-between keeps the legend trailing while it fits and wraps it under a narrow card.
+    let head = wrap::<S>()
+        .spacing(spacing::XL)
+        .run_spacing(spacing::MD)
+        .alignment(WrapAlignment::SpaceBetween)
         .child(top)
+        .when_some(
+            data.cpu.sample.and_then(|s| legend::<S>(s, &detail)),
+            WrapView::child,
+        );
+    let body = column()
+        .child(head)
         .child(usage_chart::<S>(&data.cpu, &detail))
         .child(cores_view::<S>(data.overview.cores, &kit))
         .gap(spacing::MD)
