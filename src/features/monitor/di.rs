@@ -1,7 +1,6 @@
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use frust::{Get, GetUntracked, RwSignal, Set, provide_context, use_context};
 
@@ -19,6 +18,7 @@ pub use crate::features::monitor::presentation::widgets::HEADER_HEIGHT as STAGE_
 use crate::features::monitor::presentation::widgets::OVERVIEW_ROWS;
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
+pub use crate::stage_host::{StageHost, StageHostGuard, register_stage_host, stage_host};
 use crate::ui::sheet::SheetHandle;
 
 pub type SharedMonitorRepository = Arc<dyn MonitorRepository + Send + Sync>;
@@ -135,10 +135,7 @@ thread_local! {
     /// The process sheet a Compact monitor page last opened, with its pid.
     static PROCESS_SHEET: RefCell<Option<(u32, SheetHandle)>> = const { RefCell::new(None) };
     static PROCESS_SHEET_REOPEN: Cell<Option<u32>> = const { Cell::new(None) };
-    static STAGE_HOST: RefCell<Option<StageHost>> = const { RefCell::new(None) };
 }
-
-static NEXT_HOST_ID: AtomicU64 = AtomicU64::new(1);
 
 /// The pid docked beside the dashboard, read tracked; `None` outside a mounted app.
 pub fn docked_process() -> Option<u32> {
@@ -194,52 +191,4 @@ pub fn request_process_sheet_reopen(pid: u32) {
 /// Taken once: the next Compact monitor build gets the pid, the one after nothing.
 pub fn take_process_sheet_reopen() -> Option<u32> {
     PROCESS_SHEET_REOPEN.with(Cell::take)
-}
-
-/// What a workbench frame lends the monitor while it is mounted.
-#[derive(Clone)]
-pub struct StageHost {
-    id: u64,
-    /// Whether the rail's navigator column is out, as the frame shows it.
-    pub expanded: RwSignal<bool>,
-    /// Asks the frame to show the navigator.
-    pub reveal: Rc<dyn Fn()>,
-}
-
-/// Withdraws its registration when dropped, unless a newer frame has replaced it.
-pub struct StageHostGuard(u64);
-
-impl Drop for StageHostGuard {
-    fn drop(&mut self) {
-        STAGE_HOST.with(|cell| {
-            let mut host = cell.borrow_mut();
-            if host.as_ref().is_some_and(|host| host.id == self.0) {
-                *host = None;
-            }
-        });
-    }
-}
-
-pub fn register_stage_host(expanded: RwSignal<bool>, reveal: Rc<dyn Fn()>) -> StageHostGuard {
-    let id = NEXT_HOST_ID.fetch_add(1, Ordering::Relaxed);
-    STAGE_HOST.with(|cell| {
-        *cell.borrow_mut() = Some(StageHost {
-            id,
-            expanded,
-            reveal,
-        });
-    });
-    StageHostGuard(id)
-}
-
-/// The registered frame, when one is mounted.
-pub fn stage_host() -> Option<StageHost> {
-    STAGE_HOST.with(|cell| cell.borrow().clone())
-}
-
-impl StageHost {
-    /// Tracked: false once the frame has gone.
-    pub fn rail_expanded(&self) -> bool {
-        self.expanded.try_get().unwrap_or(false)
-    }
 }

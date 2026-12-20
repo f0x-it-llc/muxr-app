@@ -23,6 +23,7 @@ use crate::features::settings::di::expect_auth_tokens_repository;
 use crate::features::settings::domain::entities::TokenScope;
 use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{APP_SETTINGS_ROUTE, Nav, PageMark, TOKENS_ROUTE, app_nav};
+use crate::stage_host::navigator_reveal;
 use crate::ui::dialogs::confirm_dialog;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::show_sheet;
@@ -336,6 +337,7 @@ impl SettingsState {
             selected: section,
             detail_open: open,
             full: responsive.is_full(),
+            navigator: navigator_reveal(),
         };
         any(widgets::two_pane(
             &pane,

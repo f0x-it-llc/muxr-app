@@ -36,6 +36,7 @@ use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{
     Nav, PageMark, SETTINGS_ROUTE, THEME_CREDITS_ROUTE, THEME_ROUTE, add_server_location, app_nav,
 };
+use crate::stage_host::navigator_reveal;
 use crate::ui::dialogs::confirm_dialog;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::{SheetHandle, show_sheet};
@@ -344,6 +345,7 @@ impl AppSettingsScreen {
             selected: section,
             detail_open: open,
             full: responsive.is_full(),
+            navigator: navigator_reveal(),
         };
         any(widgets::two_pane(
             &pane,

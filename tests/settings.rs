@@ -6321,4 +6321,62 @@ mod workbench_settings {
         wb.tap_label(&back);
         wb.until("the about section", |wb| wb.shows("getting started"));
     }
+
+    const SHOW_NAVIGATOR: &str = "Show navigator";
+
+    #[test]
+    fn the_list_header_has_no_navigator_button_while_the_rail_is_out() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.push(APP_ROUTE);
+        wb.until("the section list", |wb| wb.listed("behaviour"));
+        assert!(!wb.shows(SHOW_NAVIGATOR), "{}", wb.digest());
+    }
+
+    #[test]
+    fn a_hidden_rail_leaves_the_list_header_a_button_that_opens_the_drawer() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(PORTRAIT);
+        wb.push(APP_ROUTE);
+        wb.until("the navigator button", |wb| wb.shows(SHOW_NAVIGATOR));
+        let ui = muxr::workbench::shell::WorkbenchUi::ensure();
+        assert!(!ui.overlay_open.get_untracked());
+
+        wb.tap_label(SHOW_NAVIGATOR);
+        wb.until("the drawer", |_| ui.overlay_open.get_untracked());
+    }
+
+    #[test]
+    fn the_settings_headers_centre_their_titles_in_the_bar() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("behaviour"));
+        wb.until("the behaviour detail", |wb| {
+            wb.selected_sections() == ["behaviour"]
+        });
+        let bar_middle = 28.0;
+        for title in ["settings", "behaviour"] {
+            let rows: Vec<Rect> = wb
+                .root
+                .semantics()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() != Role::Button)
+                .filter(|(_, node)| node.label() == Some(title) || node.value() == Some(title))
+                .filter_map(|(_, node)| node.bounds())
+                .filter(|b| b.y1 <= 56.0)
+                .collect();
+            let header = rows
+                .first()
+                .unwrap_or_else(|| panic!("no {title:?} header text: {}", wb.digest()));
+            let middle = (header.y0 + header.y1) / 2.0;
+            assert!(
+                middle > bar_middle - 12.0 && header.y0 > 4.0,
+                "{title}: {header:?} hugs the bar's top"
+            );
+        }
+    }
 }

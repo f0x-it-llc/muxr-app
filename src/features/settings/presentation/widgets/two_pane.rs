@@ -1,7 +1,12 @@
 //! The workbench's settings arrangement: a 240 px section list beside the selected section's
 //! detail, on Glyph's two-pane scaffold. The selected section is the route, so a tap navigates.
 
-use frust::{AnyView, EdgeInsets, Padding, SizedBox, View, divider, flexible, inflexible, text};
+use std::rc::Rc;
+
+use frust::{
+    Align, Alignment, AnyView, ButtonStyle, EdgeInsets, Padding, SizedBox, View, any, button,
+    divider, flexible, inflexible, text,
+};
 use frust_glyph::{glyph_two_pane, pane_section};
 
 use crate::responsive::FULL_BAND_MIN_WIDTH_PX;
@@ -20,6 +25,8 @@ pub const HEADER_HEIGHT: f64 = 56.0;
 pub const BACK_ROW_HEIGHT: f64 = 44.0;
 const LIST_WIDTH: f64 = 240.0;
 const LIST_TITLE: &str = "settings";
+/// The list header's leading button while the workbench rail's navigator is not out.
+pub const SHOW_NAVIGATOR: &str = "Show navigator";
 const APP_GROUP: &str = "app";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +122,8 @@ pub(in super::super) struct Pane<'a> {
     /// Whether a one-pane window shows the detail rather than the list.
     pub detail_open: bool,
     pub full: bool,
+    /// Asks the workbench for its navigator; `Some` while the rail has it tucked away.
+    pub navigator: Option<Rc<dyn Fn()>>,
 }
 
 pub(in super::super) fn two_pane<S: 'static>(
@@ -170,10 +179,20 @@ pub(in super::super) fn two_pane<S: 'static>(
             .on_back(move |_state: &mut S| popper.pop())
             .list_width(LIST_WIDTH)
             .breakpoint(FULL_BAND_MIN_WIDTH_PX)
-            .list_header(header_row::<S>(LIST_TITLE, None, None, colors))
+            .list_header(list_header::<S>(pane.navigator.clone(), colors))
             .detail_header(header),
         colors,
     )
+}
+
+/// `settings`, led by `Show navigator` while the rail has the navigator tucked away.
+fn list_header<S: 'static>(navigator: Option<Rc<dyn Fn()>>, colors: &Palette) -> AnyView<S> {
+    let leading = navigator.map(|reveal| {
+        any(button(SHOW_NAVIGATOR, move |_: &mut S| reveal())
+            .style(ButtonStyle::Secondary)
+            .small())
+    });
+    header_bar(leading, LIST_TITLE, None, None, colors)
 }
 
 /// A fixed-height row with a hairline under it; the detail's carries the section's subtitle and
@@ -185,6 +204,16 @@ pub(in super::super) fn header_row<S: 'static>(
     colors: &Palette,
 ) -> AnyView<S> // erasure: keep accumulator into Vec<AnyView>
 {
+    header_bar(None, title, subtitle, trailing, colors)
+}
+
+fn header_bar<S: 'static>(
+    leading: Option<AnyView<S>>,
+    title: &str,
+    subtitle: Option<&str>,
+    trailing: Option<AnyView<S>>,
+    colors: &Palette,
+) -> AnyView<S> {
     let theme = active_theme();
     let mut lines = vec![frust::any(
         text(title.to_string()).style(inked(&theme.type_scale.label_large, colors.fg)),
@@ -194,12 +223,16 @@ pub(in super::super) fn header_row<S: 'static>(
             text(subtitle.to_string()).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
         ));
     }
-    let mut cells = vec![flexible(1, stretch_column(lines).gap(ROW_LINE_GAP))];
+    let mut cells: Vec<_> = leading.map(inflexible).into_iter().collect();
+    cells.push(flexible(1, stretch_column(lines).gap(ROW_LINE_GAP)));
     cells.extend(trailing.map(inflexible));
     frust::any(stretch_column((
-        SizedBox::<S>(None, Some(HEADER_HEIGHT - HAIRLINE)).child(Padding(
-            EdgeInsets::symmetric(ROW_PAD_X, 0.0),
-            centered_row(cells).gap(ROW_GAP),
+        SizedBox::<S>(None, Some(HEADER_HEIGHT - HAIRLINE)).child(Align(
+            Alignment::CENTER,
+            Padding(
+                EdgeInsets::symmetric(ROW_PAD_X, 0.0),
+                centered_row(cells).gap(ROW_GAP),
+            ),
         )),
         divider(colors.rule),
     )))
