@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use frust::authoring::{
-    EditCommand, EditingState, ImeContentType, ImeEvent, ImeState, InputEvent, Point, Rect,
+    EditCommand, EditingState, ImeEvent, ImeHints, ImeState, InputEvent, Point, Rect,
 };
 use frust::{
     AnyView, GestureDetector, GetUntracked, RwSignal, ScaleEvent, ScalePhase, Set, StackView, any,
@@ -216,17 +216,16 @@ impl InputSeam {
         self.source.borrow().published()
     }
 
-    /// `ImeContentType::Terminal` disables autocorrect and smart quotes so a typed `"` arrives as
-    /// `0x22`; spelled once here so no two widgets disagree.
+    /// `ImeHints::EXACT` disables autocorrect and smart quotes so a typed `"` arrives as `0x22`;
+    /// spelled once here so no two widgets disagree.
     pub fn ime_state(&self, caret: Option<Rect>) -> ImeState {
         ImeState {
             active: true,
             editing: self.published(),
             caret,
-            content_type: ImeContentType::Terminal,
+            hints: ImeHints::EXACT,
             suppress_soft_keyboard: self.read_only(),
             keyboard_type: frust::KeyboardType::Text,
-            ..Default::default()
         }
     }
 

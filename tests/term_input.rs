@@ -7,8 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use frust::authoring::{
-    EditCommand, EditingState, ImeContentType, ImeEvent, InputEvent, Key, KeyEvent, Modifiers,
-    NamedKey,
+    EditCommand, EditingState, ImeEvent, ImeHints, InputEvent, Key, KeyEvent, Modifiers, NamedKey,
 };
 use frust::{
     AnyView, Axis, Component, Either, FlexView, Get, GetUntracked, RwSignal, Set, View, any,
@@ -426,8 +425,8 @@ fn tapping_the_grid_publishes_a_terminal_ime_surface() {
         .expect("the tap must claim focus and publish a surface");
     assert!(ime.active, "…and raise the keyboard");
     assert_eq!(
-        ime.content_type,
-        ImeContentType::Terminal,
+        ime.hints,
+        ImeHints::EXACT,
         "the hint that switches off autocorrect, smart quotes/dashes and \
          autocapitalization platform-side"
     );
@@ -928,7 +927,7 @@ fn a_rail_tap_sends_its_sequence_and_keeps_the_grid_focused() {
         .ime_state()
         .expect("a rail tap must never dismiss the keyboard");
     assert!(ime.active);
-    assert_eq!(ime.content_type, ImeContentType::Terminal);
+    assert_eq!(ime.hints, ImeHints::EXACT);
 
     mounted.type_text("q");
     assert_eq!(mounted.drain_hex(), "71");

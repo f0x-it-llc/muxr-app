@@ -6309,6 +6309,11 @@ mod workbench_settings {
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
         wb.switch(&app_at("about"));
+        // The mock rig's blocked agent raises a needs-you card at the stage's top right, where the
+        // credits row sits: clear it first so the tap reaches the row.
+        wb.until("the needs-you card", |wb| wb.shows(DISMISS));
+        wb.tap_label(DISMISS);
+        wb.until("the card gone", |wb| !wb.shows(DISMISS));
         wb.tap_label("theme credits");
         wb.until("the credits", |wb| {
             wb.shows("families") || wb.shows("FAMILIES")
