@@ -17,8 +17,8 @@ use crate::ui::spacing;
 
 use super::pickers::{CHECK_SIZE, PICK_BLEED, PICK_PAD_X, PICK_PAD_Y, PickerKind, bleeding_scroll};
 use super::rows::{
-    GROUP_PAD_BOTTOM, GROUP_PAD_TOP, ROW_GAP, ROW_LINE_GAP, centered_row, h_gap, rounded_fill,
-    stretch_column,
+    GROUP_PAD_BOTTOM, GROUP_PAD_TOP, ROW_GAP, ROW_LINE_GAP, ROW_PAD_X, centered_row, h_gap,
+    rounded_fill, stretch_column,
 };
 
 const FONT_SHEET_CAPTION: &str = "Downloads are kept on this device.";
@@ -85,6 +85,7 @@ where
             index < last_installed,
             FONT_ACTION_DOWNLOAD,
             colors,
+            PICK_BLEED,
             move |state: &mut AppState| on_select(state, family.clone()),
         )));
     }
@@ -106,6 +107,7 @@ where
             index < last_available,
             FONT_ACTION_DOWNLOAD,
             colors,
+            PICK_BLEED,
             move |state: &mut AppState| on_download(state, family.clone()),
         )));
     }
@@ -149,6 +151,7 @@ pub(in super::super) fn inline_font_list<S: 'static>(
             index < last_installed || !picker.available.is_empty(),
             FONT_INLINE_DOWNLOAD,
             colors,
+            0.0,
             move |state: &mut S| on_select(state, family.clone()),
         )));
     }
@@ -168,6 +171,7 @@ pub(in super::super) fn inline_font_list<S: 'static>(
             index < last_available,
             FONT_INLINE_DOWNLOAD,
             colors,
+            0.0,
             move |state: &mut S| on_download(state, family.clone()),
         )));
     }
@@ -176,7 +180,10 @@ pub(in super::super) fn inline_font_list<S: 'static>(
         body.into_iter().map(inflexible).collect(),
     )
     .cross_axis(frust::CrossAxisAlignment::Stretch);
-    any(SizedBox::<S>(None, Some(FONT_LIST_HEIGHT)).child(frust::scroll_view(list)))
+    any(Padding(
+        EdgeInsets::symmetric(ROW_PAD_X - PICK_PAD_X, 0.0),
+        SizedBox::<S>(None, Some(FONT_LIST_HEIGHT)).child(frust::scroll_view(list)),
+    ))
 }
 
 fn catalog_note(picker: &FontPicker) -> Option<&'static str> {
@@ -207,6 +214,7 @@ fn font_pick_row<S: 'static>(
     ruled: bool,
     download_label: &'static str,
     colors: &Palette,
+    bleed: f64,
     on_tap: impl Fn(&mut S) + 'static,
 ) -> impl View<S> {
     let theme = active_theme();
@@ -243,8 +251,8 @@ fn font_pick_row<S: 'static>(
         fill,
         theme.shape.small,
     );
-    if selected {
-        box_ = box_.bleed(PICK_BLEED);
+    if selected && bleed > 0.0 {
+        box_ = box_.bleed(bleed);
     }
     if ruled {
         box_ = box_.bottom_rule(colors.rule);

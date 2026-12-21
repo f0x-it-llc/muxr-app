@@ -12,11 +12,14 @@ use crate::features::settings::presentation::app_pages::AppSettingsState;
 use crate::ui::palette::{Palette, active_theme, inked};
 
 use super::misc::bell_notifications_row;
-use super::rows::{ROW_PAD_X, ROW_PAD_Y, SCROLL_PAD_BOTTOM, SCROLL_PAD_TOP, group_label};
+use super::rows::{
+    DETAIL_PAD_TOP, DETAIL_PAD_X, ROW_PAD_X, ROW_PAD_Y, SCROLL_PAD_BOTTOM, group_label,
+};
 
 const REFRESH_LABEL: &str = "layout refresh";
 const REFRESH_CAPTION: &str = "how often the session list is polled";
 
+/// The rows pad themselves by [`ROW_PAD_X`], so the column adds only the rest of the pane inset.
 pub(in super::super) fn scrolled<S: 'static>(
     rows: Vec<AnyView<S>>,
     controller: Option<ScrollController>,
@@ -26,9 +29,9 @@ pub(in super::super) fn scrolled<S: 'static>(
         .cross_axis(CrossAxisAlignment::Stretch);
     let view = scroll_view(Padding(
         EdgeInsets {
-            left: 0.0,
-            top: SCROLL_PAD_TOP,
-            right: 0.0,
+            left: DETAIL_PAD_X - ROW_PAD_X,
+            top: DETAIL_PAD_TOP,
+            right: DETAIL_PAD_X - ROW_PAD_X,
             bottom: SCROLL_PAD_BOTTOM,
         },
         column,

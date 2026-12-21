@@ -307,10 +307,9 @@ impl SettingsState {
         let mut trailing = None;
         let detail = match section {
             Section::Connection => {
-                let mut rows = vec![any(widgets::identity_card(
-                    info.as_ref(),
-                    label.as_deref(),
-                    colors,
+                let mut rows = vec![any(Padding(
+                    EdgeInsets::symmetric(widgets::ROW_PAD_X, 0.0),
+                    widgets::identity_card(info.as_ref(), label.as_deref(), colors),
                 ))]; // erasure: keep accumulator into Vec<AnyView>
                 if has_credential {
                     rows.push(widgets::saved_credential_row(colors));
