@@ -29,6 +29,9 @@ pub(super) use crate::ui::paint::{HAIRLINE, RADIUS_FULL};
 /// `.settings-scroll{padding:6px 0 30px}`.
 pub(in super::super) const SCROLL_PAD_TOP: f64 = 6.0;
 pub(in super::super) const SCROLL_PAD_BOTTOM: f64 = spacing::HERO;
+/// The workbench detail pane's content inset, `padding:22px 28px`.
+pub(in super::super) const DETAIL_PAD_X: f64 = 28.0;
+pub(in super::super) const DETAIL_PAD_TOP: f64 = spacing::SHEET;
 /// `.set-group-lbl{padding:16px 16px 8px}`.
 pub(super) const GROUP_PAD_TOP: f64 = spacing::XL;
 pub(super) const GROUP_PAD_BOTTOM: f64 = spacing::SM;
