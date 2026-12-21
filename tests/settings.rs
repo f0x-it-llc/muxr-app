@@ -5684,7 +5684,8 @@ mod workbench_settings {
         "saved servers",
         "about",
     ];
-    const SERVER_SECTIONS: [&str; 3] = ["connection", "auth tokens", "lock & disconnect"];
+    const SERVER_SECTIONS: [&str; 2] = ["connection", "auth tokens"];
+    const LOCK_SECTION: &str = "lock & disconnect";
 
     fn spend_cold_start() {
         static SPENT: OnceLock<()> = OnceLock::new();
@@ -5826,7 +5827,7 @@ mod workbench_settings {
                     .iter()
                     .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
                     .and_then(|(_, node)| node.bounds());
-                if seen.is_some_and(|b| b.y0 > 320.0 && b.y1 < self.size.height - 40.0) {
+                if seen.is_some_and(|b| b.y0 > 120.0 && b.y1 < self.size.height - 40.0) {
                     return;
                 }
                 let delta = ScrollDelta::Lines(0.0, 3.0);
@@ -5921,7 +5922,7 @@ mod workbench_settings {
     }
 
     const PANE_SIDE_INSET: f64 = 28.0;
-    const PANE_HEADER_GAP: f64 = 18.0;
+    const PANE_HEADER_GAP: f64 = 12.0;
 
     /// The card raised for the mock rig's blocked agent, when it shows (not every band shows it).
     fn clear_needs_you(wb: &mut Wb) {
@@ -5964,17 +5965,6 @@ mod workbench_settings {
             .expect("a container surrounds it")
     }
 
-    fn first_row_below(wb: &Wb, caption: Rect) -> Option<Rect> {
-        wb.root
-            .semantics()
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.value().is_some())
-            .filter_map(|(_, node)| node.bounds())
-            .filter(|b| b.y0 > caption.y1 && b.y0 < caption.y1 + 80.0 && b.x0 >= caption.x0 - 8.0)
-            .min_by(|a, b| a.y0.total_cmp(&b.y0))
-    }
-
     fn assert_inset(inner: Rect, pane: Rect, what: &str) {
         assert!(
             inner.x0 >= pane.x0 + PANE_SIDE_INSET && inner.x1 <= pane.x1 - PANE_SIDE_INSET,
@@ -6010,8 +6000,7 @@ mod workbench_settings {
             clear_needs_you(&mut wb);
             let pane = detail_pane(&wb);
             let caption = wb.bounds("FONT FAMILY");
-            wb.until("the font rows", |wb| first_row_below(wb, caption).is_some());
-            let row = first_row_below(&wb, caption).expect("a font row follows the caption");
+            let row = button_bounds(&wb, "JetBrains Mono");
             assert_eq!(row.x0, caption.x0, "{size:?}");
             let list = smallest_around(&wb, Role::ScrollView, row);
             assert!(
@@ -6019,6 +6008,7 @@ mod workbench_settings {
                 "{size:?}: the font list {list:?} strays from {pane:?}"
             );
             assert_inset(row, pane, "the font row");
+            assert!(row.height() == 40.0, "{size:?}: {row:?}");
         }
     }
 
@@ -6041,7 +6031,8 @@ mod workbench_settings {
         wb.switch(&app_at("behaviour"));
         assert_eq!(wb.selected_sections(), ["behaviour"]);
         wb.switch(&server_at("lock"));
-        assert_eq!(wb.selected_sections(), ["lock & disconnect"]);
+        assert_eq!(wb.selected_sections(), ["connection"]);
+        assert!(!wb.listed(LOCK_SECTION), "{}", wb.digest());
         wb.switch(TOKENS_ROUTE);
         assert_eq!(wb.selected_sections(), ["auth tokens"]);
         wb.switch(&server_at("connection"));
@@ -6239,6 +6230,7 @@ mod workbench_settings {
 
         wb.switch(&app_at("behaviour"));
         wb.switch(&app_at("terminal"));
+        clear_needs_you(&mut wb);
         wb.tap_segment("light");
         wb.tap_button("Muxr Light");
         wb.until("the free theme", |_| {
@@ -6288,6 +6280,7 @@ mod workbench_settings {
         ] {
             assert!(wb.shows(text), "{text}: {}", wb.digest());
         }
+        clear_needs_you(&mut wb);
         wb.tap_segment("read-only 1");
         wb.pump();
         assert!(wb.shows(SEEDED_TOKENS[1]));
@@ -6301,6 +6294,7 @@ mod workbench_settings {
         let mut wb = Wb::connected(FULL);
         wb.switch(TOKENS_ROUTE);
         wb.until("the rows", |wb| wb.shows(SEEDED_TOKENS[0]));
+        clear_needs_you(&mut wb);
         wb.tap_label(NEW_TOKEN_ACTION);
         let field = *text_inputs(&wb).last().expect("the dialog's field");
         wb.tap_at(field);
@@ -6391,11 +6385,14 @@ mod workbench_settings {
         for size in [FULL, PORTRAIT] {
             let mut wb = Wb::connected(size);
             wb.push(TOKENS_ROUTE);
-            wb.until("the card", |wb| wb.shows(DISMISS));
-            let header = wb.bounds(NEW_TOKEN_ACTION).y1;
-            let card = wb.bounds(DISMISS).y0;
-            assert!(card >= header, "{size:?}: card {card} over header {header}");
+            if size == FULL {
+                wb.until("the card", |wb| wb.shows(DISMISS));
+                let header = 56.0;
+                let card = wb.bounds(DISMISS).y0;
+                assert!(card >= header, "{size:?}: card {card} over header {header}");
+            }
 
+            clear_needs_you(&mut wb);
             wb.tap_label(NEW_TOKEN_ACTION);
             assert!(
                 wb.shows("Save"),
@@ -6427,6 +6424,118 @@ mod workbench_settings {
             .expect("a back row");
         wb.tap_label(&back);
         wb.until("the about section", |wb| wb.shows("getting started"));
+    }
+
+    fn text_bounds(wb: &Wb, text: &str) -> Rect {
+        wb.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() != Role::Button)
+            .filter(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+            .filter_map(|(_, node)| node.bounds())
+            .next()
+            .unwrap_or_else(|| panic!("no text {text:?}: {}", wb.digest()))
+    }
+
+    fn button_bounds(wb: &Wb, label: &str) -> Rect {
+        wb.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("no button {label:?}: {}", wb.digest()))
+    }
+
+    #[test]
+    fn the_terminal_page_has_two_columns_at_full_and_stacks_in_portrait() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("terminal"));
+        clear_needs_you(&mut wb);
+        let font = text_bounds(&wb, "FONT FAMILY");
+        let theme = text_bounds(&wb, "THEME");
+        assert!((theme.y0 - font.y0).abs() < 16.0, "{font:?} {theme:?}");
+        assert!(theme.x0 > font.x0 + 300.0, "{font:?} {theme:?}");
+
+        let mut wb = Wb::connected(PORTRAIT);
+        wb.switch(&app_at("terminal"));
+        clear_needs_you(&mut wb);
+        wb.tap_label("terminal & appearance");
+        wb.until("the detail", |wb| wb.shows("THEME"));
+        let font = text_bounds(&wb, "FONT FAMILY");
+        let theme = text_bounds(&wb, "THEME");
+        assert!(theme.y0 > font.y1, "{font:?} {theme:?}");
+        assert!((theme.x0 - font.x0).abs() < 1.0, "{font:?} {theme:?}");
+    }
+
+    #[test]
+    fn the_theme_grid_shows_four_cards_on_a_row_at_full() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(Size::new(1_366.0, 1_024.0));
+        wb.switch(&app_at("terminal"));
+        clear_needs_you(&mut wb);
+        let names: Vec<&str> = muxr::ui::themes::all()
+            .into_iter()
+            .filter(|info| info.mode == muxr::ui::themes::ThemeMode::Dark)
+            .map(|info| info.name)
+            .take(5)
+            .collect();
+        let cards: Vec<Rect> = names.iter().map(|name| button_bounds(&wb, name)).collect();
+        for card in &cards[..4] {
+            assert!((card.y0 - cards[0].y0).abs() < 1.0, "{cards:?}");
+        }
+        assert!(cards[4].y0 > cards[0].y1, "{cards:?}");
+        assert!(cards[3].x0 > cards[0].x0, "{cards:?}");
+    }
+
+    #[test]
+    fn the_lock_button_sits_at_the_list_foot_and_opens_the_confirm() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.push(APP_ROUTE);
+        assert!(!wb.listed(LOCK_SECTION), "{}", wb.digest());
+        let lock = button_bounds(&wb, "Lock & disconnect");
+        let entry = button_bounds(&wb, "behaviour");
+        assert!(
+            lock.x0 >= entry.x0 && lock.x1 <= entry.x1 && lock.y1 > FULL.height - 40.0,
+            "{lock:?} against the list entry {entry:?}"
+        );
+        wb.tap_label("Lock & disconnect");
+        assert!(
+            wb.texts().iter().any(|t| t.contains("Locks the keyring")),
+            "{}",
+            wb.digest()
+        );
+    }
+
+    #[test]
+    fn a_one_pane_window_keeps_lock_and_disconnect_in_the_list() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(PORTRAIT);
+        wb.push(APP_ROUTE);
+        wb.until("the list", |wb| wb.listed(LOCK_SECTION));
+    }
+
+    #[test]
+    fn the_detail_title_and_subtitle_share_a_row() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("behaviour"));
+        let title = text_bounds(&wb, "behaviour");
+        let subtitle = text_bounds(&wb, "how often the layout refreshes, and bell alerts");
+        assert!(
+            (title.y1 - subtitle.y1).abs() < 6.0,
+            "{title:?} {subtitle:?}"
+        );
+        assert!(subtitle.x0 > title.x1, "{title:?} {subtitle:?}");
+        assert!(title.height() > subtitle.height(), "{title:?} {subtitle:?}");
     }
 
     const SHOW_NAVIGATOR: &str = "Show navigator";

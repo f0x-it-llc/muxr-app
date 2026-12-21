@@ -70,3 +70,8 @@ pub(in super::super) fn disconnect_button() -> impl View<SettingsState> {
         .style(ButtonStyle::Danger),
     )
 }
+
+/// The lock action pinned at the settings list's foot, for either settings screen.
+pub(in super::super) fn lock_button<S: 'static>(on_tap: impl Fn(&mut S) + 'static) -> AnyView<S> {
+    any(button(DISCONNECT_LABEL, on_tap).style(ButtonStyle::Danger))
+}

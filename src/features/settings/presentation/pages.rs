@@ -226,6 +226,26 @@ impl Component for SettingsScreen {
     }
 }
 
+/// Both settings screens' lock action: the confirmation, then the keyring locks and the app
+/// leaves for the connect page.
+pub(super) fn confirm_disconnect(
+    overlays: &NavigatorController<AppState>,
+    connection: Arc<ConnectionController>,
+    keyring: KeyringHandle,
+    app_nav: Nav,
+) {
+    confirm_dialog(
+        overlays,
+        DISCONNECT_LABEL,
+        DISCONNECT_COPY,
+        DISCONNECT_LABEL,
+        move |_app: &mut AppState| {
+            connection.lock_and_disconnect(&keyring);
+            app_nav.go(CONNECT_ROUTE);
+        },
+    );
+}
+
 /// The endpoint without its port: the label a row saved nowhere falls back to.
 pub(super) fn host_of(endpoint: &str) -> String {
     endpoint
@@ -304,7 +324,13 @@ impl SettingsState {
         let read_only = self.actions.connection.is_read_only.get();
         let minted = self.actions.controller.pending_token_secret.get();
 
-        let mut trailing = None;
+        // A Full window keeps the lock action at the list's foot, so its detail is the connection.
+        let full = responsive.is_full();
+        let section = if full && section == Section::Lock {
+            Section::Connection
+        } else {
+            section
+        };
         let detail = match section {
             Section::Connection => {
                 let mut rows = vec![any(Padding(
@@ -313,6 +339,9 @@ impl SettingsState {
                 ))]; // erasure: keep accumulator into Vec<AnyView>
                 if has_credential {
                     rows.push(widgets::saved_credential_row(colors));
+                }
+                if full && saved_row.is_some() {
+                    rows.push(widgets::forget_server_row(colors));
                 }
                 widgets::scrolled(rows, None)
             }
@@ -324,25 +353,30 @@ impl SettingsState {
                 rows.push(any(widgets::disconnect_button()));
                 widgets::scrolled(rows, None)
             }
-            _ => {
-                trailing = Some(widgets::new_token_action(read_only, colors));
-                widgets::tokens_detail(&tokens, minted.as_ref(), colors)
-            }
+            _ => widgets::tokens_detail(&tokens, minted.as_ref(), read_only, colors),
         };
-        let header =
-            widgets::header_row(section.title(), Some(section.subtitle()), trailing, colors);
+        let pad_x = if section == Section::Tokens {
+            widgets::TOKENS_PAD_X
+        } else {
+            widgets::DETAIL_PAD_X
+        };
+        let header = widgets::header_row(section.title(), section.subtitle(), pad_x, colors);
         let pane = Pane {
             server_label: label.as_deref(),
             selected: section,
             detail_open: open,
-            full: responsive.is_full(),
+            full,
             navigator: navigator_reveal(),
         };
+        let foot = label.is_some().then(|| {
+            widgets::lock_button(|state: &mut SettingsState| open_disconnect_dialog(state))
+        });
         any(widgets::two_pane(
             &pane,
             &self.actions.app_nav,
             header,
             detail,
+            foot,
             colors,
         ))
     }
@@ -553,18 +587,11 @@ impl Actions {
     /// The router's session guard runs only at navigation time, so confirming both clears the
     /// connection and navigates; `go`, since a disconnected session is a new stack.
     pub fn open_disconnect_dialog(&self) {
-        let connection = Arc::clone(&self.connection);
-        let keyring = self.keyring.clone();
-        let app_nav = self.app_nav.clone();
-        confirm_dialog(
+        confirm_disconnect(
             &self.overlays,
-            DISCONNECT_LABEL,
-            DISCONNECT_COPY,
-            DISCONNECT_LABEL,
-            move |_app: &mut AppState| {
-                connection.lock_and_disconnect(&keyring);
-                app_nav.go(CONNECT_ROUTE);
-            },
+            Arc::clone(&self.connection),
+            self.keyring.clone(),
+            self.app_nav.clone(),
         );
     }
 

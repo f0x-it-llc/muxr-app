@@ -291,9 +291,13 @@ impl AppSettingsScreen {
                     let catalog = crate::fonts::catalog::font_catalog();
                     spawn_local(async move { catalog.load().await });
                 }
+                let window_width = use_context::<WindowMetrics>().map_or(0.0, |m| m.size.width);
+                let layout = widgets::TerminalLayout::of(window_width, responsive.is_full());
                 if self.themes && !state.scrolled {
                     state.scrolled = true;
-                    state.scroll.jump_to(THEMES_SCROLL_PX);
+                    if !layout.side_by_side {
+                        state.scroll.jump_to(THEMES_SCROLL_PX);
+                    }
                 }
                 let fonts = state.actions.font_picker();
                 let catalogue = themes::all();
@@ -305,9 +309,13 @@ impl AppSettingsScreen {
                         fonts: &fonts,
                         tab: state.theme_tab,
                         current_theme: current,
-                        families: families(&catalogue, state.theme_tab),
+                        themes: families(&catalogue, state.theme_tab)
+                            .into_iter()
+                            .flat_map(|(_, members)| members)
+                            .collect(),
                         locked: state.theme_access != Access::Unlocked,
                         pro: entitlement.is_pro(),
+                        layout,
                     },
                     colors,
                 );
@@ -339,7 +347,12 @@ impl AppSettingsScreen {
                 widgets::scrolled(Vec::new(), None)
             }
         };
-        let header = widgets::header_row(section.title(), Some(section.subtitle()), None, colors);
+        let header = widgets::header_row(
+            section.title(),
+            section.subtitle(),
+            widgets::DETAIL_PAD_X,
+            colors,
+        );
         let pane = Pane {
             server_label: label.as_deref(),
             selected: section,
@@ -347,11 +360,15 @@ impl AppSettingsScreen {
             full: responsive.is_full(),
             navigator: navigator_reveal(),
         };
+        let foot = label.is_some().then(|| {
+            widgets::lock_button(|state: &mut AppSettingsState| state.open_disconnect_dialog())
+        });
         any(widgets::two_pane(
             &pane,
             &state.actions.servers.app_nav,
             header,
             detail,
+            foot,
             colors,
         ))
     }
@@ -372,6 +389,16 @@ fn servers_group(saved: &[SavedServer], connected: Option<&str>, colors: &Palett
 }
 
 impl AppSettingsState {
+    fn open_disconnect_dialog(&self) {
+        let servers = &self.actions.servers;
+        super::pages::confirm_disconnect(
+            &servers.overlays,
+            Arc::clone(&servers.connection),
+            expect_keyring(),
+            servers.app_nav.clone(),
+        );
+    }
+
     pub(super) fn pick_theme(&self, id: &'static str) {
         pick_theme(
             &self.actions.overlays,

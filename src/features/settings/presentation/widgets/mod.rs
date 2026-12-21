@@ -18,7 +18,7 @@ mod theme_row;
 mod tokens;
 mod two_pane;
 
-pub(super) use appearance_detail::{TerminalDetail, terminal_rows};
+pub(super) use appearance_detail::{TerminalDetail, TerminalLayout, terminal_rows};
 pub(super) use cards::{CardColumn, ServerCards, card_grid, server_tablet_scroller};
 pub(super) use font_picker::{
     FONT_META_BUILT_IN, FONT_META_DOWNLOADED, FontPicker, FontRow, font_picker_sheet,
@@ -29,11 +29,13 @@ pub(super) use groups::{
     saved_credential_row, tokens_row,
 };
 pub(super) use identity::identity_card;
-pub(super) use misc::{DISCONNECT_COPY, DISCONNECT_LABEL, disconnect_button};
+pub(super) use misc::{DISCONNECT_COPY, DISCONNECT_LABEL, disconnect_button, lock_button};
 pub(super) use pickers::{Picker, PickerKind, picker_sheet};
 pub(super) use pro::pro_rows;
 pub use pro::{PLAN_LABEL, PRO_GROUP_LABEL, PRO_TAG_LABEL};
-pub(super) use rows::{ROW_PAD_X, RowAction, RowHost, group_label, page_tone, phone_scroller};
+pub(super) use rows::{
+    DETAIL_PAD_X, ROW_PAD_X, RowAction, RowHost, group_label, page_tone, phone_scroller,
+};
 pub use saved_servers::{CONNECTED_META, CREDENTIAL_CHIP, SERVERS_GROUP_LABEL, THIS_SERVER_CHIP};
 pub(super) use saved_servers::{no_saved_servers_row, saved_server_item};
 pub(super) use sections::{behaviour_rows, scrolled};
@@ -48,7 +50,7 @@ pub use tokens::{
     set_copy_name_sink_for_tests, token_actions_label,
 };
 pub(super) use tokens::{
-    copy_token_name, new_token_action, open_create_token_dialog, secret_reveal_sheet, token_menu,
+    TOKENS_PAD_X, copy_token_name, open_create_token_dialog, secret_reveal_sheet, token_menu,
     tokens_card, tokens_detail, tokens_phone_page,
 };
 pub use two_pane::{BACK_ROW_HEIGHT, HEADER_HEIGHT};

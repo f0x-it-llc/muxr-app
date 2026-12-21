@@ -1,13 +1,13 @@
-//! The terminal and appearance section of the workbench's settings: a live preview, the font
-//! family as an inline list, the size stepper, the cursor control and the theme picker.
+//! The terminal and appearance section of the workbench's settings: a live preview, then the
+//! font, size and cursor controls beside the theme picker (stacked on a narrow stage).
 
 use std::rc::Rc;
 
 use frust::{
-    AnyView, ButtonStyle, CrossAxisAlignment, EdgeInsets, FlexView, Padding, SizedBox, any, button,
-    container, flexible, inflexible, text,
+    AnyView, ButtonStyle, CrossAxisAlignment, EdgeInsets, FlexView, GestureDetector, Padding,
+    SizedBox, any, button, container, flexible, inflexible, text,
 };
-use frust_glyph::{glyph_card, glyph_stepper, segmented_control};
+use frust_glyph::{glyph_stepper, segmented_control};
 
 use crate::features::settings::domain::entities::{
     AppearancePrefs, CursorStyle, FONT_SIZE_MAX_PX, FONT_SIZE_MIN_PX, font_size_label,
@@ -17,59 +17,156 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 use crate::ui::themes::{ThemeInfo, ThemeMode};
 
-use super::font_picker::{FontPicker, inline_font_list};
+use super::font_picker::{FontPicker, inline_font_buttons};
 use super::pickers::PickerKind;
-use super::rows::{HAIRLINE, ROW_PAD_X, ROW_PAD_Y, centered_row, group_label, stretch_column};
-use super::theme_row::{ThemeRow, family_header, theme_tabs, theme_tile};
+use super::rows::{
+    DETAIL_GAP, DETAIL_PAD_X, HAIRLINE, PANEL_RADIUS, ROW_PAD_X, RowAction, RowHost, caption,
+    centered_row, h_gap, stretch_column,
+};
+use super::theme_row::{ThemeRow, theme_card, theme_switch};
 
 const PINCH_CAPTION: &str = "or pinch in a pane";
 const UPGRADE_TITLE: &str = "Muxr Pro";
 const UPGRADE_COPY: &str = "Every theme, more servers and the server monitor. One-time purchase.";
 const UPGRADE_LABEL: &str = "Upgrade";
-const GRID_COLUMNS: usize = 3;
-const PREVIEW_PAD: f64 = spacing::XL;
+const CREDITS_LINK: &str = "theme credits \u{2014} open-source licences \u{2192}";
+const PREVIEW_PAD_X: f64 = spacing::XL;
+const PREVIEW_PAD_Y: f64 = spacing::BASE;
+const PREVIEW_GAP: f64 = 18.0;
+const LEFT_COLUMN_WIDTH: f64 = 360.0;
+const COLUMN_GAP: f64 = 28.0;
+const GRID_GAP: f64 = spacing::LG;
+const VALUE_WIDTH: f64 = 56.0;
+const UPGRADE_PAD_X: f64 = spacing::LG;
+const UPGRADE_PAD_Y: f64 = spacing::BASE;
+
+const LIST_WIDTH: f64 = 240.0;
+const CARD_MIN_WIDTH: f64 = 72.0;
+const MIN_GRID_COLUMNS: usize = 2;
+const MAX_GRID_COLUMNS: usize = 4;
 
 /// Everything the section reads, as the build resolved it.
 pub(in super::super) struct TerminalDetail<'a> {
     pub prefs: &'a AppearancePrefs,
     pub fonts: &'a FontPicker,
-    pub tab: ThemeMode,
     pub current_theme: &'static str,
-    pub families: Vec<(&'static str, Vec<ThemeInfo>)>,
+    pub tab: ThemeMode,
+    /// The selected brightness's themes, every family in one run.
+    pub themes: Vec<ThemeInfo>,
     /// Themes outside the free set cannot be installed yet.
     pub locked: bool,
     pub pro: bool,
+    pub layout: TerminalLayout,
+}
+
+/// How the section arranges itself in the stage it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) struct TerminalLayout {
+    /// The font, size and cursor controls beside the themes rather than above them.
+    pub side_by_side: bool,
+    pub grid_columns: usize,
+}
+
+impl TerminalLayout {
+    /// From the stage's width and whether it is in the Full band: the controls go beside the
+    /// themes when the room left holds two cards, and the grid takes as many cards as fit.
+    pub(in super::super) fn of(stage_width: f64, full: bool) -> Self {
+        let detail = stage_width - if full { LIST_WIDTH } else { 0.0 };
+        let room = detail - 2.0 * DETAIL_PAD_X;
+        let beside = room - LEFT_COLUMN_WIDTH - COLUMN_GAP;
+        let side_by_side = full && beside >= 2.0 * CARD_MIN_WIDTH + GRID_GAP;
+        let room = if side_by_side { beside } else { room };
+        let fits = ((room + GRID_GAP) / (CARD_MIN_WIDTH + GRID_GAP))
+            .floor()
+            .max(0.0) as usize;
+        TerminalLayout {
+            side_by_side,
+            grid_columns: fits.clamp(MIN_GRID_COLUMNS, MAX_GRID_COLUMNS),
+        }
+    }
 }
 
 pub(in super::super) fn terminal_rows(
     detail: &TerminalDetail<'_>,
     colors: &Palette,
 ) -> Vec<AnyView<AppSettingsState>> {
-    let mut rows: Vec<AnyView<AppSettingsState>> = vec![preview(detail.prefs, colors)]; // erasure: keep accumulator into Vec<AnyView>
-    rows.push(any(group_label("font family", colors)));
-    rows.push(inline_font_list::<AppSettingsState>(
+    let inset = |view: AnyView<AppSettingsState>, bottom: f64| {
+        any(Padding(
+            EdgeInsets {
+                left: ROW_PAD_X,
+                top: 0.0,
+                right: ROW_PAD_X,
+                bottom,
+            },
+            view,
+        ))
+    };
+    let controls = controls_column(detail, colors);
+    let themes = themes_column(detail, colors);
+    let body = if detail.layout.side_by_side {
+        any(FlexView::new(
+            frust::Axis::Horizontal,
+            vec![
+                inflexible(
+                    SizedBox::<AppSettingsState>(Some(LEFT_COLUMN_WIDTH), None).child(controls),
+                ),
+                h_gap(COLUMN_GAP),
+                flexible(1, themes),
+            ],
+        )
+        .cross_axis(CrossAxisAlignment::Start))
+    } else {
+        any(stretch_column((controls, themes)).gap(COLUMN_GAP))
+    };
+    vec![
+        inset(preview(detail.prefs, colors), PREVIEW_GAP),
+        inset(body, 0.0),
+    ]
+}
+
+/// Font family, size and cursor, one column.
+fn controls_column(detail: &TerminalDetail<'_>, colors: &Palette) -> AnyView<AppSettingsState> {
+    let mut blocks: Vec<AnyView<AppSettingsState>> = vec![any(caption("font family", colors))]; // erasure: keep accumulator into Vec<AnyView>
+    blocks.extend(inline_font_buttons::<AppSettingsState>(
         detail.fonts,
         colors,
         Rc::new(|state: &mut AppSettingsState, family| state.actions.pick_font_family(family)),
         Rc::new(|state: &mut AppSettingsState, family| state.actions.download_font(&family)),
     ));
-    rows.push(any(group_label("font size", colors)));
-    rows.push(size_row(detail.prefs, colors));
-    rows.push(any(group_label("cursor", colors)));
-    rows.push(cursor_row(detail.prefs.cursor_style));
-    rows.push(any(group_label("theme", colors)));
-    rows.push(any(theme_tabs(
-        detail.tab,
-        |state: &mut AppSettingsState, mode| state.theme_tab = mode,
-    )));
-    for (family, members) in &detail.families {
-        rows.push(any(family_header(family, colors)));
-        rows.extend(theme_grid(members, detail, colors));
-    }
+    let spaced = |view: AnyView<AppSettingsState>| {
+        any(Padding(
+            EdgeInsets {
+                left: 0.0,
+                top: spacing::XS,
+                right: 0.0,
+                bottom: 0.0,
+            },
+            view,
+        ))
+    };
+    blocks.push(spaced(any(caption("font size", colors))));
+    blocks.push(size_row(detail.prefs, colors));
+    blocks.push(spaced(any(caption("cursor", colors))));
+    blocks.push(cursor_row(detail.prefs.cursor_style));
+    any(stretch_column(blocks).gap(DETAIL_GAP))
+}
+
+/// The theme picker: its caption with the brightness switch, the grid, the Pro card and credits.
+fn themes_column(detail: &TerminalDetail<'_>, colors: &Palette) -> AnyView<AppSettingsState> {
+    let header = centered_row(vec![
+        inflexible(caption::<AppSettingsState>("theme", colors)),
+        flexible(1, SizedBox::<AppSettingsState>(None, Some(0.0))),
+        inflexible(theme_switch(
+            detail.tab,
+            |state: &mut AppSettingsState, mode| state.theme_tab = mode,
+        )),
+    ]);
+    let mut blocks: Vec<AnyView<AppSettingsState>> = vec![any(header), theme_grid(detail, colors)]; // erasure: keep accumulator into Vec<AnyView>
     if !detail.pro {
-        rows.push(upgrade_card(colors));
+        blocks.push(upgrade_card(colors));
     }
-    rows
+    blocks.push(credits_link(colors));
+    any(stretch_column(blocks).gap(DETAIL_GAP))
 }
 
 fn preview(prefs: &AppearancePrefs, colors: &Palette) -> AnyView<AppSettingsState> {
@@ -101,13 +198,13 @@ fn preview(prefs: &AppearancePrefs, colors: &Palette) -> AnyView<AppSettingsStat
             colors.success,
         ),
     ));
-    any(Padding(
-        EdgeInsets::symmetric(ROW_PAD_X, ROW_PAD_Y),
-        container(Padding(EdgeInsets::all(PREVIEW_PAD), lines))
-            .fill(colors.void)
-            .border(colors.rule, HAIRLINE)
-            .radius(theme.shape.small),
+    any(container(Padding(
+        EdgeInsets::symmetric(PREVIEW_PAD_X, PREVIEW_PAD_Y),
+        lines,
     ))
+    .fill(colors.void)
+    .border(colors.rule, HAIRLINE)
+    .radius(PANEL_RADIUS))
 }
 
 fn size_row(prefs: &AppearancePrefs, colors: &Palette) -> AnyView<AppSettingsState> {
@@ -115,19 +212,17 @@ fn size_row(prefs: &AppearancePrefs, colors: &Palette) -> AnyView<AppSettingsSta
     let stepper = glyph_stepper::<AppSettingsState>(f64::from(prefs.font_size_px))
         .range(f64::from(FONT_SIZE_MIN_PX), f64::from(FONT_SIZE_MAX_PX))
         .step(1.0)
+        .width(VALUE_WIDTH)
         .format(|value| font_size_label(value as u32))
         .on_change(|state: &mut AppSettingsState, value| state.actions.set_font_size(value as u32));
-    any(Padding(
-        EdgeInsets::symmetric(ROW_PAD_X, ROW_PAD_Y),
-        centered_row(vec![
-            inflexible(stepper),
-            flexible(
-                1,
-                text(PINCH_CAPTION).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
-            ),
-        ])
-        .gap(spacing::XL),
-    ))
+    any(centered_row(vec![
+        inflexible(stepper),
+        flexible(
+            1,
+            text(PINCH_CAPTION).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
+        ),
+    ])
+    .gap(spacing::BASE))
 }
 
 fn cursor_row(current: CursorStyle) -> AnyView<AppSettingsState> {
@@ -139,28 +234,23 @@ fn cursor_row(current: CursorStyle) -> AnyView<AppSettingsState> {
         .iter()
         .position(|style| *style == current)
         .unwrap_or(0);
-    any(Padding(
-        EdgeInsets::symmetric(ROW_PAD_X, ROW_PAD_Y),
-        frust::Align(
-            frust::Alignment::new(-1.0, 0.0),
-            segmented_control(
-                labels,
-                selected,
-                |state: &mut AppSettingsState, index: usize| {
-                    state.actions.pick(PickerKind::CursorStyle, index)
-                },
-            ),
+    any(frust::Align(
+        frust::Alignment::new(-1.0, 0.0),
+        segmented_control(
+            labels,
+            selected,
+            |state: &mut AppSettingsState, index: usize| {
+                state.actions.pick(PickerKind::CursorStyle, index)
+            },
         ),
     ))
 }
 
-fn theme_grid(
-    members: &[ThemeInfo],
-    detail: &TerminalDetail<'_>,
-    colors: &Palette,
-) -> Vec<AnyView<AppSettingsState>> {
-    members
-        .chunks(GRID_COLUMNS)
+fn theme_grid(detail: &TerminalDetail<'_>, colors: &Palette) -> AnyView<AppSettingsState> {
+    let columns = detail.layout.grid_columns.max(1);
+    let rows: Vec<AnyView<AppSettingsState>> = detail
+        .themes
+        .chunks(columns)
         .map(|chunk| {
             let mut cells: Vec<_> = chunk
                 .iter()
@@ -173,41 +263,56 @@ fn theme_grid(
                     };
                     flexible(
                         1,
-                        theme_tile(&model, colors, move |state: &mut AppSettingsState| {
+                        theme_card(&model, colors, move |state: &mut AppSettingsState| {
                             state.pick_theme(id)
                         }),
                     )
                 })
                 .collect();
-            while cells.len() < GRID_COLUMNS {
+            while cells.len() < columns {
                 cells.push(flexible(1, SizedBox::<AppSettingsState>(None, Some(0.0))));
             }
-            any(Padding(
-                EdgeInsets::symmetric(ROW_PAD_X, spacing::TIGHT),
-                FlexView::new(frust::Axis::Horizontal, cells)
-                    .cross_axis(CrossAxisAlignment::Start)
-                    .gap(spacing::SM),
-            ))
+            any(FlexView::new(frust::Axis::Horizontal, cells)
+                .cross_axis(CrossAxisAlignment::Start)
+                .gap(GRID_GAP))
         })
-        .collect()
+        .collect();
+    any(stretch_column(rows).gap(GRID_GAP))
+}
+
+fn credits_link(colors: &Palette) -> AnyView<AppSettingsState> {
+    let theme = active_theme();
+    any(GestureDetector(
+        text(CREDITS_LINK).style(inked(&theme.type_scale.body_small, colors.amber)),
+    )
+    .on_tap(|state: &mut AppSettingsState| state.row_tapped(RowAction::ThemeCredits)))
 }
 
 fn upgrade_card(colors: &Palette) -> AnyView<AppSettingsState> {
     let theme = active_theme();
-    any(Padding(
-        EdgeInsets::symmetric(ROW_PAD_X, ROW_PAD_Y),
-        glyph_card::<AppSettingsState>()
-            .title(text(UPGRADE_TITLE).style(inked(&theme.type_scale.label_large, colors.fg)))
-            .desc(
-                stretch_column((
-                    text(UPGRADE_COPY).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
-                    button(UPGRADE_LABEL, |state: &mut AppSettingsState| {
-                        state.actions.open_upgrade_sheet()
-                    })
-                    .style(ButtonStyle::Primary)
-                    .small(),
-                ))
-                .gap(spacing::BASE),
-            ),
+    let body = centered_row(vec![
+        inflexible(text(UPGRADE_TITLE).style(inked(
+            &theme.type_scale.label_large_emphasized,
+            colors.amber,
+        ))),
+        flexible(
+            1,
+            text(UPGRADE_COPY).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
+        ),
+        inflexible(
+            button(UPGRADE_LABEL, |state: &mut AppSettingsState| {
+                state.actions.open_upgrade_sheet()
+            })
+            .style(ButtonStyle::Primary)
+            .small(),
+        ),
+    ])
+    .gap(spacing::BASE);
+    any(container(Padding(
+        EdgeInsets::symmetric(UPGRADE_PAD_X, UPGRADE_PAD_Y),
+        body,
     ))
+    .fill(colors.amber_faint)
+    .border(colors.amber_border, HAIRLINE)
+    .radius(PANEL_RADIUS))
 }

@@ -6,8 +6,8 @@ use std::rc::Rc;
 use frust::authoring::Color;
 use frust::icons::CHECK;
 use frust::{
-    AnyView, EdgeInsets, Either, GestureDetector, Padding, SizedBox, View, any, flexible, icon,
-    inflexible, text,
+    AnyView, EdgeInsets, Either, GestureDetector, Padding, SizedBox, View, any, container,
+    flexible, icon, inflexible, semantics, text,
 };
 
 use crate::AppState;
@@ -17,8 +17,8 @@ use crate::ui::spacing;
 
 use super::pickers::{CHECK_SIZE, PICK_BLEED, PICK_PAD_X, PICK_PAD_Y, PickerKind, bleeding_scroll};
 use super::rows::{
-    GROUP_PAD_BOTTOM, GROUP_PAD_TOP, ROW_GAP, ROW_LINE_GAP, ROW_PAD_X, centered_row, h_gap,
-    rounded_fill, stretch_column,
+    CONTROL_RADIUS, GROUP_PAD_BOTTOM, GROUP_PAD_TOP, HAIRLINE, ROW_GAP, ROW_LINE_GAP, centered_row,
+    h_gap, rounded_fill, stretch_column,
 };
 
 const FONT_SHEET_CAPTION: &str = "Downloads are kept on this device.";
@@ -28,7 +28,10 @@ pub(in super::super) const FONT_META_BUILT_IN: &str = "built-in";
 pub(in super::super) const FONT_META_DOWNLOADED: &str = "downloaded";
 pub(super) const FONT_ACTION_DOWNLOAD: &str = "download";
 const FONT_INLINE_DOWNLOAD: &str = "download \u{2193}";
-const FONT_LIST_HEIGHT: f64 = 264.0;
+const FONT_BUTTON_HEIGHT: f64 = 40.0;
+const FONT_BUTTON_PAD_X: f64 = 12.0;
+const FONT_BUTTON_LABEL_SIZE: f32 = 12.5;
+const FONT_BUTTON_META_SIZE: f32 = 10.5;
 pub(super) const FONT_ACTION_RETRY: &str = "retry";
 const FONT_ROW_PROGRESS_WIDTH: f64 = 56.0;
 pub(super) const FONT_CATALOG_LOADING: &str = "loading\u{2026}";
@@ -85,7 +88,6 @@ where
             index < last_installed,
             FONT_ACTION_DOWNLOAD,
             colors,
-            PICK_BLEED,
             move |state: &mut AppState| on_select(state, family.clone()),
         )));
     }
@@ -107,7 +109,6 @@ where
             index < last_available,
             FONT_ACTION_DOWNLOAD,
             colors,
-            PICK_BLEED,
             move |state: &mut AppState| on_download(state, family.clone()),
         )));
     }
@@ -130,60 +131,46 @@ where
     ))
 }
 
-/// Everything the sheet lists, as rows of the screen's own state: installed faces, then the
-/// catalog; a tap on an installed row selects it and a tap on an available one downloads it.
-pub(in super::super) fn inline_font_list<S: 'static>(
+/// The family choices as bordered buttons, installed faces first, then the catalog, for the
+/// workbench page: the installed face a tap selects, an available one a tap downloads.
+pub(in super::super) fn inline_font_buttons<S: 'static>(
     picker: &FontPicker,
     colors: &Palette,
     on_select: OnFont<S>,
     on_download: OnFont<S>,
-) -> AnyView<S> // erasure: keep accumulator into Vec<AnyView>
+) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
 {
     let theme = active_theme();
     let mut body: Vec<AnyView<S>> = Vec::new();
-    let last_installed = picker.installed.len().saturating_sub(1);
-    for (index, row) in picker.installed.iter().enumerate() {
+    for row in &picker.installed {
         let on_select = Rc::clone(&on_select);
         let family = row.family.clone();
-        body.push(any(font_pick_row(
+        body.push(any(font_button(
             row,
             row.family == picker.selected,
-            index < last_installed || !picker.available.is_empty(),
-            FONT_INLINE_DOWNLOAD,
             colors,
-            0.0,
             move |state: &mut S| on_select(state, family.clone()),
         )));
     }
     if let Some(note) = catalog_note(picker) {
-        body.push(any(Padding(
-            EdgeInsets::symmetric(PICK_PAD_X, PICK_PAD_Y),
-            text(note).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
-        )));
+        body.push(any(
+            text(note).style(inked(&theme.type_scale.body_small, colors.fg_dim))
+        ));
     }
-    let last_available = picker.available.len().saturating_sub(1);
-    for (index, row) in picker.available.iter().enumerate() {
+    for row in &picker.available {
         let on_download = Rc::clone(&on_download);
         let family = row.family.clone();
-        body.push(any(font_pick_row(
+        body.push(any(font_button(
             row,
             false,
-            index < last_available,
-            FONT_INLINE_DOWNLOAD,
             colors,
-            0.0,
             move |state: &mut S| on_download(state, family.clone()),
         )));
     }
-    let list = frust::FlexView::new(
-        frust::Axis::Vertical,
-        body.into_iter().map(inflexible).collect(),
-    )
-    .cross_axis(frust::CrossAxisAlignment::Stretch);
-    any(Padding(
-        EdgeInsets::symmetric(ROW_PAD_X - PICK_PAD_X, 0.0),
-        SizedBox::<S>(None, Some(FONT_LIST_HEIGHT)).child(frust::scroll_view(list)),
-    ))
+    body.push(any(
+        text(FONT_SHEET_CAPTION).style(inked(&theme.type_scale.body_small, colors.fg_dim))
+    ));
+    body
 }
 
 fn catalog_note(picker: &FontPicker) -> Option<&'static str> {
@@ -214,7 +201,6 @@ fn font_pick_row<S: 'static>(
     ruled: bool,
     download_label: &'static str,
     colors: &Palette,
-    bleed: f64,
     on_tap: impl Fn(&mut S) + 'static,
 ) -> impl View<S> {
     let theme = active_theme();
@@ -251,13 +237,62 @@ fn font_pick_row<S: 'static>(
         fill,
         theme.shape.small,
     );
-    if selected && bleed > 0.0 {
-        box_ = box_.bleed(bleed);
+    if selected {
+        box_ = box_.bleed(PICK_BLEED);
     }
     if ruled {
         box_ = box_.bottom_rule(colors.rule);
     }
     GestureDetector(box_).on_tap(on_tap)
+}
+
+fn font_button<S: 'static>(
+    entry: &FontRow,
+    selected: bool,
+    colors: &Palette,
+    on_tap: impl Fn(&mut S) + 'static,
+) -> impl View<S> {
+    let theme = active_theme();
+    let meta = |label: &str, tone: Color| {
+        inflexible(
+            text(label.to_string())
+                .style(inked(&theme.type_scale.label_small, tone).with_size(FONT_BUTTON_META_SIZE)),
+        )
+    };
+    let mut children = vec![flexible(
+        1,
+        text(entry.display.clone()).style(
+            inked(&theme.type_scale.label_large, colors.fg).with_size(FONT_BUTTON_LABEL_SIZE),
+        ),
+    )];
+    children.push(h_gap(ROW_GAP));
+    match entry.state {
+        FontState::Downloading => children.push(font_row_progress::<S>(entry.download_progress)),
+        FontState::Available => children.push(meta(FONT_INLINE_DOWNLOAD, colors.amber)),
+        FontState::Failed => children.push(meta(FONT_ACTION_RETRY, colors.error)),
+        FontState::Installed => children.push(meta(&entry.meta, colors.fg_dim)),
+    }
+    if selected {
+        children.push(h_gap(ROW_GAP));
+        children.push(inflexible(icon(CHECK).size(CHECK_SIZE).color(colors.amber)));
+    }
+    let (fill, border) = if selected {
+        (colors.amber_faint, colors.amber_border)
+    } else {
+        (Color::TRANSPARENT, colors.rule)
+    };
+    let face = container(Padding(
+        EdgeInsets::symmetric(FONT_BUTTON_PAD_X, 0.0),
+        centered_row(children),
+    ))
+    .fill(fill)
+    .border(border, HAIRLINE)
+    .radius(CONTROL_RADIUS);
+    semantics(
+        GestureDetector(SizedBox::<S>(None, Some(FONT_BUTTON_HEIGHT)).child(face)).on_tap(on_tap),
+    )
+    .button()
+    .label(entry.display.clone())
 }
 
 /// Text, not a vector: `frust::icons` has no download glyph.

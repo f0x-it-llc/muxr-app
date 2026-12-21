@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use frust::{
-    Align, Alignment, AnyView, ButtonStyle, EdgeInsets, Padding, SizedBox, View, any, button,
-    divider, flexible, inflexible, text,
+    Align, Alignment, AnyView, ButtonStyle, CrossAxisAlignment, EdgeInsets, Padding, SizedBox,
+    View, any, button, flexible, inflexible, row, stack, text,
 };
 use frust_glyph::{glyph_two_pane, pane_section};
 
@@ -15,15 +15,17 @@ use crate::routes::{
 };
 use crate::ui::palette::{Palette, active_theme, inked};
 
-use super::rows::{
-    HAIRLINE, ROW_GAP, ROW_LINE_GAP, ROW_PAD_X, centered_row, page_tone, stretch_column,
-};
+use super::rows::{DETAIL_HEADER_TOP, ROW_GAP, ROW_PAD_X, centered_row, page_tone};
 
 /// The detail header, which is the stage's top bar while a settings route shows.
 pub const HEADER_HEIGHT: f64 = 56.0;
 /// The scaffold's own back row, above the header in the one-pane detail.
 pub const BACK_ROW_HEIGHT: f64 = 44.0;
 const LIST_WIDTH: f64 = 240.0;
+const LIST_TITLE_SIZE: f32 = 15.0;
+const TITLE_SIZE: f32 = 20.0;
+const SUBTITLE_SIZE: f32 = 11.5;
+const FOOT_BUTTON_HEIGHT: f64 = 40.0;
 const LIST_TITLE: &str = "settings";
 /// The list header's leading button while the workbench rail's navigator is not out.
 pub const SHOW_NAVIGATOR: &str = "Show navigator";
@@ -131,8 +133,11 @@ pub(in super::super) fn two_pane<S: 'static>(
     nav: &Nav,
     header: AnyView<S>,
     detail: AnyView<S>,
+    foot: Option<AnyView<S>>,
     colors: &Palette,
 ) -> impl View<S> + use<S> {
+    // A Full window pins the lock action at the list's foot, so the entry leaves the list.
+    let footed = pane.full && foot.is_some();
     let mut sections: Vec<(Section, String)> = Section::APP
         .iter()
         .map(|section| (*section, APP_GROUP.to_string()))
@@ -142,6 +147,7 @@ pub(in super::super) fn two_pane<S: 'static>(
         sections.extend(
             Section::SERVER
                 .iter()
+                .filter(|section| !(footed && **section == Section::Lock))
                 .map(|section| (*section, group.clone())),
         );
     }
@@ -161,79 +167,95 @@ pub(in super::super) fn two_pane<S: 'static>(
 
     let (full, current) = (pane.full, pane.selected);
     let (pusher, popper) = (nav.clone(), nav.clone());
-    page_tone(
-        glyph_two_pane(entries, detail)
-            .selected(shown)
-            .on_select(move |_state: &mut S, index: usize| {
-                let Some(section) = order.get(index).copied() else {
-                    return;
-                };
-                if full {
-                    if section != current {
-                        pusher.switch_leaf(&section.location());
-                    }
-                } else {
-                    pusher.push(&section.location());
+    let scaffold = glyph_two_pane(entries, detail)
+        .selected(shown)
+        .on_select(move |_state: &mut S, index: usize| {
+            let Some(section) = order.get(index).copied() else {
+                return;
+            };
+            if full {
+                if section != current {
+                    pusher.switch_leaf(&section.location());
                 }
-            })
-            .on_back(move |_state: &mut S| popper.pop())
-            .list_width(LIST_WIDTH)
-            .breakpoint(FULL_BAND_MIN_WIDTH_PX)
-            .list_header(list_header::<S>(pane.navigator.clone(), colors))
-            .detail_header(header),
-        colors,
-    )
+            } else {
+                pusher.push(&section.location());
+            }
+        })
+        .on_back(move |_state: &mut S| popper.pop())
+        .list_width(LIST_WIDTH)
+        .breakpoint(FULL_BAND_MIN_WIDTH_PX)
+        .list_header(list_header::<S>(pane.navigator.clone(), colors))
+        .detail_header(header);
+    let foot = foot.filter(|_| footed).map(list_foot);
+    page_tone(stack().child(scaffold).children(foot), colors)
 }
 
 /// `settings`, led by `Show navigator` while the rail has the navigator tucked away.
 fn list_header<S: 'static>(navigator: Option<Rc<dyn Fn()>>, colors: &Palette) -> AnyView<S> {
+    let theme = active_theme();
     let leading = navigator.map(|reveal| {
         any(button(SHOW_NAVIGATOR, move |_: &mut S| reveal())
             .style(ButtonStyle::Secondary)
             .small())
     });
-    header_bar(leading, LIST_TITLE, None, None, colors)
+    let mut cells: Vec<_> = leading.map(inflexible).into_iter().collect();
+    cells.push(flexible(
+        1,
+        text(LIST_TITLE).style(
+            inked(&theme.type_scale.title_large_emphasized, colors.fg).with_size(LIST_TITLE_SIZE),
+        ),
+    ));
+    any(SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(Align(
+        Alignment::new(-1.0, 0.0),
+        Padding(
+            EdgeInsets::symmetric(ROW_PAD_X, 0.0),
+            centered_row(cells).gap(ROW_GAP),
+        ),
+    )))
 }
 
-/// A fixed-height row with a hairline under it; the detail's carries the section's subtitle and
-/// a trailing action.
+/// The detail header: the title and its subtitle on one baseline, inside the detail inset. It is
+/// [`HEADER_HEIGHT`] tall, which the workbench reserves for its cards.
 pub(in super::super) fn header_row<S: 'static>(
     title: &str,
-    subtitle: Option<&str>,
-    trailing: Option<AnyView<S>>,
+    subtitle: &str,
+    pad_x: f64,
     colors: &Palette,
 ) -> AnyView<S> // erasure: keep accumulator into Vec<AnyView>
 {
-    header_bar(None, title, subtitle, trailing, colors)
+    let theme = active_theme();
+    let line = row::<S>()
+        .cross_axis(CrossAxisAlignment::Baseline)
+        .gap(ROW_GAP)
+        .child(text(title.to_string()).style(
+            inked(&theme.type_scale.title_large_emphasized, colors.fg).with_size(TITLE_SIZE),
+        ))
+        .flex(
+            1,
+            text(subtitle.to_string())
+                .style(inked(&theme.type_scale.body_small, colors.fg_dim).with_size(SUBTITLE_SIZE)),
+        );
+    any(SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(Align(
+        Alignment::new(-1.0, -1.0),
+        Padding(
+            EdgeInsets {
+                left: pad_x,
+                top: DETAIL_HEADER_TOP,
+                right: pad_x,
+                bottom: 0.0,
+            },
+            line,
+        ),
+    )))
 }
 
-fn header_bar<S: 'static>(
-    leading: Option<AnyView<S>>,
-    title: &str,
-    subtitle: Option<&str>,
-    trailing: Option<AnyView<S>>,
-    colors: &Palette,
-) -> AnyView<S> {
-    let theme = active_theme();
-    let mut lines = vec![frust::any(
-        text(title.to_string()).style(inked(&theme.type_scale.label_large, colors.fg)),
-    )];
-    if let Some(subtitle) = subtitle {
-        lines.push(frust::any(
-            text(subtitle.to_string()).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
-        ));
-    }
-    let mut cells: Vec<_> = leading.map(inflexible).into_iter().collect();
-    cells.push(flexible(1, stretch_column(lines).gap(ROW_LINE_GAP)));
-    cells.extend(trailing.map(inflexible));
-    frust::any(stretch_column((
-        SizedBox::<S>(None, Some(HEADER_HEIGHT - HAIRLINE)).child(Align(
-            Alignment::CENTER,
-            Padding(
-                EdgeInsets::symmetric(ROW_PAD_X, 0.0),
-                centered_row(cells).gap(ROW_GAP),
-            ),
+/// The lock action pinned at the list's foot, over the scaffold's list column.
+pub(in super::super) fn list_foot<S: 'static>(action: AnyView<S>) -> AnyView<S> {
+    any(Align(
+        Alignment::new(-1.0, 1.0),
+        SizedBox::<S>(Some(LIST_WIDTH), None).child(Padding(
+            EdgeInsets::all(ROW_PAD_X),
+            SizedBox::<S>(None, Some(FOOT_BUTTON_HEIGHT)).child(action),
         )),
-        divider(colors.rule),
-    )))
+    ))
 }

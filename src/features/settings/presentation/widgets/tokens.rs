@@ -1,4 +1,4 @@
-//! The token list — filter, scope segments, 52px rows with a ⋯ menu — shared by the tokens page
+//! The token list — filter, scope segments, 50px rows with a ⋯ menu — shared by the tokens page
 //! and the Tablet card. A minted token's secret is shown once, through [`secret_reveal_sheet`],
 //! and never persisted. A read-only session's guard toasts rather than mints or revokes.
 
@@ -35,12 +35,16 @@ use crate::ui::topbar::icon_button;
 
 use super::pickers::PICK_TITLE_GAP;
 use super::rows::{
-    HAIRLINE, RADIUS_FULL, ROW_LINE_GAP, ROW_PAD_X, SCROLL_PAD_BOTTOM, SETTINGS_CLAMP_WIDTH,
-    centered_row, group_label, stretch_column,
+    DETAIL_PAD_TOP, HAIRLINE, PANEL_RADIUS, RADIUS_FULL, ROW_LINE_GAP, ROW_PAD_X,
+    SCROLL_PAD_BOTTOM, SETTINGS_CLAMP_WIDTH, centered_row, group_label, stretch_column,
 };
 
-/// A row is 52px, its hairline included.
-const ROW_HEIGHT: f64 = 52.0;
+/// A row is 50px, its hairline included.
+const ROW_HEIGHT: f64 = 50.0;
+/// The tokens panel's side inset, `padding:22px 24px`.
+pub(in super::super) const TOKENS_PAD_X: f64 = 24.0;
+const TOKENS_GAP: f64 = spacing::XL;
+const TOKENS_PAD_BOTTOM: f64 = spacing::SHEET;
 const TOKEN_LINE_GAP: f64 = spacing::MICRO;
 /// `.token-scope{padding:2px 7px}`.
 const CHIP_PAD_X: f64 = 7.0;
@@ -476,24 +480,6 @@ const CREATED_COLUMN_WIDTH: f64 = 120.0;
 const ACTIONS_COLUMN_WIDTH: f64 = 210.0;
 const DOCKED_PAD: f64 = spacing::XL;
 
-/// The tokens detail's header action; a read-only session shows it dimmed and the press toasts.
-pub(in super::super) fn new_token_action(
-    read_only: bool,
-    colors: &Palette,
-) -> AnyView<SettingsState> {
-    let theme = active_theme();
-    let ink = if read_only {
-        colors.fg_faintest
-    } else {
-        colors.amber
-    };
-    any(GestureDetector(Padding(
-        EdgeInsets::symmetric(spacing::SM, spacing::SM),
-        text(NEW_TOKEN_ACTION).style(inked(&theme.type_scale.label_large, ink)),
-    ))
-    .on_tap(pages::open_create_token_dialog))
-}
-
 struct TableToken {
     name: String,
     this_device: bool,
@@ -611,12 +597,7 @@ fn docked_secret(minted: &MintedToken, colors: &Palette) -> AnyView<SettingsStat
     ])
     .gap(spacing::SM);
     any(Padding(
-        EdgeInsets {
-            left: ROW_PAD_X,
-            top: spacing::LG,
-            right: ROW_PAD_X,
-            bottom: 0.0,
-        },
+        EdgeInsets::all(0.0),
         glyph_card::<SettingsState>().desc(
             stretch_column((
                 head,
@@ -636,17 +617,67 @@ fn docked_secret(minted: &MintedToken, colors: &Palette) -> AnyView<SettingsStat
     ))
 }
 
-/// The detail: the docked create result, the filter, then the table filling the rest.
+/// The detail: the docked create result, the filter with `+ new token` beside it, the scope
+/// segments, then the table in its rounded panel filling the rest.
 pub(in super::super) fn tokens_detail(
     frame: &TokenFrame,
     minted: Option<&MintedToken>,
+    read_only: bool,
     colors: &Palette,
 ) -> AnyView<SettingsState> {
     let mut children: Vec<_> = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
     children.extend(minted.map(|minted| inflexible(docked_secret(minted, colors))));
-    children.extend(token_list_header(frame).into_iter().map(inflexible));
-    children.push(flexible(1, tokens_table(frame, colors)));
-    any(FlexView::new(Axis::Vertical, children).cross_axis(CrossAxisAlignment::Stretch))
+    children.push(inflexible(stage_filter(frame, read_only)));
+    children.push(flexible(
+        1,
+        container(tokens_table(frame, colors))
+            .border(colors.rule, HAIRLINE)
+            .radius(PANEL_RADIUS),
+    ));
+    any(Padding(
+        EdgeInsets {
+            left: TOKENS_PAD_X,
+            top: DETAIL_PAD_TOP,
+            right: TOKENS_PAD_X,
+            bottom: TOKENS_PAD_BOTTOM,
+        },
+        FlexView::new(Axis::Vertical, children)
+            .cross_axis(CrossAxisAlignment::Stretch)
+            .gap(TOKENS_GAP),
+    ))
+}
+
+/// The filter field and its `+ new token`, then the scope segments; a read-only session shows
+/// the button quiet and the press toasts.
+fn stage_filter(frame: &TokenFrame, read_only: bool) -> AnyView<SettingsState> {
+    let field = text_input(frame.query.clone(), pages::set_token_query)
+        .placeholder(FILTER_PLACEHOLDER)
+        .submit_on_enter(false);
+    let style = if read_only {
+        ButtonStyle::Ghost
+    } else {
+        ButtonStyle::Primary
+    };
+    let new_token = button(NEW_TOKEN_ACTION, pages::open_create_token_dialog).style(style);
+    let labels = ScopeFilter::SEGMENTS
+        .iter()
+        .zip(frame.view.counts)
+        .map(|(segment, count)| format!("{} {count}", segment.label()))
+        .collect();
+    let segments = segmented_control(
+        labels,
+        frame.segment.index(),
+        |state: &mut SettingsState, index: usize| {
+            if let Some(segment) = ScopeFilter::SEGMENTS.get(index) {
+                pages::set_token_segment(state, *segment);
+            }
+        },
+    );
+    any(stretch_column((
+        centered_row(vec![flexible(1, field), inflexible(new_token)]).gap(spacing::MD),
+        Align(Alignment::new(-1.0, 0.0), segments),
+    ))
+    .gap(spacing::MD))
 }
 
 /// A Glyph menu anchors in window space, and only paint learns where a widget landed.

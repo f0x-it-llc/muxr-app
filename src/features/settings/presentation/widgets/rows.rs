@@ -31,7 +31,15 @@ pub(in super::super) const SCROLL_PAD_TOP: f64 = 6.0;
 pub(in super::super) const SCROLL_PAD_BOTTOM: f64 = spacing::HERO;
 /// The workbench detail pane's content inset, `padding:22px 28px`.
 pub(in super::super) const DETAIL_PAD_X: f64 = 28.0;
-pub(in super::super) const DETAIL_PAD_TOP: f64 = spacing::SHEET;
+pub(in super::super) const DETAIL_PAD_TOP: f64 = spacing::BASE;
+/// The detail header's top inset, `padding:22px 28px`.
+pub(in super::super) const DETAIL_HEADER_TOP: f64 = spacing::SHEET;
+/// The design's button and field radius.
+pub(in super::super) const CONTROL_RADIUS: f64 = 9.0;
+/// The design's panel and card radius.
+pub(in super::super) const PANEL_RADIUS: f64 = 12.0;
+/// The gap between a detail's stacked blocks.
+pub(in super::super) const DETAIL_GAP: f64 = spacing::BASE;
 /// `.set-group-lbl{padding:16px 16px 8px}`.
 pub(super) const GROUP_PAD_TOP: f64 = spacing::XL;
 pub(super) const GROUP_PAD_BOTTOM: f64 = spacing::SM;
@@ -215,6 +223,12 @@ impl Widget for RoundedFillWidget {
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         self.child.semantics_child(ctx);
     }
+}
+
+/// A group caption without the row inset, for a column that sets its own.
+pub(in super::super) fn caption<S: 'static>(label: &str, colors: &Palette) -> impl View<S> {
+    let theme = active_theme();
+    text(label.to_uppercase()).style(inked(&theme.type_scale.label_small, colors.fg_dim))
 }
 
 pub(in super::super) fn group_label<S: 'static>(label: &str, colors: &Palette) -> impl View<S> {
