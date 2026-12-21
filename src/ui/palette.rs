@@ -8,6 +8,12 @@ const AMBER_FAINT_ALPHA: f32 = 0.12;
 const AMBER_BORDER_ALPHA: f32 = 0.35;
 const FG_DIM_ALPHA: f32 = 0.62;
 const FG_FAINTEST_ALPHA: f32 = 0.22;
+/// The workbench design's foreground-tinted separators and control borders.
+const HAIRLINE_ALPHA: f32 = 0.07;
+const HAIRLINE_STRONG_ALPHA: f32 = 0.12;
+/// How far the Muxr themes' workbench pane well and tab bar sit from `void` towards `page`.
+const WELL_TOWARDS_PAGE: f32 = 0.40;
+const BAR_TOWARDS_PAGE: f32 = 0.54;
 /// ANSI slot 5 of a terminal colour scheme.
 const ANSI_MAGENTA_SLOT: usize = 5;
 /// The terminal's ANSI magenta, used when the theme has no terminal colours: Glyph has no magenta token.
@@ -26,6 +32,14 @@ pub struct Palette {
     pub void: Color,
     pub outline: Color,
     pub rule: Color,
+    /// The foreground at the workbench design's separator alpha.
+    pub hairline: Color,
+    /// The foreground at the workbench design's control-border alpha.
+    pub hairline_strong: Color,
+    /// The fill behind the attached terminal's pane area on the workbench stage.
+    pub well: Color,
+    /// The workbench tab bar's fill.
+    pub bar: Color,
     pub amber: Color,
     pub amber_dim: Color,
     pub amber_faint: Color,
@@ -50,6 +64,26 @@ impl Palette {
     pub fn from_theme(theme: &Theme) -> Palette {
         let scheme = theme.scheme();
         let status = theme.extension::<StatusPalette>();
+        let muxr = theme.extension::<TerminalColors>().is_none();
+        let (well, bar) = if muxr {
+            (
+                washed(
+                    scheme.surface_container_lowest,
+                    scheme.surface_container_low,
+                    WELL_TOWARDS_PAGE,
+                ),
+                washed(
+                    scheme.surface_container_lowest,
+                    scheme.surface_container_low,
+                    BAR_TOWARDS_PAGE,
+                ),
+            )
+        } else {
+            (
+                scheme.surface_container_lowest,
+                scheme.surface_container_low,
+            )
+        };
         Palette {
             base: scheme.surface_container_low,
             page: scheme.surface_container_low,
@@ -58,6 +92,10 @@ impl Palette {
             void: scheme.surface_container_lowest,
             outline: scheme.outline,
             rule: scheme.outline_variant,
+            hairline: scheme.on_surface.with_alpha(HAIRLINE_ALPHA),
+            hairline_strong: scheme.on_surface.with_alpha(HAIRLINE_STRONG_ALPHA),
+            well,
+            bar,
             amber: scheme.primary,
             amber_dim: scheme.primary_fixed_dim,
             amber_faint: scheme.primary.with_alpha(AMBER_FAINT_ALPHA),

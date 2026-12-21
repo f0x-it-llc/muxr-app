@@ -382,3 +382,21 @@ fn the_free_tier_meets_the_paywall_instead_of_a_second_server() {
         "nothing dialed"
     );
 }
+
+#[test]
+fn the_selected_strip_tile_has_the_designs_radius() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = workbench_with_three(true);
+    h.park();
+    let scene = h.settle();
+    assert_eq!(muxr::workbench::strip::TILE_RADIUS, 10.0);
+    assert!(
+        scene.rounded_fills.iter().any(|(_, size, radius, _)| {
+            (size.width - 40.0).abs() < 0.5
+                && (size.height - 40.0).abs() < 0.5
+                && (radius - 10.0).abs() < 0.01
+        }),
+        "a 40 square tile with radius 10"
+    );
+}

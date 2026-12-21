@@ -27,6 +27,9 @@ use super::mode::StageMode;
 use super::navigator::source::NavigatorSource;
 use super::state::{STATUS_LINE_HEIGHT, TAB_BAR_HEIGHT};
 
+/// Corner radius of the tab bar's controls and its go-to pill (design: 7).
+pub const CONTROL_RADIUS: f64 = 7.0;
+
 /// Below this stage width the split and zoom tools fold into the more menu.
 pub const COMPACT_STAGE_WIDTH: f64 = 720.0;
 
@@ -95,7 +98,7 @@ pub fn bars(env: &StageEnv<'_>, chrome: Option<&TerminalChrome>) -> Bars {
     Bars {
         top: banded(
             f64::from(TAB_BAR_HEIGHT),
-            env.colors.base,
+            env.colors.bar,
             tab_bar::tab_bar(env, chrome),
         ),
         bottom: any(

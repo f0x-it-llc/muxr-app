@@ -456,7 +456,7 @@ pub(crate) fn workbench_page(
         window_width: window.map(|window| window.size.width),
         leading_hidden: rails.map(|rail| strip_width(rail) == 0.0),
         fill: if chrome.is_some() && !immersive {
-            colors.void
+            colors.well
         } else {
             colors.page
         },

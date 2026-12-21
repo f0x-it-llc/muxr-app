@@ -51,6 +51,9 @@ enum LiveChoice {
     Disconnect,
 }
 
+/// Corner radius of a strip tile (design: 10).
+pub const TILE_RADIUS: f64 = 10.0;
+
 fn blocked_agents() -> u32 {
     NavigatorSource::current()
         .and_then(|source| source.model())
@@ -171,6 +174,7 @@ pub fn strip_view(nav: &Nav) -> impl View<AppState> + use<> {
         }
     };
     let rail = glyph_rail(items)
+        .item_radius(TILE_RADIUS)
         .selected(live)
         .on_select(on_tile)
         .trailing(mode_rail(&nav));
