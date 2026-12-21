@@ -341,7 +341,10 @@ impl SettingsState {
                     rows.push(widgets::saved_credential_row(colors));
                 }
                 if full && saved_row.is_some() {
-                    rows.push(widgets::forget_server_row(colors));
+                    rows.push(any(Padding(
+                        EdgeInsets::symmetric(widgets::ROW_PAD_X, 0.0),
+                        widgets::forget_server_row(colors),
+                    )));
                 }
                 widgets::scrolled(rows, None)
             }

@@ -451,6 +451,46 @@ mod tests {
     }
 
     #[test]
+    fn no_title_notch_reaches_the_first_grid_row_at_gap_zero_or_twelve() {
+        use crate::features::terminal::domain::entities::PaneEntry;
+        use crate::features::terminal::presentation::term::geometry::CellGeometry;
+        let geo = CellGeometry {
+            font_size: 12.0,
+            width: 8.0,
+            height: 16.0,
+            cols: 100,
+            rows: 40,
+        };
+        let pane = PaneEntry {
+            id: 1,
+            title: "shell".into(),
+            cwd: String::new(),
+            focused: true,
+            floating: false,
+            exited: false,
+            is_plugin: false,
+            is_fullscreen: false,
+            x: 0,
+            y: 0,
+            rows: 40,
+            cols: 100,
+            agent: None,
+        };
+        for gap in [0, 12] {
+            let marks = pane_marks(
+                std::slice::from_ref(&pane),
+                geo,
+                false,
+                false,
+                false,
+                PaneGap::of(gap),
+            );
+            let notch = notch_of(marks[0].frame.x, marks[0].frame.y, Size::new(30.0, 16.0));
+            assert!(notch.y1 <= marks[0].rect.y, "gap {gap}: {notch:?}");
+        }
+    }
+
+    #[test]
     fn the_title_notch_starts_ten_in_and_is_centred_on_the_border() {
         let notch = notch_of(20.0, 40.0, Size::new(30.0, 16.0));
         assert_eq!(notch, Rect::new(30.0, 32.0, 72.0, 48.0));
