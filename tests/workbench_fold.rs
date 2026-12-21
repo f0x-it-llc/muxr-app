@@ -47,7 +47,7 @@ use muxr::routes::{
 use muxr::ui::topbar::BACK_LABEL;
 use muxr::workbench::mode::{self, StageMode};
 use muxr::workbench::navigator::source::NavigatorSource;
-use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
+use muxr::workbench::shell::{STRIP_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -359,8 +359,9 @@ impl Harness {
         node_values(&self.root).iter().any(|v| v == value)
     }
 
+    /// The frame's own marker is the strip: the navigator column joins it only in session mode.
     fn workbench_mounted(&self) -> bool {
-        self.shown(STRIP_LABEL) && self.shown(NAVIGATOR_LABEL)
+        self.shown(STRIP_LABEL)
     }
 }
 

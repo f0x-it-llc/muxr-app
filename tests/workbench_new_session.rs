@@ -31,8 +31,8 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, SETTLE_MS, char_key, frame_at_sized, metrics_at, ms, node_center_by_role,
-    node_centers_by_label, node_labels, node_values, reprovide_metrics, serial, set_workbench,
-    setup, tap,
+    node_centers_by_label, node_labels, node_values, reprovide_metrics, reveal_navigator, serial,
+    set_workbench, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
@@ -124,6 +124,7 @@ impl Harness {
         });
         h.push("/sessions");
         h.pump_for(Duration::from_millis(300));
+        h.reveal_navigator();
         h
     }
 
@@ -149,6 +150,15 @@ impl Harness {
             self.frame_now();
         }
         self.frame_now();
+    }
+
+    /// The map shows the strip alone: the navigator comes out on the reveal request.
+    fn reveal_navigator(&mut self) {
+        reveal_navigator();
+        self.pump_until("the navigator revealed", |_| {
+            WorkbenchUi::ensure().rail_revealed.get_untracked()
+        });
+        self.settle();
     }
 
     fn push(&mut self, location: &str) {

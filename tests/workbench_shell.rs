@@ -319,6 +319,17 @@ fn assert_workbench(h: &Harness) {
     assert_frameless(h);
 }
 
+/// The frame outside session mode: the strip alone, no navigator column.
+fn assert_strip_alone(h: &Harness) {
+    assert!(h.has_label(STRIP_LABEL), "the strip: {:?}", h.labels());
+    assert!(
+        !h.has_label(NAVIGATOR_LABEL),
+        "no navigator column outside a session: {:?}",
+        h.labels()
+    );
+    assert_frameless(h);
+}
+
 fn assert_frameless(h: &Harness) {
     assert!(!h.has_bar(), "no app bar: {:?}", node_roles(&h.root));
     assert!(
@@ -346,7 +357,10 @@ fn assert_shell_tree(h: &Harness) {
 fn a_landscape_tablet_with_the_preference_mounts_both_columns_and_no_bar_or_fab() {
     let _g = serial();
     let _ambient = setup();
-    let h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    assert_strip_alone(&h);
+
+    h.attach_terminal();
     assert_workbench(&h);
 }
 
@@ -369,22 +383,20 @@ fn navigating_the_stage_keeps_both_columns_and_never_touches_the_outer_navigator
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
-    let columns = h.columns();
-    assert!(
-        columns.0.is_some() && columns.1.is_some(),
-        "{:?}",
-        h.labels()
-    );
+    let strip = h.columns().0;
+    assert!(strip.is_some(), "{:?}", h.labels());
     let generation = h.outer_generation();
     let depth = h.state.nav.controller().depth();
 
     for location in ["/terminal?session=s-1", "/monitor", "/settings"] {
         h.push(location);
-        assert_eq!(
-            h.columns(),
-            columns,
-            "{location}: the same strip and navigator stay mounted"
-        );
+        let columns = h.columns();
+        assert_eq!(columns.0, strip, "{location}: the same strip stays mounted");
+        if location.starts_with("/terminal") {
+            assert!(columns.1.is_some(), "{location}: {:?}", h.labels());
+        } else {
+            assert_eq!(columns.1, None, "{location}: the strip alone");
+        }
         assert_frameless(&h);
         assert_eq!(
             h.outer_generation(),
@@ -400,6 +412,7 @@ fn the_strip_starts_below_the_top_leading_window_control() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
+    h.attach_terminal();
     let control = CornerInset::new(72.0, 30.0);
     h.root.set_insets(
         WindowInsets::default().with_corner_insets(CornerInsets::new(
@@ -462,7 +475,7 @@ fn shrinking_to_a_phone_swaps_back_to_the_shell_tree_within_three_frames() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
-    assert_workbench(&h);
+    assert_strip_alone(&h);
 
     h.resize(PHONE);
     for _ in 0..3 {
@@ -480,7 +493,7 @@ fn switching_the_preference_on_swaps_the_frame_in_place() {
 
     set_workbench(true);
     h.park();
-    assert_workbench(&h);
+    assert_strip_alone(&h);
 }
 
 #[test]
@@ -515,7 +528,19 @@ fn the_columns_glide_to_their_widths_and_a_reduced_motion_theme_snaps() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
-    h.timed_frame();
+    for _ in 0..90 {
+        h.timed_frame();
+    }
+    assert_eq!(
+        h.widths(),
+        (56.0, 0.0),
+        "the remembered Expanded rail shows the strip alone on the map"
+    );
+
+    h.attach_terminal();
+    for _ in 0..90 {
+        h.timed_frame();
+    }
     assert_eq!(h.widths(), (56.0, 272.0));
 
     rails(RailState::Strip, RailState::Hidden);
@@ -565,7 +590,7 @@ fn rotation_restores_the_remembered_state_of_each_orientation() {
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
     rails(RailState::Strip, RailState::Expanded);
-    h.park();
+    h.attach_terminal();
     assert!(h.has_label(STRIP_LABEL) && !h.has_label(NAVIGATOR_LABEL));
 
     h.resize(LARGE_PORTRAIT);
@@ -575,6 +600,16 @@ fn rotation_restores_the_remembered_state_of_each_orientation() {
     h.resize(LANDSCAPE);
     h.park();
     assert!(h.has_label(STRIP_LABEL) && !h.has_label(NAVIGATOR_LABEL));
+
+    h.resize(LARGE_PORTRAIT);
+    h.park();
+    h.push("/sessions");
+    h.park();
+    assert!(
+        h.has_label(STRIP_LABEL) && !h.has_label(NAVIGATOR_LABEL),
+        "the remembered Expanded portrait rail shows the strip alone on the map: {:?}",
+        h.labels()
+    );
 }
 
 #[test]
@@ -942,7 +977,7 @@ fn the_map_lands_without_the_lists_loading_rain_over_it() {
     let _rain = RainOn::new();
     let before = rain_overlay_builds_for_tests();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
-    assert_workbench(&h);
+    assert_strip_alone(&h);
     assert_eq!(
         rain_overlay_builds_for_tests(),
         before,
@@ -954,7 +989,7 @@ fn the_map_lands_without_the_lists_loading_rain_over_it() {
     let before = rain_overlay_builds_for_tests();
     h2.resize(LANDSCAPE);
     h2.park();
-    assert_workbench(&h2);
+    assert_strip_alone(&h2);
     assert_eq!(
         rain_overlay_builds_for_tests(),
         before,

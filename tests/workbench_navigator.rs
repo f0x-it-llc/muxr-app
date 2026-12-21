@@ -38,13 +38,14 @@ use muxr::features::terminal::presentation::pages::{
 use muxr::routes::app_nav;
 use muxr::workbench::navigator::model::{NavRow, NavView, TabRow};
 use muxr::workbench::navigator::source::NavigatorSource;
+use muxr::workbench::shell::WorkbenchUi;
 use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
     RecScene, char_key, frame_sized, metrics_at, node_centers_by_label, node_centers_by_value,
-    node_labels, node_values, pump_frames, reprovide_metrics, serial, set_workbench, settle_sized,
-    setup, tap,
+    node_labels, node_values, pump_frames, reprovide_metrics, reveal_navigator, serial,
+    set_workbench, settle_sized, setup, tap,
 };
 
 const LANDSCAPE: Size = Size::new(1194.0, 834.0);
@@ -241,7 +242,19 @@ impl Harness {
             app_nav().push("/sessions");
         }
         h.settle();
+        if workbench {
+            h.reveal_navigator();
+        }
         h
+    }
+
+    /// The map shows the strip alone: the navigator comes out on the reveal request.
+    fn reveal_navigator(&mut self) {
+        reveal_navigator();
+        self.pump_until("the navigator revealed", |_| {
+            WorkbenchUi::ensure().rail_revealed.get_untracked()
+        });
+        self.settle();
     }
 
     fn frame(&mut self) -> RecScene {
@@ -882,6 +895,7 @@ fn a_page_that_mounted_first_leaving_for_the_frame_mid_load_drops_its_reply() {
     let mut h = Harness::first_load_in_flight(false);
     set_workbench(true);
     h.settle();
+    h.reveal_navigator();
     assert!(
         NavigatorSource::current().is_some(),
         "the frame took over from the page"

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use frust::provide_context;
+use frust::{GetUntracked, Set, provide_context};
 use frust_core::accesskit::{Node, Role};
 use frust_core::{
     FrameTime, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PaintScene, PointerButton,
@@ -402,6 +402,13 @@ pub fn set_workbench(enabled: bool) {
         enabled,
         ..live.get_untracked()
     });
+}
+
+/// Asks the workbench for its navigator the way a user does outside a session: the reveal request,
+/// which the next frame build acts on. Settle frames after it.
+pub fn reveal_navigator() {
+    let requests = muxr::workbench::shell::WorkbenchUi::ensure().reveal_navigator_requests;
+    requests.set(requests.get_untracked() + 1);
 }
 
 /// Pumps the task queue and rebuilds until `done()` is true; a 5s deadline fails the test instead of hanging.

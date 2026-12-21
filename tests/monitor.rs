@@ -57,7 +57,6 @@ use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::servers::di::expect_servers_controller;
 use muxr::features::servers::domain::entities::PageSnapshot;
 use muxr::features::servers::presentation::controller::ReconnectSeed;
-use muxr::features::settings::domain::entities::{RailMemory, RailState, WorkbenchPrefs};
 use muxr::routes::{
     MONITOR_CPU_ROUTE, MONITOR_PROCESSES_ROUTE, MONITOR_ROUTE, MonitorView, app_nav,
     monitor_location,
@@ -2476,16 +2475,6 @@ impl Harness {
         self.tap(&stage_row_label(&row));
         self.until("the docked inspector", |h| h.shows(PANEL_CLOSE));
     }
-
-    fn rails(&mut self, landscape: RailState) {
-        let live = muxr::workbench::presentation::workbench_prefs_handle();
-        live.publish(WorkbenchPrefs {
-            enabled: true,
-            rail: RailMemory::new(landscape, RailState::Hidden),
-        });
-        self.settle();
-        self.pump();
-    }
 }
 
 #[test]
@@ -2675,7 +2664,7 @@ fn folding_from_the_stage_cpu_detail_lands_on_the_phone_cpu_page() {
 }
 
 #[test]
-fn the_navigator_button_shows_only_with_the_rail_not_expanded_and_reveals_it() {
+fn the_navigator_button_shows_whenever_the_column_is_not_shown_and_reveals_it() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::stage(Layout::WorkbenchFull);
@@ -2684,13 +2673,15 @@ fn the_navigator_button_shows_only_with_the_rail_not_expanded_and_reveals_it() {
         "the frame lends the monitor its host"
     );
     assert!(
-        !h.shows(SHOW_NAVIGATOR),
-        "the rail is expanded: {:?}",
+        h.shows(SHOW_NAVIGATOR),
+        "an expanded rail still lays out the strip alone on the monitor: {:?}",
         h.texts()
     );
+    assert!(
+        stage_host().is_some_and(|host| !host.rail_expanded()),
+        "no navigator column yet"
+    );
 
-    h.rails(RailState::Strip);
-    h.until("the navigator button", |h| h.shows(SHOW_NAVIGATOR));
     h.tap(SHOW_NAVIGATOR);
     h.until("the navigator out", |h| !h.shows(SHOW_NAVIGATOR));
     assert!(

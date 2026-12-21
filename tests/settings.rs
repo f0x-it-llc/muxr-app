@@ -6657,13 +6657,24 @@ mod workbench_settings {
     const SHOW_NAVIGATOR: &str = "Show navigator";
 
     #[test]
-    fn the_list_header_has_no_navigator_button_while_the_rail_is_out() {
+    fn the_list_header_has_a_navigator_button_while_the_column_is_not_shown_and_reveals_it() {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
         wb.push(APP_ROUTE);
         wb.until("the section list", |wb| wb.listed("behaviour"));
-        assert!(!wb.shows(SHOW_NAVIGATOR), "{}", wb.digest());
+        assert!(
+            wb.shows(SHOW_NAVIGATOR),
+            "an expanded rail still lays out the strip alone on settings: {}",
+            wb.digest()
+        );
+
+        wb.tap_label(SHOW_NAVIGATOR);
+        wb.until("the navigator out", |wb| !wb.shows(SHOW_NAVIGATOR));
+        assert!(
+            muxr::stage_host::stage_host().is_some_and(|host| host.rail_expanded()),
+            "the frame shows the navigator column"
+        );
     }
 
     #[test]
