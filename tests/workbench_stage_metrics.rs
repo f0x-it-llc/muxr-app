@@ -262,22 +262,45 @@ fn the_stage_derives_its_class_and_band_from_its_own_width() {
 }
 
 #[test]
-fn a_wide_window_with_the_rail_open_gives_sessions_the_stage_s_layout() {
+fn the_map_lays_out_beside_the_strip_alone_whatever_the_rail_memory() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
-    assert!(h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL));
-    assert!(h.stage_is_tablet(), "623 pt is still a tablet stage");
+    assert!(h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL));
+    assert!(h.stage_is_tablet(), "the map keeps the whole stage");
 
     h.resize(CROSSING, WindowInsets::default());
-    assert!(
-        !h.stage_is_tablet(),
-        "the 900 pt window is a tablet, its 572 pt stage takes the phone layout"
-    );
+    assert!(h.stage_is_tablet(), "844 pt beside the strip alone");
 }
 
 #[test]
-fn a_portrait_window_with_the_rail_open_keeps_the_frame_and_the_compact_page() {
+fn the_show_navigator_button_on_settings_brings_the_column_out_over_the_strip() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(Size::new(1194.0, 834.0));
+    h.push("/settings/app");
+    h.pump_for(Duration::from_millis(400));
+    assert!(h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL));
+    let button = || {
+        h.root
+            .semantics()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.label() == Some("Show navigator"))
+            .and_then(|(_, node)| node.bounds())
+    };
+    let bounds = button().expect("the Show navigator button");
+    assert!(bounds.x0 < 56.0 + 272.0, "the list starts beside the strip");
+
+    let at = Point::new((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
+    h.root.event(&mut h.state, &pointer(PointerPhase::Down, at));
+    h.root.event(&mut h.state, &pointer(PointerPhase::Up, at));
+    h.pump_for(Duration::from_millis(500));
+    assert!(h.shown(NAVIGATOR_LABEL), "the navigator came out");
+}
+
+#[test]
+fn a_portrait_window_with_the_rail_open_keeps_the_frame_and_the_map_without_a_navigator() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(PORTRAIT_NARROW);
@@ -288,11 +311,12 @@ fn a_portrait_window_with_the_rail_open_keeps_the_frame_and_the_compact_page() {
     rails(RailState::Hidden, RailState::Expanded);
     h.pump_for(Duration::from_millis(200));
     assert!(
-        h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL),
+        h.shown(STRIP_LABEL),
         "the frame stays mounted: {:?}",
         h.labels()
     );
-    assert!(!h.stage_is_tablet(), "512 pt of stage reads as a phone");
+    assert!(!h.shown(NAVIGATOR_LABEL), "the map has no navigator column");
+    assert!(h.stage_is_tablet(), "784 pt of stage reads as a tablet");
 
     rails(RailState::Hidden, RailState::Strip);
     h.pump_for(Duration::from_millis(200));
@@ -304,7 +328,7 @@ fn a_rail_toggle_across_the_line_swaps_no_arrangement_and_leaves_a_live_terminal
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(CROSSING);
-    assert!(!h.stage_is_tablet());
+    assert!(h.stage_is_tablet(), "the map has the whole stage");
     let first = h.open_terminal();
     let emulator = debug_live_probe().expect("a live session").emulator;
     let counts = live_counts_for_tests();
@@ -335,10 +359,10 @@ fn a_rail_toggle_across_the_line_swaps_no_arrangement_and_leaves_a_live_terminal
     h.settle();
     rails(RailState::Strip, RailState::Hidden);
     h.pump_for(Duration::from_millis(200));
-    assert!(h.stage_is_tablet(), "the page below follows the stage too");
+    assert!(h.stage_is_tablet());
     rails(RailState::Expanded, RailState::Hidden);
     h.pump_for(Duration::from_millis(200));
-    assert!(!h.stage_is_tablet());
+    assert!(h.stage_is_tablet(), "the page below ignores the navigator");
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
 }
 
@@ -632,12 +656,12 @@ fn a_narrow_stage_still_hosts_the_monitor_stage_page() {
 }
 
 #[test]
-fn a_narrow_stage_still_hosts_the_workbench_settings() {
+fn settings_on_the_strip_only_stage_lists_its_sections() {
     let _g = serial();
     let _ambient = setup();
     let h = narrow_stage_at("/settings");
     assert!(
-        h.shown("terminal & appearance") && h.shown("lock & disconnect"),
+        h.shown("terminal & appearance") && h.shown("Lock & disconnect"),
         "the stage's section list: {:?}",
         h.labels()
     );

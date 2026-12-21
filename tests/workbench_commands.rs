@@ -20,7 +20,7 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
 };
 use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
-use muxr::routes::{BarTitle, app_nav};
+use muxr::routes::{BarTitle, MONITOR_ROUTE, SETTINGS_ROUTE, app_nav};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
 use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
@@ -270,6 +270,37 @@ fn the_navigator_and_focus_chords_change_the_laid_out_columns() {
     );
     h.press(character("|"), true, false);
     assert!(h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL));
+}
+
+#[test]
+fn only_a_session_shows_the_navigator_column_and_the_memory_stays() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    let remembered = || workbench_prefs_handle().get_untracked().rail;
+    let before = remembered();
+    assert!(h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL));
+
+    h.press(character("m"), true, false);
+    assert!(app_nav().on_sessions());
+    assert!(h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL), "map");
+
+    app_nav().push(MONITOR_ROUTE);
+    h.settle();
+    assert!(h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL), "monitor");
+
+    app_nav().push(SETTINGS_ROUTE);
+    h.settle();
+    assert!(
+        h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL),
+        "settings"
+    );
+    assert_eq!(remembered(), before, "a mode change writes no memory");
+
+    app_nav().push(&format!("/terminal?session={SESSION}"));
+    h.settle();
+    assert!(h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL), "session");
+    assert_eq!(remembered(), before);
 }
 
 #[test]

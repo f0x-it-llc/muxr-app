@@ -21,7 +21,7 @@ use crate::AppState;
 use crate::features::monitor::di::{
     STAGE_HEADER_HEIGHT, StageHostGuard, close_docked_process, close_process_sheet,
     dock_process as dock_monitor_pid, register_stage_host, request_process_sheet_reopen,
-    take_process_sheet_reopen,
+    stage_host, take_process_sheet_reopen,
 };
 use crate::features::servers::di::{ServersSwitcherController, expect_servers_controller};
 use crate::features::sessions::di::{
@@ -51,7 +51,7 @@ use super::rail::{
 use super::stage::{StageEnv, bars, server_facts, session_chrome};
 use super::state::{
     NAVIGATOR_WIDTH, Reveal, STRIP_WIDTH, corner_clearance, effective_rail, navigator_width,
-    reveal_for, shown_rail, stage_insets, stage_metrics, strip_width, without_bars,
+    rail_for_mode, reveal_for, shown_rail, stage_insets, stage_metrics, strip_width, without_bars,
 };
 use super::strip::strip_view;
 use super::switcher::view::{PaletteSync, palette_host};
@@ -341,7 +341,8 @@ pub(crate) fn workbench_page(
     let source = NavigatorSource::ensure();
 
     // Tracked: a terminal mounting, leaving or going immersive re-lays the columns.
-    let chrome = session_chrome(mode_of(&nav.route_observer().path()));
+    let mode = mode_of(&nav.route_observer().path());
+    let chrome = session_chrome(mode);
     let immersive = chrome.as_ref().is_some_and(|chrome| chrome.immersive);
     let ui = WorkbenchUi::ensure();
     let revealed = ui.rail_revealed.get();
@@ -349,7 +350,8 @@ pub(crate) fn workbench_page(
         if immersive {
             RailState::Hidden
         } else {
-            shown_rail(effective_rail(prefs.rail, orientation, rule.band), revealed)
+            let remembered = effective_rail(prefs.rail, orientation, rule.band);
+            shown_rail(rail_for_mode(remembered, mode), revealed)
         }
     });
     // The window's orientation picks the rail the columns lay out by, as `RailColumnWidget` does.
@@ -359,6 +361,9 @@ pub(crate) fn workbench_page(
             Orientation::Portrait => 1,
         }
     });
+    if let Some(host) = stage_host() {
+        let _ = host.expanded.try_set(rails[index] == RailState::Expanded);
+    }
     let bars_shown = chrome.as_ref().is_some_and(|chrome| !chrome.immersive);
     let metrics = window.map(|window| {
         let stage = stage_metrics(window, rails[index]);

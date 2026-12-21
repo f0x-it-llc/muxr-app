@@ -5,6 +5,7 @@ use frust::{WindowInsets, WindowMetrics};
 
 use crate::features::settings::domain::entities::{Orientation, RailMemory, RailState};
 use crate::responsive::WidthBand;
+use crate::workbench::mode::StageMode;
 
 pub use crate::features::servers::di::STRIP_WIDTH;
 pub const NAVIGATOR_WIDTH: f32 = 272.0;
@@ -52,6 +53,17 @@ pub fn shown_rail(rail: RailState, revealed: bool) -> RailState {
         RailState::Expanded
     } else {
         rail
+    }
+}
+
+/// The rail a mode lays out: only a session shows the navigator column, so Expanded reads as Strip
+/// elsewhere. The remembered state is untouched.
+pub fn rail_for_mode(rail: RailState, mode: Option<StageMode>) -> RailState {
+    match (rail, mode) {
+        (RailState::Expanded, Some(StageMode::Map | StageMode::Monitor | StageMode::Settings)) => {
+            RailState::Strip
+        }
+        _ => rail,
     }
 }
 
@@ -183,6 +195,38 @@ mod tests {
         assert_eq!(shown_rail(RailState::Strip, true), RailState::Expanded);
         assert_eq!(shown_rail(RailState::Hidden, true), RailState::Hidden);
         assert_eq!(shown_rail(RailState::Strip, false), RailState::Strip);
+    }
+
+    #[test]
+    fn only_a_session_shows_the_navigator_column() {
+        for mode in [StageMode::Map, StageMode::Monitor, StageMode::Settings] {
+            assert_eq!(
+                rail_for_mode(RailState::Expanded, Some(mode)),
+                RailState::Strip
+            );
+            assert_eq!(
+                rail_for_mode(RailState::Strip, Some(mode)),
+                RailState::Strip
+            );
+            assert_eq!(
+                rail_for_mode(RailState::Hidden, Some(mode)),
+                RailState::Hidden
+            );
+        }
+        for rail in [RailState::Expanded, RailState::Strip, RailState::Hidden] {
+            assert_eq!(rail_for_mode(rail, Some(StageMode::Session)), rail);
+            assert_eq!(rail_for_mode(rail, None), rail);
+        }
+    }
+
+    #[test]
+    fn a_stage_mode_gets_the_width_beside_the_strip_alone() {
+        let window = WindowMetrics::new(Size::new(1194.0, 834.0), 1.0, WindowInsets::default());
+        let shown = rail_for_mode(RailState::Expanded, Some(StageMode::Settings));
+        assert_eq!(
+            stage_metrics(window, shown).size.width,
+            1194.0 - f64::from(STRIP_WIDTH)
+        );
     }
 
     #[test]
