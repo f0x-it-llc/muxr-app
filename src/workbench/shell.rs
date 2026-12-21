@@ -516,7 +516,7 @@ pub(crate) fn workbench_page(
         ui,
         available: overlay_ok,
         edge: overlay_ok,
-        handle: overlay_ok && !immersive && rule.band == WidthBand::Full,
+        handle: overlay_ok && (immersive || rule.band == WidthBand::Full),
         colors: &colors,
     };
     let frame = overlay_frame(columns, panel, &env);

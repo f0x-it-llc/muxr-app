@@ -3116,7 +3116,7 @@ impl Component for WbScreen {
             available: true,
             lap: 0.0,
         };
-        let bar = workbench_key_bar::<Self::State>(spec, self.fn_row, &self.seam, &self.rail);
+        let bar = workbench_key_bar::<Self::State>(spec, self.fn_row, &self.seam, &self.rail, None);
         any(FlexView::new(
             Axis::Vertical,
             vec![flexible(1, grid), inflexible(bar)],

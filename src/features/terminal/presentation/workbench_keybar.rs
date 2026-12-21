@@ -9,8 +9,8 @@ use frust::authoring::text::{FontWeight, TextStyle};
 use frust::{
     Align, Alignment, AnyView, Axis, Color, CrossAxisAlignment, EdgeInsets, Either, FlexView,
     GestureDetector, Get, GetUntracked, IconSource, Padding, RwSignal, ScrollAxis, Set, SizedBox,
-    Theme, View, any, colored_box, column, container, flexible, icon, inflexible, item_strip,
-    semantics, text,
+    Theme, View, any, colored_box, column, container, flexible, icon, icons, inflexible,
+    item_strip, semantics, text,
 };
 
 use crate::ui::paint::HAIRLINE;
@@ -36,6 +36,7 @@ const KEY_GAP: f64 = 6.0;
 const SEPARATOR_HEIGHT: f64 = 28.0;
 const SEPARATOR_MARGIN: f64 = 4.0;
 const HIDE_ICON: f64 = 18.0;
+pub const EXIT_IMMERSIVE_KEY: &str = "Exit immersive mode";
 /// The band without the keyboard's inset under it.
 pub const BAR_HEIGHT: f64 = NUB_SLOT + 2.0 * BAND_PAD_Y;
 
@@ -256,28 +257,44 @@ impl Kit<'_> {
 
     /// Never claims focus: an unclaimed press blurs the grid, which is what closes the keyboard.
     fn hide_keyboard<State: 'static>(&self) -> AnyView<State> {
+        self.icon_key(
+            HIDE_KEYBOARD,
+            "Hide keyboard",
+            Rc::new(|_state: &mut State| {}),
+        )
+    }
+
+    fn icon_key<State: 'static>(
+        &self,
+        glyph: IconSource,
+        label: &'static str,
+        tap: ExitPress<State>,
+    ) -> AnyView<State> {
         let face = container(Align(
             Alignment::CENTER,
-            icon(HIDE_KEYBOARD)
-                .size(HIDE_ICON)
-                .color(self.colors.fg_muted),
+            icon(glyph).size(HIDE_ICON).color(self.colors.fg_muted),
         ))
         .fill(self.colors.raised)
         .border(self.colors.outline, HAIRLINE)
         .radius(CAP_RADIUS);
         let button = SizedBox::<State>(Some(CAP_MIN_WIDTH), Some(CAP_HEIGHT))
-            .child(GestureDetector::<State, _>(face).on_tap(|_state: &mut State| {}));
-        any(semantics(button).label("Hide keyboard").button())
+            .child(GestureDetector::<State, _>(face).on_tap(move |state: &mut State| tap(state)));
+        any(semantics(button).label(label).button())
     }
 }
 
+/// A press on the page's own state, as leaving immersive is.
+pub type ExitPress<State> = Rc<dyn Fn(&mut State)>;
+
 /// Reads `seam.revision` and `fn_row` tracked. Hidden, it keeps only the keyboard's inset so the
-/// grid stays above the keyboard; a read-only seam never shows it.
+/// grid stays above the keyboard; a read-only seam never shows it. `exit` is the immersive page's
+/// way out, pinned at the trailing end.
 pub fn workbench_key_bar<State: 'static>(
     spec: BarSpec,
     fn_row: RwSignal<bool>,
     seam: &InputSeam,
     rail: &KeyRail,
+    exit: Option<ExitPress<State>>,
 ) -> impl View<State> + use<State> {
     let _revision = seam.revision.get();
     let fn_open = fn_row.get();
@@ -340,6 +357,14 @@ pub fn workbench_key_bar<State: 'static>(
         .gap(KEY_GAP)
         .hug_cross(true);
     let mut line = vec![flexible(1, strip)];
+    if let Some(exit) = exit {
+        line.push(inflexible(SizedBox::<State>(Some(KEY_GAP), None)));
+        line.push(inflexible(kit.icon_key(
+            icons::FULLSCREEN_EXIT,
+            EXIT_IMMERSIVE_KEY,
+            exit,
+        )));
+    }
     if keyboard_up {
         line.push(inflexible(SizedBox::<State>(Some(KEY_GAP), None)));
         line.push(inflexible(kit.hide_keyboard()));

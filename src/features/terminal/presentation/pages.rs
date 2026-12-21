@@ -69,7 +69,7 @@ use super::widgets::status::{
     terminal_menu_choice,
 };
 use super::widgets::util::{centered_row, h_gap, sized, stretch_column, v_gap};
-use super::workbench_keybar::{BarSpec, STAGE_FOOT, workbench_key_bar};
+use super::workbench_keybar::{BarSpec, ExitPress, STAGE_FOOT, workbench_key_bar};
 
 /// `setTimeout(closeSheet, 260)` in the mock: the selection visibly moves before the sheet closes.
 pub(super) const SHEET_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(260);
@@ -888,6 +888,7 @@ impl Component for TerminalScreen {
                         controller.fn_row_visible,
                         &session.input,
                         &state.rail,
+                        fullscreen.then(|| Rc::new(toggle_fullscreen) as ExitPress<TerminalState>),
                     ))
                 } else if tablet {
                     let shown = controller.key_bar_visible.get() && !read_only && !pane_gone;

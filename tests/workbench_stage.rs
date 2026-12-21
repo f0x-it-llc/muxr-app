@@ -28,6 +28,7 @@ use muxr::features::terminal::presentation::pages::{
 };
 use muxr::features::terminal::presentation::pane_marks::pane_marks;
 use muxr::features::terminal::presentation::term::geometry::CellGeometry;
+use muxr::features::terminal::presentation::workbench_keybar::EXIT_IMMERSIVE_KEY;
 use muxr::routes::{SESSIONS_ROUTE, SETTINGS_ROUTE, app_nav};
 use muxr::ui::palette::{Palette, active_theme};
 use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
@@ -1194,4 +1195,22 @@ fn the_key_bar_docks_on_the_keyboards_top_edge() {
         "the bar meets the keyboard's top edge: {y} in {top}..{}",
         TABLET.height - inset
     );
+}
+
+#[test]
+fn the_key_bar_carries_an_exit_key_only_while_immersive() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, WindowInsets::default());
+    go_live(&mut h);
+    h.pump_until("the key bar", |h| h.shown("Escape"));
+    assert!(!h.shown(EXIT_IMMERSIVE_KEY), "not immersive");
+
+    run_terminal_command(TerminalCommand::ToggleImmersive);
+    h.pump_until("the exit key", |h| h.shown(EXIT_IMMERSIVE_KEY));
+    assert!(!h.shown("Go to anything"), "immersive hides the tab bar");
+
+    h.tap_label(EXIT_IMMERSIVE_KEY);
+    h.pump_until("the bars", |h| h.shown("Go to anything"));
+    assert!(!h.shown(EXIT_IMMERSIVE_KEY));
 }

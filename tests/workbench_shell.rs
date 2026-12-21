@@ -880,25 +880,23 @@ fn pressing_exit_immersive_leaves_immersive_and_closes_the_peek() {
 }
 
 #[test]
-fn the_handle_hint_stays_off_while_immersive() {
+fn immersive_shows_where_to_swipe_on_either_band() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
-    rails(RailState::Hidden, RailState::Hidden);
-    h.attach_terminal();
-    h.pump_for(Duration::from_millis(300));
-    assert!(
-        handle_hint_painted(&h.timed_frame()),
-        "the hint, not immersive"
-    );
-
-    run_terminal_command(TerminalCommand::ToggleImmersive);
-    h.pump_until("no bars", |h| !h.has_label("Go to anything"));
-    h.pump_for(Duration::from_millis(300));
-    assert!(
-        !handle_hint_painted(&h.timed_frame()),
-        "no hint while immersive"
-    );
+    for size in [LANDSCAPE, PORTRAIT] {
+        let mut h = Harness::on_sessions(size, true);
+        rails(RailState::Hidden, RailState::Hidden);
+        h.attach_terminal();
+        run_terminal_command(TerminalCommand::ToggleImmersive);
+        h.pump_until("no bars", |h| !h.has_label("Go to anything"));
+        h.pump_for(Duration::from_millis(300));
+        assert!(
+            handle_hint_painted(&h.timed_frame()),
+            "the edge hint while immersive at {size:?}"
+        );
+        run_terminal_command(TerminalCommand::ToggleImmersive);
+        h.pump_until("the bars", |h| h.has_label("Go to anything"));
+    }
 }
 
 /// Opts the loading rain in for one test and back out when dropped, even on a panic.
