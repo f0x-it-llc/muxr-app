@@ -948,6 +948,13 @@ impl Component for SessionsScreen {
             })
             .flatten();
         let has_slot_body = slot_body.is_some();
+        // The rain resolves into the list, which a slot body replaces: it would land on the wrong page.
+        let loading_done = if has_slot_body && !loading_done {
+            state.loading_done.set(true);
+            true
+        } else {
+            loading_done
+        };
         // Always a `Stack`: an erased child type flipping Some to None tears the pod under it down.
         let mut children = vec![match slot_body {
             Some(body) => body,

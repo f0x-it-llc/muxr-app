@@ -20,6 +20,9 @@ use muxr::features::terminal::presentation::pages::debug_page_metrics;
 use std::time::{Duration, Instant};
 
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::sessions::presentation::pages::{
+    rain_overlay_builds_for_tests, set_loading_rain_for_tests,
+};
 use muxr::features::settings::domain::entities::WorkbenchPrefs;
 use muxr::features::settings::domain::entities::{RailMemory, RailState};
 use muxr::routes::app_nav;
@@ -896,4 +899,48 @@ fn the_handle_hint_stays_off_while_immersive() {
         !handle_hint_painted(&h.timed_frame()),
         "no hint while immersive"
     );
+}
+
+/// Opts the loading rain in for one test and back out when dropped, even on a panic.
+struct RainOn;
+
+impl RainOn {
+    fn new() -> Self {
+        set_loading_rain_for_tests(true);
+        RainOn
+    }
+}
+
+impl Drop for RainOn {
+    fn drop(&mut self) {
+        set_loading_rain_for_tests(false);
+    }
+}
+
+#[test]
+fn the_map_lands_without_the_lists_loading_rain_over_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let _rain = RainOn::new();
+    let before = rain_overlay_builds_for_tests();
+    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    assert_workbench(&h);
+    assert_eq!(
+        rain_overlay_builds_for_tests(),
+        before,
+        "a connect lands on the map, not on the list's rain"
+    );
+
+    let mut h2 = Harness::on_sessions(PHONE, true);
+    assert_shell_tree(&h2);
+    let before = rain_overlay_builds_for_tests();
+    h2.resize(LANDSCAPE);
+    h2.park();
+    assert_workbench(&h2);
+    assert_eq!(
+        rain_overlay_builds_for_tests(),
+        before,
+        "growing into the workbench shows the map at once"
+    );
+    h.park();
 }
