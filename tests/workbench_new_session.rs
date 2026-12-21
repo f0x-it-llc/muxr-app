@@ -475,6 +475,15 @@ fn tap_grid_and_try_tools(h: &mut Harness) -> bool {
     let grid = node_center_by_role(&h.root, Role::Terminal).expect("the grid");
     clear_verb_log_for_tests();
     h.tap_at(grid);
+    // The grid's middle can sit in a pane that is not the focused one, depending on the frame
+    // spacing: that first tap only moves focus there, and the next one reaches the focused pane.
+    if verb_log_for_tests()
+        .iter()
+        .any(|verb| verb.starts_with("focus_pane:"))
+    {
+        h.settle();
+        h.tap_at(grid);
+    }
     let keyboard = h.root.ime_state().is_some_and(|ime| ime.active);
     for tool in ["Split right", "Split down", "New tab"] {
         if h.shown(tool) {
