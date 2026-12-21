@@ -6,8 +6,8 @@ use std::rc::Rc;
 use frust::authoring::Color;
 use frust::icons::CHECK;
 use frust::{
-    AnyView, EdgeInsets, Either, GestureDetector, Padding, SizedBox, View, any, container,
-    flexible, icon, inflexible, semantics, text,
+    Align, Alignment, AnyView, EdgeInsets, Either, GestureDetector, Padding, SizedBox, View, any,
+    container, flexible, icon, inflexible, semantics, text,
 };
 
 use crate::AppState;
@@ -283,7 +283,7 @@ fn font_button<S: 'static>(
     };
     let face = container(Padding(
         EdgeInsets::symmetric(FONT_BUTTON_PAD_X, 0.0),
-        centered_row(children),
+        Align(Alignment::CENTER, centered_row(children)),
     ))
     .fill(fill)
     .border(border, HAIRLINE)

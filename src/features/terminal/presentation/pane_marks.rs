@@ -9,6 +9,10 @@ use crate::features::terminal::domain::entities::{AgentMark, PaneEntry};
 const BOTTOM_NUMERATOR: u32 = 2;
 const BOTTOM_DENOMINATOR: u32 = 3;
 
+/// How far a frame's top edge sits above the grid at the least: a title notch and an agent chip
+/// are centred on that edge and about 20 px tall, so this keeps both off the first row.
+pub const TOP_CLEARANCE_PX: f64 = 10.0;
+
 /// The inner spacing between a pane's frame and its terminal content, by side.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaneGap {
@@ -19,11 +23,11 @@ pub struct PaneGap {
 
 impl PaneGap {
     /// One logical gap value in the design's proportions: sides and top take it, the bottom two
-    /// thirds of it (12 gives 12, 12, 8).
+    /// thirds of it (12 gives 12, 12, 8); the top never drops below [`TOP_CLEARANCE_PX`].
     pub fn of(gap_px: u32) -> Self {
         PaneGap {
             side: f64::from(gap_px),
-            top: f64::from(gap_px),
+            top: f64::from(gap_px).max(TOP_CLEARANCE_PX),
             bottom: f64::from(gap_px * BOTTOM_NUMERATOR / BOTTOM_DENOMINATOR),
         }
     }
@@ -322,7 +326,27 @@ mod tests {
                 bottom: 8.0
             }
         );
-        assert_eq!(PaneGap::of(0), PaneGap::NONE);
+        assert_eq!(
+            PaneGap::of(0),
+            PaneGap {
+                side: 0.0,
+                top: TOP_CLEARANCE_PX,
+                bottom: 0.0
+            }
+        );
+    }
+
+    #[test]
+    fn the_frame_top_clears_the_grid_by_the_notch_half_at_every_gap() {
+        for gap in [0, 4, 12, 24] {
+            let marks = pane_marks(&three(), geo(), false, false, false, PaneGap::of(gap));
+            for mark in marks.iter().filter(|mark| mark.rect.y == 0.0) {
+                assert!(
+                    mark.frame.y + TOP_CLEARANCE_PX <= mark.rect.y,
+                    "gap {gap}: {mark:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -6012,6 +6012,72 @@ mod workbench_settings {
         }
     }
 
+    #[derive(Default)]
+    struct BaselineScene {
+        baselines: Vec<(f64, f64)>,
+    }
+
+    impl frust_core::PaintScene for BaselineScene {
+        fn fill_rect(&mut self, _: Point, _: Size, _: peniko::Color) {}
+        fn fill_rounded_rect(&mut self, _: Point, _: Size, _: f64, _: peniko::Color) {}
+        fn draw_text(&mut self, _: Point, _: &str) {}
+        fn draw_glyph_run(&mut self, run: frust_scene::GlyphRun) {
+            let shift = run.transform.translation();
+            self.baselines.extend(
+                run.glyphs
+                    .iter()
+                    .map(|g| (shift.x + f64::from(g.x), shift.y + f64::from(g.y))),
+            );
+        }
+        fn draw_image(&mut self, _: &peniko::ImageData, _: kurbo::Rect) {}
+        fn fill_path(&mut self, _: Point, _: &kurbo::BezPath, _: &peniko::Brush) {}
+        fn stroke_path(&mut self, _: Point, _: &kurbo::BezPath, _: f64, _: &peniko::Brush) {}
+        fn push_transform(&mut self, _: kurbo::Affine) {}
+    }
+
+    #[test]
+    fn a_font_buttons_label_is_centred_in_its_button() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.push(&app_at("terminal"));
+        clear_needs_you(&mut wb);
+        let button = button_bounds(&wb, "JetBrains Mono");
+        let mut scene = BaselineScene::default();
+        wb.root.paint(&mut scene, support::ms(support::SETTLE_MS));
+        let mid = (button.y0 + button.y1) / 2.0;
+        let inside: Vec<f64> = scene
+            .baselines
+            .iter()
+            .filter(|(x, y)| *x > button.x0 && *x < button.x1 && *y > button.y0 && *y < button.y1)
+            .map(|(_, y)| *y)
+            .collect();
+        assert!(!inside.is_empty(), "no text painted in {button:?}");
+        assert!(
+            inside.iter().all(|y| *y > mid && *y < mid + 10.0),
+            "baselines {inside:?} are off the centre {mid} of {button:?}"
+        );
+    }
+
+    #[test]
+    fn the_forget_row_is_inset_like_the_connection_card() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::on_cred(FULL);
+        wb.push(&server_at("connection"));
+        clear_needs_you(&mut wb);
+        let pane = detail_pane(&wb);
+        let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("TLS"));
+        let label = text_bounds(&wb, "forget server");
+        let value = text_bounds(&wb, "remove the profile and its credential");
+        assert_inset(label, pane, "the forget row's label");
+        let inset = 2.0 * 28.0;
+        assert!(
+            label.x0 >= card.x0 + inset && value.x1 <= card.x1 - 28.0,
+            "the forget row's text {label:?} {value:?} is not inset like the card {card:?}"
+        );
+    }
+
     #[test]
     fn the_section_list_names_every_section_and_the_selection_follows_navigation() {
         let _g = serial();

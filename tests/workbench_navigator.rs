@@ -654,7 +654,7 @@ fn the_navigator_shows_the_server_header_chips_filter_and_counts() {
     );
     assert!(has_label(&h, "mock.example server menu"));
     assert!(has_label(&h, "tls"), "the trust posture");
-    assert!(has_label(&h, "zellij 0.44.3"), "a backend version chip");
+    assert!(has_value(&h, "zellij 0.44.3"), "a backend pill");
     assert!(has_label(&h, "Filter sessions, tabs and panes"));
     assert!(has_label(&h, "\u{2318}P"), "the key cap");
     assert!(has_label(&h, "sessions 5"));
@@ -939,4 +939,47 @@ fn attaching_a_second_session_leaves_one_terminal_publishing_the_attached_view()
         .count();
     assert_eq!(leaves, 1, "the workbench stage holds one terminal leaf");
     assert_eq!(mounted_controllers_for_tests().len(), 1);
+}
+
+#[test]
+fn a_community_theme_navigator_rows_paint_no_fill_at_rest() {
+    let _g = serial();
+    let _ambient = setup();
+    provide_context(muxr::ui::themes::theme_for(
+        "dracula",
+        frust_glyph::baseline(),
+    ));
+    let mut h = Harness::on_sessions(true);
+    let scene = h.settle();
+    let rows: Vec<frust_core::accesskit::Rect> = h
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == frust_core::accesskit::Role::Button)
+        .filter(|(_, node)| matches!(node.label(), Some("dev" | "herdr")))
+        .filter_map(|(_, node)| node.bounds())
+        .collect();
+    assert!(rows.len() >= 2, "session rows are on screen: {rows:?}");
+    let covers = |origin: kurbo::Point, size: Size, row: &frust_core::accesskit::Rect| {
+        origin.x < row.x1
+            && origin.x + size.width > row.x0
+            && origin.y < row.y1
+            && origin.y + size.height > row.y0
+            && size.width >= row.width() - 1.0
+            && size.height <= row.height() + 1.0
+    };
+    for row in &rows {
+        assert!(
+            !scene.fills.iter().any(|(o, s, _)| covers(*o, *s, row)),
+            "a square fill under {row:?}"
+        );
+        assert!(
+            !scene
+                .rounded_fills
+                .iter()
+                .any(|(o, s, _, _)| covers(*o, *s, row)),
+            "a rounded fill under {row:?}"
+        );
+    }
 }

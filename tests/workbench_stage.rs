@@ -776,8 +776,8 @@ fn the_gap_insets_the_grid_inside_the_frame_and_a_change_refits_it_once() {
             framed_origin.x - bare_origin.x,
             framed_origin.y - bare_origin.y
         ),
-        (12.0, 12.0),
-        "the grid's origin sits the gap in from the frame"
+        (12.0, 2.0),
+        "the grid's origin sits the gap in from the frame, the top never under 10"
     );
     h.pump_until("the refit size", |_| {
         controller
@@ -791,10 +791,10 @@ fn the_gap_insets_the_grid_inside_the_frame_and_a_change_refits_it_once() {
         f64::from(bare_cells.1 - framed_cells.1) * bare.height,
     );
     assert!(
-        (wider - 24.0).abs() <= bare.width && (taller - 20.0).abs() <= bare.height,
+        (wider - 24.0).abs() <= bare.width && (taller - 10.0).abs() <= bare.height,
         "gap 12 costs {} px across and {} px down: {wider} {taller}",
         24.0,
-        20.0
+        10.0
     );
     assert_eq!(framed.width, bare.width, "the cell does not change");
 
@@ -861,20 +861,20 @@ fn a_tap_inside_a_pane_under_its_chip_still_focuses_it() {
     // The server's own blocked agent raises a card at the top right; dismiss it first.
     h.pump_until("the needs-you card", |h| h.shown("Dismiss"));
     h.tap_label("Dismiss");
-    // With no gap the chip straddles the pane's own top row.
+    // With no gap the chip still hangs on the frame's top edge, ten px above the first row.
     controller.pane_gap_px.set(0);
     h.settle();
     h.settle();
     let geo = geometry();
     let tab = controller.effective_tab_entry().expect("a tab");
-    let marks = pane_marks(&tab.panes, geo, false, false, false, PaneGap::NONE);
+    let marks = pane_marks(&tab.panes, geo, false, false, false, PaneGap::of(0));
     let anchor = marks[1].chip_anchor.expect("room for a chip");
     let origin = grid_origin(&h);
     clear_verb_log_for_tests();
     tap(
         &mut h.root,
         &mut h.state,
-        Point::new(origin.x + anchor.x - 24.0, origin.y + anchor.y + 3.0),
+        Point::new(origin.x + anchor.x - 24.0, origin.y + anchor.y + 13.0),
     );
     h.settle();
     h.expect_verb("focus_pane:41");

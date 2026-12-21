@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::ui::list_row::list_row;
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color, EventCtx, EventResult, InputEvent,
     LayoutCtx, PaintCtx, PaintScene, Point, SemanticsCtx, Size, View, Widget, build_child,
@@ -14,7 +15,7 @@ use frust::{
     CrossAxisAlignment, EdgePanEdge, EdgePanEnd, EdgePanUpdate, Get, NavigatorController,
     PopResult, Set, SizedBox, column, container, edge_pan, icon, icons, safe_area, stack,
 };
-use frust_glyph::{GlyphDockMode, GlyphDockSide, glyph_docked, glyph_list_row};
+use frust_glyph::{GlyphDockMode, GlyphDockSide, glyph_docked};
 
 use crate::AppState;
 use crate::features::settings::domain::entities::Orientation;
@@ -104,13 +105,12 @@ pub fn with_exit_row<P: View<AppState>>(
     colors: &Palette,
 ) -> impl View<AppState> + use<P> {
     let runner = Rc::clone(runner);
-    let row = glyph_list_row::<AppState>(EXIT_IMMERSIVE_LABEL)
+    let row = list_row::<AppState>(EXIT_IMMERSIVE_LABEL)
         .leading(
             icon(icons::FULLSCREEN_EXIT)
                 .size(EXIT_ICON_SIZE)
                 .color(colors.fg),
         )
-        .divider(false)
         .on_press(move |_state: &mut AppState| {
             runner.run(CommandId::Immersive);
             runner.ui().close_overlay();

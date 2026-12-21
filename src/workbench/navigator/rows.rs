@@ -13,8 +13,8 @@ use frust::{
     Set, SizedBox, View, any, icons, row, text,
 };
 use frust_glyph::{
-    BadgeVariant, MenuEntry, avatar, glyph_list_row, menu_item, menu_item_danger, menu_separator,
-    section_header, show_glyph_menu, status_dot,
+    BadgeVariant, MenuEntry, avatar, menu_item, menu_item_danger, menu_separator, section_header,
+    show_glyph_menu, status_dot,
 };
 
 use crate::AppState;
@@ -25,6 +25,7 @@ use crate::features::terminal::di::{TerminalCommand, run_terminal_command};
 use crate::routes::Nav;
 use crate::ui::agent_marks::{count_pills, status_dot as agent_dot};
 use crate::ui::backend_mark::backend_mark;
+use crate::ui::list_row::{SelectedTone, list_row};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 use crate::ui::topbar::icon_button;
@@ -134,11 +135,11 @@ fn session_row(session: &SessionRow, saved: bool, ctx: &Rc<RowCtx>) -> AnyView<A
     }
     trailing = trailing.child(session_menu_button(session, ctx));
     let press_ctx = Rc::clone(ctx);
-    let mut view = glyph_list_row::<AppState>(session.name.clone())
+    let mut view = list_row::<AppState>(session.name.clone())
         .leading(letter_tile(session, saved, ctx))
         .trailing(trailing)
         .selected(session.is_attached)
-        .divider(false)
+        .dim(saved)
         .on_press(move |state: &mut AppState| press_session(state, &press_ctx, &id));
     if saved {
         view = view.meta(SAVED_CAPTION);
@@ -174,12 +175,14 @@ fn tab_row(tab: &TabRow, ctx: &Rc<RowCtx>) -> AnyView<AppState> {
     let (session_id, index) = (tab.session_id.clone(), tab.index);
     let lead =
         text(shown.to_string()).style(inked(&theme.type_scale.label_small, ctx.colors.fg_dim));
-    let view = glyph_list_row::<AppState>(tab.name.clone())
+    let view = list_row::<AppState>(tab.name.clone())
         .leading(lead)
         .meta(meta)
         .trailing(trailing)
         .selected(tab.is_active)
-        .divider(false)
+        .tone(SelectedTone::Accent)
+        .nested(true)
+        .dim(true)
         .on_press(move |state: &mut AppState| {
             if press_ctx.attached_to(&session_id)
                 && run_terminal_command(TerminalCommand::GoToTab(index as usize))
@@ -211,8 +214,9 @@ fn tab_position_of(index: u32, attached: bool) -> u32 {
 fn new_tab_row() -> AnyView<AppState> {
     let label = super::model::NEW_TAB_LABEL;
     let view =
-        glyph_list_row::<AppState>(label)
-            .divider(false)
+        list_row::<AppState>(label)
+            .nested(true)
+            .dim(true)
             .on_press(|_state: &mut AppState| {
                 run_terminal_command(TerminalCommand::NewTab);
             });
@@ -230,10 +234,9 @@ fn new_tab_row() -> AnyView<AppState> {
 pub fn agent_row(agent: &AgentRow, ctx: &Rc<RowCtx>) -> AnyView<AppState> {
     let press_ctx = Rc::clone(ctx);
     let (id, pane, tab) = (agent.session_id.clone(), agent.pane_id, agent.tab_position);
-    let mut view = glyph_list_row::<AppState>(agent.name.clone())
+    let mut view = list_row::<AppState>(agent.name.clone())
         .leading(agent_dot::<AppState>(agent.status))
         .sub(agent.place.clone())
-        .divider(false)
         .on_press(move |state: &mut AppState| {
             if press_ctx.attached_to(&id)
                 && let Some(tab) = tab
