@@ -654,7 +654,7 @@ fn the_navigator_shows_the_server_header_chips_filter_and_counts() {
     );
     assert!(has_label(&h, "mock.example server menu"));
     assert!(has_label(&h, "tls"), "the trust posture");
-    assert!(has_label(&h, "zellij 0.44.3"), "a backend version chip");
+    assert!(has_value(&h, "zellij 0.44.3"), "a backend pill");
     assert!(has_label(&h, "Filter sessions, tabs and panes"));
     assert!(has_label(&h, "\u{2318}P"), "the key cap");
     assert!(has_label(&h, "sessions 5"));

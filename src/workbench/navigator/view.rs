@@ -10,12 +10,14 @@ use frust::{
     Padding, Set, SizedBox, View, any, colored_box, column, row, scroll_view, semantics, text,
 };
 use frust_glyph::{
-    BadgeVariant, badge, glyph_chevron, glyph_kbd, glyph_search_field, segmented_control, tag,
+    BadgeVariant, badge, glyph_chevron, glyph_kbd, glyph_search_field, segmented_control,
 };
 
 use crate::AppState;
 use crate::features::sessions::di::NavigatorActions;
 use crate::routes::Nav;
+use crate::ui::backend_mark::MarkKind;
+use crate::ui::backend_pill::{backend_pill_any, backend_pill_strip};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 use crate::workbench::shell::WorkbenchUi;
@@ -29,7 +31,6 @@ pub const FILTER_LABEL: &str = "Filter sessions, tabs and panes";
 pub const FILTER_PLACEHOLDER: &str = "sessions, tabs, panes\u{2026}";
 pub const FILTER_HINT: &str = "\u{2318}P";
 pub const VITALS_LABEL: &str = "Server vitals, open monitor";
-const CHIPS_PER_LINE: usize = 2;
 const PAD_X: f64 = spacing::LG;
 
 thread_local! {
@@ -138,18 +139,22 @@ fn header(model: &NavigatorModel, nav: &Nav, colors: &Palette) -> impl View<AppS
         .role(Role::Button)
 }
 
-fn chips(model: &NavigatorModel, _colors: &Palette) -> impl View<AppState> + use<> {
-    let mut lines = column::<AppState>().cross_axis(CrossAxisAlignment::Start);
-    for line in model.header.chips.chunks(CHIPS_PER_LINE) {
-        let mut chips = row::<AppState>();
-        for chip in line {
-            chips = chips
-                .child(tag::<AppState>(format!("{} {}", chip.label, chip.version)))
-                .child(SizedBox::<AppState>(Some(spacing::XS), None));
-        }
-        lines = lines.child(chips);
-    }
-    pad(lines, 0.0, spacing::SM)
+/// The phone strip's backend pills, scrolling sideways with a fade to the column.
+fn chips(model: &NavigatorModel, colors: &Palette) -> impl View<AppState> + use<> {
+    let pills = model
+        .header
+        .chips
+        .iter()
+        .map(|chip| {
+            backend_pill_any::<AppState>(
+                MarkKind::from(chip.backend),
+                chip.label,
+                &chip.version,
+                colors,
+            )
+        })
+        .collect();
+    pad(backend_pill_strip(pills, colors.surface), 0.0, spacing::SM)
 }
 
 fn filter(source: &Rc<NavigatorSource>) -> impl View<AppState> + use<> {

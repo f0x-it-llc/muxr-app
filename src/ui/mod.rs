@@ -7,6 +7,7 @@ use std::time::Duration;
 pub mod agent_marks;
 pub mod backdrop;
 pub mod backend_mark;
+pub mod backend_pill;
 pub mod dialogs;
 pub mod list_row;
 pub mod paint;
