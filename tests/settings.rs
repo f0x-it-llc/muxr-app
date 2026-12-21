@@ -6198,6 +6198,56 @@ mod workbench_settings {
     }
 
     #[test]
+    fn the_pane_spacing_stepper_walks_in_twos_persists_and_holds_at_zero() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("terminal"));
+        assert!(wb.shows("PANE SPACING"), "{}", wb.digest());
+        let gap_stepper = |wb: &Wb| {
+            wb.root
+                .semantics()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::SpinButton)
+                .filter_map(|(_, node)| node.bounds())
+                .nth(1)
+                .expect("the second stepper is the pane spacing")
+        };
+        let gap = || stored().appearance.pane_gap_px;
+        assert_eq!(gap(), 12, "the design's spacing until it is changed");
+        let plus = |wb: &Wb| {
+            let b = gap_stepper(wb);
+            Point::new(b.x1 - 14.0, (b.y0 + b.y1) / 2.0)
+        };
+        let minus = |wb: &Wb| {
+            let b = gap_stepper(wb);
+            Point::new(b.x0 + 14.0, (b.y0 + b.y1) / 2.0)
+        };
+        let at = plus(&wb);
+        wb.tap_at(at);
+        wb.until("the step up", |_| gap() == 14);
+        let at = minus(&wb);
+        wb.tap_at(at);
+        wb.until("the step down", |_| gap() == 12);
+
+        let repository = expect_preferences_repository();
+        let zero = AppearancePrefs {
+            pane_gap_px: 0,
+            ..stored().appearance
+        };
+        block_on_theme(async move { repository.save_appearance(zero).await })
+            .expect("the mock store never fails");
+        wb.switch(&app_at("behaviour"));
+        wb.switch(&app_at("terminal"));
+        wb.until("the stored gap", |wb| wb.shows("0px"));
+        let at = minus(&wb);
+        wb.tap_at(at);
+        wb.pump();
+        assert_eq!(gap(), 0, "the stepper holds at no spacing");
+    }
+
+    #[test]
     fn the_cursor_control_writes_the_preference() {
         let _g = serial();
         let _ambient = setup();

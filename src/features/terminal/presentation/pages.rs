@@ -48,6 +48,7 @@ use super::chrome::WRAP_PAD;
 use super::controller::{LiveSession, TerminalController, pinch_opens_map, tab_shows_fullscreen};
 use super::keybar;
 use super::keyrail::{KeyRail, key_rail};
+use super::pane_marks::PaneGap;
 use super::term;
 use super::widgets::agents_section::{
     AgentsData, FocusedPane, PressAgent, agents_section, tree_split,
@@ -88,8 +89,20 @@ const DETACHED_TOAST: &str = "detached";
 /// The sheet has no disabled row state, so a row a read-only credential may not use says this.
 const READ_ONLY_TOAST: &str = "read-only session";
 
-/// The workbench grid's gutter on every side.
-const WORKBENCH_GUTTER_PX: f64 = 8.0;
+/// The stage's padding around the pane frames, as the design's `padding:14px 8px 6px`.
+const STAGE_PAD_SIDE_PX: f64 = 8.0;
+const STAGE_PAD_TOP_PX: f64 = 14.0;
+const STAGE_PAD_BOTTOM_PX: f64 = 6.0;
+
+/// The grid's inset from the page: the stage padding, then the user's gap inside the frame.
+pub(super) fn workbench_grid_insets(gap: PaneGap) -> EdgeInsets {
+    EdgeInsets {
+        left: STAGE_PAD_SIDE_PX + gap.side,
+        top: STAGE_PAD_TOP_PX + gap.top,
+        right: STAGE_PAD_SIDE_PX + gap.side,
+        bottom: STAGE_PAD_BOTTOM_PX + gap.bottom,
+    }
+}
 
 /// A gutter the stage animates to zero with `WRAP_PAD`, not a wider `WRAP_PAD`.
 const WIDE_WRAP_PAD_PX: f64 = 22.0;
@@ -711,6 +724,7 @@ impl Component for TerminalScreen {
         // The workbench frame mounts only for the preference on a tablet-class window.
         let on_stage = OnWorkbenchStage::of(use_context());
         let workbench = on_stage || (tablet && workbench_prefs().enabled);
+        let pane_gap = PaneGap::of(controller.pane_gap_px.get());
         state.actions.tablet.set(tablet || on_stage);
         if let Some(metrics) = use_context::<WindowMetrics>() {
             state.actions.menu_anchor.set(bar_trailing_slot(&metrics));
@@ -787,6 +801,7 @@ impl Component for TerminalScreen {
                         panes: tab.map(|tab| tab.panes).unwrap_or_default(),
                         pane_attached: controller.is_pane_attached(),
                         dim: link == Some(LinkStatus::Reconnecting),
+                        gap: pane_gap,
                         now_unix_s: now_unix_s(),
                         ink: MarksInk::from_palette(&colors),
                     };
@@ -815,7 +830,7 @@ impl Component for TerminalScreen {
                 1,
                 // The pane's title stays readable to assistive tech though no row draws it.
                 frust::Padding(
-                    EdgeInsets::all(WORKBENCH_GUTTER_PX),
+                    workbench_grid_insets(pane_gap),
                     frust::semantics(body).value(title.clone()),
                 ),
             ));

@@ -1,8 +1,42 @@
-//! Where each pane sits on the composited screen, in pixels, and where its chip hangs.
+//! Where each pane sits on the composited screen, in pixels, where its frame is drawn and where
+//! its chip hangs.
 //! Framework-free: the view layer paints what [`pane_marks`] returns.
 
 use super::term::geometry::CellGeometry;
 use crate::features::terminal::domain::entities::{AgentMark, PaneEntry};
+
+/// The design's frame padding is 12 px at the sides and top and 8 px at the bottom.
+const BOTTOM_NUMERATOR: u32 = 2;
+const BOTTOM_DENOMINATOR: u32 = 3;
+
+/// The inner spacing between a pane's frame and its terminal content, by side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneGap {
+    pub side: f64,
+    pub top: f64,
+    pub bottom: f64,
+}
+
+impl PaneGap {
+    /// One logical gap value in the design's proportions: sides and top take it, the bottom two
+    /// thirds of it (12 gives 12, 12, 8).
+    pub fn of(gap_px: u32) -> Self {
+        PaneGap {
+            side: f64::from(gap_px),
+            top: f64::from(gap_px),
+            bottom: f64::from(gap_px * BOTTOM_NUMERATOR / BOTTOM_DENOMINATOR),
+        }
+    }
+
+    pub const NONE: PaneGap = PaneGap {
+        side: 0.0,
+        top: 0.0,
+        bottom: 0.0,
+    };
+}
+
+/// The chip hangs this far in from the frame's right edge, as the design's `right:10px`.
+pub const CHIP_INSET_PX: f64 = 10.0;
 
 /// A pane narrower or shorter than this has no room for a chip.
 pub const MIN_CHIP_COLS: u32 = 6;
@@ -25,8 +59,12 @@ pub struct PixelPoint {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaneMark {
     pub pane_id: u32,
+    /// The pane's cells.
     pub rect: PixelRect,
-    /// The chip's top-right corner, inset one cell from the pane's; `None` for a pane too small.
+    /// Where the border is drawn: the cells grown by the gap, half of it between two panes.
+    pub frame: PixelRect,
+    /// The chip's right end and vertical centre, on the frame's top border; `None` for a pane
+    /// too small.
     pub chip_anchor: Option<PixelPoint>,
     pub focused: bool,
     pub agent: Option<AgentMark>,
@@ -39,6 +77,7 @@ pub fn pane_marks(
     tab_fullscreen: bool,
     floating_visible: bool,
     pane_attached: bool,
+    gap: PaneGap,
 ) -> Vec<PaneMark> {
     if pane_attached {
         // One stream, one pane: the one the server pointed the attach at.
@@ -49,31 +88,47 @@ pub fn pane_marks(
         else {
             return Vec::new();
         };
-        return vec![mark(
+        // The stream is this pane's, so it is the focused one.
+        let mut whole = mark(
             pane,
             geo,
-            0,
-            0,
-            u32::from(geo.rows),
-            u32::from(geo.cols),
-        )];
+            gap,
+            (0, 0),
+            (u32::from(geo.rows), u32::from(geo.cols)),
+        );
+        whole.focused = true;
+        return vec![whole];
     }
     if tab_fullscreen {
         return panes
             .iter()
             .find(|pane| pane.focused && pane.is_fullscreen)
             .or_else(|| panes.iter().find(|pane| pane.focused))
-            .map(|pane| vec![mark(pane, geo, pane.x, pane.y, pane.rows, pane.cols)])
+            .map(|pane| {
+                vec![mark(
+                    pane,
+                    geo,
+                    gap,
+                    (pane.x, pane.y),
+                    (pane.rows, pane.cols),
+                )]
+            })
             .unwrap_or_default();
     }
     panes
         .iter()
         .filter(|pane| !pane.floating || floating_visible)
-        .map(|pane| mark(pane, geo, pane.x, pane.y, pane.rows, pane.cols))
+        .map(|pane| mark(pane, geo, gap, (pane.x, pane.y), (pane.rows, pane.cols)))
         .collect()
 }
 
-fn mark(pane: &PaneEntry, geo: CellGeometry, x: u32, y: u32, rows: u32, cols: u32) -> PaneMark {
+fn mark(
+    pane: &PaneEntry,
+    geo: CellGeometry,
+    gap: PaneGap,
+    (x, y): (u32, u32),
+    (rows, cols): (u32, u32),
+) -> PaneMark {
     let (cell_w, cell_h) = (geo.width.max(0.0), geo.height.max(0.0));
     let rect = PixelRect {
         x: f64::from(x) * cell_w,
@@ -81,13 +136,26 @@ fn mark(pane: &PaneEntry, geo: CellGeometry, x: u32, y: u32, rows: u32, cols: u3
         width: f64::from(cols) * cell_w,
         height: f64::from(rows) * cell_h,
     };
+    // An edge on the grid's own border takes the whole gap; one shared with a neighbour, half.
+    let grow = |on_border: bool, full: f64| if on_border { full } else { full / 2.0 };
+    let left = grow(x == 0, gap.side);
+    let top = grow(y == 0, gap.top);
+    let right = grow(x.saturating_add(cols) >= u32::from(geo.cols), gap.side);
+    let bottom = grow(y.saturating_add(rows) >= u32::from(geo.rows), gap.bottom);
+    let frame = PixelRect {
+        x: rect.x - left,
+        y: rect.y - top,
+        width: rect.width + left + right,
+        height: rect.height + top + bottom,
+    };
     let roomy = cols >= MIN_CHIP_COLS && rows >= MIN_CHIP_ROWS;
     PaneMark {
         pane_id: pane.id,
         rect,
+        frame,
         chip_anchor: roomy.then_some(PixelPoint {
-            x: rect.x + rect.width - cell_w,
-            y: rect.y + cell_h,
+            x: frame.x + frame.width - CHIP_INSET_PX,
+            y: frame.y,
         }),
         focused: pane.focused,
         agent: pane.agent.clone(),
@@ -140,7 +208,7 @@ mod tests {
 
     #[test]
     fn a_three_pane_layout_maps_to_hand_computed_pixels() {
-        let marks = pane_marks(&three(), geo(), false, false, false);
+        let marks = pane_marks(&three(), geo(), false, false, false, PaneGap::NONE);
         let rects: Vec<_> = marks.iter().map(|m| m.rect).collect();
         assert_eq!(
             rects,
@@ -165,7 +233,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(marks[1].chip_anchor, Some(PixelPoint { x: 792.0, y: 16.0 }));
+        assert_eq!(marks[1].chip_anchor, Some(PixelPoint { x: 790.0, y: 0.0 }));
         assert!(marks[1].focused && !marks[0].focused);
         assert_eq!(marks[0].title.as_deref(), Some("p1"));
     }
@@ -175,18 +243,31 @@ mod tests {
         let mut panes = three();
         panes.push(pane(4, 10, 5, 10, 30));
         panes[3].floating = true;
-        assert_eq!(pane_marks(&panes, geo(), false, false, false).len(), 3);
-        assert_eq!(pane_marks(&panes, geo(), false, true, false).len(), 4);
+        assert_eq!(
+            pane_marks(&panes, geo(), false, false, false, PaneGap::NONE).len(),
+            3
+        );
+        assert_eq!(
+            pane_marks(&panes, geo(), false, true, false, PaneGap::NONE).len(),
+            4
+        );
     }
 
     #[test]
     fn a_fullscreen_tab_yields_only_the_focused_pane() {
         let mut panes = three();
         panes[1].is_fullscreen = true;
-        let marks = pane_marks(&panes, geo(), true, true, false);
+        let marks = pane_marks(&panes, geo(), true, true, false, PaneGap::NONE);
         assert_eq!(marks.len(), 1);
         assert_eq!(marks[0].pane_id, 2);
-        let none = pane_marks(&[pane(1, 0, 0, 5, 5)], geo(), true, true, false);
+        let none = pane_marks(
+            &[pane(1, 0, 0, 5, 5)],
+            geo(),
+            true,
+            true,
+            false,
+            PaneGap::NONE,
+        );
         assert!(none.is_empty());
     }
 
@@ -197,7 +278,7 @@ mod tests {
             pane(2, 5, 0, 1, 40),
             pane(3, 5, 1, 2, 6),
         ];
-        let marks = pane_marks(&panes, geo(), false, false, false);
+        let marks = pane_marks(&panes, geo(), false, false, false, PaneGap::NONE);
         assert_eq!(marks[0].chip_anchor, None);
         assert_eq!(marks[1].chip_anchor, None);
         assert!(marks[2].chip_anchor.is_some());
@@ -215,7 +296,7 @@ mod tests {
             status: AgentStatus::Working,
             state_since_unix_s: None,
         });
-        let marks = pane_marks(&panes, geo(), false, false, true);
+        let marks = pane_marks(&panes, geo(), false, false, true, PaneGap::NONE);
         assert_eq!(marks.len(), 1);
         assert_eq!(marks[0].pane_id, 3);
         assert_eq!(
@@ -228,13 +309,80 @@ mod tests {
             }
         );
         assert!(marks[0].agent.is_some());
-        assert!(pane_marks(&[], geo(), false, false, true).is_empty());
+        assert!(pane_marks(&[], geo(), false, false, true, PaneGap::NONE).is_empty());
+    }
+
+    #[test]
+    fn the_design_gap_is_twelve_at_the_sides_and_top_and_eight_below() {
+        assert_eq!(
+            PaneGap::of(12),
+            PaneGap {
+                side: 12.0,
+                top: 12.0,
+                bottom: 8.0
+            }
+        );
+        assert_eq!(PaneGap::of(0), PaneGap::NONE);
+    }
+
+    #[test]
+    fn with_no_gap_each_frame_sits_on_its_cell_edges() {
+        let marks = pane_marks(&three(), geo(), false, false, false, PaneGap::NONE);
+        assert!(marks.iter().all(|mark| mark.frame == mark.rect));
+    }
+
+    #[test]
+    fn the_gap_grows_the_frame_fully_on_the_grid_border_and_by_half_between_panes() {
+        let gap = PaneGap::of(12);
+        let marks = pane_marks(&three(), geo(), false, false, false, gap);
+        assert_eq!(
+            marks[0].frame,
+            PixelRect {
+                x: -12.0,
+                y: -12.0,
+                width: 400.0 + 12.0 + 6.0,
+                height: 640.0 + 12.0 + 8.0
+            }
+        );
+        assert_eq!(
+            marks[1].frame,
+            PixelRect {
+                x: 394.0,
+                y: -12.0,
+                width: 400.0 + 6.0 + 12.0,
+                height: 320.0 + 12.0 + 4.0
+            }
+        );
+        assert_eq!(
+            marks[1].chip_anchor,
+            Some(PixelPoint {
+                x: 800.0 + 12.0 - 10.0,
+                y: -12.0
+            })
+        );
+    }
+
+    #[test]
+    fn a_pane_attached_frame_wraps_the_whole_grid_and_counts_as_focused() {
+        let mut panes = three();
+        panes[2].focused = false;
+        let marks = pane_marks(&panes, geo(), false, false, true, PaneGap::of(12));
+        assert!(marks[0].focused);
+        assert_eq!(
+            marks[0].frame,
+            PixelRect {
+                x: -12.0,
+                y: -12.0,
+                width: 824.0,
+                height: 660.0
+            }
+        );
     }
 
     #[test]
     fn huge_cell_counts_do_not_overflow() {
         let panes = [pane(1, u32::MAX, u32::MAX, u32::MAX, u32::MAX)];
-        let marks = pane_marks(&panes, geo(), false, false, false);
+        let marks = pane_marks(&panes, geo(), false, false, false, PaneGap::NONE);
         assert!(marks[0].rect.width.is_finite() && marks[0].rect.x.is_finite());
     }
 }

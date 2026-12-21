@@ -26,7 +26,7 @@ use muxr::features::terminal::domain::feed::{LinkStatus, Reconnect};
 use muxr::features::terminal::presentation::pages::{
     debug_controller, debug_live_probe, debug_page_metrics,
 };
-use muxr::features::terminal::presentation::pane_marks::pane_marks;
+use muxr::features::terminal::presentation::pane_marks::{PaneGap, pane_marks};
 use muxr::features::terminal::presentation::term::geometry::CellGeometry;
 use muxr::features::terminal::presentation::workbench_keybar::EXIT_IMMERSIVE_KEY;
 use muxr::routes::{SESSIONS_ROUTE, SETTINGS_ROUTE, app_nav};
@@ -717,15 +717,16 @@ fn marks_sit_at_the_models_rects_and_follow_a_resize() {
     let _ambient = setup();
     let mut h = Harness::attached(TABLET, plain());
     let controller = go_live(&mut h);
-    let ring_matches = |h: &mut Harness, controller: &TerminalController, focused: usize| {
+    let frame_matches = |h: &mut Harness, controller: &TerminalController, focused: usize| {
         let scene = h.settle();
         let geo = geometry();
         let tab = controller.effective_tab_entry().expect("a tab");
-        let marks = pane_marks(&tab.panes, geo, false, false, false);
+        let gap = PaneGap::of(controller.pane_gap_px.get_untracked());
+        let marks = pane_marks(&tab.panes, geo, false, false, false, gap);
         let mark = &marks[focused];
         let origin = grid_origin(h);
-        let (x, y) = (origin.x + mark.rect.x, origin.y + mark.rect.y);
-        let (w, hgt) = (mark.rect.width - 1.0, mark.rect.height - 1.0);
+        let (x, y) = (origin.x + mark.frame.x, origin.y + mark.frame.y);
+        let (w, hgt) = (mark.frame.width - 1.0, mark.frame.height - 1.0);
         scene.strokes.iter().any(|(at, size)| {
             (at.x - x).abs() < 0.6
                 && (at.y - y).abs() < 0.6
@@ -736,8 +737,8 @@ fn marks_sit_at_the_models_rects_and_follow_a_resize() {
     for focused in 0..3 {
         seed_three(&controller, focused, [None, None, None]);
         assert!(
-            ring_matches(&mut h, &controller, focused),
-            "the ring of pane {focused} sits on its rect"
+            frame_matches(&mut h, &controller, focused),
+            "the frame of pane {focused} sits on its rect grown by the gap"
         );
     }
 
@@ -750,8 +751,69 @@ fn marks_sit_at_the_models_rects_and_follow_a_resize() {
     assert_ne!(before.grid_size(), after.grid_size(), "the grid was refit");
     seed_three(&controller, 1, [None, None, None]);
     assert!(
-        ring_matches(&mut h, &controller, 1),
-        "the ring moved with the resize"
+        frame_matches(&mut h, &controller, 1),
+        "the frame moved with the resize"
+    );
+}
+
+#[test]
+fn the_gap_insets_the_grid_inside_the_frame_and_a_change_refits_it_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let controller = go_live(&mut h);
+    assert_eq!(controller.pane_gap_px.get_untracked(), 12);
+    let (framed_origin, framed) = (grid_origin(&h), geometry());
+    h.pump_until("the published size", |_| controller.grid_size().is_some());
+    let framed_cells = controller.grid_size().expect("a published size");
+
+    controller.pane_gap_px.set(0);
+    h.settle();
+    h.settle();
+    let (bare_origin, bare) = (grid_origin(&h), geometry());
+    assert_eq!(
+        (
+            framed_origin.x - bare_origin.x,
+            framed_origin.y - bare_origin.y
+        ),
+        (12.0, 12.0),
+        "the grid's origin sits the gap in from the frame"
+    );
+    h.pump_until("the refit size", |_| {
+        controller
+            .grid_size()
+            .is_some_and(|cells| cells != framed_cells)
+    });
+    let bare_cells = controller.grid_size().expect("a published size");
+    assert_ne!(framed_cells, bare_cells, "the server sees a resize");
+    let (wider, taller) = (
+        f64::from(bare_cells.0 - framed_cells.0) * bare.width,
+        f64::from(bare_cells.1 - framed_cells.1) * bare.height,
+    );
+    assert!(
+        (wider - 24.0).abs() <= bare.width && (taller - 20.0).abs() <= bare.height,
+        "gap 12 costs {} px across and {} px down: {wider} {taller}",
+        24.0,
+        20.0
+    );
+    assert_eq!(framed.width, bare.width, "the cell does not change");
+
+    seed_three(&controller, 0, [None, None, None]);
+    h.settle();
+    let tab = controller.effective_tab_entry().expect("a tab");
+    let marks = pane_marks(&tab.panes, bare, false, false, false, PaneGap::NONE);
+    assert!(
+        marks.iter().all(|mark| mark.frame == mark.rect),
+        "with no gap the frame sits on the cell edges"
+    );
+    let scene = h.settle();
+    let first = &marks[0];
+    assert!(
+        scene.strokes.iter().any(|(at, size)| {
+            (at.x - (bare_origin.x + first.rect.x)).abs() < 0.6
+                && (size.width - (first.rect.width - 1.0)).abs() < 0.6
+        }),
+        "the frame is stroked on the cells"
     );
 }
 
@@ -799,16 +861,20 @@ fn a_tap_inside_a_pane_under_its_chip_still_focuses_it() {
     // The server's own blocked agent raises a card at the top right; dismiss it first.
     h.pump_until("the needs-you card", |h| h.shown("Dismiss"));
     h.tap_label("Dismiss");
+    // With no gap the chip straddles the pane's own top row.
+    controller.pane_gap_px.set(0);
+    h.settle();
+    h.settle();
     let geo = geometry();
     let tab = controller.effective_tab_entry().expect("a tab");
-    let marks = pane_marks(&tab.panes, geo, false, false, false);
+    let marks = pane_marks(&tab.panes, geo, false, false, false, PaneGap::NONE);
     let anchor = marks[1].chip_anchor.expect("room for a chip");
     let origin = grid_origin(&h);
     clear_verb_log_for_tests();
     tap(
         &mut h.root,
         &mut h.state,
-        Point::new(origin.x + anchor.x - 24.0, origin.y + anchor.y),
+        Point::new(origin.x + anchor.x - 24.0, origin.y + anchor.y + 3.0),
     );
     h.settle();
     h.expect_verb("focus_pane:41");

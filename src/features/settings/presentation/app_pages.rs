@@ -670,6 +670,16 @@ impl AppActions {
         self.pick(PickerKind::FontSize, index);
     }
 
+    /// Persists a gap the stepper asked for; the store clamps it to the stepper's range.
+    pub(super) fn set_pane_gap(&self, px: u32) {
+        let controller = Arc::clone(&self.controller);
+        let next = AppearancePrefs {
+            pane_gap_px: px,
+            ..controller.appearance_untracked()
+        };
+        spawn_local(async move { controller.set_appearance(next).await });
+    }
+
     pub(super) fn set_refresh(&self, index: usize) {
         self.pick(PickerKind::LayoutRefresh, index);
     }

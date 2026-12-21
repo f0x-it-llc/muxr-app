@@ -10,7 +10,8 @@ use frust::{
 use frust_glyph::{glyph_stepper, segmented_control};
 
 use crate::features::settings::domain::entities::{
-    AppearancePrefs, CursorStyle, FONT_SIZE_MAX_PX, FONT_SIZE_MIN_PX, font_size_label,
+    AppearancePrefs, CursorStyle, FONT_SIZE_MAX_PX, FONT_SIZE_MIN_PX, PANE_GAP_MAX_PX,
+    PANE_GAP_STEP_PX, font_size_label,
 };
 use crate::features::settings::presentation::app_pages::AppSettingsState;
 use crate::ui::palette::{Palette, active_theme, inked};
@@ -26,6 +27,8 @@ use super::rows::{
 use super::theme_row::{ThemeRow, theme_card, theme_switch};
 
 const PINCH_CAPTION: &str = "or pinch in a pane";
+const GAP_CAPTION: &str = "pane spacing";
+const GAP_SUBLINE: &str = "space inside each pane frame; applies to the tablet layout";
 const UPGRADE_TITLE: &str = "Muxr Pro";
 const UPGRADE_COPY: &str = "Every theme, more servers and the server monitor. One-time purchase.";
 const UPGRADE_LABEL: &str = "Upgrade";
@@ -148,6 +151,8 @@ fn controls_column(detail: &TerminalDetail<'_>, colors: &Palette) -> AnyView<App
     blocks.push(size_row(detail.prefs, colors));
     blocks.push(spaced(any(caption("cursor", colors))));
     blocks.push(cursor_row(detail.prefs.cursor_style));
+    blocks.push(spaced(any(caption(GAP_CAPTION, colors))));
+    blocks.push(gap_row(detail.prefs.pane_gap_px, colors));
     any(stretch_column(blocks).gap(DETAIL_GAP))
 }
 
@@ -220,6 +225,24 @@ fn size_row(prefs: &AppearancePrefs, colors: &Palette) -> AnyView<AppSettingsSta
         flexible(
             1,
             text(PINCH_CAPTION).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
+        ),
+    ])
+    .gap(spacing::BASE))
+}
+
+fn gap_row(gap_px: u32, colors: &Palette) -> AnyView<AppSettingsState> {
+    let theme = active_theme();
+    let stepper = glyph_stepper::<AppSettingsState>(f64::from(gap_px))
+        .range(0.0, f64::from(PANE_GAP_MAX_PX))
+        .step(f64::from(PANE_GAP_STEP_PX))
+        .width(VALUE_WIDTH)
+        .format(|value| font_size_label(value as u32))
+        .on_change(|state: &mut AppSettingsState, value| state.actions.set_pane_gap(value as u32));
+    any(centered_row(vec![
+        inflexible(stepper),
+        flexible(
+            1,
+            text(GAP_SUBLINE).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
         ),
     ])
     .gap(spacing::BASE))

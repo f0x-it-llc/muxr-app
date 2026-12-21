@@ -527,6 +527,7 @@ fn a_settings_change_reaches_the_live_panes_widget_inputs() {
                 font_size_px: 14,
                 cursor_style: SettingsCursorStyle::Underline,
                 theme_id: "muxr-dark".to_string(),
+                pane_gap_px: 12,
             })
             .await;
     }));
@@ -583,6 +584,7 @@ fn an_idle_poll_with_unchanged_prefs_writes_nothing() {
                 font_size_px: 14,
                 cursor_style: SettingsCursorStyle::Underline,
                 theme_id: "muxr-dark".to_string(),
+                pane_gap_px: 12,
             })
             .await;
     }));

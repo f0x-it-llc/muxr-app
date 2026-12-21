@@ -96,6 +96,8 @@ pub struct TerminalController {
     /// Seeded with the shipped default so the first live frame is right before the prefs read lands.
     pub cursor_style: RwSignal<term::CursorStyle>,
     pub font_size: RwSignal<f32>,
+    /// The workbench's spacing between a pane's frame and its content, in logical pixels.
+    pub pane_gap_px: RwSignal<u32>,
     pub font_family: RwSignal<FontFamily>,
     /// Resolved once by the factory, never per poll tick.
     preferences: Arc<dyn PreferencesRepository + Send + Sync>,
@@ -155,6 +157,8 @@ pub struct AttachTarget {
 
 /// Transcribed from settings' `Preferences::defaults()`.
 const DEFAULT_LIVE_FONT_SIZE: f32 = 12.0;
+/// The design's frame padding, shown until the preference read lands.
+const DEFAULT_PANE_GAP_PX: u32 = 12;
 
 /// `PreferencesRepository` has no push seam; `sessions`' own 3s cadence.
 const APPEARANCE_POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -398,6 +402,7 @@ impl TerminalController {
             bound_connection_id: Mutex::new(String::new()),
             cursor_style: RwSignal::new(term::CursorStyle::Block),
             font_size: RwSignal::new(DEFAULT_LIVE_FONT_SIZE),
+            pane_gap_px: RwSignal::new(DEFAULT_PANE_GAP_PX),
             font_family: RwSignal::new(fonts::default_terminal_family()),
             preferences,
             appearance_writes: AtomicU64::new(0),
@@ -2371,6 +2376,10 @@ impl TerminalController {
             self.font_size.set(font_size);
             wrote = true;
         }
+        if self.pane_gap_px.get_untracked() != prefs.appearance.pane_gap_px {
+            self.pane_gap_px.set(prefs.appearance.pane_gap_px);
+            wrote = true;
+        }
         let font_family = fonts::resolve_terminal_family(&prefs.appearance.font_family);
         if self.font_family.get_untracked() != font_family {
             self.font_family.set(font_family);
@@ -2994,7 +3003,7 @@ mod tests {
     use crate::features::sessions::data::repositories::MockSessionsRepository;
     use crate::features::sessions::data::repositories::mock_sessions_repository::SEEDED_DEV_ID;
     use crate::features::settings::data::repositories::MockPreferencesRepository;
-    use crate::features::settings::domain::entities::AppearancePrefs;
+    use crate::features::settings::domain::entities::{AppearancePrefs, Preferences};
     use crate::features::terminal::data::feeds::grpc_feed::ResumeTarget;
     use crate::features::terminal::data::repositories::MockTerminalRepository;
 
@@ -6397,6 +6406,7 @@ mod tests {
             font_size_px: 12,
             cursor_style: SettingsCursorStyle::Block,
             theme_id: "muxr-dark".to_string(),
+            pane_gap_px: 12,
         }));
 
         block_on(c.refresh_appearance());
@@ -6424,6 +6434,7 @@ mod tests {
             font_size_px: 12,
             cursor_style: SettingsCursorStyle::Block,
             theme_id: "muxr-dark".to_string(),
+            pane_gap_px: 12,
         }));
 
         block_on(c.refresh_appearance());
@@ -6435,6 +6446,22 @@ mod tests {
     }
 
     #[test]
+    fn refresh_appearance_follows_the_stored_pane_gap() {
+        let prefs = Arc::new(MockPreferencesRepository::seeded());
+        let c = controller_over(&prefs);
+        assert_eq!(c.pane_gap_px.get_untracked(), 12);
+        let stored = AppearancePrefs {
+            pane_gap_px: 4,
+            ..Preferences::defaults().appearance
+        };
+        let _ = block_on(prefs.save_appearance(stored));
+
+        block_on(c.refresh_appearance());
+
+        assert_eq!(c.pane_gap_px.get_untracked(), 4);
+    }
+
+    #[test]
     fn a_second_identical_poll_writes_the_font_family_signal_nothing_further() {
         let prefs = Arc::new(MockPreferencesRepository::seeded());
         let c = controller_over(&prefs);
@@ -6443,6 +6470,7 @@ mod tests {
             font_size_px: 12,
             cursor_style: SettingsCursorStyle::Block,
             theme_id: "muxr-dark".to_string(),
+            pane_gap_px: 12,
         }));
 
         block_on(c.refresh_appearance());

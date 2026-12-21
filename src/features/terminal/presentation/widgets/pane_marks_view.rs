@@ -1,6 +1,6 @@
-//! The paint-only layer over the workbench grid: agent chips, a ring on the focused pane and a
-//! veil while the link is down. It claims no pointer event, and it places every mark at layout
-//! from the grid's measured cells, so a resize or font change moves them with no rebuild.
+//! The paint-only layer over the workbench grid: each pane's rounded frame with its title in the
+//! top border at the left, the agent chip on it at the right, and the link-down veil. It claims
+//! no pointer event and lays every mark out from the grid's measured cells.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,13 +16,20 @@ use crate::features::terminal::domain::entities::{AgentMark, PaneEntry};
 use crate::ui::agent_marks::status_tone;
 use crate::ui::palette::{Palette, active_theme, inked};
 
-use super::super::pane_marks::{PaneMark, pane_marks};
+use super::super::pane_marks::{PaneGap, PaneMark, pane_marks};
 use super::super::term::SelectionSeam;
 
 const CHIP_PAD_X: f64 = 8.0;
 const CHIP_PAD_Y: f64 = 2.0;
-const RING_WIDTH: f64 = 1.0;
-const RING_TOLERANCE: f64 = 0.1;
+const FRAME_WIDTH: f64 = 1.0;
+const FRAME_RADIUS: f64 = 5.0;
+const FRAME_TOLERANCE: f64 = 0.1;
+/// The title's notch sits this far in from the frame's left edge, padded 6 px either side.
+const TITLE_INSET: f64 = 10.0;
+const TITLE_PAD_X: f64 = 6.0;
+/// Room kept between the title and the chip, or the frame's right edge when there is no chip.
+const TITLE_CLEARANCE: f64 = 8.0;
+const ELLIPSIS: char = '\u{2026}';
 const WORKING_WASH: f32 = 0.16;
 const VEIL_ALPHA: f32 = 0.5;
 
@@ -35,16 +42,20 @@ pub struct MarksSpec {
     pub pane_attached: bool,
     /// Draws the veil that takes the grid to half strength.
     pub dim: bool,
+    pub gap: PaneGap,
     pub now_unix_s: u64,
     pub ink: MarksInk,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct MarksInk {
-    pub ring: Color,
+    /// The focused pane's border and title: the theme's accent, never a status colour.
+    pub focus: Color,
+    pub frame: Color,
     pub veil: Color,
-    pub label_fill: Color,
-    pub label_ink: Color,
+    /// Behind the title, where it breaks the border: the stage's fill.
+    pub notch: Color,
+    pub title: Color,
     pub blocked: Color,
     pub working: Color,
     pub done: Color,
@@ -55,10 +66,11 @@ pub struct MarksInk {
 impl MarksInk {
     pub fn from_palette(colors: &Palette) -> Self {
         Self {
-            ring: colors.success,
+            focus: colors.amber,
+            frame: colors.outline,
             veil: colors.void,
-            label_fill: colors.surface,
-            label_ink: colors.fg_muted,
+            notch: colors.well,
+            title: colors.fg_muted,
             blocked: status_tone(colors, AgentStatus::Blocked),
             working: status_tone(colors, AgentStatus::Working),
             done: status_tone(colors, AgentStatus::Done),
@@ -116,11 +128,27 @@ pub fn chip_text(agent: &AgentMark, now_unix_s: u64) -> String {
     }
 }
 
-/// A pane-attached backend streams one pane, so one frame label stands in for the chips.
-fn frame_label(mark: &PaneMark) -> Option<String> {
-    mark.title
-        .clone()
-        .or_else(|| mark.agent.as_ref().map(|agent| agent.kind.clone()))
+impl MarksInk {
+    /// Only focus picks the border: an agent's status never colours it.
+    fn border(&self, mark: &PaneMark) -> Color {
+        if mark.focused { self.focus } else { self.frame }
+    }
+
+    fn title_ink(&self, mark: &PaneMark) -> Color {
+        if mark.focused { self.focus } else { self.title }
+    }
+}
+
+/// The title's backing: it breaks the top border `TITLE_INSET` from the frame's left edge, centred
+/// on the border line.
+fn notch_of(frame_x: f64, frame_y: f64, text: Size) -> Rect {
+    let left = frame_x + TITLE_INSET;
+    Rect::new(
+        left,
+        frame_y - text.height / 2.0,
+        left + text.width + TITLE_PAD_X * 2.0,
+        frame_y + text.height / 2.0,
+    )
 }
 
 pub struct PaneMarksView {
@@ -135,12 +163,18 @@ struct Chip {
     ink: Color,
 }
 
+struct Title {
+    notch: Rect,
+    layout: TextLayout,
+}
+
 pub struct PaneMarksWidget {
     seam: SelectionSeam,
     spec: MarksSpec,
     marks: Vec<PaneMark>,
     chips: Vec<Chip>,
     laid: Vec<Option<(Rect, TextLayout)>>,
+    titles: Vec<Option<Title>>,
     area: Size,
 }
 
@@ -152,29 +186,16 @@ impl PaneMarksWidget {
             marks: Vec::new(),
             chips: Vec::new(),
             laid: Vec::new(),
+            titles: Vec::new(),
             area: Size::ZERO,
         };
         widget.chips = widget.chips_of();
         widget
     }
 
+    /// Every pane with an agent has one; a pane-attached grid lays out only its own pane's.
     fn chips_of(&self) -> Vec<Chip> {
         let spec = &self.spec;
-        if spec.pane_attached {
-            let marks = pane_marks(&spec.panes, self.geometry_or_unit(), false, false, true);
-            return marks
-                .first()
-                .and_then(|mark| {
-                    frame_label(mark).map(|text| Chip {
-                        pane_id: mark.pane_id,
-                        text,
-                        fill: spec.ink.label_fill,
-                        ink: spec.ink.label_ink,
-                    })
-                })
-                .into_iter()
-                .collect();
-        }
         spec.panes
             .iter()
             .filter_map(|pane| {
@@ -190,20 +211,32 @@ impl PaneMarksWidget {
             .collect()
     }
 
-    fn geometry_or_unit(&self) -> super::super::term::geometry::CellGeometry {
-        self.seam
-            .metrics()
-            .unwrap_or(super::super::term::geometry::CellGeometry {
-                font_size: 1.0,
-                width: 1.0,
-                height: 1.0,
-                cols: 1,
-                rows: 1,
-            })
-    }
-
     fn style(ink: Color) -> TextStyle {
         inked(&active_theme().type_scale.label_small, ink)
+    }
+
+    /// The title cut with an ellipsis until it fits `room`, `None` when nothing of it would.
+    fn fitted_title(
+        text_ctx: &mut TextContext,
+        style: &TextStyle,
+        title: &str,
+        room: f64,
+    ) -> Option<TextLayout> {
+        let mut text = title.to_string();
+        loop {
+            let layout = text_ctx.layout(&text, style, None);
+            if layout.size().width <= room {
+                return Some(layout);
+            }
+            text.pop()?;
+            while text.ends_with(ELLIPSIS) {
+                text.pop();
+            }
+            if text.is_empty() {
+                return None;
+            }
+            text.push(ELLIPSIS);
+        }
     }
 }
 
@@ -234,6 +267,7 @@ impl Widget for PaneMarksWidget {
         let Some(geometry) = self.seam.metrics() else {
             self.marks.clear();
             self.laid.clear();
+            self.titles.clear();
             self.area = Size::ZERO;
             return bc.constrain(Size::ZERO);
         };
@@ -244,10 +278,8 @@ impl Widget for PaneMarksWidget {
             spec.tab_fullscreen,
             spec.floating_visible,
             spec.pane_attached,
+            spec.gap,
         );
-        if spec.pane_attached {
-            self.chips = self.chips_of();
-        }
         let text_ctx = ctx.text_context::<TextContext>();
         self.laid = self
             .marks
@@ -264,13 +296,32 @@ impl Widget for PaneMarksWidget {
                     size.width + CHIP_PAD_X * 2.0,
                     size.height + CHIP_PAD_Y * 2.0,
                 );
+                let left = (anchor.x - width).max(mark.frame.x);
                 let rect = Rect::new(
-                    (anchor.x - width).max(mark.rect.x),
+                    left,
                     anchor.y - height / 2.0,
-                    (anchor.x - width).max(mark.rect.x) + width,
+                    left + width,
                     anchor.y + height / 2.0,
                 );
                 Some((rect, layout))
+            })
+            .collect();
+        self.titles = self
+            .marks
+            .iter()
+            .zip(&self.laid)
+            .map(|(mark, chip)| {
+                let text = mark.title.as_deref()?;
+                let title_style = Self::style(spec.ink.title_ink(mark));
+                let right = chip
+                    .as_ref()
+                    .map_or(mark.frame.x + mark.frame.width, |c| c.0.x0)
+                    - TITLE_CLEARANCE;
+                let room = right - (mark.frame.x + TITLE_INSET) - TITLE_PAD_X * 2.0;
+                let layout = Self::fitted_title(text_ctx, &title_style, text, room)?;
+                let size = layout.size();
+                let notch = notch_of(mark.frame.x, mark.frame.y, size);
+                Some(Title { notch, layout })
             })
             .collect();
         self.area = geometry.grid_size();
@@ -283,18 +334,26 @@ impl Widget for PaneMarksWidget {
         if self.spec.dim {
             scene.fill_rect(origin, self.area, ink.veil.with_alpha(VEIL_ALPHA));
         }
-        if !self.spec.pane_attached {
-            for mark in self.marks.iter().filter(|mark| mark.focused) {
-                let rect = RoundedRect::new(
-                    RING_WIDTH / 2.0,
-                    RING_WIDTH / 2.0,
-                    (mark.rect.width - RING_WIDTH / 2.0).max(RING_WIDTH),
-                    (mark.rect.height - RING_WIDTH / 2.0).max(RING_WIDTH),
-                    0.0,
-                );
-                let path: BezPath = rect.to_path(RING_TOLERANCE);
-                let at = Point::new(origin.x + mark.rect.x, origin.y + mark.rect.y);
-                scene.stroke_path(at, &path, RING_WIDTH, &Brush::Solid(ink.ring));
+        for mark in &self.marks {
+            let frame = mark.frame;
+            let half = FRAME_WIDTH / 2.0;
+            let outline = RoundedRect::new(
+                half,
+                half,
+                (frame.width - half).max(FRAME_WIDTH),
+                (frame.height - half).max(FRAME_WIDTH),
+                FRAME_RADIUS,
+            );
+            let path: BezPath = outline.to_path(FRAME_TOLERANCE);
+            let at = Point::new(origin.x + frame.x, origin.y + frame.y);
+            scene.stroke_path(at, &path, FRAME_WIDTH, &Brush::Solid(ink.border(mark)));
+        }
+        for title in self.titles.iter().flatten() {
+            let at = Point::new(origin.x + title.notch.x0, origin.y + title.notch.y0);
+            scene.fill_rect(at, title.notch.size(), ink.notch);
+            let text_at = Point::new(at.x + TITLE_PAD_X, at.y);
+            for run in title.layout.to_scene_runs(text_at) {
+                scene.draw_glyph_run(run);
             }
         }
         for (mark, laid) in self.marks.iter().zip(&self.laid) {
@@ -332,5 +391,68 @@ impl Widget for PaneMarksWidget {
 
     fn hit_test_self(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::terminal::presentation::pane_marks::PixelRect;
+
+    fn ink() -> MarksInk {
+        MarksInk::from_palette(&Palette::from_theme(&active_theme()))
+    }
+
+    fn mark(focused: bool, status: Option<AgentStatus>) -> PaneMark {
+        let rect = PixelRect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 50.0,
+        };
+        PaneMark {
+            pane_id: 1,
+            rect,
+            frame: rect,
+            chip_anchor: None,
+            focused,
+            agent: status.map(|status| AgentMark {
+                kind: "claude".into(),
+                name: None,
+                status,
+                state_since_unix_s: None,
+            }),
+            title: Some("shell".into()),
+        }
+    }
+
+    #[test]
+    fn the_focused_frame_takes_the_accent_and_the_rest_the_outline() {
+        let ink = ink();
+        let colors = Palette::from_theme(&active_theme());
+        assert_eq!(ink.border(&mark(true, None)), colors.amber);
+        assert_eq!(ink.border(&mark(false, None)), colors.outline);
+        assert_eq!(ink.title_ink(&mark(true, None)), colors.amber);
+        assert_eq!(ink.title_ink(&mark(false, None)), colors.fg_muted);
+    }
+
+    #[test]
+    fn no_agent_status_colours_a_border() {
+        let ink = ink();
+        for status in [
+            AgentStatus::Blocked,
+            AgentStatus::Working,
+            AgentStatus::Done,
+            AgentStatus::Idle,
+        ] {
+            assert_eq!(ink.border(&mark(true, Some(status))), ink.focus);
+            assert_eq!(ink.border(&mark(false, Some(status))), ink.frame);
+        }
+    }
+
+    #[test]
+    fn the_title_notch_starts_ten_in_and_is_centred_on_the_border() {
+        let notch = notch_of(20.0, 40.0, Size::new(30.0, 16.0));
+        assert_eq!(notch, Rect::new(30.0, 32.0, 72.0, 48.0));
     }
 }
