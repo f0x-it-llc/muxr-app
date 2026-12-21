@@ -13,12 +13,16 @@ use frust_text::TextContext;
 use kurbo::{Point, Size};
 
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::settings::domain::entities::{
+    Orientation, RailMemory, RailState, WorkbenchPrefs,
+};
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
 };
 use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
 use muxr::routes::{BarTitle, app_nav};
 use muxr::workbench::navigator::source::NavigatorSource;
+use muxr::workbench::presentation::workbench_prefs_handle;
 use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
 
@@ -30,6 +34,8 @@ use support::{
 
 const TABLET: Size = Size::new(1194.0, 834.0);
 const PHONE: Size = Size::new(390.0, 844.0);
+/// Portrait and still the Full band, so the rail is the remembered portrait state.
+const LARGE_PORTRAIT: Size = Size::new(1032.0, 1376.0);
 const DEADLINE: Duration = Duration::from_secs(5);
 /// Longer than the mock's own latency, so a verb that was going to land has.
 const QUIET: Duration = Duration::from_millis(400);
@@ -264,6 +270,39 @@ fn the_navigator_and_focus_chords_change_the_laid_out_columns() {
     );
     h.press(character("|"), true, false);
     assert!(h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL));
+}
+
+#[test]
+fn the_focus_chord_acts_on_the_portrait_rail_in_a_portrait_window() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(LARGE_PORTRAIT);
+    workbench_prefs_handle().publish(WorkbenchPrefs {
+        enabled: true,
+        rail: RailMemory::new(RailState::Strip, RailState::Expanded),
+    });
+    h.settle();
+    let rail = |o| workbench_prefs_handle().get_untracked().rail.get(o);
+
+    h.press(character("|"), true, false);
+    assert_eq!(
+        rail(Orientation::Portrait),
+        RailState::Hidden,
+        "focus hides the portrait rail"
+    );
+    assert_eq!(
+        rail(Orientation::Landscape),
+        RailState::Strip,
+        "landscape untouched"
+    );
+
+    h.press(character("|"), true, false);
+    assert_eq!(
+        rail(Orientation::Portrait),
+        RailState::Expanded,
+        "and brings it back"
+    );
+    assert_eq!(rail(Orientation::Landscape), RailState::Strip);
 }
 
 #[test]
