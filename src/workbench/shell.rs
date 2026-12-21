@@ -369,7 +369,11 @@ pub(crate) fn workbench_page(
         }
     });
     let colors = Palette::from_theme(&active_theme());
-    let orientation = Rc::new(Cell::new(Orientation::Landscape));
+    let orientation = Rc::new(Cell::new(if index == 1 {
+        Orientation::Portrait
+    } else {
+        Orientation::Landscape
+    }));
     let overlay_ok = rails[index] == RailState::Hidden;
     if !overlay_ok && ui.overlay_open.get_untracked() {
         spawn_local(async move { ui.close_overlay() });

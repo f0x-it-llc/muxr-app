@@ -24,7 +24,7 @@ use muxr::features::sessions::presentation::pages::{
     rain_overlay_builds_for_tests, set_loading_rain_for_tests,
 };
 use muxr::features::settings::domain::entities::WorkbenchPrefs;
-use muxr::features::settings::domain::entities::{RailMemory, RailState};
+use muxr::features::settings::domain::entities::{Orientation, RailMemory, RailState};
 use muxr::routes::app_nav;
 use muxr::workbench::presentation::workbench_prefs_handle;
 use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
@@ -537,6 +537,26 @@ fn the_columns_glide_to_their_widths_and_a_reduced_motion_theme_snaps() {
     h.timed_frame();
     h.timed_frame();
     assert_eq!(h.widths(), (0.0, 0.0), "reduce_motion snaps");
+}
+
+#[test]
+fn the_tab_bar_rail_button_acts_on_the_portrait_rail_in_portrait() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LARGE_PORTRAIT, true);
+    rails(RailState::Strip, RailState::Hidden);
+    h.park();
+    h.attach_terminal();
+
+    h.tap_label("Show rail");
+    let memory = workbench_prefs_handle().get_untracked().rail;
+    assert_eq!(memory.get(Orientation::Portrait), RailState::Expanded);
+    assert_eq!(memory.get(Orientation::Landscape), RailState::Strip);
+
+    h.tap_label("Collapse navigator");
+    let memory = workbench_prefs_handle().get_untracked().rail;
+    assert_eq!(memory.get(Orientation::Portrait), RailState::Strip);
+    assert_eq!(memory.get(Orientation::Landscape), RailState::Strip);
 }
 
 #[test]
