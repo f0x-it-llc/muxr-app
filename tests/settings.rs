@@ -5923,9 +5923,15 @@ mod workbench_settings {
     const PANE_SIDE_INSET: f64 = 28.0;
     const PANE_HEADER_GAP: f64 = 18.0;
 
+    /// The card raised for the mock rig's blocked agent, when it shows (not every band shows it).
     fn clear_needs_you(wb: &mut Wb) {
-        wb.until("the needs-you card", |wb| wb.listed(DISMISS));
-        wb.tap_label(DISMISS);
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until && !wb.listed(DISMISS) {
+            wb.pump();
+        }
+        if wb.listed(DISMISS) {
+            wb.tap_label(DISMISS);
+        }
     }
 
     fn area(b: &Rect) -> f64 {
@@ -5939,7 +5945,7 @@ mod workbench_settings {
             .iter()
             .filter(|(_, node)| node.role() == Role::ScrollView)
             .filter_map(|(_, node)| node.bounds())
-            .filter(|b| b.y0 == 56.0 && b.x1 == wb.size.width)
+            .filter(|b| b.y0 >= 56.0 && (b.x1 - wb.size.width).abs() < 0.5)
             .max_by(|a, b| area(a).total_cmp(&area(b)))
             .expect("the detail pane scrolls")
     }
@@ -5980,36 +5986,40 @@ mod workbench_settings {
     fn the_connection_card_sits_inside_the_detail_pane_under_a_gap() {
         let _g = serial();
         let _ambient = setup();
-        let mut wb = Wb::connected(FULL);
-        wb.push(&server_at("connection"));
-        clear_needs_you(&mut wb);
-        let pane = detail_pane(&wb);
-        let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("TLS"));
-        assert_inset(card, pane, "the card");
-        assert!(
-            card.y0 - pane.y0 >= PANE_HEADER_GAP,
-            "the card {card:?} is too close under the header of {pane:?}"
-        );
+        for size in [FULL, PORTRAIT] {
+            let mut wb = Wb::connected(size);
+            wb.push(&server_at("connection"));
+            clear_needs_you(&mut wb);
+            let pane = detail_pane(&wb);
+            let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("TLS"));
+            assert_inset(card, pane, "the card");
+            assert!(
+                card.y0 - pane.y0 >= PANE_HEADER_GAP,
+                "{size:?}: the card {card:?} is too close under the header of {pane:?}"
+            );
+        }
     }
 
     #[test]
     fn a_font_row_aligns_with_its_caption_and_stays_inside_the_pane() {
         let _g = serial();
         let _ambient = setup();
-        let mut wb = Wb::connected(FULL);
-        wb.push(&app_at("terminal"));
-        clear_needs_you(&mut wb);
-        let pane = detail_pane(&wb);
-        let caption = wb.bounds("FONT FAMILY");
-        wb.until("the font rows", |wb| first_row_below(wb, caption).is_some());
-        let row = first_row_below(&wb, caption).expect("a font row follows the caption");
-        assert_eq!(row.x0, caption.x0);
-        let list = smallest_around(&wb, Role::ScrollView, row);
-        assert!(
-            list.x0 >= pane.x0 && list.x1 <= pane.x1 && list.x0 < caption.x0,
-            "the font list {list:?} strays from {pane:?}"
-        );
-        assert_inset(row, pane, "the font row");
+        for size in [FULL, PORTRAIT] {
+            let mut wb = Wb::connected(size);
+            wb.push(&app_at("terminal"));
+            clear_needs_you(&mut wb);
+            let pane = detail_pane(&wb);
+            let caption = wb.bounds("FONT FAMILY");
+            wb.until("the font rows", |wb| first_row_below(wb, caption).is_some());
+            let row = first_row_below(&wb, caption).expect("a font row follows the caption");
+            assert_eq!(row.x0, caption.x0, "{size:?}");
+            let list = smallest_around(&wb, Role::ScrollView, row);
+            assert!(
+                list.x0 >= pane.x0 && list.x1 <= pane.x1 && list.x0 < caption.x0,
+                "{size:?}: the font list {list:?} strays from {pane:?}"
+            );
+            assert_inset(row, pane, "the font row");
+        }
     }
 
     #[test]
