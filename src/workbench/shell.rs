@@ -13,8 +13,8 @@ use frust::authoring::{
 };
 use frust::{
     Component, CrossAxisAlignment, Get, GetUntracked, NavigatorController, Owner, RwSignal, Set,
-    SizedBox, WindowInsets, WindowMetrics, any, column, component, navigator, provide_context, row,
-    safe_area, semantics, shortcuts, spawn_local, stack,
+    SizedBox, WindowInsets, WindowMetrics, any, column, component, container, navigator,
+    provide_context, row, safe_area, semantics, shortcuts, spawn_local, stack,
 };
 
 use crate::AppState;
@@ -501,6 +501,9 @@ pub(crate) fn workbench_page(
                 &orientation,
             ))
             .cross_axis(CrossAxisAlignment::Stretch);
+        // The rail's colour runs under the status bar; its content starts below it.
+        let rail_panel =
+            container(safe_area(rail_panel).bottom(false).right(false)).fill(colors.surface);
         if immersive {
             any(with_exit_row(rail_panel, &runner, &colors))
         } else {

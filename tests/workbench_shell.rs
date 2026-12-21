@@ -9,7 +9,9 @@ use std::sync::OnceLock;
 
 use frust::{AnyView, Component, GetUntracked, Update};
 use frust_core::accesskit::{NodeId, Role};
-use frust_core::{CornerInset, CornerInsets, PointerPhase, RenderRoot, WindowInsets};
+use frust_core::{
+    CornerInset, CornerInsets, PointerPhase, RenderRoot, WindowEdgeInsets, WindowInsets,
+};
 use frust_reactive::{ReactiveRuntime, TrackedScope};
 use frust_text::TextContext;
 use kurbo::{Point, Size};
@@ -627,6 +629,38 @@ fn the_drawer_closes_on_the_scrim_on_a_swipe_back_and_on_back() {
     h.event(PointerPhase::Move, Point::new(60.0, 600.0));
     h.event(PointerPhase::Up, Point::new(60.0, 600.0));
     assert!(!h.overlay_open(), "a swipe back");
+}
+
+#[test]
+fn the_drawer_starts_below_the_status_bar_and_fills_the_band_above() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(PORTRAIT, true);
+    let status_bar = 24.0;
+    h.root.set_insets(WindowInsets::new(
+        WindowEdgeInsets::new(0.0, status_bar, 0.0, 0.0),
+        WindowEdgeInsets::ZERO,
+    ));
+    WorkbenchUi::ensure().open_overlay();
+    h.park();
+    assert!(h.overlay_open());
+
+    for label in [STRIP_LABEL, NAVIGATOR_LABEL] {
+        let top = h.top_of(label).expect(label);
+        assert!(top >= status_bar, "{label} starts at {top}");
+    }
+    let surface = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline()).surface;
+    let scene = h.settle();
+    assert!(
+        scene.rounded_fills.iter().any(|(origin, size, _, color)| {
+            *color == surface
+                && origin.x.abs() < 0.5
+                && origin.y.abs() < 0.5
+                && (size.width - 328.0).abs() < 0.5
+                && size.height >= status_bar
+        }),
+        "the rail colour fills the band under the status bar"
+    );
 }
 
 #[test]
