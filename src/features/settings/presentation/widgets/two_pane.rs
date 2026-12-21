@@ -1,21 +1,25 @@
 //! The workbench's settings arrangement: a 240 px section list beside the selected section's
-//! detail, on Glyph's two-pane scaffold. The selected section is the route, so a tap navigates.
+//! detail, composed from the app's own list row. The selected section is the route, so a tap
+//! navigates.
 
 use std::rc::Rc;
 
 use frust::{
     Align, Alignment, AnyView, ButtonStyle, CrossAxisAlignment, EdgeInsets, Padding, SizedBox,
-    View, any, button, flexible, inflexible, row, stack, text,
+    View, any, button, column, flexible, inflexible, row, scroll_view, stack, text,
 };
-use frust_glyph::{glyph_two_pane, pane_section};
+use frust_glyph::section_header;
 
-use crate::responsive::FULL_BAND_MIN_WIDTH_PX;
 use crate::routes::{
     APP_SETTINGS_ROUTE, Nav, SETTINGS_ROUTE, TOKENS_ROUTE, settings_section_location,
 };
+use crate::ui::list_row::{SelectedTone, list_row};
 use crate::ui::palette::{Palette, active_theme, inked};
+use crate::ui::spacing;
 
-use super::rows::{DETAIL_HEADER_TOP, ROW_GAP, ROW_PAD_X, centered_row, page_tone};
+use super::rows::{
+    DETAIL_HEADER_TOP, HAIRLINE, ROW_GAP, ROW_PAD_X, centered_row, page_tone, rounded_fill,
+};
 
 /// The detail header, which is the stage's top bar while a settings route shows.
 pub const HEADER_HEIGHT: f64 = 56.0;
@@ -23,6 +27,12 @@ pub const HEADER_HEIGHT: f64 = 56.0;
 pub const BACK_ROW_HEIGHT: f64 = 44.0;
 const LIST_WIDTH: f64 = 240.0;
 const LIST_TITLE_SIZE: f32 = 15.0;
+const LIST_PAD_X: f64 = spacing::MD;
+const LIST_PAD_Y: f64 = spacing::MD;
+const LIST_ROW_GAP: f64 = 2.0;
+const LIST_ROW_HEIGHT: f64 = 38.0;
+const LIST_ROW_TITLE_SIZE: f32 = 12.5;
+const BACK_LABEL: &str = "\u{2039} Back";
 const TITLE_SIZE: f32 = 20.0;
 const SUBTITLE_SIZE: f32 = 11.5;
 const FOOT_BUTTON_HEIGHT: f64 = 40.0;
@@ -159,35 +169,97 @@ pub(in super::super) fn two_pane<S: 'static>(
     } else {
         None
     };
-    let entries = sections
-        .iter()
-        .map(|(section, group)| pane_section(section.title()).group(group.clone()))
-        .collect();
     let order: Vec<Section> = sections.iter().map(|(section, _)| *section).collect();
 
     let (full, current) = (pane.full, pane.selected);
     let (pusher, popper) = (nav.clone(), nav.clone());
-    let scaffold = glyph_two_pane(entries, detail)
-        .selected(shown)
-        .on_select(move |_state: &mut S, index: usize| {
-            let Some(section) = order.get(index).copied() else {
-                return;
-            };
-            if full {
-                if section != current {
-                    pusher.switch_leaf(&section.location());
-                }
-            } else {
-                pusher.push(&section.location());
+    let on_select: Rc<dyn Fn(usize)> = Rc::new(move |index: usize| {
+        let Some(section) = order.get(index).copied() else {
+            return;
+        };
+        if full {
+            if section != current {
+                pusher.switch_leaf(&section.location());
             }
-        })
-        .on_back(move |_state: &mut S| popper.pop())
-        .list_width(LIST_WIDTH)
-        .breakpoint(FULL_BAND_MIN_WIDTH_PX)
-        .list_header(list_header::<S>(pane.navigator.clone(), colors))
-        .detail_header(header);
+        } else {
+            pusher.push(&section.location());
+        }
+    });
+    let list = section_list::<S>(&sections, shown, &on_select);
+    let list_column = column::<S>()
+        .cross_axis(CrossAxisAlignment::Stretch)
+        .child(list_header::<S>(pane.navigator.clone(), colors))
+        .flex(1, list);
+    let body = if pane.full {
+        any(row::<S>()
+            .cross_axis(CrossAxisAlignment::Stretch)
+            .child(SizedBox::<S>(Some(LIST_WIDTH), None).child(list_column))
+            .child(rounded_fill(
+                SizedBox::<S>(Some(HAIRLINE), None),
+                colors.hairline,
+                0.0,
+            ))
+            .flex(
+                1,
+                column::<S>()
+                    .cross_axis(CrossAxisAlignment::Stretch)
+                    .child(header)
+                    .flex(1, detail),
+            ))
+    } else if pane.detail_open {
+        any(column::<S>()
+            .cross_axis(CrossAxisAlignment::Stretch)
+            .child(back_row::<S>(move || popper.pop(), colors))
+            .child(header)
+            .flex(1, detail))
+    } else {
+        any(list_column)
+    };
     let foot = foot.filter(|_| footed).map(list_foot);
-    page_tone(stack().child(scaffold).children(foot), colors)
+    page_tone(stack().child(body).children(foot), colors)
+}
+
+/// The grouped section list: a caption per group and one row per section, the selected one
+/// washed in the accent.
+fn section_list<S: 'static>(
+    sections: &[(Section, String)],
+    selected: Option<usize>,
+    on_select: &Rc<dyn Fn(usize)>,
+) -> AnyView<S> {
+    let mut list = column::<S>()
+        .cross_axis(CrossAxisAlignment::Stretch)
+        .gap(LIST_ROW_GAP);
+    let mut group: Option<&str> = None;
+    for (index, (section, caption)) in sections.iter().enumerate() {
+        if group != Some(caption.as_str()) {
+            group = Some(caption.as_str());
+            list = list.child(section_header::<S>(caption.as_str()));
+        }
+        let select = Rc::clone(on_select);
+        list = list.child(
+            list_row::<S>(section.title())
+                .selected(selected == Some(index))
+                .tone(SelectedTone::Accent)
+                .height(LIST_ROW_HEIGHT)
+                .title_size(LIST_ROW_TITLE_SIZE)
+                .on_press(move |_: &mut S| select(index)),
+        );
+    }
+    any(scroll_view(Padding(
+        EdgeInsets::symmetric(LIST_PAD_X, LIST_PAD_Y),
+        list,
+    )))
+}
+
+/// The one-pane detail's back row, above the header.
+fn back_row<S: 'static>(back: impl Fn() + 'static, colors: &Palette) -> AnyView<S> {
+    any(SizedBox::<S>(None, Some(BACK_ROW_HEIGHT)).child(Padding(
+        EdgeInsets::symmetric(spacing::XS, 0.0),
+        list_row::<S>(BACK_LABEL)
+            .height(BACK_ROW_HEIGHT)
+            .title_ink(colors.amber)
+            .on_press(move |_: &mut S| back()),
+    )))
 }
 
 /// `settings`, led by `Show navigator` while the rail has the navigator tucked away.

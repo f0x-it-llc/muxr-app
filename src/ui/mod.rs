@@ -8,6 +8,7 @@ pub mod agent_marks;
 pub mod backdrop;
 pub mod backend_mark;
 pub mod dialogs;
+pub mod list_row;
 pub mod paint;
 pub mod palette;
 pub mod recency;
