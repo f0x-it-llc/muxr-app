@@ -200,7 +200,7 @@ fn tool(
         .fill(fill)
         .icon_size(TOOL_MARK)
         .box_size(Size::new(TOOL_BOX, TOOL_BOX))
-        .radius(active_theme().shape.small),
+        .radius(super::CONTROL_RADIUS),
         label,
     )
 }
@@ -260,7 +260,7 @@ fn more_button(
         .fill(fill)
         .icon_size(TOOL_MARK)
         .box_size(Size::new(TOOL_BOX, TOOL_BOX))
-        .radius(active_theme().shape.small),
+        .radius(super::CONTROL_RADIUS),
         MORE_LABEL,
     );
     AnchorProbe {
@@ -317,8 +317,8 @@ fn go_to(env: &StageEnv<'_>, compact: bool) -> impl View<AppState> + use<> {
     let runner = Rc::clone(env.runner);
     let press = GestureDetector(
         container(Padding(EdgeInsets::symmetric(spacing::MD, 5.0), content))
-            .border(env.colors.outline, 1.0)
-            .radius(theme.shape.small),
+            .border(env.colors.hairline_strong, 1.0)
+            .radius(super::CONTROL_RADIUS),
     )
     .on_tap(move |_state: &mut AppState| {
         runner.run(CommandId::GoToAnything);

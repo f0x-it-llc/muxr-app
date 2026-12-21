@@ -538,7 +538,7 @@ fn the_columns_paint_through_the_insets_while_their_content_stays_inside_them() 
         "the navigator column"
     );
     assert!(
-        reaching(colors.void, 56.0 + 272.0, TABLET.width),
+        reaching(colors.well, 56.0 + 272.0, TABLET.width),
         "the stage, through the bottom and trailing insets"
     );
 
@@ -1213,4 +1213,30 @@ fn the_key_bar_carries_an_exit_key_only_while_immersive() {
     h.tap_label(EXIT_IMMERSIVE_KEY);
     h.pump_until("the bars", |h| h.shown("Go to anything"));
     assert!(!h.shown(EXIT_IMMERSIVE_KEY));
+}
+
+#[test]
+fn muxr_dark_paints_the_designs_stage_tab_bar_and_navigator_fills() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let scene = h.settle();
+    let bytes = |color: frust::authoring::Color| {
+        [0, 1, 2].map(|i| (color.components[i] * 255.0).round() as u8)
+    };
+    let painted = |color: [u8; 3], height: Option<f64>| {
+        scene.fills.iter().any(|(_, size, fill)| {
+            bytes(*fill) == color && height.is_none_or(|h| (size.height - h).abs() < 0.5)
+        })
+    };
+    let hex = |r, g, b| [r, g, b];
+    let bar_painted = scene.rounded_fills.iter().any(|(_, size, _, fill)| {
+        bytes(*fill) == hex(0x0d, 0x10, 0x16) && (size.height - 40.0).abs() < 0.5
+    });
+    assert!(painted(hex(0x0c, 0x0f, 0x15), None), "the pane well");
+    assert!(bar_painted, "the tab bar");
+    assert!(painted(hex(0x16, 0x1a, 0x23), None), "the navigator");
+    let palette = Palette::from_theme(&active_theme());
+    assert_eq!(bytes(palette.well), hex(0x0c, 0x0f, 0x15));
+    assert_eq!(bytes(palette.bar), hex(0x0d, 0x10, 0x16));
 }

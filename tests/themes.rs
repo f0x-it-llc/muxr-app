@@ -330,3 +330,17 @@ fn themes_gallery() {
     std::fs::write(&path, html).expect("write the gallery");
     assert!(path.is_file());
 }
+
+#[test]
+fn a_community_theme_keeps_its_own_accent_and_surfaces_while_hairlines_follow_its_foreground() {
+    let theme = themed("gruvbox-dark");
+    let scheme = theme.scheme();
+    let p = Palette::from_theme(&theme);
+    assert_eq!(p.amber, scheme.primary);
+    assert_eq!(p.well, scheme.surface_container_lowest);
+    assert_eq!(p.bar, scheme.surface_container_low);
+    assert_eq!(p.hairline, scheme.on_surface.with_alpha(0.07));
+    let dark = Palette::from_theme(&frust_glyph::baseline());
+    assert_eq!(dark.hairline.components[..3], dark.fg.components[..3]);
+    assert_ne!(p.amber, dark.amber);
+}
