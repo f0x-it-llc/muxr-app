@@ -1001,8 +1001,8 @@ fn mirror_stage(
     let actions = &state.actions;
     let controller = &actions.controller;
     let theme = active_theme();
-    // Tracked: mirror output repaints the tiles.
-    let frames = controller.mirror_frames.get();
+    // Tracked: mirror output wakes this build; each tile reshapes on its own pane's generation.
+    let _wake = controller.mirror_frames.get();
     let font_size = controller.font_size.get();
     let family = controller.font_family.get();
     marks.panes.retain(|pane| !pane.is_plugin);
@@ -1034,12 +1034,17 @@ fn mirror_stage(
         let body = match (pane.seed, session.mirror_emulator(pane_id)) {
             _ if pane.unmirrored => TileBody::NotShown,
             (Some(_), Some(emulator)) => TileBody::Mirror(Box::new(
-                term::terminal_grid(emulator, frames, term::terminal_palette(&theme), font_size)
-                    .cursor(controller.cursor_style.get())
-                    .font_family(family.clone())
-                    .label(pane.title.clone())
-                    .read_only(true)
-                    .pinned(state.stage.mirror_pin()),
+                term::terminal_grid(
+                    emulator,
+                    session.mirror_generation(pane_id),
+                    term::terminal_palette(&theme),
+                    font_size,
+                )
+                .cursor(controller.cursor_style.get())
+                .font_family(family.clone())
+                .label(pane.title.clone())
+                .read_only(true)
+                .pinned(state.stage.mirror_pin()),
             )),
             _ => TileBody::Waiting,
         };
@@ -1672,7 +1677,17 @@ impl Actions {
             read_only,
             pane_attached,
         };
-        let focus = (!target.focused).then(|| (tab.key.clone(), target.id, target.is_plugin));
+        // With mirrors up the attach can sit off the multiplexer's focus, so it follows the
+        // menu's pane even where that pane already has the focus.
+        let off_attach = self
+            .controller
+            .pane_mirrors
+            .get_untracked()
+            .panes
+            .iter()
+            .any(|pane| pane.attached && pane.pane_id != target.id);
+        let focus =
+            (!target.focused || off_attach).then(|| (tab.key.clone(), target.id, target.is_plugin));
         let renaming = (target.id, target.is_plugin, target.title.clone());
         let (entries, decode) = (facts.clone(), facts);
         let (actions, selection) = (self.clone(), selection.clone());

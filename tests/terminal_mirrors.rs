@@ -198,6 +198,25 @@ fn an_increment_before_the_first_reset_is_dropped() {
 }
 
 #[test]
+fn a_render_bumps_its_own_panes_generation_only() {
+    let mut rig = Rig::laid_out();
+    rig.send(reset(1, "one"));
+    rig.send(reset(2, "two"));
+    let (one, two) = (rig.mirrors.generation(1), rig.mirrors.generation(2));
+
+    rig.send(increment(2, " more"));
+
+    assert!(rig.mirrors.generation(2) > two);
+    assert_eq!(rig.mirrors.generation(1), one);
+    let two = rig.mirrors.generation(2);
+
+    rig.send(reset(2, "again"));
+
+    assert!(rig.mirrors.generation(2) > two, "a reset bumps it too");
+    assert_eq!(rig.mirrors.generation(1), one);
+}
+
+#[test]
 fn gone_removes_the_emulator_and_keeps_the_layout_entry() {
     let mut rig = Rig::laid_out();
     rig.send(reset(2, "shown"));

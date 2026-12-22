@@ -35,6 +35,7 @@ use muxr::features::terminal::presentation::pages::{
 };
 use muxr::features::terminal::presentation::pane_marks::{PaneGap, pane_marks};
 use muxr::features::terminal::presentation::term::geometry::CellGeometry;
+use muxr::features::terminal::presentation::term::widget::debug_mirror_shapes;
 use muxr::features::terminal::presentation::workbench_keybar::EXIT_IMMERSIVE_KEY;
 use muxr::routes::{SESSIONS_ROUTE, SETTINGS_ROUTE, app_nav};
 use muxr::ui::palette::{Palette, active_theme};
@@ -1646,6 +1647,89 @@ fn the_grid_sits_on_the_attachs_pane_while_the_focus_stays_elsewhere() {
         .filter(|label| *label == "not shown")
         .count();
     assert_eq!(not_shown, 1, "only the capped pane");
+}
+
+/// herdr and rex menus carry no zoom row, so the menu verb is a split and the zoom tool follows.
+#[test]
+fn a_menu_verb_on_the_focused_mirror_moves_the_attach_there_before_the_zoom() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = mirrored();
+    let upper = mirror_grid(&h, TITLES[1]);
+    tap(&mut h.root, &mut h.state, upper.center());
+    h.expect_verb("focus_pane");
+    push(
+        &mut h,
+        &controller,
+        vec![layout_event(2, IDS[0], &[]), reset_event(IDS[0], (50, 40))],
+    );
+    // The multiplexer's focus stayed on the first pane.
+    seed_three(&controller, 0, [None, None, None]);
+    at_size(&mut h, || true);
+    h.settle();
+    let at = mirror_grid(&h, TITLES[0]).center();
+    clear_verb_log_for_tests();
+
+    h.long_press_at_size(at);
+    h.settle();
+    h.pump_until("the menu", |h| h.menu_row("split right").is_some());
+    assert!(h.menu_row("zoom pane").is_none());
+    // The header, then split right.
+    h.state.overlays.pop_with_result(PopResult::of(1_usize));
+    h.settle();
+    h.pump_until("the re-point", |h| h.logged("focus_pane"));
+    // As the pump would, before the split's own answer lands.
+    tick_mirrors(&mut h, &controller);
+    h.expect_verb("split_pane");
+    assert_eq!(focus_verbs().len(), 1, "{:?}", focus_verbs());
+    assert!(
+        focus_verbs()[0].ends_with(&IDS[0].to_string()),
+        "{:?}",
+        focus_verbs()
+    );
+
+    push(&mut h, &controller, vec![reset_event(IDS[1], (50, 20))]);
+    with_pane_streams();
+    h.settle();
+    h.tap_label("Zoom pane");
+    at_size(&mut h, || true);
+    let shown = grids(&h);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(!shown[0].0, "{shown:?}");
+    let attached: Vec<u32> = controller
+        .pane_mirrors
+        .get_untracked()
+        .panes
+        .iter()
+        .filter(|pane| pane.attached)
+        .map(|pane| pane.pane_id)
+        .collect();
+    assert_eq!(attached, [IDS[0]]);
+}
+
+#[test]
+fn output_in_one_mirror_reshapes_that_tile_only() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = mirrored();
+    let shapes = || [TITLES[1], TITLES[2]].map(debug_mirror_shapes);
+    let [upper, lower] = shapes();
+    assert!(upper > 0 && lower > 0);
+
+    push(
+        &mut h,
+        &controller,
+        vec![PaneStreamEvent::Render {
+            pane_id: IDS[1],
+            bytes: b" more".to_vec(),
+            reset: false,
+            revision: 1,
+            seed: None,
+        }],
+    );
+    h.settle();
+
+    assert_eq!(shapes(), [upper + 1, lower]);
 }
 
 #[test]

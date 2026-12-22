@@ -2,7 +2,8 @@
 //! happens in `layout` and `paint` only replays it. Content requests no frames (the pump's one
 //! signal write is the wake); only the cursor blink requests paced frames.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -92,6 +93,15 @@ struct CursorCell {
 pub struct GridPin {
     pub cell: Rc<Cell<Option<CellGeometry>>>,
     pub mirror: bool,
+}
+
+thread_local! {
+    static MIRROR_SHAPES: RefCell<HashMap<String, usize>> = RefCell::default();
+}
+
+/// How often the mirror grid labelled `label` has shaped on this thread, for a suite to compare.
+pub fn debug_mirror_shapes(label: &str) -> usize {
+    MIRROR_SHAPES.with(|shapes| shapes.borrow().get(label).copied().unwrap_or(0))
 }
 
 pub struct TerminalGridView {
@@ -531,6 +541,17 @@ impl TerminalGridWidget {
         if self.shaped != Some(self.generation) {
             self.reshape(ctx, geometry);
             self.shaped = Some(self.generation);
+            if pin.mirror {
+                MIRROR_SHAPES.with(|shapes| {
+                    let mut shapes = shapes.borrow_mut();
+                    match shapes.get_mut(&self.label) {
+                        Some(count) => *count += 1,
+                        None => {
+                            shapes.insert(self.label.clone(), 1);
+                        }
+                    }
+                });
+            }
         }
         if let Some(seam) = self.selection.as_ref() {
             seam.set_metrics(geometry);

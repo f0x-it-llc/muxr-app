@@ -72,6 +72,8 @@ struct Slot {
     unmirrored: bool,
     /// The current stream has sent this pane a reset, so increments apply.
     seeded: bool,
+    /// Moves whenever this pane's emulator takes bytes or is replaced.
+    generation: u64,
 }
 
 /// Dropping it drops the stream, which cancels it.
@@ -139,6 +141,14 @@ impl PaneMirrors {
             .iter()
             .find(|slot| slot.pane.pane_id == pane_id)
             .and_then(|slot| slot.emulator.clone())
+    }
+
+    /// The repaint generation of `pane_id`'s mirror; other panes' output leaves it still.
+    pub fn generation(&self, pane_id: u32) -> u64 {
+        self.slots
+            .iter()
+            .find(|slot| slot.pane.pane_id == pane_id)
+            .map_or(0, |slot| slot.generation)
     }
 
     pub fn snapshot(&self) -> PaneMirrorSnapshot {
@@ -283,6 +293,7 @@ impl PaneMirrors {
                 emulator: (!unmirrored).then(blank_emulator),
                 unmirrored,
                 seeded: false,
+                generation: 0,
             });
             slot.pane = MirrorPane {
                 pane_id: entry.pane_id,
@@ -322,6 +333,7 @@ impl PaneMirrors {
         }
         if let Some(emulator) = slot.emulator.as_ref().filter(|_| slot.seeded) {
             emulator.borrow_mut().feed(bytes);
+            slot.generation = slot.generation.wrapping_add(1);
             self.rendered = true;
         }
     }

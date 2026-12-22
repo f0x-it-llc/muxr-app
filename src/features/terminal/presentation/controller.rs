@@ -3015,6 +3015,11 @@ impl LiveSession {
         self.mirrors.borrow().emulator(pane_id)
     }
 
+    /// What `pane_id`'s mirror grid reshapes on.
+    pub fn mirror_generation(&self, pane_id: u32) -> u64 {
+        self.mirrors.borrow().generation(pane_id)
+    }
+
     pub fn status(&self) -> Option<LinkStatus> {
         self.feed.status()
     }
