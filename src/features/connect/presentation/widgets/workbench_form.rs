@@ -4,8 +4,8 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use frust::authoring::Role;
 use frust::authoring::text::{FontWeight, TextStyle};
+use frust::authoring::{Color, Role};
 use frust::{
     Align, Alignment, AnyView, ButtonStyle, EdgeInsets, Get, IconSource, Padding, SizedBox, Theme,
     View, any, button, checkbox, colored_box, container, flexible, icon, icons, inflexible, stack,
@@ -75,6 +75,8 @@ fn field_label<S: 'static>(
 struct InputOptions {
     obscured: bool,
     read_only: bool,
+    /// The input draws its own fill and border; off when a frame around it draws them.
+    chrome: bool,
 }
 
 fn input<S: 'static>(
@@ -86,6 +88,11 @@ fn input<S: 'static>(
     on_change: impl Fn(String) + 'static,
 ) -> impl View<S> {
     let style: TextStyle = field_text_style(theme, colors.fg).with_size(INPUT_TEXT);
+    let (fill, border) = if options.chrome {
+        (colors.void, HAIRLINE)
+    } else {
+        (Color::TRANSPARENT, 0.0)
+    };
     SizedBox::<S>(None, Some(INPUT_HEIGHT)).child(
         text_input::<S, _>(value, move |_state: &mut S, next: String| on_change(next))
             .placeholder(placeholder)
@@ -93,9 +100,9 @@ fn input<S: 'static>(
             .obscured(options.obscured)
             .read_only(options.read_only)
             .padding(spacing::BASE, INPUT_PAD_Y)
-            .background(colors.void)
+            .background(fill)
             .border_color(colors.hairline_strong)
-            .border_width(HAIRLINE)
+            .border_width(border)
             .corner_radius(INPUT_RADIUS),
     )
 }
@@ -116,6 +123,7 @@ pub(super) fn url_group<S: 'static>(
     let options = InputOptions {
         obscured: false,
         read_only: live.is_none(),
+        chrome: true,
     };
     let field = input::<S>(
         theme,
@@ -146,7 +154,8 @@ pub(super) fn url_group<S: 'static>(
     ))
 }
 
-/// The token input with the scan button laid over its right end.
+/// The token input and its scan button side by side in one input frame, so a long token stops
+/// short of the button.
 pub(super) fn token_group<S: 'static>(
     theme: &Theme,
     colors: &Palette,
@@ -159,6 +168,7 @@ pub(super) fn token_group<S: 'static>(
     let options = InputOptions {
         obscured: true,
         read_only: live.is_none(),
+        chrome: false,
     };
     let field = input::<S>(
         theme,
@@ -187,21 +197,21 @@ pub(super) fn token_group<S: 'static>(
         colors.fg_muted,
         on_scan.map(|on_scan| Rc::new(move |_state: &mut S| on_scan()) as Rc<dyn Fn(&mut S)>),
     );
-    let overlay = Align(
-        Alignment { x: 1.0, y: 0.0 },
-        Padding(
-            EdgeInsets {
-                left: 0.0,
-                top: 0.0,
-                right: spacing::TIGHT,
-                bottom: 0.0,
-            },
-            scan,
-        ),
-    );
+    let framed = container(Padding(
+        EdgeInsets {
+            left: 0.0,
+            top: 0.0,
+            right: spacing::TIGHT,
+            bottom: 0.0,
+        },
+        centered_row::<S>(vec![flexible(1, field), inflexible(scan)]),
+    ))
+    .fill(colors.void)
+    .border(colors.hairline_strong, HAIRLINE)
+    .radius(INPUT_RADIUS);
     block_column::<S, _>((
         field_label::<S>(theme, "LOGIN TOKEN", colors.fg_dim),
-        SizedBox::<S>(None, Some(INPUT_HEIGHT)).child(stack().child(field).child(overlay)),
+        SizedBox::<S>(None, Some(INPUT_HEIGHT)).child(framed),
     ))
 }
 
