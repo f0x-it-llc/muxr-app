@@ -1994,6 +1994,11 @@ impl TerminalController {
         self.session_id.as_deref().is_some_and(is_pane_attached)
     }
 
+    /// Whether the layout's area only echoes the attach's size (rex), so its rects mean shares.
+    pub fn area_follows_attach(&self) -> bool {
+        self.session_id.as_deref().is_some_and(area_follows_attach)
+    }
+
     fn tab_id_for(&self, key: &str) -> Option<u64> {
         self.tabs
             .try_get_untracked()?
@@ -2700,6 +2705,10 @@ fn has_spaces(session: &str) -> bool {
 
 fn is_pane_attached(session: &str) -> bool {
     has_spaces(session) || session.starts_with(REX_BACKEND)
+}
+
+fn area_follows_attach(session: &str) -> bool {
+    session.starts_with(REX_BACKEND)
 }
 
 /// A landed switch's own ask outranks a list answered before the relay applied it. A non-match
@@ -3473,6 +3482,7 @@ mod tests {
             let c = controller(session);
             assert_eq!(c.has_spaces(), spaces, "{session:?}");
             assert_eq!(c.is_pane_attached(), pane_attached, "{session:?}");
+            assert_eq!(c.area_follows_attach(), session == Some(rex), "{session:?}");
         }
     }
 

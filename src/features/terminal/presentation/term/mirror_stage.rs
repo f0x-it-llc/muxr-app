@@ -1,6 +1,6 @@
 //! The workbench stage with mirrors on: the tab's panes at their remote rects, the attach's grid in
-//! the attached one, read-only tiles in the rest. Zoomed, or too small for all at the smallest type,
-//! the attached pane takes the whole box and the children stay mounted: focus and watch carry on.
+//! the attached one, read-only tiles in the rest. Zoomed, lone or short of room, the attached pane
+//! takes the whole box and the children stay mounted: focus and watch carry on.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -25,6 +25,13 @@ pub const NOT_SHOWN: &str = "not shown";
 
 const NOT_SHOWN_SIZE: f32 = 12.0;
 
+/// The largest type a layout is fitted with; a small tab may outgrow the preference's maximum.
+pub const STAGE_FIT_MAX_PX: u32 = 36;
+
+/// An attached pane whose share of the stage holds fewer cells than this shows alone.
+const SHARE_MIN_COLS: u16 = 20;
+const SHARE_MIN_ROWS: u16 = 5;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StagePane {
     pub pane_id: u32,
@@ -38,13 +45,15 @@ pub struct StagePane {
 pub struct StageSpec {
     /// The tab's area in cells.
     pub area: (u32, u32),
+    /// The area only echoes the attach's own size, so a rect means a share of the tab, not cells.
+    pub area_follows_attach: bool,
     /// Exactly one is attached.
     pub panes: Vec<StagePane>,
     pub gap: PaneGap,
     pub family: FontFamily,
-    /// The smallest and largest type the font-size preference allows.
+    /// The smallest and largest type a layout in the backend's own cells is fitted with.
     pub font_px: (u32, u32),
-    /// The chosen type size, which a pane shown alone takes.
+    /// The chosen type size, for a pane shown alone and for panes laid out by share.
     pub font_size: f32,
     /// Show the attached pane alone: it is zoomed here or fullscreen on the server.
     pub solo: bool,
@@ -107,6 +116,202 @@ fn fit_font(
     None
 }
 
+/// The unit square: a frame in it is a share of the whole.
+const UNIT: (f64, f64) = (1.0, 1.0);
+
+/// Each pane's share of its tab, in fractions of the stage.
+struct Shares {
+    area: (u32, u32),
+    /// In spec order.
+    panes: Vec<(u32, PixelRect)>,
+}
+
+impl Shares {
+    /// The shares `spec` states, or `held` while they differ from it by cell rounding alone.
+    fn of(spec: &StageSpec, held: Option<Shares>) -> Self {
+        let next = Shares {
+            area: spec.area,
+            panes: spec
+                .panes
+                .iter()
+                .map(|pane| {
+                    let share = proportional_frame(spec.area, pane.at, UNIT);
+                    (pane.pane_id, share)
+                })
+                .collect(),
+        };
+        let kept = held.and_then(|held| {
+            let panes = held.matching(&next)?;
+            Some(Shares { panes, ..held })
+        });
+        kept.unwrap_or(next)
+    }
+
+    /// This one's panes in `next`'s order, if both can be roundings of the same split.
+    fn matching(&self, next: &Shares) -> Option<Vec<(u32, PixelRect)>> {
+        if self.panes.len() != next.panes.len() {
+            return None;
+        }
+        // An edge is whole cells of its area, so it is off by less than one of them.
+        let slack = |a: u32, b: u32| 1.0 / f64::from(a.min(b).max(1)) + 1e-9;
+        let across = slack(self.area.0, next.area.0);
+        let down = slack(self.area.1, next.area.1);
+        next.panes
+            .iter()
+            .map(|(id, new)| {
+                let (_, old) = self.panes.iter().find(|(held, _)| held == id)?;
+                let near = (old.x - new.x).abs() <= across
+                    && (old.x + old.width - new.x - new.width).abs() <= across
+                    && (old.y - new.y).abs() <= down
+                    && (old.y + old.height - new.y - new.height).abs() <= down;
+                near.then_some((*id, *old))
+            })
+            .collect()
+    }
+}
+
+/// Where a layout puts every pane, and the one type size they share.
+#[derive(Clone, Debug, PartialEq)]
+struct Arrangement {
+    font_size: f32,
+    /// One cell's (width, height).
+    cell: (f64, f64),
+    /// In spec order.
+    frames: Vec<PixelRect>,
+    /// The attached grid's (cols, rows) and the box they are drawn in.
+    grid: Option<((u16, u16), PixelRect)>,
+}
+
+/// Every pane at its share of `stage` in the chosen type; `None` if the attached one's is too small.
+fn arrange_shares(
+    spec: &StageSpec,
+    shares: &Shares,
+    stage: (f64, f64),
+    mut measure: impl FnMut(f32) -> (f64, f64),
+) -> Option<Arrangement> {
+    let cell = measure(spec.font_size);
+    let frames: Vec<PixelRect> = shares
+        .panes
+        .iter()
+        .map(|(_, share)| PixelRect {
+            x: share.x * stage.0,
+            y: share.y * stage.1,
+            width: share.width * stage.0,
+            height: share.height * stage.1,
+        })
+        .collect();
+    let grid = attached_grid(spec, &frames, cell);
+    if grid.is_some_and(|((cols, rows), _)| cols < SHARE_MIN_COLS || rows < SHARE_MIN_ROWS) {
+        return None;
+    }
+    Some(Arrangement {
+        font_size: spec.font_size,
+        cell,
+        frames,
+        grid,
+    })
+}
+
+/// Every pane in the largest type that fits them all, in the smallest box holding them, centred.
+fn arrange_fitted(
+    spec: &StageSpec,
+    stage: (f64, f64),
+    measure: impl FnMut(f32) -> (f64, f64),
+) -> Option<Arrangement> {
+    let boxes: Vec<(AreaCells, PixelRect)> = spec
+        .panes
+        .iter()
+        .map(|pane| {
+            let frame = proportional_frame(spec.area, pane.at, stage);
+            (pane.at, content_box(frame, spec.gap))
+        })
+        .collect();
+    let (font_size, cell) = fit_font(&boxes, spec.font_px, measure)?;
+    let gap = spec.gap;
+    let across = spec.panes.iter().map(|pane| (pane.at.x, pane.at.cols));
+    let down = spec.panes.iter().map(|pane| (pane.at.y, pane.at.rows));
+    let hugged = (
+        hugging(stage.0, spec.area.0, cell.0, gap.side * 2.0, across),
+        hugging(stage.1, spec.area.1, cell.1, gap.top + gap.bottom, down),
+    );
+    let origin = ((stage.0 - hugged.0) / 2.0, (stage.1 - hugged.1) / 2.0);
+    let frames: Vec<PixelRect> = spec
+        .panes
+        .iter()
+        .map(|pane| {
+            let frame = proportional_frame(spec.area, pane.at, hugged);
+            PixelRect {
+                x: frame.x + origin.0,
+                y: frame.y + origin.1,
+                ..frame
+            }
+        })
+        .collect();
+    let grid = attached_grid(spec, &frames, cell);
+    Some(Arrangement {
+        font_size,
+        cell,
+        frames,
+        grid,
+    })
+}
+
+/// The shortest axis within `stage` whose share for each `(start, cells)` span holds it and `gap`.
+fn hugging(
+    stage: f64,
+    area: u32,
+    cell: f64,
+    gap: f64,
+    spans: impl Iterator<Item = (u32, u32)>,
+) -> f64 {
+    spans
+        .filter(|(_, cells)| *cells > 0)
+        .map(|(start, cells)| {
+            let whole = f64::from(area.max(start.saturating_add(cells)));
+            let cells = f64::from(cells);
+            (cells * cell + gap) * whole / cells
+        })
+        .reduce(f64::max)
+        .map_or(stage, |needed| needed.min(stage))
+}
+
+/// The attached pane's cells and content box, given its frame.
+fn attached_grid(
+    spec: &StageSpec,
+    frames: &[PixelRect],
+    cell: (f64, f64),
+) -> Option<((u16, u16), PixelRect)> {
+    let (pane, frame) = spec
+        .panes
+        .iter()
+        .zip(frames)
+        .find(|(pane, _)| pane.attached)?;
+    let at = pane_cells(spec, pane, *frame, cell);
+    let inner = content_box(*frame, spec.gap);
+    let cols = fitting(inner.width, cell.0, at.cols);
+    let rows = fitting(inner.height, cell.1, at.rows);
+    Some(((cols, rows), inner))
+}
+
+/// The pane's cells: the layout's own, or what its frame holds where the layout states shares.
+fn pane_cells(
+    spec: &StageSpec,
+    pane: &StagePane,
+    frame: PixelRect,
+    (width, height): (f64, f64),
+) -> AreaCells {
+    if !spec.area_follows_attach {
+        return pane.at;
+    }
+    let inner = content_box(frame, spec.gap);
+    let most = u32::from(MAX_CELLS_PER_AXIS);
+    AreaCells {
+        cols: u32::from(fitting(inner.width, width, most)),
+        rows: u32::from(fitting(inner.height, height, most)),
+        ..pane.at
+    }
+}
+
 pub struct MirrorStageView<State: 'static> {
     /// The interactive surface, one tile per other pane in spec order, then the marks.
     pub children: Vec<AnyView<State>>,
@@ -126,6 +331,8 @@ pub struct MirrorStageWidget {
     told: Option<Cells>,
     /// The last layout showed the attached pane alone.
     alone: bool,
+    /// The shares the panes were last laid out by.
+    shares: Option<Shares>,
 }
 
 /// The attached grid's cells and the mirrors' (`None` while they are not shown).
@@ -146,6 +353,7 @@ impl<State: 'static> View<State> for MirrorStageView<State> {
             on_sized: Rc::clone(&self.on_sized),
             told: None,
             alone: false,
+            shares: None,
         }
     }
 
@@ -192,30 +400,20 @@ impl MirrorStageWidget {
         (moved, retyped)
     }
 
-    /// Every pane at its proportional frame, all at the size `fit` found.
-    fn layout_panes(
-        &mut self,
-        ctx: &mut LayoutCtx,
-        frames: &[PixelRect],
-        boxes: &[(AreaCells, PixelRect)],
-        (font_size, (width, height)): (f32, (f64, f64)),
-    ) {
+    /// Every pane in its arranged frame, all at the arranged type size.
+    fn layout_panes(&mut self, ctx: &mut LayoutCtx, arranged: &Arrangement) {
         let spec = &self.spec;
-        let attached = spec.panes.iter().position(|pane| pane.attached);
+        let frames = &arranged.frames;
+        let (width, height) = arranged.cell;
         let cell = CellGeometry {
-            font_size,
+            font_size: arranged.font_size,
             width,
             height,
             cols: 1,
             rows: 1,
         };
-        let interactive = attached.map(|at| {
-            let (at, inner) = boxes[at];
-            let grid = CellGeometry {
-                cols: fitting(inner.width, width, at.cols),
-                rows: fitting(inner.height, height, at.rows),
-                ..cell
-            };
+        let interactive = arranged.grid.map(|((cols, rows), inner)| {
+            let grid = CellGeometry { cols, rows, ..cell };
             (grid, inner)
         });
         *self.seam.marks.borrow_mut() = spec
@@ -227,7 +425,7 @@ impl MirrorStageWidget {
                     pane.pane_id,
                     *frame,
                     spec.gap,
-                    pane.at,
+                    pane_cells(spec, pane, *frame, arranged.cell),
                     pane.attached,
                     pane.agent.clone(),
                     &pane.title,
@@ -342,27 +540,24 @@ impl Widget for MirrorStageWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let size = bc.max();
         let spec = &self.spec;
-        let frames: Vec<PixelRect> = spec
-            .panes
-            .iter()
-            .map(|pane| proportional_frame(spec.area, pane.at, (size.width, size.height)))
-            .collect();
-        let boxes: Vec<(AreaCells, PixelRect)> = spec
-            .panes
-            .iter()
-            .zip(&frames)
-            .map(|(pane, frame)| (pane.at, content_box(*frame, spec.gap)))
-            .collect();
-        let fit = (!spec.solo)
-            .then(|| {
-                fit_font(&boxes, spec.font_px, |px| {
-                    measure_cell(ctx, px, &spec.family)
-                })
-            })
-            .flatten();
-        self.alone = fit.is_none();
-        match fit {
-            Some(fit) => self.layout_panes(ctx, &frames, &boxes, fit),
+        let stage = (size.width, size.height);
+        let lone = matches!(spec.panes.as_slice(), [only] if only.attached);
+        let arranged = if spec.solo || lone {
+            None
+        } else {
+            let measure = |px| measure_cell(ctx, px, &spec.family);
+            if spec.area_follows_attach {
+                let shares = Shares::of(spec, self.shares.take());
+                let arranged = arrange_shares(spec, &shares, stage, measure);
+                self.shares = Some(shares);
+                arranged
+            } else {
+                arrange_fitted(spec, stage, measure)
+            }
+        };
+        self.alone = arranged.is_none();
+        match arranged {
+            Some(arranged) => self.layout_panes(ctx, &arranged),
             None => self.layout_alone(ctx, size),
         }
 
@@ -613,5 +808,182 @@ mod tests {
         assert_eq!(fitting(1000.0, 7.0, 80), 80);
         assert_eq!(fitting(70.0, 7.0, 80), 10);
         assert_eq!(fitting(0.0, 7.0, 80), 1);
+    }
+
+    const GAP: PaneGap = PaneGap {
+        side: 12.0,
+        top: 12.0,
+        bottom: 8.0,
+    };
+
+    type Cells4 = (u32, u32, u32, u32);
+
+    /// Panes 1.. at `(x, y, cols, rows)`, the first attached.
+    fn spec(area: (u32, u32), follows: bool, rects: &[Cells4]) -> StageSpec {
+        StageSpec {
+            area,
+            area_follows_attach: follows,
+            panes: rects
+                .iter()
+                .zip(1..)
+                .map(|(&(x, y, cols, rows), pane_id)| StagePane {
+                    pane_id,
+                    at: AreaCells { x, y, cols, rows },
+                    attached: pane_id == 1,
+                    title: String::new(),
+                    agent: None,
+                })
+                .collect(),
+            gap: GAP,
+            family: FontFamily::default(),
+            font_px: (10, STAGE_FIT_MAX_PX),
+            font_size: 14.0,
+            solo: false,
+        }
+    }
+
+    /// Two columns split at `split`, the right one split again half way down, floored to `area`.
+    fn split_at(split: f64, area: (u32, u32)) -> StageSpec {
+        let left = (split * f64::from(area.0)).floor() as u32;
+        let top = area.1 / 2;
+        let rects = [
+            (0, 0, left, area.1),
+            (left, 0, area.0 - left, top),
+            (left, top, area.0 - left, area.1 - top),
+        ];
+        spec(area, true, &rects)
+    }
+
+    const STAGE: (f64, f64) = (1000.0, 700.0);
+
+    #[test]
+    fn shares_take_the_whole_stage_and_never_the_echoed_cells() {
+        for area in [(20, 10), (100, 40), (304, 86)] {
+            let (half, top) = (area.0 / 2, area.1 / 2);
+            let rects = [
+                (0, 0, half, top),
+                (half, 0, half, top),
+                (0, top, area.0, top),
+            ];
+            let spec = spec(area, true, &rects);
+            let arranged =
+                arrange_shares(&spec, &Shares::of(&spec, None), STAGE, face).expect("room");
+            // (500 - 24) / 7 and (350 - 20) / 14.
+            assert_eq!(arranged.grid.expect("attached").0, (68, 23), "{area:?}");
+            assert_eq!(arranged.font_size, 14.0);
+            let lower = arranged.frames[2];
+            assert!((lower.width - STAGE.0).abs() < 1e-6);
+            assert!((lower.y + lower.height - STAGE.1).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn echoed_areas_never_move_the_attachs_cells_whatever_the_split() {
+        for step in 0..400 {
+            let split = 0.25 + f64::from(step) * 0.0012;
+            let mut spec = split_at(split, (120, 40));
+            let mut shares = Shares::of(&spec, None);
+            let first = arrange_shares(&spec, &shares, STAGE, face).expect("room");
+            for _ in 0..4 {
+                let (cols, rows) = arrange_shares(&spec, &shares, STAGE, face)
+                    .and_then(|arranged| arranged.grid)
+                    .expect("room")
+                    .0;
+                let area = (f64::from(cols) / split).round() as u32;
+                spec = split_at(split, (area, u32::from(rows)));
+                shares = Shares::of(&spec, Some(shares));
+                let again = arrange_shares(&spec, &shares, STAGE, face).expect("room");
+                assert_eq!(again, first, "split {split}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_moved_divider_or_another_pane_replaces_the_held_shares() {
+        let first = split_at(0.5, (200, 80));
+        let held = || Some(Shares::of(&first, None));
+        assert_eq!(
+            Shares::of(&split_at(0.52, (200, 80)), held()).panes[0]
+                .1
+                .width,
+            0.52
+        );
+        let mut other = first.clone();
+        other.panes[2].pane_id = 9;
+        assert_eq!(Shares::of(&other, held()).panes[2].0, 9);
+        let mut swapped = first.clone();
+        swapped.panes.swap(0, 2);
+        let ids: Vec<u32> = Shares::of(&swapped, held())
+            .panes
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(ids, [3, 2, 1], "in the layout's order");
+    }
+
+    #[test]
+    fn a_share_under_the_minimum_leaves_the_attached_pane_alone() {
+        let arranged = |stage| {
+            let spec = split_at(0.5, (100, 40));
+            arrange_shares(&spec, &Shares::of(&spec, None), stage, face)
+        };
+        // Twenty columns of 7 px and the gap either side, in half the width.
+        assert!(arranged((328.0, 700.0)).is_some());
+        assert!(arranged((326.0, 700.0)).is_none());
+        // Five rows of 14 px and the gap above and below.
+        assert!(arranged((1000.0, 90.0)).is_some());
+        assert!(arranged((1000.0, 89.0)).is_none());
+    }
+
+    #[test]
+    fn fitted_frames_hug_their_cells_in_a_centred_box() {
+        let quarters = [
+            (0, 0, 40, 12),
+            (40, 0, 40, 12),
+            (0, 12, 40, 12),
+            (40, 12, 40, 12),
+        ];
+        let arranged = arrange_fitted(&spec((80, 24), false, &quarters), STAGE, face);
+        let arranged = arranged.expect("room");
+        let (width, height) = arranged.cell;
+        assert_eq!(arranged.font_size, 23.0);
+        for frame in &arranged.frames {
+            let inner = content_box(*frame, GAP);
+            assert!((inner.width - 40.0 * width).abs() < 1.0, "{frame:?}");
+            assert!((inner.height - 12.0 * height).abs() < 1.0, "{frame:?}");
+        }
+        assert_eq!(arranged.grid.expect("attached").0, (40, 12));
+        let (first, last) = (arranged.frames[0], arranged.frames[3]);
+        let right = STAGE.0 - last.x - last.width;
+        let below = STAGE.1 - last.y - last.height;
+        assert!((first.x - right).abs() < 1e-6 && (first.y - below).abs() < 1e-6);
+        assert!(first.x > 0.0 && first.y > 0.0);
+    }
+
+    #[test]
+    fn a_small_tab_grows_past_the_preference_up_to_the_stages_ceiling() {
+        let size = |cols, rows| {
+            let halves = [(0, 0, cols, rows), (cols, 0, cols, rows)];
+            arrange_fitted(&spec((cols * 2, rows), false, &halves), STAGE, face)
+                .map(|arranged| arranged.font_size)
+        };
+        assert_eq!(size(30, 20), Some(31.0));
+        assert_eq!(size(10, 5), Some(STAGE_FIT_MAX_PX as f32));
+        assert_eq!(size(96, 20), None, "too wide at the smallest type");
+    }
+
+    #[test]
+    fn an_uneven_layout_keeps_every_pane_whole_in_its_hugged_box() {
+        let rects = [(0, 0, 50, 40), (50, 0, 50, 15), (50, 15, 50, 25)];
+        // The area is short of the panes' extent, which widens it to them.
+        for area in [(100, 40), (90, 30)] {
+            let arranged = arrange_fitted(&spec(area, false, &rects), STAGE, face).expect("room");
+            for (frame, (_, _, cols, rows)) in arranged.frames.iter().zip(rects) {
+                let inner = content_box(*frame, GAP);
+                assert!(inner.width + 0.01 >= f64::from(cols) * arranged.cell.0);
+                assert!(inner.height + 0.01 >= f64::from(rows) * arranged.cell.1);
+            }
+            assert_eq!(arranged.grid.expect("attached").0, (50, 40));
+        }
     }
 }
