@@ -26,6 +26,7 @@ const KEY_PANE_GAP: &str = "pref_pane_gap";
 const KEY_WORKBENCH_ENABLED: &str = "pref_workbench_enabled";
 const KEY_WORKBENCH_RAIL_LANDSCAPE: &str = "pref_workbench_rail_landscape";
 const KEY_WORKBENCH_RAIL_PORTRAIT: &str = "pref_workbench_rail_portrait";
+const KEY_WORKBENCH_SHOW_ALL_PANES: &str = "pref_workbench_show_all_panes";
 
 /// A zero period would spin the sessions poll.
 const MIN_LAYOUT_REFRESH_SECS: u32 = 1;
@@ -175,6 +176,9 @@ fn read_workbench(store: &SharedPreferences) -> WorkbenchPrefs {
             rail_for(KEY_WORKBENCH_RAIL_LANDSCAPE, defaults.rail.landscape),
             rail_for(KEY_WORKBENCH_RAIL_PORTRAIT, defaults.rail.portrait),
         ),
+        show_all_panes: store
+            .get_bool(KEY_WORKBENCH_SHOW_ALL_PANES)
+            .unwrap_or(defaults.show_all_panes),
     }
 }
 
@@ -193,6 +197,9 @@ fn write_workbench(store: &SharedPreferences, prefs: WorkbenchPrefs) {
         rail_to_key(prefs.rail.portrait),
     ) {
         log::warn!("preferences: failed to persist portrait rail: {err}");
+    }
+    if let Err(err) = store.set_bool(KEY_WORKBENCH_SHOW_ALL_PANES, prefs.show_all_panes) {
+        log::warn!("preferences: failed to persist the pane mirrors switch: {err}");
     }
 }
 
@@ -597,9 +604,17 @@ mod tests {
         let prefs = WorkbenchPrefs {
             enabled: true,
             rail: RailMemory::new(RailState::Strip, RailState::Expanded),
+            ..WorkbenchPrefs::default()
         };
         write_workbench(&store, prefs);
         assert_eq!(read_workbench(&store), prefs);
+
+        let off = WorkbenchPrefs {
+            show_all_panes: false,
+            ..prefs
+        };
+        write_workbench(&store, off);
+        assert_eq!(read_workbench(&store), off);
     }
 
     #[test]
@@ -639,6 +654,7 @@ mod tests {
         assert!(!read.enabled);
         assert_eq!(read.rail.landscape, RailState::Expanded);
         assert_eq!(read.rail.portrait, RailState::Strip);
+        assert!(read.show_all_panes, "a store without the field keeps it on");
     }
 
     #[test]
@@ -647,6 +663,7 @@ mod tests {
         let prefs = WorkbenchPrefs {
             enabled: true,
             rail: RailMemory::new(RailState::Hidden, RailState::Strip),
+            ..WorkbenchPrefs::default()
         };
         let saved = save_through_the_repository(over(&store).save_workbench_prefs(prefs))
             .expect("saving never fails");
@@ -670,10 +687,12 @@ mod tests {
         let first = WorkbenchPrefs {
             enabled: true,
             rail: RailMemory::new(RailState::Expanded, RailState::Hidden),
+            ..WorkbenchPrefs::default()
         };
         let second = WorkbenchPrefs {
             enabled: true,
             rail: RailMemory::new(RailState::Strip, RailState::Hidden),
+            ..WorkbenchPrefs::default()
         };
         let (a, b) = (writes.ticket(), writes.ticket());
         writes.write(b, || write_workbench(&store, second));

@@ -13,13 +13,21 @@ use std::time::{Duration, Instant};
 use clean_signals::{ControllerCore, RunOptions};
 use clean_signals_frust::use_interval;
 use frust::authoring::text::FontFamily;
-use frust::{Get, GetUntracked, RwSignal, Set, With, WithUntracked, on_cleanup, spawn_local};
+use frust::{
+    Get, GetUntracked, RwSignal, Set, With, WithUntracked, on_cleanup, spawn_local, use_context,
+};
 
 use crate::agents::{AgentStatus, agent_sort_key};
-use crate::connection::{CAP_AGENTS_STREAM, CAP_SPLIT_DIRECTION, ConnectionController, ServerInfo};
+use crate::connection::{
+    CAP_AGENTS_STREAM, CAP_PANE_STREAMS, CAP_SPLIT_DIRECTION, ConnectionController, ServerInfo,
+};
 use crate::failure::AppFailure;
+use crate::features::settings::di::{
+    SharedPreferencesRepository, WorkbenchPrefsHandle, workbench_prefs_handle,
+};
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::data::feeds::grpc_feed::{GrpcTerminalFeed, ResumeSlot};
+use crate::features::terminal::di::SharedPaneStreamFeed;
 use crate::features::terminal::domain::entities::{
     AgentEntry, AgentEventEntry, PaneEntry, RenameRequest, ScrollStep, SettingsCursorStyle, Space,
     SplitDirection, TabChip, TabEntry, TermLine, Workspace,
@@ -34,8 +42,10 @@ use crate::features::terminal::domain::use_cases::{
 };
 use crate::fonts;
 use crate::net::client::MuxrClient;
+use crate::responsive::OnWorkbenchStage;
 use crate::ui::toasts::app_toasts;
 
+use super::mirrors::{MirrorInputs, PaneMirrorSnapshot, PaneMirrors};
 use super::term;
 
 pub struct TerminalController {
@@ -127,6 +137,11 @@ pub struct TerminalController {
     resume: Arc<ResumeSlot>,
     /// `Relaxed`: atomics for the `Send + Sync` bound on the UI executor, not for concurrency.
     docked: AtomicBool,
+    /// The mirrored panes as last published; their emulators are on [`LiveSession::mirrors`].
+    pub pane_mirrors: RwSignal<PaneMirrorSnapshot>,
+    /// Bumped whenever a mirror emulator took bytes.
+    pub mirror_frames: RwSignal<u64>,
+    mirror_host: Mutex<MirrorHost>,
     attach_target: Mutex<Option<AttachTarget>>,
     /// The attached pane exited and the session did not: nothing is sent until a fresh stream binds.
     pane_gone: AtomicBool,
@@ -140,6 +155,14 @@ pub struct TerminalController {
     revived: AtomicBool,
     /// zellij ignores resume hints, so the picked pane is focused once the fresh stream binds.
     revive_focus: Mutex<Option<(u32, bool)>>,
+}
+
+/// What the mirrors need from the page's owner, which the pump that ticks them does not have.
+#[derive(Default)]
+struct MirrorHost {
+    on_stage: bool,
+    feed: Option<SharedPaneStreamFeed>,
+    prefs: Option<WorkbenchPrefsHandle>,
 }
 
 /// Applied at most once, against a tab list published after the link could route. Only a landed
@@ -420,6 +443,9 @@ impl TerminalController {
             layout_writes: AtomicU64::new(0),
             resume: Arc::new(ResumeSlot::default()),
             docked: AtomicBool::new(false),
+            pane_mirrors: RwSignal::new(PaneMirrorSnapshot::default()),
+            mirror_frames: RwSignal::new(0),
+            mirror_host: Mutex::new(MirrorHost::default()),
             attach_target: Mutex::new(None),
             pane_gone: AtomicBool::new(false),
             ended_connection_id: Mutex::new(String::new()),
@@ -677,8 +703,62 @@ impl TerminalController {
         self.expanded_tab.set(Some(self.active_tab.get_untracked()));
     }
 
+    /// Called from the page's `init` and `build`, the moments its contexts are ambient.
     pub fn set_docked(&self, docked: bool) -> bool {
+        self.capture_mirror_host();
         self.docked.swap(docked, Ordering::Relaxed) != docked
+    }
+
+    fn capture_mirror_host(&self) {
+        let prefs = use_context::<SharedPreferencesRepository>().map(|_| workbench_prefs_handle());
+        *lock(&self.mirror_host) = MirrorHost {
+            on_stage: OnWorkbenchStage::of(use_context()),
+            feed: use_context::<SharedPaneStreamFeed>(),
+            prefs,
+        };
+    }
+
+    /// One wake of `mirrors` against what this screen knows now, publishing what moved. `capable`
+    /// is whether the server advertises pane streams.
+    pub fn tick_mirrors(
+        &self,
+        mirrors: &mut PaneMirrors,
+        link: LinkStatus,
+        connection_id: &str,
+        capable: bool,
+        now: Instant,
+    ) {
+        let (feed, on_stage, prefs) = {
+            let host = lock(&self.mirror_host);
+            let Some(feed) = host.feed.clone() else {
+                return;
+            };
+            let prefs = host.prefs.map(|prefs| prefs.get_untracked());
+            (feed, host.on_stage, prefs.unwrap_or_default())
+        };
+        // A narrow stage reads as a phone, so the stage marker counts beside the class.
+        let enabled =
+            capable && prefs.enabled && prefs.show_all_panes && (on_stage || self.is_docked());
+        let session = self.attached_session();
+        let inputs = MirrorInputs {
+            enabled,
+            session: session.as_deref().filter(|id| is_pane_attached(id)),
+            link,
+            connection_id,
+        };
+        mirrors.tick(feed.as_ref(), inputs, now);
+        if mirrors.take_changed() {
+            let snapshot = mirrors.snapshot();
+            let held = self.pane_mirrors.try_get_untracked();
+            if held.is_some_and(|held| held != snapshot) {
+                let _ = self.pane_mirrors.try_set(snapshot);
+            }
+        }
+        if mirrors.take_rendered()
+            && let Some(frames) = self.mirror_frames.try_get_untracked()
+        {
+            let _ = self.mirror_frames.try_set(frames + 1);
+        }
     }
 
     pub fn is_docked(&self) -> bool {
@@ -2674,6 +2754,8 @@ pub struct LiveSession {
     pub feed: LiveFeed,
     pub input: term::InputSeam,
     pub selection: term::SelectionSeam,
+    /// Beside the attach, never part of it: no input seam reaches these.
+    pub mirrors: Rc<RefCell<PaneMirrors>>,
     /// A tracked read in `Component::build` is what wakes the live pane's repaint.
     pub generation: RwSignal<u64>,
     pub reattach: Option<Reattach>,
@@ -2786,6 +2868,7 @@ impl LiveSession {
         input.wire_pump(Rc::clone(&emulator), generation);
         let selection = term::SelectionSeam::new(Rc::clone(&emulator));
         let revived = Rc::new(Cell::new(controller.revive_requests.get_untracked()));
+        let mirrors = Rc::new(RefCell::new(PaneMirrors::default()));
 
         let wiring = match (&feed, spec) {
             (LiveFeed::Grpc(grpc), Some(spec)) => {
@@ -2796,6 +2879,8 @@ impl LiveSession {
                 let flag = Arc::clone(&spec.auth_expired);
                 let feed_client = Arc::clone(&spec.client);
                 let answered = Rc::clone(&revived);
+                let mirrored = Rc::clone(&mirrors);
+                let server = Arc::clone(&spec.connection);
                 let on_tick: Rc<dyn Fn()> = Rc::new(move || {
                     let (status, connection_id, backoff_step, schedule) = {
                         let feed = watch.borrow();
@@ -2807,6 +2892,13 @@ impl LiveSession {
                         )
                     };
                     mirror.mirror_reconnect(status, schedule);
+                    mirror.tick_mirrors(
+                        &mut mirrored.borrow_mut(),
+                        status,
+                        connection_id.as_deref().unwrap_or_default(),
+                        server.supports(CAP_PANE_STREAMS),
+                        Instant::now(),
+                    );
                     if mirror.mirror_link(status, connection_id) {
                         // Settled: re-read the layout, since the mount's own load had no connection id.
                         let settled = Arc::clone(&mirror);
@@ -2871,6 +2963,7 @@ impl LiveSession {
             feed,
             input,
             selection,
+            mirrors,
             generation,
             reattach,
             pump,
@@ -2929,6 +3022,8 @@ impl LiveSession {
 
 impl Drop for LiveSession {
     fn drop(&mut self) {
+        // The pump may tick once more, so the mirrors are closed rather than merely emptied.
+        self.mirrors.borrow_mut().close();
         crate::features::terminal::di::note_live_closed();
     }
 }

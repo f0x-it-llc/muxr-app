@@ -6,6 +6,7 @@ pub mod chrome;
 pub mod controller;
 pub mod keybar;
 pub mod keyrail;
+pub mod mirrors;
 pub mod pages;
 pub mod pane_marks;
 pub mod term;

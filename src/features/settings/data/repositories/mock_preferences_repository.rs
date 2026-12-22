@@ -228,6 +228,7 @@ mod tests {
         let next = WorkbenchPrefs {
             enabled: true,
             rail: RailMemory::new(RailState::Strip, RailState::Expanded),
+            ..WorkbenchPrefs::default()
         };
 
         let stored = block_on(repo.save_workbench_prefs(next)).expect("save");

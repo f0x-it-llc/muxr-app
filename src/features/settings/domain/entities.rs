@@ -183,10 +183,22 @@ pub fn refresh_label(secs: u32) -> String {
 }
 
 /// The tablet workbench switch and the rail state it remembers per orientation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkbenchPrefs {
     pub enabled: bool,
     pub rail: RailMemory,
+    /// Mirror the tab's other panes beside the attached one.
+    pub show_all_panes: bool,
+}
+
+impl Default for WorkbenchPrefs {
+    fn default() -> Self {
+        WorkbenchPrefs {
+            enabled: false,
+            rail: RailMemory::default(),
+            show_all_panes: true,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +210,7 @@ mod tests {
         let defaults = Preferences::defaults().workbench;
         assert!(!defaults.enabled);
         assert_eq!(defaults.rail, RailMemory::default());
+        assert!(defaults.show_all_panes);
     }
 
     #[test]
