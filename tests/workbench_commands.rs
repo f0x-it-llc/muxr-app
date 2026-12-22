@@ -311,6 +311,7 @@ fn the_focus_chord_acts_on_the_portrait_rail_in_a_portrait_window() {
     workbench_prefs_handle().publish(WorkbenchPrefs {
         enabled: true,
         rail: RailMemory::new(RailState::Strip, RailState::Expanded),
+        ..WorkbenchPrefs::default()
     });
     h.settle();
     let rail = |o| workbench_prefs_handle().get_untracked().rail.get(o);

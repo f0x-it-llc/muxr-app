@@ -441,10 +441,12 @@ mod tests {
         let first = WorkbenchPrefs {
             enabled: true,
             rail: RailMemory::new(RailState::Strip, RailState::Hidden),
+            ..WorkbenchPrefs::default()
         };
         let second = WorkbenchPrefs {
             enabled: true,
             rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
+            ..WorkbenchPrefs::default()
         };
         let latest = Cell::new(2);
         let live = Cell::new(second);

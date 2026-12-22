@@ -439,6 +439,7 @@ fn a_full_band_portrait_window_follows_the_portrait_rail() {
     workbench_prefs_handle().publish(WorkbenchPrefs {
         enabled: true,
         rail: RailMemory::new(RailState::Expanded, RailState::Strip),
+        ..WorkbenchPrefs::default()
     });
     h.park();
     assert!(h.has_label(STRIP_LABEL), "{:?}", h.labels());
@@ -520,6 +521,7 @@ fn rails(landscape: RailState, portrait: RailState) {
     workbench_prefs_handle().publish(WorkbenchPrefs {
         enabled: true,
         rail: RailMemory::new(landscape, portrait),
+        ..WorkbenchPrefs::default()
     });
 }
 

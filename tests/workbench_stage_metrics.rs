@@ -233,6 +233,7 @@ fn rails(landscape: RailState, portrait: RailState) {
     workbench_prefs_handle().publish(WorkbenchPrefs {
         enabled: true,
         rail: RailMemory::new(landscape, portrait),
+        ..WorkbenchPrefs::default()
     });
 }
 
