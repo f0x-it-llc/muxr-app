@@ -174,13 +174,15 @@ pub fn workbench_layout<S: 'static>(
         any(Align(Alignment::CENTER, body)),
     ]);
     let edge = colored_box::<S>().size(HAIRLINE, 0.0).fill(colors.rule);
+    // The well and the strip run under the home indicator; the strip keeps its items above it.
     any(safe_area(
         row()
             .child(strip)
             .child(edge)
             .flex(1, stage)
             .cross_axis(CrossAxisAlignment::Stretch),
-    ))
+    )
+    .bottom(false))
 }
 
 /// Width of the two-column pair: the design width when the body has room, shrunk in proportion
@@ -207,6 +209,11 @@ fn corner_top() -> f64 {
     use_context::<WindowMetrics>()
         .map(|metrics| metrics.insets.corner_insets.top_left)
         .map_or(0.0, |corner| corner.height)
+}
+
+/// Height the home indicator claims at the bottom; zero elsewhere.
+fn bottom_inset() -> f64 {
+    use_context::<WindowMetrics>().map_or(0.0, |metrics| metrics.insets.padding().bottom)
 }
 
 fn connect_strip<S: 'static>(
@@ -261,7 +268,7 @@ fn connect_strip<S: 'static>(
             left: 0.0,
             top: corner_top(),
             right: 0.0,
-            bottom: 0.0,
+            bottom: bottom_inset(),
         },
         SizedBox::<S>(Some(f64::from(STRIP_WIDTH)), None).child(rail),
     ))
