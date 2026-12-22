@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use frust::authoring::text::{FontWeight, TextStyle};
 use frust::authoring::{
     Action, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color, ErasedCallback, EventCtx,
     EventResult, InputEvent, LayoutCtx, PRESSED_OPACITY, PaintCtx, PaintScene, Point, PointerPhase,
@@ -10,8 +11,8 @@ use frust::authoring::{
     teardown_child,
 };
 use frust::{
-    Align, Alignment, ButtonStyle, EdgeInsets, IconSource, Padding, SizedBox, Stack, Theme, button,
-    container, flexible, icon, inflexible, text,
+    Align, Alignment, ButtonStyle, EdgeInsets, IconSource, MainAxisAlignment, Padding, SizedBox,
+    Stack, Theme, button, container, flexible, icon, inflexible, text,
 };
 use frust_glyph::progress;
 
@@ -38,6 +39,20 @@ const BAND_FILL: f64 = 0.4;
 const BAND_HEIGHT: f64 = 3.0;
 const TRAILING_ALPHA: f32 = 0.7;
 
+const STAGE_HEIGHT: f64 = 46.0;
+const STAGE_RADIUS: f64 = 10.0;
+const STAGE_MARK: f64 = 18.0;
+const STAGE_TEXT: f32 = 13.0;
+const LINK_HEIGHT: f64 = 32.0;
+const LINK_TEXT: f32 = 11.5;
+
+/// The phone and plain-tablet dock, or the workbench saved card's full-width button.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DockLook {
+    Phone,
+    Workbench,
+}
+
 type PressHandler<S> = Rc<dyn Fn(&mut S)>;
 
 pub struct DockActions {
@@ -60,7 +75,9 @@ pub fn keyring_dock<S: 'static>(
     saved: &[SavedServer],
     state: &DockState,
     actions: Option<&DockActions>,
+    look: DockLook,
 ) -> impl View<S> + use<S> {
+    let stage = look == DockLook::Workbench;
     let on_amber = theme.scheme().on_primary;
     let trailing = saved.first().map(|row| format!("→ {}", row.host));
     let unlock = actions.map(|actions| Rc::clone(&actions.on_unlock));
@@ -98,27 +115,46 @@ pub fn keyring_dock<S: 'static>(
             None,
         ),
     };
-    let mut items = vec![
-        inflexible(icon(BIOMETRIC_MARK).size(MARK).color(ink)),
-        inflexible(h_gap::<S>(spacing::MD)),
-        flexible(
-            1,
-            text(title.clone()).style(inked(&theme.type_scale.title_small_emphasized, ink)),
-        ),
-    ];
-    if let Some(trailing) = trailing {
-        items.push(inflexible(text(trailing).style(inked(
-            &theme.type_scale.label_small,
-            ink.with_alpha(TRAILING_ALPHA),
-        ))));
+    let items = if stage {
+        let line = match trailing {
+            Some(trailing) => format!("{title} {trailing}"),
+            None => title.clone(),
+        };
+        let style = mono(theme, STAGE_TEXT, ink).with_weight(FontWeight::BOLD);
+        vec![
+            inflexible(icon(BIOMETRIC_MARK).size(STAGE_MARK).color(ink)),
+            inflexible(h_gap::<S>(spacing::SM)),
+            inflexible(text(line).style(style)),
+        ]
+    } else {
+        let mut items = vec![
+            inflexible(icon(BIOMETRIC_MARK).size(MARK).color(ink)),
+            inflexible(h_gap::<S>(spacing::MD)),
+            flexible(
+                1,
+                text(title.clone()).style(inked(&theme.type_scale.title_small_emphasized, ink)),
+            ),
+        ];
+        if let Some(trailing) = trailing {
+            items.push(inflexible(text(trailing).style(inked(
+                &theme.type_scale.label_small,
+                ink.with_alpha(TRAILING_ALPHA),
+            ))));
+        }
+        items
+    };
+    let radius = if stage {
+        STAGE_RADIUS
+    } else {
+        theme.shape.small
+    };
+    let mut row = centered_row::<S>(items);
+    if stage {
+        row = row.main_axis(MainAxisAlignment::Center);
     }
-    let radius = theme.shape.small;
     let mut face = container(Align(
         Alignment::CENTER,
-        Padding(
-            EdgeInsets::symmetric(spacing::XL, 0.0),
-            centered_row::<S>(items),
-        ),
+        Padding(EdgeInsets::symmetric(spacing::XL, 0.0), row),
     ))
     .fill(fill)
     .radius(radius);
@@ -134,13 +170,14 @@ pub fn keyring_dock<S: 'static>(
             ),
         )
     });
-    let target = SizedBox::<S>(None, Some(DOCK_HEIGHT)).child(PressTarget {
-        child: Stack((face, band)),
-        label: title,
+    let height = if stage { STAGE_HEIGHT } else { DOCK_HEIGHT };
+    let target = SizedBox::<S>(None, Some(height)).child(press_target(
+        Stack((face, band)),
+        title,
         radius,
-        wash: ink,
-        on_press: on_press.map(|press| Rc::new(move |_state: &mut S| press()) as PressHandler<S>),
-    });
+        ink,
+        on_press.map(|press| Rc::new(move |_state: &mut S| press()) as PressHandler<S>),
+    ));
     let failure = match state {
         DockState::Failed(failure) => Some(failure.clone()),
         _ => None,
@@ -156,7 +193,7 @@ pub fn keyring_dock<S: 'static>(
                 .small()
         });
     block_column::<S, _>((
-        v_gap::<S>(DOCK_GAP),
+        (!stage).then(|| v_gap::<S>(DOCK_GAP)),
         target,
         failure.map(|failure| {
             block_column::<S, _>((
@@ -169,31 +206,81 @@ pub fn keyring_dock<S: 'static>(
 }
 
 /// The quiet reset beneath the dock; the splash passes no action and the link does nothing.
-pub fn reset_link<S: 'static>(on_reset: Option<Rc<dyn Fn()>>) -> impl View<S> + use<S> {
-    block_column::<S, _>((
-        v_gap::<S>(spacing::TIGHT),
-        button(RESET_LINK_LABEL, move |_state: &mut S| {
-            if let Some(on_reset) = &on_reset {
-                on_reset();
-            }
-        })
-        .style(ButtonStyle::Ghost)
-        .small(),
+pub fn reset_link<S: 'static>(
+    theme: &Theme,
+    colors: &Palette,
+    on_reset: Option<Rc<dyn Fn()>>,
+) -> impl View<S> + use<S> {
+    let face = Align(
+        Alignment::CENTER,
+        text(RESET_LINK_LABEL).style(mono(theme, LINK_TEXT, colors.fg_muted)),
+    );
+    let press = Rc::new(move |_state: &mut S| {
+        if let Some(on_reset) = &on_reset {
+            on_reset();
+        }
+    }) as PressHandler<S>;
+    SizedBox::<S>(None, Some(LINK_HEIGHT)).child(press_target(
+        face,
+        RESET_LINK_LABEL.to_string(),
+        STAGE_RADIUS,
+        colors.fg_muted,
+        Some(press),
     ))
 }
 
-/// `None` is disabled: no input, disabled semantics.
-struct PressTarget<S: 'static, V> {
+/// The theme's mono label face at a design size.
+pub(super) fn mono(theme: &Theme, size: f32, ink: Color) -> TextStyle {
+    inked(&theme.type_scale.label_small, ink).with_size(size)
+}
+
+/// `None` is disabled: no input, disabled semantics. The child's semantics are not forwarded.
+pub(super) struct PressTarget<S: 'static, V> {
     child: V,
+    role: Role,
     label: String,
+    selected: Option<bool>,
     radius: f64,
     wash: Color,
     on_press: Option<PressHandler<S>>,
 }
 
-struct PressTargetWidget {
-    child: ChildPod,
+pub(super) fn press_target<S: 'static, V: View<S>>(
+    child: V,
     label: String,
+    radius: f64,
+    wash: Color,
+    on_press: Option<PressHandler<S>>,
+) -> PressTarget<S, V> {
+    PressTarget {
+        child,
+        role: Role::Button,
+        label,
+        selected: None,
+        radius,
+        wash,
+        on_press,
+    }
+}
+
+impl<S: 'static, V> PressTarget<S, V> {
+    /// `Label` and `ListItem` are static text: never announced as disabled.
+    pub(super) fn role(mut self, role: Role) -> Self {
+        self.role = role;
+        self
+    }
+
+    pub(super) fn selected(mut self, selected: bool) -> Self {
+        self.selected = Some(selected);
+        self
+    }
+}
+
+pub(super) struct PressTargetWidget {
+    child: ChildPod,
+    role: Role,
+    label: String,
+    selected: Option<bool>,
     radius: f64,
     wash: Color,
     pressed: bool,
@@ -207,7 +294,9 @@ impl<S: 'static, V: View<S>> View<S> for PressTarget<S, V> {
     fn build(&self, ctx: &mut BuildCtx<'_>) -> PressTargetWidget {
         PressTargetWidget {
             child: build_child(&self.child, ctx),
+            role: self.role,
             label: self.label.clone(),
+            selected: self.selected,
             radius: self.radius,
             wash: self.wash,
             pressed: false,
@@ -230,7 +319,14 @@ impl<S: 'static, V: View<S>> View<S> for PressTarget<S, V> {
         }
         let mut flags = rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
         let enabled_changed = prev.on_press.is_some() != self.on_press.is_some();
-        if prev.label != self.label || prev.wash != self.wash || enabled_changed {
+        let semantics_changed = prev.role != self.role || prev.selected != self.selected;
+        if prev.label != self.label
+            || prev.wash != self.wash
+            || enabled_changed
+            || semantics_changed
+        {
+            element.role = self.role;
+            element.selected = self.selected;
             element.label = self.label.clone();
             element.wash = self.wash;
             element.radius = self.radius;
@@ -300,11 +396,14 @@ impl Widget for PressTargetWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        ctx.push_node(Role::Button, |node| {
+        ctx.push_node(self.role, |node| {
             node.set_label(self.label.as_str());
+            if let Some(selected) = self.selected {
+                node.set_selected(selected);
+            }
             if self.on_press.is_some() {
                 node.add_action(Action::Click);
-            } else {
+            } else if !matches!(self.role, Role::Label | Role::ListItem) {
                 node.set_disabled();
             }
         });

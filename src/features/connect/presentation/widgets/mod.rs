@@ -18,6 +18,7 @@ pub mod saved;
 pub mod tablet;
 pub mod trust;
 pub mod workbench;
+pub mod workbench_form;
 
 use std::rc::Rc;
 use std::sync::Arc;

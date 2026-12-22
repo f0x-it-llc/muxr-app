@@ -3,15 +3,17 @@
 
 use std::rc::Rc;
 
-use frust::authoring::Size;
+use frust::authoring::text::FontWeight;
+use frust::authoring::{Role, Size};
 use frust::{
     Align, Alignment, AnyView, EdgeInsets, Either, FlexChild, GestureDetector, Get, Padding,
-    SizedBox, Theme, View, any, colored_box, container, flexible, icon, icons, inflexible, text,
+    SizedBox, Theme, View, any, colored_box, container, flexible, icon, icons, inflexible, stack,
+    text,
 };
-use frust_glyph::{BadgeVariant, avatar, badge, glyph_list_row, tag};
+use frust_glyph::{BadgeVariant, avatar, badge};
 
 use super::super::controller::DockState;
-use super::keyring_dock::{DockActions, keyring_dock, reset_link};
+use super::keyring_dock::{DockActions, DockLook, keyring_dock, mono, press_target, reset_link};
 use super::pairing::READ_ONLY_CHIP;
 use super::pro_gate::row_is_locked;
 use super::{Live, backed, block_column, centered_row, h_gap, v_gap};
@@ -52,7 +54,7 @@ pub fn saved_address<S: 'static>(
         )));
     }
     if !servers.is_empty() {
-        children.push(any(dock(theme, colors, servers, live)));
+        children.push(any(dock(theme, colors, servers, live, DockLook::Phone)));
     }
     backed(block_column::<S, _>(children), colors)
 }
@@ -62,13 +64,14 @@ fn dock<S: 'static>(
     colors: &Palette,
     servers: &[SavedServer],
     live: Option<&Live>,
+    look: DockLook,
 ) -> impl View<S> + use<S> {
     let state = live.map_or(DockState::Idle, |live| live.controller.dock_state());
     let actions = live.map(|live| DockActions {
         on_unlock: Rc::clone(&live.on_unlock),
         on_reset: Rc::clone(&live.on_reset_credentials),
     });
-    keyring_dock(theme, colors, servers, &state, actions.as_ref())
+    keyring_dock(theme, colors, servers, &state, actions.as_ref(), look)
 }
 
 fn saved_header<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S> + use<S> {
@@ -149,7 +152,13 @@ fn saved_row<S: 'static>(
     centered_row::<S>(vec![
         flexible(1, tappable(body, live, index)),
         inflexible(h_gap::<S>(spacing::MD)),
-        inflexible(delete_affordance(colors, server, index, live)),
+        inflexible(delete_affordance(
+            colors,
+            server,
+            index,
+            live,
+            DeleteSize::LIST,
+        )),
     ])
 }
 
@@ -197,7 +206,7 @@ pub fn tablet_saved_list<S: 'static>(
         )));
     }
     if !servers.is_empty() {
-        children.push(any(dock(theme, colors, servers, live)));
+        children.push(any(dock(theme, colors, servers, live, DockLook::Phone)));
     }
     block_column::<S, _>(children)
 }
@@ -241,7 +250,13 @@ fn tablet_saved_row<S: 'static>(
     let content = centered_row::<S>(vec![
         flexible(1, tappable(centered_row::<S>(items), live, index)),
         inflexible(h_gap::<S>(spacing::MD)),
-        inflexible(delete_affordance(colors, server, index, live)),
+        inflexible(delete_affordance(
+            colors,
+            server,
+            index,
+            live,
+            DeleteSize::LIST,
+        )),
     ]);
     let inset = EdgeInsets {
         left: spacing::BASE,
@@ -257,10 +272,24 @@ fn tablet_saved_row<S: 'static>(
 
 const CARD_PAD: f64 = 14.0;
 const CARD_GAP: f64 = 6.0;
+const CARD_RADIUS: f64 = 14.0;
+const ROW_HEIGHT: f64 = 44.0;
+const ROW_RADIUS: f64 = 8.0;
+const ROW_GAP: f64 = spacing::MD;
+const INITIAL_WIDTH: f64 = 14.0;
+const HEADER_TEXT: f32 = 10.0;
+const HEADER_TRACKING: f32 = 1.2;
+const INITIAL_TEXT: f32 = 13.0;
+const LABEL_TEXT: f32 = 13.0;
+const META_TEXT: f32 = 10.5;
+const PILL_RADIUS: f64 = 4.0;
+const STAGE_MARK: f64 = 13.0;
+const STAGE_DELETE_WIDTH: f64 = 32.0;
 pub const KEYRING_LOCKED: &str = "locked";
 pub const KEYRING_UNLOCKED: &str = "unlocked";
 
-/// The workbench's saved-servers card: one Glyph row per server, closed by the unlock dock and the reset link.
+/// The workbench's saved-servers card: one compact row per server, the unlock button while a
+/// row holds a credential, and the reset link.
 pub fn workbench_saved_card<S: 'static>(
     theme: &Theme,
     colors: &Palette,
@@ -271,27 +300,31 @@ pub fn workbench_saved_card<S: 'static>(
         theme, colors, servers, live,
     ))];
     if servers.is_empty() {
-        children.push(any(
-            text(NO_SAVED_SERVERS).style(inked(&theme.type_scale.body_small, colors.fg_muted))
-        ));
+        children.push(any(text(NO_SAVED_SERVERS).style(mono(
+            theme,
+            LABEL_TEXT,
+            colors.fg_muted,
+        ))));
     }
     for (index, server) in servers.iter().enumerate() {
         children.push(any(workbench_saved_row(
-            colors, server, servers, index, live,
+            theme, colors, server, servers, index, live,
         )));
     }
+    if servers.iter().any(|server| server.has_credential) {
+        children.push(any(dock(theme, colors, servers, live, DockLook::Workbench)));
+    }
     if !servers.is_empty() {
-        children.push(any(dock(theme, colors, servers, live)));
         let on_reset = live.map(|live| Rc::clone(&live.on_reset_credentials));
-        children.push(any(reset_link(on_reset)));
+        children.push(any(reset_link(theme, colors, on_reset)));
     }
     container(Padding(
         EdgeInsets::all(CARD_PAD),
-        block_column::<S, _>(children),
+        block_column::<S, _>(children).gap(CARD_GAP),
     ))
     .fill(colors.surface)
-    .radius(theme.shape.large)
-    .border(colors.rule, HAIRLINE)
+    .radius(CARD_RADIUS)
+    .border(colors.hairline, HAIRLINE)
 }
 
 /// Nothing is unlocked at a cold start, so the splash (no `live`) reads locked whenever a row holds a credential.
@@ -313,29 +346,25 @@ fn workbench_saved_header<S: 'static>(
     servers: &[SavedServer],
     live: Option<&Live>,
 ) -> impl View<S> + use<S> {
+    let style = mono(theme, HEADER_TEXT, colors.fg_dim).with_letter_spacing(HEADER_TRACKING);
     let mut items = vec![
-        inflexible(
-            text("SAVED SERVERS").style(inked(&theme.type_scale.label_small, colors.fg_dim)),
-        ),
+        inflexible(text("SAVED SERVERS").style(style.clone())),
         flexible(1, h_gap::<S>(spacing::SM)),
     ];
     if let Some(state) = keyring_state(servers, live) {
-        items.push(inflexible(
-            text(state).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
-        ));
+        items.push(inflexible(text(state).style(mono(
+            theme,
+            HEADER_TEXT,
+            colors.fg_dim,
+        ))));
     }
-    Padding(
-        EdgeInsets {
-            left: 0.0,
-            top: 0.0,
-            right: 0.0,
-            bottom: CARD_GAP,
-        },
-        centered_row::<S>(items),
-    )
+    centered_row::<S>(items)
 }
 
+/// The tap target lies under the row's content, so the delete button above it keeps its own
+/// press and the chips keep their semantics.
 fn workbench_saved_row<S: 'static>(
+    theme: &Theme,
     colors: &Palette,
     server: &SavedServer,
     servers: &[SavedServer],
@@ -349,36 +378,86 @@ fn workbench_saved_row<S: 'static>(
         .next()
         .map(|c| c.to_uppercase().collect())
         .unwrap_or_default();
-    let mut items = Vec::new();
+    let on_press = row_tap(live)
+        .map(|on_tap| Rc::new(move |_state: &mut S| on_tap(index)) as Rc<dyn Fn(&mut S)>);
+    let role = if on_press.is_some() {
+        Role::Button
+    } else {
+        Role::ListItem
+    };
+    let background = press_target(
+        SizedBox::<S>(None, Some(ROW_HEIGHT))
+            .child(colored_box::<S>().size(f64::INFINITY, ROW_HEIGHT)),
+        server.label.clone(),
+        ROW_RADIUS,
+        colors.fg_muted,
+        on_press,
+    )
+    .role(role);
+    let bold = mono(theme, INITIAL_TEXT, colors.fg).with_weight(FontWeight::BOLD);
+    let mut items = vec![
+        inflexible(h_gap::<S>(spacing::BASE)),
+        inflexible(SizedBox::<S>(Some(INITIAL_WIDTH), None).child(text(initial).style(bold))),
+        inflexible(h_gap::<S>(ROW_GAP)),
+        flexible(
+            1,
+            text(server.label.clone()).style(mono(theme, LABEL_TEXT, colors.fg)),
+        ),
+    ];
     if server.read_only {
         items.push(inflexible(badge(READ_ONLY_CHIP, BadgeVariant::Neutral)));
-        items.push(inflexible(h_gap::<S>(spacing::SM)));
+        items.push(inflexible(h_gap::<S>(ROW_GAP)));
     }
     if locked(server, servers, live) {
-        items.push(inflexible(tag::<S>(PRO_TAG)));
-        items.push(inflexible(h_gap::<S>(spacing::SM)));
+        items.push(inflexible(pro_pill::<S>(theme, colors)));
+        items.push(inflexible(h_gap::<S>(ROW_GAP)));
     }
+    items.push(inflexible(
+        text(trust_meta_label(server.trust_mode)).style(mono(theme, META_TEXT, colors.fg_muted)),
+    ));
     if server.has_credential {
+        items.push(inflexible(h_gap::<S>(spacing::SM)));
         items.push(inflexible(
-            icon(icons::LOCK).size(LOCK_MARK).color(colors.fg_dim),
+            icon(icons::LOCK).size(STAGE_MARK).color(colors.fg_muted),
         ));
     }
-    items.push(inflexible(delete_affordance(colors, server, index, live)));
-    let mut row = glyph_list_row::<S>(server.label.clone())
-        .leading(avatar(initial).size(AVATAR).decorative())
-        .sub(format!(
-            "{} \u{b7} {}",
-            server.endpoint(),
-            trust_meta_label(server.trust_mode)
-        ))
-        .trailing(centered_row::<S>(items))
-        .divider(false);
-    if let Some(on_tap) = row_tap(live) {
-        row = row
-            .chevron(!server.has_credential)
-            .on_press(move |_state: &mut S| on_tap(index));
-    }
-    row
+    items.push(inflexible(delete_affordance(
+        colors,
+        server,
+        index,
+        live,
+        DeleteSize::STAGE,
+    )));
+    stack()
+        .child(background)
+        .child(SizedBox::<S>(None, Some(ROW_HEIGHT)).child(centered_row::<S>(items)))
+}
+
+fn pro_pill<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S> + use<S> {
+    let face = container(Padding(
+        EdgeInsets::symmetric(spacing::XS, spacing::MICRO),
+        text(PRO_TAG).style(mono(theme, HEADER_TEXT, colors.amber)),
+    ))
+    .fill(colors.amber_faint)
+    .radius(PILL_RADIUS);
+    press_target(face, PRO_TAG.to_string(), PILL_RADIUS, colors.amber, None).role(Role::Label)
+}
+
+#[derive(Clone, Copy)]
+struct DeleteSize {
+    width: f64,
+    mark: f64,
+}
+
+impl DeleteSize {
+    const LIST: DeleteSize = DeleteSize {
+        width: DELETE_TARGET,
+        mark: DELETE_MARK,
+    };
+    const STAGE: DeleteSize = DeleteSize {
+        width: STAGE_DELETE_WIDTH,
+        mark: STAGE_MARK,
+    };
 }
 
 fn delete_affordance<S: 'static>(
@@ -386,12 +465,13 @@ fn delete_affordance<S: 'static>(
     server: &SavedServer,
     index: usize,
     live: Option<&Live>,
+    size: DeleteSize,
 ) -> impl View<S> + use<S> {
     let Some(live) = live else {
         return Either::Left(
-            SizedBox::<S>(Some(DELETE_TARGET), Some(DELETE_TARGET)).child(Align(
+            SizedBox::<S>(Some(size.width), Some(DELETE_TARGET)).child(Align(
                 Alignment::CENTER,
-                icon(icons::DELETE).size(DELETE_MARK).color(colors.fg_dim),
+                icon(icons::DELETE).size(size.mark).color(colors.fg_dim),
             )),
         );
     };
@@ -404,9 +484,9 @@ fn delete_affordance<S: 'static>(
             move |_state: &mut S| on_delete(index),
         )
         .ink(colors.fg_dim)
-        .icon_size(DELETE_MARK)
-        .box_size(Size::new(DELETE_TARGET, DELETE_TARGET))
-        .radius(DELETE_TARGET / 2.0),
+        .icon_size(size.mark)
+        .box_size(Size::new(size.width, DELETE_TARGET))
+        .radius(size.width / 2.0),
     )
 }
 

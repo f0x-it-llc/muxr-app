@@ -5,21 +5,21 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use frust::authoring::text::TextAlign;
+use frust::authoring::text::{FontWeight, LineHeight};
 use frust::{
-    Align, Alignment, AnyView, ButtonStyle, CrossAxisAlignment, EdgeInsets, NavigatorController,
-    Padding, SizedBox, Stack, Theme, View, WindowMetrics, any, button, colored_box, container,
-    flexible, icons, inflexible, rich_text, row, safe_area, scroll_view, span, text, use_context,
+    Align, Alignment, AnyView, CrossAxisAlignment, EdgeInsets, NavigatorController, Padding,
+    SizedBox, Stack, Theme, View, WindowMetrics, any, colored_box, container, flexible, icons,
+    inflexible, row, safe_area, scroll_view, text, use_context,
 };
 use frust_glyph::{RailItem, glyph_rail, rail_item};
 
 use super::super::controller::ConnectMode;
-use super::fields::{server_url_field, token_field};
 use super::getting_started::getting_started_row;
+use super::keyring_dock::mono;
 use super::layout::{clamp, gapped};
-use super::pairing::{pairing_banner, pairing_chrome};
+use super::mark::workbench_mark;
 use super::saved::workbench_saved_card;
-use super::trust::remember_row;
+use super::workbench_form::{card_actions, remember_check, token_group, trust_group, url_group};
 use super::{Live, block_column, centered_row, h_gap, v_gap};
 use crate::AppState;
 use crate::features::connect::domain::entities::{SavedServer, epoch_millis};
@@ -28,8 +28,9 @@ use crate::features::servers::domain::entities::FaceKind;
 use crate::features::settings::di::{SharedPreferencesRepository, workbench_prefs};
 use crate::routes::{APP_SETTINGS_ROUTE, Nav};
 use crate::ui::backdrop::page_backdrop;
+use crate::ui::dot_grid::dot_grid;
 use crate::ui::paint::HAIRLINE;
-use crate::ui::palette::{Palette, inked};
+use crate::ui::palette::Palette;
 use crate::ui::spacing;
 
 pub const ADD_SERVER_LABEL: &str = "Add server";
@@ -41,7 +42,11 @@ pub const CARD_TITLE_ADD: &str = "Connect to another server";
 pub const QR_HINT: &str = "or pair with a QR code";
 pub const URL_HINT: &str =
     "host:port. A bare host uses :443 under Public domain (CA) and :50051 under Trust anyway.";
-pub const BIOMETRIC_CAPTION: &str = "Biometrics unlock remembered credentials";
+pub const BIOMETRIC_CAPTION: &str = if cfg!(target_os = "ios") {
+    "Face ID unlocks it"
+} else {
+    "Biometrics unlock it"
+};
 pub const CONNECT_LABEL: &str = "Connect \u{2192}";
 
 const LEFT_WIDTH: f64 = 420.0;
@@ -50,8 +55,22 @@ const COLUMN_GAP: f64 = 40.0;
 const MIN_CARD_WIDTH: f64 = 340.0;
 const CARD_PAD: f64 = 22.0;
 const CARD_GAP: f64 = 16.0;
+const CARD_RADIUS: f64 = 16.0;
+const MARK_CELL: f64 = 16.0;
+const MARK_GAP: f64 = 5.0;
+const MARK_RADIUS: f64 = 3.0;
+const STRIP_MARK: f64 = 20.0;
+const STRIP_MARK_GAP: f64 = 3.0;
+const STRIP_MARK_RADIUS: f64 = 2.0;
+const STRIP_MARK_SLOT: f64 = 40.0;
+const HEADLINE_TEXT: f32 = 28.0;
+const HEADLINE_LINE: f32 = 36.0;
+const BODY_TEXT: f32 = 12.5;
+const BODY_LINE: f32 = 20.0;
+const TITLE_TEXT: f32 = 16.0;
+const HINT_TEXT: f32 = 11.0;
+const DOT_ALPHA: f32 = 0.06;
 const SIDE_PAD: f64 = 48.0;
-const ACTION_HEIGHT: f64 = 48.0;
 const RAIL_PAD: f64 = 8.0;
 const ITEM_PITCH: f64 = 48.0;
 const HEADLINE_GAP: f64 = 12.0;
@@ -130,7 +149,7 @@ pub fn workbench_layout<S: 'static>(
                 .flex(LEFT_WIDTH as u32, left)
                 .child(h_gap::<S>(COLUMN_GAP))
                 .flex(CARD_WIDTH as u32, card)
-                .cross_axis(CrossAxisAlignment::Start),
+                .cross_axis(CrossAxisAlignment::Center),
         );
         any(Align(CENTER_TOP, pair))
     } else {
@@ -139,6 +158,7 @@ pub fn workbench_layout<S: 'static>(
             spacing::XXL,
         )))
     };
+    // Shrink-wrapped so a short pair centres in the body and a tall one still scrolls.
     let body = scroll_view(Padding(
         EdgeInsets {
             left: SIDE_PAD,
@@ -147,13 +167,18 @@ pub fn workbench_layout<S: 'static>(
             bottom: spacing::HERO,
         },
         body,
-    ));
+    ))
+    .shrink_wrap(true);
+    let stage = Stack(vec![
+        any(dot_grid::<S>(colors.well, colors.fg.with_alpha(DOT_ALPHA))),
+        any(Align(Alignment::CENTER, body)),
+    ]);
     let edge = colored_box::<S>().size(HAIRLINE, 0.0).fill(colors.rule);
     any(safe_area(
         row()
             .child(strip)
             .child(edge)
-            .flex(1, body)
+            .flex(1, stage)
             .cross_axis(CrossAxisAlignment::Stretch),
     ))
 }
@@ -229,6 +254,7 @@ fn connect_strip<S: 'static>(
     let rail = glyph_rail(items)
         .selected(Some(add_index))
         .on_select(on_select)
+        .leading(strip_mark(colors))
         .trailing(settings_rail(wiring.nav));
     container(Padding(
         EdgeInsets {
@@ -240,6 +266,18 @@ fn connect_strip<S: 'static>(
         SizedBox::<S>(Some(f64::from(STRIP_WIDTH)), None).child(rail),
     ))
     .fill(colors.base)
+}
+
+fn strip_mark<S: 'static>(colors: &Palette) -> impl View<S> + use<S> {
+    SizedBox::<S>(Some(f64::from(STRIP_WIDTH)), Some(STRIP_MARK_SLOT)).child(Align(
+        Alignment::CENTER,
+        SizedBox::<S>(Some(STRIP_MARK), Some(STRIP_MARK)).child(workbench_mark::<S>(
+            colors,
+            (STRIP_MARK - STRIP_MARK_GAP) / 2.0,
+            STRIP_MARK_GAP,
+            STRIP_MARK_RADIUS,
+        )),
+    ))
 }
 
 /// The one mode Connect has: Settings, opening the app settings as the gear used to.
@@ -258,23 +296,26 @@ fn settings_rail<S: 'static>(nav: Option<&Nav>) -> impl View<S> + use<S> {
 }
 
 fn headline_block<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S> + use<S> {
-    let style = &theme.type_scale.headline_small;
-    let run = |copy: String, ink| {
-        span(copy)
-            .family(style.family.clone())
-            .weight(style.weight)
-            .size(style.size)
-            .color(ink)
+    let title = |ink| {
+        mono(theme, HEADLINE_TEXT, ink)
+            .with_weight(FontWeight::BOLD)
+            .with_line_height(LineHeight::Absolute(HEADLINE_LINE))
     };
+    let body =
+        mono(theme, BODY_TEXT, colors.fg_muted).with_line_height(LineHeight::Absolute(BODY_LINE));
+    let mark = centered_row::<S>(vec![inflexible(workbench_mark::<S>(
+        colors,
+        MARK_CELL,
+        MARK_GAP,
+        MARK_RADIUS,
+    ))]);
     block_column::<S, _>((
-        super::mark::connect_mark::<S>(theme, colors),
+        mark,
         v_gap::<S>(HEADLINE_GAP),
-        rich_text([
-            run(format!("{HEADLINE_LEAD} "), colors.fg),
-            run(HEADLINE_RUN.to_string(), colors.amber),
-        ]),
+        text(HEADLINE_LEAD).style(title(colors.fg)),
+        text(HEADLINE_RUN).style(title(colors.amber)),
         v_gap::<S>(HEADLINE_GAP),
-        text(BODY).style(inked(&theme.type_scale.body_small, colors.fg_muted)),
+        text(BODY).style(body),
     ))
 }
 
@@ -293,70 +334,20 @@ fn connect_card<S: 'static, Q: View<S>>(
     let title_row = centered_row::<S>(vec![
         flexible(
             1,
-            text(title).style(inked(&theme.type_scale.title_medium, colors.fg)),
+            text(title).style(mono(theme, TITLE_TEXT, colors.fg).with_weight(FontWeight::BOLD)),
         ),
-        inflexible(text(QR_HINT).style(inked(&theme.type_scale.label_small, colors.fg_muted))),
+        inflexible(text(QR_HINT).style(mono(theme, HINT_TEXT, colors.fg_muted))),
     ]);
-    let hint = text(URL_HINT)
-        .style(inked(&theme.type_scale.label_small, colors.fg_dim))
-        .align(TextAlign::Start);
-    let caption =
-        text(BIOMETRIC_CAPTION).style(inked(&theme.type_scale.label_small, colors.fg_dim));
     let pieces: Vec<AnyView<S>> = vec![
         any(title_row),
-        any(server_url_field(theme, colors, live)),
-        any(hint),
-        any(token_field(theme, colors, live)),
-        any(remember_row(theme, colors, live)),
-        any(caption),
+        any(url_group(theme, colors, live)),
+        any(trust_group(theme, colors, live)),
+        any(token_group(theme, colors, live)),
+        any(remember_check(theme, colors, live)),
         any(card_actions(theme, colors, live, qr)),
     ];
     container(Padding(EdgeInsets::all(CARD_PAD), gapped(pieces, CARD_GAP)))
         .fill(colors.surface)
-        .radius(theme.shape.large)
-        .border(colors.rule, HAIRLINE)
-}
-
-/// The QR button and `Connect →` side by side; a stashed pairing's pinned CTA rides above them.
-fn card_actions<S: 'static, Q: View<S>>(
-    theme: &Theme,
-    colors: &Palette,
-    live: Option<&Live>,
-    qr: Q,
-) -> impl View<S> + use<S, Q> {
-    let busy = live.is_some_and(|live| live.controller.busy());
-    let on_connect = live.map(|live| Rc::clone(&live.on_connect));
-    let connect = SizedBox::<S>(None, Some(ACTION_HEIGHT)).child(
-        button(CONNECT_LABEL, move |_state: &mut S| {
-            if let Some(on_connect) = &on_connect {
-                on_connect();
-            }
-        })
-        .style(ButtonStyle::Primary)
-        .label_alignment(Alignment::CENTER)
-        .loading(busy),
-    );
-    let actions = centered_row::<S>(vec![
-        flexible(1, SizedBox::<S>(None, Some(ACTION_HEIGHT)).child(qr)),
-        inflexible(h_gap::<S>(spacing::MD)),
-        flexible(1, connect),
-    ]);
-    let pinned = pairing_chrome(live).map(|pairing| {
-        let on_connect_pinned = live.map(|live| Rc::clone(&live.on_connect_pinned));
-        block_column::<S, _>((
-            pairing_banner(theme, colors, pairing),
-            v_gap::<S>(spacing::MD),
-            SizedBox::<S>(None, Some(ACTION_HEIGHT)).child(
-                button(pairing.connect_label(), move |_state: &mut S| {
-                    if let Some(on_connect_pinned) = &on_connect_pinned {
-                        on_connect_pinned();
-                    }
-                })
-                .label_alignment(Alignment::CENTER)
-                .loading(busy),
-            ),
-            v_gap::<S>(spacing::MD),
-        ))
-    });
-    block_column::<S, _>((pinned, actions))
+        .radius(CARD_RADIUS)
+        .border(colors.hairline_strong, HAIRLINE)
 }

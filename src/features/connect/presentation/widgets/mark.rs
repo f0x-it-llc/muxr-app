@@ -50,6 +50,29 @@ pub fn connect_mark<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S>
     Align(Alignment::CENTER, tile)
 }
 
+/// The workbench's bare mark: four solid accent squares, no surrounding tile.
+pub fn workbench_mark<S: 'static>(
+    colors: &Palette,
+    cell: f64,
+    gap: f64,
+    radius: f64,
+) -> impl View<S> + use<S> {
+    let square = || {
+        colored_box::<S>()
+            .size(cell, cell)
+            .fill(colors.amber)
+            .radius(radius)
+    };
+    let line = || {
+        centered_row::<S>(vec![
+            inflexible(square()),
+            inflexible(h_gap::<S>(gap)),
+            inflexible(square()),
+        ])
+    };
+    hugging_column::<S, _>((line(), v_gap::<S>(gap), line()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

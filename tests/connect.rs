@@ -6428,9 +6428,11 @@ fn the_trust_radio_remember_toggle_and_qr_button_behave_as_on_the_plain_tablet()
         assert!(harness.trust_selected(INSECURE_TRUST), "{size:?}");
         assert!(!harness.trust_selected(SYSTEM_TRUST), "{size:?}");
 
-        assert!(harness.remember_on(), "{size:?}");
-        harness.tap_node("the remember toggle", |node| node.role() == Role::Switch);
-        assert!(!harness.remember_on(), "{size:?}");
+        assert!(wb_remember_checked(&harness), "{size:?}");
+        harness.tap_node("the remember checkbox", |node| {
+            node.role() == Role::CheckBox
+        });
+        assert!(!wb_remember_checked(&harness), "{size:?}");
 
         let before = harness.nav.depth();
         harness.tap_node("the QR button", qr_action);
@@ -6516,5 +6518,167 @@ fn the_add_mode_uses_the_same_arrangement_and_shows_the_live_tile() {
             "{size:?}: no phone bar"
         );
         expect_connection_controller().disconnect();
+    }
+}
+
+fn wb_remember_checked(harness: &Harness) -> bool {
+    harness
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::CheckBox)
+        .map(|(_, node)| node.toggled() == Some(Toggled::True))
+        .expect("the remember row contributes a CheckBox node")
+}
+
+fn wb_has_dock(harness: &Harness) -> bool {
+    harness
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .any(|(_, node)| button_labelled("Unlock 3 servers")(node))
+}
+
+#[test]
+fn the_workbench_dock_shows_only_while_a_row_holds_a_credential() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    for (size, _full) in WB_BANDS {
+        let bare = wb_mount(size, Tier::Pro, wb_rows(false), || {});
+        assert!(!wb_has_dock(&bare), "{size:?}: nothing to unlock");
+        assert!(!bare.shows_value("locked"), "{size:?}");
+
+        let held = wb_mount(size, Tier::Pro, wb_rows(true), || {});
+        assert!(wb_has_dock(&held), "{size:?}");
+        let dock = held.bounds("the dock", button_labelled("Unlock 3 servers"));
+        assert!(
+            (dock.height() - 46.0).abs() <= EPSILON,
+            "{size:?}: {dock:?}"
+        );
+    }
+}
+
+#[test]
+fn the_workbench_trust_rows_are_radios_across_their_whole_width() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = wb_mount(WB_LANDSCAPE, Tier::Pro, wb_rows(false), || {});
+    assert_eq!(harness.trust_rows(), [SYSTEM_TRUST, INSECURE_TRUST]);
+
+    for (label, x_of) in [
+        (
+            INSECURE_TRUST,
+            (|row: Rect| row.x0 + 20.0) as fn(Rect) -> f64,
+        ),
+        (SYSTEM_TRUST, |row: Rect| row.x1 - 20.0),
+    ] {
+        let row = harness.bounds(label, |node| {
+            node.role() == Role::RadioButton && node.label() == Some(label)
+        });
+        assert!((row.height() - 44.0).abs() <= EPSILON, "{row:?}");
+        let copy = harness.bounds(label, |node| node.value() == Some(label));
+        assert!(
+            ((copy.y0 + copy.y1) - (row.y0 + row.y1)).abs() <= 2.0,
+            "{copy:?} is centred in {row:?}"
+        );
+        harness.tap(Point::new(x_of(row), (row.y0 + row.y1) / 2.0));
+        harness.settle();
+        assert!(harness.trust_selected(label), "{label}");
+    }
+}
+
+#[test]
+fn the_workbench_url_and_token_inputs_are_44_tall() {
+    let _g = serial();
+    let _ambient = setup();
+    for (size, _full) in WB_BANDS {
+        let harness = wb_mount(size, Tier::Pro, wb_rows(false), || {});
+        let heights: Vec<f64> = harness
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, node)| matches!(node.role(), Role::TextInput | Role::PasswordInput))
+            .filter_map(|(_, node)| node.bounds().map(|bounds| bounds.height()))
+            .collect();
+        assert_eq!(heights.len(), 2, "{size:?}");
+        for height in heights {
+            assert!((height - 44.0).abs() <= EPSILON, "{size:?}: {height}");
+        }
+    }
+}
+
+#[derive(Default)]
+struct DashScene {
+    dashed: Vec<(Point, Size)>,
+}
+
+impl PaintScene for DashScene {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+    fn fill_rounded_rect(&mut self, _origin: Point, _size: Size, _radius: f64, _color: Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn stroke_path_dashed(
+        &mut self,
+        origin: Point,
+        path: &kurbo::BezPath,
+        _width: f64,
+        _dash: frust::authoring::DashPattern,
+        _brush: &peniko::Brush,
+    ) {
+        let bounds = kurbo::Shape::bounding_box(path);
+        self.dashed
+            .push((origin, Size::new(bounds.width(), bounds.height())));
+    }
+}
+
+#[test]
+fn the_workbench_getting_started_row_has_a_dashed_border() {
+    let _g = serial();
+    let _ambient = setup();
+    for (size, _full) in WB_BANDS {
+        let mut harness = wb_mount(size, Tier::Pro, wb_rows(false), || {});
+        let row = harness.bounds("the guide row", wb_labelled(INFO_LABEL.into()));
+        let mut scene = DashScene::default();
+        harness.root.paint(&mut scene, support::ms(10_000.0));
+
+        assert!(
+            scene.dashed.iter().any(|(origin, dashed)| {
+                (origin.x - row.x0).abs() <= 1.0
+                    && (origin.y - row.y0).abs() <= 1.0
+                    && (dashed.width - row.width()).abs() <= 2.0
+            }),
+            "{size:?}: {:?} around {row:?}",
+            scene.dashed
+        );
+    }
+}
+
+#[test]
+fn the_workbench_dot_grid_paints_under_the_body_and_not_the_strip() {
+    let _g = serial();
+    let _ambient = setup();
+    for (size, _full) in WB_BANDS {
+        let mut harness = wb_mount(size, Tier::Pro, wb_rows(false), || {});
+        let scene = harness.settle();
+        let ink = Palette::from_theme(&frust_glyph::baseline())
+            .fg
+            .with_alpha(0.06);
+        let dots: Vec<Point> = scene
+            .fills
+            .iter()
+            .filter(|(_, dot, color)| *dot == Size::new(1.0, 1.0) && *color == ink)
+            .map(|(origin, _, _)| *origin)
+            .collect();
+
+        assert!(dots.len() > 100, "{size:?}: {}", dots.len());
+        assert!(dots.iter().all(|dot| dot.x > 56.0), "{size:?}");
+        assert!(
+            (dots[1].x - dots[0].x - 22.0).abs() <= EPSILON,
+            "{size:?}: {:?}",
+            &dots[..2]
+        );
     }
 }
