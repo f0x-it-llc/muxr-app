@@ -1306,3 +1306,34 @@ fn muxr_dark_paints_the_designs_stage_tab_bar_and_navigator_fills() {
     assert_eq!(bytes(palette.well), hex(0x0c, 0x0f, 0x15));
     assert_eq!(bytes(palette.bar), hex(0x0d, 0x10, 0x16));
 }
+
+#[test]
+fn a_tab_chip_switches_to_its_own_tab_when_tab_numbers_are_not_positions() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached_to("rex:dev", TABLET, plain());
+    let controller = go_live(&mut h);
+    // herdr numbers its tabs across spaces: the second tab shown may carry number 3.
+    let mut tabs = controller.tabs.get_untracked();
+    for (at, tab) in tabs.iter_mut().enumerate() {
+        tab.index = at as u32 + 2;
+    }
+    let at = tabs
+        .iter()
+        .position(|tab| !tab.active)
+        .expect("another tab");
+    let target = tabs[at].clone();
+    controller.tabs.set(tabs);
+    h.settle();
+    clear_verb_log_for_tests();
+
+    h.tap_label(&format!("{} {}", at + 1, target.label));
+    h.pump_until("the switch", |_| {
+        controller.active_tab.get_untracked() == target.key
+    });
+    assert_eq!(
+        verb_log_for_tests(),
+        vec![format!("go_to_tab:{}", target.tab_id)],
+        "the chip's own tab, not the one at its number's position"
+    );
+}

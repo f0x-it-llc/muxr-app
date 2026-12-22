@@ -131,14 +131,14 @@ fn chips(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppState> + u
             }
         })
         .collect();
-    let numbers: Vec<usize> = chrome.tabs.iter().map(|chip| chip.index as usize).collect();
+    let numbers: Vec<u32> = chrome.tabs.iter().map(|chip| chip.index).collect();
     let mut strip = tab_chips(items)
         .selected(chrome.tabs.iter().position(|chip| chip.active))
         .show_index(true)
         .height(BAR_HEIGHT)
         .on_select(move |_state: &mut AppState, at: usize| {
             if let Some(number) = numbers.get(at) {
-                run_terminal_command(TerminalCommand::GoToTab(*number));
+                run_terminal_command(TerminalCommand::GoToTabIndex(*number));
             }
         });
     if !chrome.read_only {

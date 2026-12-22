@@ -373,6 +373,9 @@ pub fn run_terminal_command(command: TerminalCommand) -> bool {
         TerminalCommand::GoToTab(n) => spawn_local(async move {
             controller.go_to_tab_index(n).await;
         }),
+        TerminalCommand::GoToTabIndex(index) => spawn_local(async move {
+            controller.go_to_tab_numbered(index).await;
+        }),
         TerminalCommand::FocusPane { tab, pane } => spawn_local(async move {
             // `TabEntry::index` is the 1-based position; a `tab` is the 0-based one.
             let key = controller
@@ -385,9 +388,9 @@ pub fn run_terminal_command(command: TerminalCommand) -> bool {
                 controller.commit_pane(key, pane, false).await;
             }
         }),
-        TerminalCommand::RenameTab(n) => {
+        TerminalCommand::RenameTab(index) => {
             let tabs = controller.tabs.get_untracked();
-            if let Some(tab) = n.checked_sub(1).and_then(|at| tabs.get(at)) {
+            if let Some(tab) = tabs.iter().find(|tab| tab.index as usize == index) {
                 actions.open_rename_tab_dialog(tab.tab_id, &tab.label);
             }
         }

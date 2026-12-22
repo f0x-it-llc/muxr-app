@@ -392,6 +392,9 @@ pub enum TerminalCommand {
     PreviousPane,
     NewTab,
     GoToTab(usize),
+    /// The tab whose `TabEntry::index` is this number. herdr numbers its tabs across spaces, so
+    /// a tab's number is not its position among the tabs shown.
+    GoToTabIndex(u32),
     /// Moves to the tab at 0-based position `tab` and puts focus on its pane `pane`, as an agent
     /// row's commit does.
     FocusPane {
