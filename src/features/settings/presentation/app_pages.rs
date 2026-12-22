@@ -56,6 +56,8 @@ use super::widgets::{
 const STORE_BUSY_TOAST: &str = "A store operation is already running";
 const WORKBENCH_PREVIEW_LABEL: &str = "Workbench layout (preview)";
 const WORKBENCH_PREVIEW_VALUE: &str = "develop builds, tablet windows";
+pub const SHOW_ALL_PANES_LABEL: &str = "Show all panes";
+pub const SHOW_ALL_PANES_VALUE: &str = "herdr and rex tabs, on the tablet layout";
 
 /// An estimate of everything outside the scroll band, not imported from `ui::sheet`'s private
 /// geometry; overestimating only shortens the band.
@@ -207,6 +209,9 @@ impl Component for AppSettingsScreen {
         let colors = Palette::from_theme(&theme);
 
         let mut behaviour = widgets::poll_rows(&poll, &colors);
+        if responsive.is_tablet() {
+            behaviour.push(AppSettingsState::show_all_panes_row(workbench, &colors));
+        }
         if is_develop_build() && responsive.is_tablet() {
             behaviour.push(AppSettingsState::switch_row(
                 PANE_MARK,
@@ -322,7 +327,8 @@ impl AppSettingsScreen {
                 widgets::scrolled(rows, Some(state.scroll.clone()))
             }
             Section::Behaviour => {
-                let mut extra = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
+                // The stage only exists on a Tablet-class window, however narrow its own column.
+                let mut extra = vec![AppSettingsState::show_all_panes_row(workbench, colors)];
                 if is_develop_build() {
                     extra.push(AppSettingsState::switch_row(
                         PANE_MARK,
@@ -389,6 +395,17 @@ fn servers_group(saved: &[SavedServer], connected: Option<&str>, colors: &Palett
 }
 
 impl AppSettingsState {
+    fn show_all_panes_row(prefs: WorkbenchPrefs, colors: &Palette) -> AnyView<Self> {
+        Self::switch_row(
+            PANE_MARK,
+            SHOW_ALL_PANES_LABEL,
+            SHOW_ALL_PANES_VALUE,
+            prefs.show_all_panes,
+            colors,
+            |state: &mut AppSettingsState| state.actions.toggle_show_all_panes(),
+        )
+    }
+
     fn open_disconnect_dialog(&self) {
         let servers = &self.actions.servers;
         super::pages::confirm_disconnect(
@@ -696,13 +713,25 @@ impl AppActions {
 
     /// Flips only the switch, keeping the live rail memory; the shell follows once it is stored.
     pub fn toggle_workbench(&self) {
-        let controller = Arc::clone(&self.controller);
-        let live = self.workbench;
-        let current = live.get_untracked();
-        let next = WorkbenchPrefs {
+        let current = self.workbench.get_untracked();
+        self.store_workbench(WorkbenchPrefs {
             enabled: !current.enabled,
             ..current
-        };
+        });
+    }
+
+    /// The stage's mirrors follow once it is stored.
+    pub fn toggle_show_all_panes(&self) {
+        let current = self.workbench.get_untracked();
+        self.store_workbench(WorkbenchPrefs {
+            show_all_panes: !current.show_all_panes,
+            ..current
+        });
+    }
+
+    fn store_workbench(&self, next: WorkbenchPrefs) {
+        let controller = Arc::clone(&self.controller);
+        let live = self.workbench;
         spawn_local(async move {
             if let Some(stored) = controller.set_workbench_prefs(next).await {
                 live.publish(stored);

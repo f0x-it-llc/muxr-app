@@ -19,6 +19,7 @@ use crate::routes::Nav;
 use super::mode::{self, StageMode, mode_of};
 use super::presentation::WorkbenchPrefsHandle;
 use super::shell::{WorkbenchUi, resumable_terminal};
+use super::stage::mirrored_panes;
 use super::state::{shown_rail, toggle_focus, toggle_navigator};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -46,6 +47,7 @@ pub enum CommandId {
     RenameTab,
     ToggleKeyBar,
     Immersive,
+    ShowAllPanes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +121,16 @@ fn mutates_pane(ctx: &CommandContext) -> bool {
 
 fn mutates_layout(ctx: &CommandContext) -> bool {
     mutates_pane(ctx) && !ctx.pane_attached
+}
+
+thread_local! {
+    /// Set by [`Runner::context`]: the mounted stage mirrors panes, so zoom is its own view.
+    static LOCAL_ZOOM: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A server zoom, or the stage's own over its mirrors, which sends nothing.
+fn zooms(ctx: &CommandContext) -> bool {
+    mutates_layout(ctx) || (on_pane(ctx) && ctx.pane_attached && LOCAL_ZOOM.get())
 }
 
 macro_rules! command {
@@ -204,7 +216,7 @@ pub static COMMANDS: &[Command] = &[
         "Zoom pane",
         "Mod+Shift+Enter",
         Panes,
-        mutates_layout
+        zooms
     ),
     command!(
         CommandId::FloatPane,
@@ -262,6 +274,7 @@ pub static COMMANDS: &[Command] = &[
     unbound!(CommandId::RenameTab, "Rename tab", Tabs, mutates_session),
     unbound!(CommandId::ToggleKeyBar, "Key bar", Session, in_session),
     unbound!(CommandId::Immersive, "Immersive", Session, in_session),
+    unbound!(CommandId::ShowAllPanes, "Show all panes", Panes, in_session),
 ];
 
 pub fn command(id: CommandId) -> Option<&'static Command> {
@@ -278,7 +291,7 @@ pub struct Runner {
     orientation: Rc<Cell<Orientation>>,
     /// Written by the frame's build with the window's band: the Collapsed band has a drawer, not a rail.
     band: Rc<Cell<WidthBand>>,
-    /// Counts rail changes; only the newest one's save may republish.
+    /// Counts preference changes; only the newest one's save may republish.
     rail_saves: Rc<Cell<u64>>,
 }
 
@@ -304,7 +317,10 @@ impl Runner {
 
     pub fn context(&self) -> CommandContext {
         let mode = mode_of(&self.nav.route_observer().path());
-        match terminal_facts() {
+        let facts = terminal_facts();
+        let pane_attached = facts.is_some_and(|facts| facts.pane_attached);
+        LOCAL_ZOOM.set(mirrored_panes(pane_attached, self.prefs()).is_some());
+        match facts {
             Some(facts) => CommandContext {
                 mode,
                 has_session: true,
@@ -324,6 +340,11 @@ impl Runner {
 
     pub fn ui(&self) -> WorkbenchUi {
         self.ui
+    }
+
+    /// The live workbench preference.
+    pub fn prefs(&self) -> WorkbenchPrefs {
+        self.prefs.get_untracked()
     }
 
     pub fn enabled_in(&self, id: CommandId, ctx: &CommandContext) -> bool {
@@ -373,6 +394,7 @@ impl Runner {
             CommandId::Immersive => {
                 return run_terminal_command(TerminalCommand::ToggleImmersive);
             }
+            CommandId::ShowAllPanes => self.toggle_show_all_panes(),
         }
         true
     }
@@ -398,6 +420,18 @@ impl Runner {
         };
         self.ui.rail_revealed.set(false);
         self.ui.close_overlay();
+        self.save_prefs(next);
+    }
+
+    fn toggle_show_all_panes(&self) {
+        let current = self.prefs.get_untracked();
+        self.save_prefs(WorkbenchPrefs {
+            show_all_panes: !current.show_all_panes,
+            ..current
+        });
+    }
+
+    fn save_prefs(&self, next: WorkbenchPrefs) {
         self.prefs.publish(next);
         let save = UpdateWorkbenchPrefs::new(Arc::clone(&self.store));
         let live = self.prefs;
@@ -410,8 +444,8 @@ impl Runner {
     }
 }
 
-/// Republishes what the store answered only while `ticket` is still the newest rail change, so a
-/// slow answer to an older save never takes the live rail backwards.
+/// Republishes what the store answered only while `ticket` is still the newest change, so a slow
+/// answer to an older save never takes the live preference backwards.
 async fn save_rail(
     save: &UpdateWorkbenchPrefs,
     next: WorkbenchPrefs,
@@ -422,7 +456,7 @@ async fn save_rail(
     match save.execute(next).await {
         Ok(stored) if latest.get() == ticket => publish(stored),
         Ok(_) => {}
-        Err(err) => log::warn!("workbench: the rail state was not saved: {err}"),
+        Err(err) => log::warn!("workbench: the preference was not saved: {err}"),
     }
 }
 

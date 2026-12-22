@@ -5,8 +5,8 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers, Role};
-use frust::{AnyView, Component, GetUntracked, PopResult, Set};
+use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, Role};
+use frust::{AnyView, Component, GetUntracked, PopResult, Set, Update};
 use frust_core::{
     PointerButton, PointerEvent, PointerPhase, RenderRoot, WindowEdgeInsets, WindowInsets,
     WindowMetrics,
@@ -17,7 +17,7 @@ use kurbo::{Point, Rect, Size};
 use muxr::features::terminal::presentation::controller::TerminalController;
 
 use muxr::agents::AgentStatus;
-use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::connection::{CAP_PANE_STREAMS, ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::features::settings::domain::entities::WorkbenchPrefs;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
@@ -44,8 +44,9 @@ use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    RecScene, frame_sized, ime_bottom_inset, long_press, node_centers_by_label, node_labels,
-    node_values, pump_frames, reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
+    HELD_MS, RecScene, frame_at_sized, frame_sized, ime_bottom_inset, long_press, ms,
+    node_centers_by_label, node_labels, node_values, pointer, pump_frames, reprovide_metrics,
+    serial, set_workbench, settle_sized, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
@@ -193,6 +194,24 @@ impl Harness {
         while Instant::now() < until {
             self.pump();
         }
+    }
+
+    /// A hold framed at the harness's own size: at any other the stage would lay out again.
+    fn long_press_at_size(&mut self, at: Point) {
+        self.root
+            .event(&mut self.state, &pointer(PointerPhase::Down, at));
+        for held in [0.0, HELD_MS] {
+            frame_at_sized(
+                &mut self.root,
+                &mut self.logic,
+                &mut self.state,
+                &mut self.tcx,
+                self.size,
+                ms(held),
+            );
+        }
+        self.root
+            .event(&mut self.state, &pointer(PointerPhase::Up, at));
     }
 
     fn shown(&self, label: &str) -> bool {
@@ -1597,13 +1616,7 @@ fn a_long_press_on_a_mirror_opens_its_menu_without_paste() {
     let at = mirror_grid(&h, TITLES[1]).center();
     clear_verb_log_for_tests();
 
-    long_press(
-        &mut h.root,
-        &mut h.logic,
-        &mut h.state,
-        &mut h.tcx,
-        Point::new(at.x, at.y),
-    );
+    h.long_press_at_size(at);
     h.settle();
     h.pump_until("the menu", |h| h.menu_row("close pane").is_some());
     assert!(h.menu_row("paste").is_none() && h.menu_row("copy").is_none());
@@ -1672,4 +1685,230 @@ fn mirrors_coming_back_resize_the_attached_grid_again() {
 
     at_size(&mut h, || controller.grid_size() == Some((50, 40)));
     assert_eq!(feed.borrow().last_resize(), Some((50, 40)));
+}
+
+fn with_pane_streams() {
+    expect_connection_controller().server_info.update(|info| {
+        if let Some(info) = info {
+            info.capabilities.insert(CAP_PANE_STREAMS.to_string());
+        }
+    });
+}
+
+/// The three panes in a layout four times the area, which no tablet holds at the smallest type.
+fn crowded_event(revision: u64) -> PaneStreamEvent {
+    let PaneStreamEvent::Layout(mut layout) = layout_event(revision, IDS[0], &[]) else {
+        unreachable!("a layout");
+    };
+    layout.area.cols *= 4;
+    layout.area.rows *= 4;
+    for pane in &mut layout.panes {
+        let CellRect { x, y, cols, rows } = pane.rect;
+        pane.rect = CellRect {
+            x: x * 4,
+            y: y * 4,
+            cols: cols * 4,
+            rows: rows * 4,
+        };
+    }
+    PaneStreamEvent::Layout(layout)
+}
+
+fn watches() -> (usize, usize) {
+    let feed = mock_pane_stream_feed_for_tests();
+    (feed.watches().len(), feed.open_streams())
+}
+
+fn set_fullscreen_pane(controller: &TerminalController, on: bool) {
+    let mut tabs = controller.tabs.get_untracked();
+    let tab = tabs.iter_mut().find(|tab| tab.active).expect("a tab");
+    tab.fullscreen_active = on;
+    controller.tabs.set(tabs);
+}
+
+#[test]
+fn a_tab_too_big_for_the_stage_shows_the_focused_pane_and_comes_back_without_a_reattach() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = mirrored();
+    let probe = debug_live_probe().expect("live");
+    let feed = probe.feed.clone().expect("a demo replay");
+    let attached = interactive_grid(&h);
+    at_size(&mut h, || controller.grid_size() == Some((50, 40)));
+    let before = watches();
+
+    push(&mut h, &controller, vec![crowded_event(2)]);
+    at_size(&mut h, || {
+        controller.grid_size().is_some_and(|(cols, _)| cols > 50)
+    });
+    assert_eq!(grids(&h).len(), 1, "{:?}", grids(&h));
+    let alone = interactive_grid(&h);
+    assert!((alone.x0 - attached.x0).abs() < 0.5 && (alone.y0 - attached.y0).abs() < 0.5);
+    assert!(alone.width() > attached.width() * 1.5, "{alone:?}");
+    assert_eq!(feed.borrow().last_resize(), controller.grid_size());
+
+    push(&mut h, &controller, vec![layout_event(3, IDS[0], &[])]);
+    at_size(&mut h, || controller.grid_size() == Some((50, 40)));
+    assert_eq!(grids(&h).len(), 3);
+    assert_eq!(watches(), before, "the watch ran on");
+    let after = debug_live_probe().expect("live");
+    assert!(std::rc::Rc::ptr_eq(&probe.emulator, &after.emulator));
+    assert!(std::rc::Rc::ptr_eq(
+        &feed,
+        &after.feed.expect("a demo replay")
+    ));
+}
+
+#[test]
+fn the_soft_keyboard_refits_the_layout_and_never_covers_a_mirror() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = mirrored();
+    let before = watches();
+    let keyboard = |h: &mut Harness, inset: f64| {
+        let insets = ime_bottom_inset(inset);
+        h.root.set_insets(insets);
+        reprovide_metrics(metrics(h.size, insets));
+        frust::provide_context(insets);
+        h.settle();
+        at_size(h, || true);
+    };
+    let lower = mirror_grid(&h, TITLES[2]);
+
+    keyboard(&mut h, 120.0);
+    assert_eq!(grids(&h).len(), 3, "{:?}", grids(&h));
+    let refit = mirror_grid(&h, TITLES[2]);
+    assert!(
+        refit.y1 < lower.y1 && refit.y1 <= TABLET.height - 120.0,
+        "{refit:?}"
+    );
+
+    keyboard(&mut h, 500.0);
+    assert_eq!(
+        grids(&h).len(),
+        1,
+        "no room for the layout: {:?}",
+        grids(&h)
+    );
+    assert!(interactive_grid(&h).y1 <= TABLET.height - 500.0);
+
+    keyboard(&mut h, 0.0);
+    at_size(&mut h, || controller.grid_size() == Some((50, 40)));
+    assert_eq!(grids(&h).len(), 3);
+    assert_eq!(watches(), before);
+}
+
+#[test]
+fn a_fullscreen_pane_shows_alone_while_the_watch_runs_on() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = mirrored();
+    let before = watches();
+
+    set_fullscreen_pane(&controller, true);
+    h.settle();
+    at_size(&mut h, || true);
+    assert_eq!(grids(&h).len(), 1, "{:?}", grids(&h));
+    assert_eq!(watches(), before);
+
+    set_fullscreen_pane(&controller, false);
+    h.settle();
+    at_size(&mut h, || true);
+    assert_eq!(grids(&h).len(), 3);
+}
+
+#[test]
+fn the_zoom_tool_zooms_a_mirrored_tab_on_this_screen_only() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, _controller) = mirrored();
+    with_pane_streams();
+    h.settle();
+    let before = watches();
+    clear_verb_log_for_tests();
+
+    h.tap_label("Zoom pane");
+    at_size(&mut h, || true);
+    assert_eq!(grids(&h).len(), 1, "{:?}", grids(&h));
+
+    h.tap_label("Zoom pane");
+    at_size(&mut h, || true);
+    assert_eq!(grids(&h).len(), 3, "{:?}", grids(&h));
+    assert_eq!(watches(), before);
+    assert_eq!(verb_log_for_tests(), Vec::<String>::new(), "nothing sent");
+}
+
+#[test]
+fn immersive_keeps_the_mirrors() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, _controller) = mirrored();
+    run_terminal_command(TerminalCommand::ToggleImmersive);
+    h.settle();
+    h.settle();
+    at_size(&mut h, || true);
+    assert!(!h.shown("RW"), "immersive");
+    assert_eq!(grids(&h).len(), 3);
+    run_terminal_command(TerminalCommand::ToggleImmersive);
+}
+
+#[test]
+fn the_status_line_counts_mirrored_panes_only_with_pane_streams() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, _controller) = mirrored();
+    let counted = |h: &Harness| text_shown(h, "3 panes");
+    assert!(!counted(&h), "the server has no pane streams");
+
+    with_pane_streams();
+    h.settle();
+    assert!(counted(&h), "{:?}", node_labels(&h.root));
+}
+
+#[test]
+fn the_show_all_panes_command_stops_the_watch_and_starts_it_again() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = mirrored();
+    let toggle = |h: &mut Harness, on: bool| {
+        h.root.event(&mut h.state, &chord("k"));
+        h.pump_until("the palette", |h| {
+            WorkbenchUi::ensure().palette_open.get_untracked() && h.shown("actions")
+        });
+        h.settle();
+        for c in "show all".chars() {
+            h.root.event(&mut h.state, &typed(c));
+            h.settle();
+        }
+        h.root.event(&mut h.state, &pressed(NamedKey::Enter));
+        h.settle();
+        h.pump_until("the preference", |_| {
+            workbench_prefs_handle().get_untracked().show_all_panes == on
+        });
+    };
+
+    toggle(&mut h, false);
+    tick_mirrors(&mut h, &controller);
+    assert_eq!(watches().1, 0, "the watch stopped");
+    assert_eq!(grids(&h).len(), 1);
+
+    toggle(&mut h, true);
+    tick_mirrors(&mut h, &controller);
+    assert_eq!(watches().1, 1);
+}
+
+fn typed(c: char) -> InputEvent {
+    pressed_key(Key::Character(c.to_string()))
+}
+
+fn pressed(key: NamedKey) -> InputEvent {
+    pressed_key(Key::Named(key))
+}
+
+fn pressed_key(key: Key) -> InputEvent {
+    InputEvent::Key(KeyEvent {
+        key,
+        modifiers: Modifiers::default(),
+        repeat: false,
+    })
 }

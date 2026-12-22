@@ -1,6 +1,6 @@
-//! The workbench stage with mirrors on: the tab's panes as rectangles in the remote layout, the
-//! attached pane's grid in the focused one and a read-only tile in each other, all at one type
-//! size. Frames, titles and chips stay the marks layer's, laid out from what this places.
+//! The workbench stage with mirrors on: the tab's panes at their remote rects, the attach's grid in
+//! the focused one, read-only tiles in the rest. Zoomed, or too small for all at the smallest type,
+//! the attached pane takes the whole box and the children stay mounted: focus and watch carry on.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -16,7 +16,7 @@ use frust::authoring::{
 use super::super::pane_marks::{
     AreaCells, PaneGap, PaneMark, PixelRect, content_box, placed_mark, proportional_frame,
 };
-use super::geometry::{CellGeometry, MAX_CELLS_PER_AXIS, measure_cell};
+use super::geometry::{CellGeometry, MAX_CELLS_PER_AXIS, measure_cell, solve_cell_geometry};
 use super::style::CellStyle;
 use super::widget::{GridPin, TerminalGridView};
 use crate::features::terminal::domain::entities::AgentMark;
@@ -44,6 +44,10 @@ pub struct StageSpec {
     pub family: FontFamily,
     /// The smallest and largest type the font-size preference allows.
     pub font_px: (u32, u32),
+    /// The chosen type size, which a pane shown alone takes.
+    pub font_size: f32,
+    /// Show the focused pane alone: it is zoomed here or fullscreen on the server.
+    pub solo: bool,
 }
 
 /// What a layout decides and the grids and marks read; held by the page across builds.
@@ -83,13 +87,13 @@ fn fitting(px: f64, cell: f64, wanted: u32) -> u16 {
     fit.clamp(1.0, f64::from(wanted)) as u16
 }
 
-/// The largest whole size at which every pane's cells fit its box; the smallest when none does.
+/// The largest whole size at which every pane's cells fit its box; `None` when none does.
 fn fit_font(
     boxes: &[(AreaCells, PixelRect)],
     (min, max): (u32, u32),
     mut measure: impl FnMut(f32) -> (f64, f64),
-) -> (f32, (f64, f64)) {
-    for size in (min + 1..=max).rev() {
+) -> Option<(f32, (f64, f64))> {
+    for size in (min..=max.max(min)).rev() {
         let size = size as f32;
         let (width, height) = measure(size);
         let fits = boxes.iter().all(|(at, inner)| {
@@ -97,10 +101,10 @@ fn fit_font(
                 && f64::from(at.rows) * height <= inner.height + 0.01
         });
         if fits {
-            return (size, (width, height));
+            return Some((size, (width, height)));
         }
     }
-    (min as f32, measure(min as f32))
+    None
 }
 
 pub struct MirrorStageView<State: 'static> {
@@ -119,8 +123,13 @@ pub struct MirrorStageWidget {
     on_sized: Rc<dyn Fn()>,
     /// The (attached, mirror) cells this widget last told of. A fresh stage has told of none,
     /// even where the seam still holds what an earlier one decided.
-    told: Option<(Option<CellGeometry>, CellGeometry)>,
+    told: Option<Cells>,
+    /// The last layout showed the focused pane alone.
+    alone: bool,
 }
+
+/// The attached grid's cells and the mirrors' (`None` while they are not shown).
+type Cells = (Option<CellGeometry>, Option<CellGeometry>);
 
 impl<State: 'static> View<State> for MirrorStageView<State> {
     type Element = MirrorStageWidget;
@@ -136,6 +145,7 @@ impl<State: 'static> View<State> for MirrorStageView<State> {
             seam: self.seam.clone(),
             on_sized: Rc::clone(&self.on_sized),
             told: None,
+            alone: false,
         }
     }
 
@@ -168,24 +178,29 @@ impl<State: 'static> View<State> for MirrorStageView<State> {
     }
 }
 
-impl Widget for MirrorStageWidget {
-    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let size = bc.max();
+impl MirrorStageWidget {
+    /// Whether the cells differ from what was last told, per grid kind; tells the page if so.
+    fn tell(&mut self, (grid, mirror): Cells) -> (bool, bool) {
+        self.seam.interactive.set(grid);
+        self.seam.mirrors.set(mirror);
+        let moved = self.told.is_none_or(|(told, _)| told != grid);
+        let retyped = self.told.is_none_or(|(_, told)| told != mirror);
+        self.told = Some((grid, mirror));
+        if moved || retyped {
+            (self.on_sized)();
+        }
+        (moved, retyped)
+    }
+
+    /// Every pane at its proportional frame, all at the size `fit` found.
+    fn layout_panes(
+        &mut self,
+        ctx: &mut LayoutCtx,
+        frames: &[PixelRect],
+        boxes: &[(AreaCells, PixelRect)],
+        (font_size, (width, height)): (f32, (f64, f64)),
+    ) {
         let spec = &self.spec;
-        let frames: Vec<PixelRect> = spec
-            .panes
-            .iter()
-            .map(|pane| proportional_frame(spec.area, pane.at, (size.width, size.height)))
-            .collect();
-        let boxes: Vec<(AreaCells, PixelRect)> = spec
-            .panes
-            .iter()
-            .zip(&frames)
-            .map(|(pane, frame)| (pane.at, content_box(*frame, spec.gap)))
-            .collect();
-        let (font_size, (width, height)) = fit_font(&boxes, spec.font_px, |px| {
-            measure_cell(ctx, px, &spec.family)
-        });
         let focused = spec.panes.iter().position(|pane| pane.focused);
         let cell = CellGeometry {
             font_size,
@@ -203,19 +218,10 @@ impl Widget for MirrorStageWidget {
             };
             (grid, inner)
         });
-        let grid = interactive.map(|(grid, _)| grid);
-        self.seam.interactive.set(grid);
-        self.seam.mirrors.set(Some(cell));
-        let moved = self.told.is_none_or(|(told, _)| told != grid);
-        let retyped = self.told.is_none_or(|(_, told)| told != cell);
-        self.told = Some((grid, cell));
-        if moved || retyped {
-            (self.on_sized)();
-        }
         *self.seam.marks.borrow_mut() = spec
             .panes
             .iter()
-            .zip(&frames)
+            .zip(frames)
             .map(|(pane, frame)| {
                 placed_mark(
                     pane.pane_id,
@@ -228,42 +234,152 @@ impl Widget for MirrorStageWidget {
                 )
             })
             .collect();
+        let (moved, retyped) = self.tell((interactive.map(|(grid, _)| grid), Some(cell)));
 
-        let Some((marks, rest)) = self.children.split_last_mut() else {
-            return size;
+        let Some((_, rest)) = self.children.split_last_mut() else {
+            return;
         };
-        if let Some((surface, tiles)) = rest.split_first_mut() {
-            if let Some((_, inner)) = interactive {
-                if moved {
-                    surface.mark_layout_dirty();
-                }
-                let room = Size::new(inner.width, inner.height);
-                surface.layout_child(ctx, &BoxConstraints::loose(room));
-                surface.set_origin(Point::new(inner.x, inner.y));
-            }
-            let unfocused = spec
-                .panes
-                .iter()
-                .zip(&frames)
-                .filter(|(pane, _)| !pane.focused);
-            for (tile, (_, frame)) in tiles.iter_mut().zip(unfocused) {
-                if retyped {
-                    tile.mark_layout_dirty();
-                }
-                let room = Size::new(frame.width, frame.height);
-                tile.layout_child(ctx, &BoxConstraints::tight(room));
-                tile.set_origin(Point::new(frame.x, frame.y));
-            }
+        let Some((surface, tiles)) = rest.split_first_mut() else {
+            return;
+        };
+        if let Some((_, inner)) = interactive {
+            place_surface(ctx, surface, inner, moved);
         }
-        marks.mark_layout_dirty();
-        marks.layout_child(ctx, &BoxConstraints::loose(size));
-        marks.set_origin(Point::ZERO);
+        let unfocused = self
+            .spec
+            .panes
+            .iter()
+            .zip(frames)
+            .filter(|(pane, _)| !pane.focused);
+        for (tile, (_, frame)) in tiles.iter_mut().zip(unfocused) {
+            if retyped {
+                tile.mark_layout_dirty();
+            }
+            let room = Size::new(frame.width, frame.height);
+            tile.layout_child(ctx, &BoxConstraints::tight(room));
+            tile.set_origin(Point::new(frame.x, frame.y));
+        }
+    }
+
+    /// The focused pane over the whole box at the chosen type size, as the single grid solves it.
+    fn layout_alone(&mut self, ctx: &mut LayoutCtx, size: Size) {
+        let spec = &self.spec;
+        let whole = PixelRect {
+            x: 0.0,
+            y: 0.0,
+            width: size.width,
+            height: size.height,
+        };
+        let inner = content_box(whole, spec.gap);
+        let grid =
+            solve_cell_geometry(Size::new(inner.width, inner.height), spec.font_size, |px| {
+                measure_cell(ctx, px, &spec.family)
+            });
+        // The frame hugs the grid, as it does where no mirror was ever up.
+        let frame = PixelRect {
+            width: grid.grid_width() + spec.gap.side * 2.0,
+            height: grid.grid_height() + spec.gap.top + spec.gap.bottom,
+            ..whole
+        };
+        let at = AreaCells {
+            x: 0,
+            y: 0,
+            cols: u32::from(grid.cols),
+            rows: u32::from(grid.rows),
+        };
+        *self.seam.marks.borrow_mut() = spec
+            .panes
+            .iter()
+            .filter(|pane| pane.focused)
+            .map(|pane| {
+                placed_mark(
+                    pane.pane_id,
+                    frame,
+                    spec.gap,
+                    at,
+                    true,
+                    pane.agent.clone(),
+                    &pane.title,
+                )
+            })
+            .collect();
+        let (moved, retyped) = self.tell((Some(grid), None));
+
+        let Some((_, rest)) = self.children.split_last_mut() else {
+            return;
+        };
+        let Some((surface, tiles)) = rest.split_first_mut() else {
+            return;
+        };
+        place_surface(ctx, surface, inner, moved);
+        // No box, so nothing of a mirror takes a touch.
+        for tile in tiles {
+            if retyped {
+                tile.mark_layout_dirty();
+            }
+            tile.layout_child(ctx, &BoxConstraints::tight(Size::ZERO));
+            tile.set_origin(Point::ZERO);
+        }
+    }
+
+    /// Which children draw and read out: only the surface and the marks while alone.
+    fn shown(&self) -> impl Fn(usize) -> bool + use<> {
+        let (alone, last) = (self.alone, self.children.len().saturating_sub(1));
+        move |at| !alone || at == 0 || at == last
+    }
+}
+
+fn place_surface(ctx: &mut LayoutCtx, surface: &mut ChildPod, inner: PixelRect, moved: bool) {
+    if moved {
+        surface.mark_layout_dirty();
+    }
+    let room = Size::new(inner.width, inner.height);
+    surface.layout_child(ctx, &BoxConstraints::loose(room));
+    surface.set_origin(Point::new(inner.x, inner.y));
+}
+
+impl Widget for MirrorStageWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let size = bc.max();
+        let spec = &self.spec;
+        let frames: Vec<PixelRect> = spec
+            .panes
+            .iter()
+            .map(|pane| proportional_frame(spec.area, pane.at, (size.width, size.height)))
+            .collect();
+        let boxes: Vec<(AreaCells, PixelRect)> = spec
+            .panes
+            .iter()
+            .zip(&frames)
+            .map(|(pane, frame)| (pane.at, content_box(*frame, spec.gap)))
+            .collect();
+        let fit = (!spec.solo)
+            .then(|| {
+                fit_font(&boxes, spec.font_px, |px| {
+                    measure_cell(ctx, px, &spec.family)
+                })
+            })
+            .flatten();
+        self.alone = fit.is_none();
+        match fit {
+            Some(fit) => self.layout_panes(ctx, &frames, &boxes, fit),
+            None => self.layout_alone(ctx, size),
+        }
+
+        if let Some(marks) = self.children.last_mut() {
+            marks.mark_layout_dirty();
+            marks.layout_child(ctx, &BoxConstraints::loose(size));
+            marks.set_origin(Point::ZERO);
+        }
         size
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
-        for pod in &mut self.children {
-            pod.paint_child(ctx, scene);
+        let shown = self.shown();
+        for (at, pod) in self.children.iter_mut().enumerate() {
+            if shown(at) {
+                pod.paint_child(ctx, scene);
+            }
         }
     }
 
@@ -272,8 +388,11 @@ impl Widget for MirrorStageWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        for pod in &self.children {
-            pod.semantics_child(ctx);
+        let shown = self.shown();
+        for (at, pod) in self.children.iter().enumerate() {
+            if shown(at) {
+                pod.semantics_child(ctx);
+            }
         }
     }
 
@@ -482,12 +601,11 @@ mod tests {
     fn the_tightest_pane_sets_the_one_type_size_within_the_preference_bounds() {
         let roomy = pane(10, 10, 1000.0, 1000.0);
         let tight = pane(40, 10, 280.0, 1000.0);
-        assert_eq!(fit_font(&[roomy, tight], (10, 24), face).0, 14.0);
-        assert_eq!(fit_font(&[roomy], (10, 24), face).0, 24.0);
-        assert_eq!(
-            fit_font(&[pane(400, 10, 280.0, 100.0)], (10, 24), face).0,
-            10.0
-        );
+        let size = |boxes: &[_]| fit_font(boxes, (10, 24), face).map(|(size, _)| size);
+        assert_eq!(size(&[roomy, tight]), Some(14.0));
+        assert_eq!(size(&[roomy]), Some(24.0));
+        assert_eq!(size(&[pane(56, 10, 280.0, 100.0)]), Some(10.0));
+        assert_eq!(size(&[roomy, pane(57, 10, 280.0, 100.0)]), None);
     }
 
     #[test]

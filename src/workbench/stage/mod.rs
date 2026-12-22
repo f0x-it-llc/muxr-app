@@ -13,11 +13,11 @@ use frust::authoring::{
     PaintCtx, PaintScene, Point, Rect, SemanticsCtx, Size, Widget, build_child, rebuild_child,
     route_event_single, teardown_child,
 };
-use frust::{AnyView, Get, SizedBox, View, any, container};
+use frust::{AnyView, Get, GetUntracked, SizedBox, View, any, container};
 
 use crate::AppState;
-use crate::connection::host_of;
-use crate::features::settings::domain::entities::RailState;
+use crate::connection::{CAP_PANE_STREAMS, host_of};
+use crate::features::settings::domain::entities::{RailState, WorkbenchPrefs};
 use crate::features::terminal::di::{TerminalChrome, terminal_chrome};
 use crate::routes::Nav;
 use crate::ui::palette::Palette;
@@ -56,6 +56,22 @@ pub fn server_facts(source: &NavigatorSource) -> (String, Option<u32>) {
         Some(info) => (host_of(&info.endpoint).to_string(), Some(info.latency_ms)),
         None => (String::new(), None),
     }
+}
+
+/// The attached tab's pane count while the stage mirrors its panes: a pane-attached session, a
+/// server with pane streams and the preference on. `None` otherwise.
+pub fn mirrored_panes(pane_attached: bool, prefs: WorkbenchPrefs) -> Option<usize> {
+    if !(pane_attached && prefs.enabled && prefs.show_all_panes) {
+        return None;
+    }
+    let source = NavigatorSource::current()?;
+    let server = source.sessions().connection.server_info.get_untracked()?;
+    if !server.supports(CAP_PANE_STREAMS) {
+        return None;
+    }
+    let view = source.attached.get_untracked()?;
+    let tab = view.tabs.iter().find(|tab| tab.is_active)?;
+    Some(tab.pane_titles.len())
 }
 
 pub struct StageEnv<'a> {

@@ -17,7 +17,7 @@ use super::super::commands::CommandId;
 use super::super::state::STATUS_LINE_HEIGHT;
 use super::super::status::{DotTone, StatusLine};
 use super::super::strip::open_server_menu;
-use super::StageEnv;
+use super::{StageEnv, mirrored_panes};
 
 pub const HINT: &str = "hold \u{2318} for shortcuts";
 pub const SHOW_KEYS_LABEL: &str = "Show key bar";
@@ -82,6 +82,15 @@ pub fn status_line(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<App
                 }),
         );
     }
+    let pane_attached = env.runner.context().pane_attached;
+    if let Some(count) = mirrored_panes(pane_attached, env.runner.prefs()) {
+        leading.push(
+            status_segment::<AppState>(pane_count_text(count))
+                .muted(true)
+                .min_width(RIGID)
+                .priority(2),
+        );
+    }
     let mut trailing = Vec::new();
     if hint_shown(env) {
         trailing.push(
@@ -102,6 +111,11 @@ pub fn status_line(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<App
     );
     trailing.push(status_view(key_toggle(env, line.key_bar_on)));
     glyph_status_bar(leading).trailing(trailing)
+}
+
+fn pane_count_text(count: usize) -> String {
+    let noun = if count == 1 { "pane" } else { "panes" };
+    format!("{count} {noun}")
 }
 
 /// The hint waits for a chord, and gives way first when the stage is short.

@@ -190,6 +190,8 @@ pub struct Actions {
     menu_anchor: Rc<Cell<Rect>>,
     /// The window metrics the last build read: what the stage handed this page.
     seen_metrics: Rc<Cell<Option<WindowMetrics>>>,
+    /// The tab whose focused pane is zoomed over its mirrors.
+    zoomed: RwSignal<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -368,6 +370,8 @@ pub fn run_terminal_command(command: TerminalCommand) -> bool {
         TerminalCommand::SplitDown => spawn_local(async move {
             controller.split(SplitDirection::Down).await;
         }),
+        // herdr and rex have no server zoom: with mirrors up it is this screen's own view.
+        TerminalCommand::ZoomPane if actions.can_zoom_locally() => actions.toggle_local_zoom(),
         TerminalCommand::ZoomPane => spawn_local(async move {
             controller.zoom_focused_pane().await;
         }),
@@ -508,6 +512,7 @@ impl Component for TerminalScreen {
             tablet: Rc::new(Cell::new(tablet)),
             menu_anchor: Rc::new(Cell::new(Rect::ZERO)),
             seen_metrics: Rc::new(Cell::new(None)),
+            zoomed: RwSignal::new(None),
         };
         TERMINAL_CHROME.with(|cell| *cell.borrow_mut() = Some(actions.clone()));
         MOUNT_ORDER.with(|order| {
@@ -1070,12 +1075,18 @@ fn mirror_stage(
                 clicked.open_pane_menu_for(at, &clicked_seam, pane_id);
             })));
     }
+    let zoomed = actions
+        .zoomed
+        .get()
+        .is_some_and(|tab| tab == controller.active_tab.get());
     let spec = StageSpec {
         area: (snapshot.area.cols, snapshot.area.rows),
         panes,
         gap: marks.gap,
         family,
         font_px: (FONT_SIZE_MIN_PX, FONT_SIZE_MAX_PX),
+        font_size: controller.font_size.get(),
+        solo: zoomed || marks.tab_fullscreen,
     };
     children.push(any(PaneMarksView {
         seam: session.selection.clone(),
@@ -1244,6 +1255,22 @@ impl Actions {
     /// [`Self::read_only`] without subscribing, for press handlers.
     pub fn read_only_untracked(&self) -> bool {
         self.connection.is_read_only.get_untracked() || self.controller.is_view_only()
+    }
+
+    fn can_zoom_locally(&self) -> bool {
+        self.controller.is_pane_attached()
+            && !self
+                .controller
+                .pane_mirrors
+                .get_untracked()
+                .panes
+                .is_empty()
+    }
+
+    fn toggle_local_zoom(&self) {
+        let tab = self.controller.active_tab.get_untracked();
+        let zoomed = self.zoomed.get_untracked().as_ref() == Some(&tab);
+        self.zoomed.set((!zoomed).then_some(tab));
     }
 
     /// The flag outlives this screen, so `init`'s [`on_cleanup`] clears it on unmount.

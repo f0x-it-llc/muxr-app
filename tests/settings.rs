@@ -5669,6 +5669,10 @@ mod workbench_settings {
     use std::sync::OnceLock;
 
     use frust::authoring::WindowInsets;
+    use muxr::features::settings::di::workbench_prefs_handle;
+    use muxr::features::settings::presentation::app_pages::{
+        SHOW_ALL_PANES_LABEL, SHOW_ALL_PANES_VALUE,
+    };
     use muxr::routes::{
         APP_SETTINGS_ROUTE as APP_ROUTE, SETTINGS_ROUTE, THEME_ROUTE, settings_section_location,
     };
@@ -6721,5 +6725,50 @@ mod workbench_settings {
                 "{title}: {header:?} hugs the bar's top"
             );
         }
+    }
+
+    fn switch_center(wb: &Wb, label: &str) -> Option<Point> {
+        wb.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Switch && node.label() == Some(label))
+            .and_then(|(_, node)| node.bounds())
+            .map(|b| Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0))
+    }
+
+    #[test]
+    fn the_show_all_panes_switch_persists_and_flips_the_live_preference() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("behaviour"));
+        assert!(wb.shows(SHOW_ALL_PANES_VALUE), "{}", wb.digest());
+        let live = || workbench_prefs_handle().get_untracked().show_all_panes;
+        assert!(live());
+
+        for on in [false, true] {
+            let at = switch_center(&wb, SHOW_ALL_PANES_LABEL).expect("the switch");
+            wb.tap_at(at);
+            wb.until("the live preference", |_| live() == on);
+            let stored =
+                block_on_theme(expect_preferences_repository().load_preferences()).expect("loads");
+            assert_eq!(stored.workbench.show_all_panes, on);
+        }
+    }
+
+    #[test]
+    fn a_phone_has_no_show_all_panes_switch() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(Size::new(390.0, 3_000.0));
+        wb.push(APP_ROUTE);
+        assert!(
+            wb.shows("layout refresh") || wb.shows("BEHAVIOUR"),
+            "{}",
+            wb.digest()
+        );
+        assert!(!wb.shows(SHOW_ALL_PANES_VALUE), "{}", wb.digest());
+        assert!(switch_center(&wb, SHOW_ALL_PANES_LABEL).is_none());
     }
 }
