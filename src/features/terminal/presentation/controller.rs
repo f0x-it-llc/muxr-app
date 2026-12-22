@@ -2929,6 +2929,9 @@ impl LiveSession {
 
 impl Drop for LiveSession {
     fn drop(&mut self) {
+        // The stage's pane menu holds the page's actions, which hold this seam and the feed: a
+        // cycle that would keep the attach open after the page is gone.
+        self.selection.set_pane_menu(None);
         crate::features::terminal::di::note_live_closed();
     }
 }

@@ -1352,3 +1352,45 @@ fn a_navigator_revealed_in_one_mode_is_taken_back_in_another() {
         "the map lays out the strip alone again"
     );
 }
+
+/// The feed a live terminal mounts, held weakly so the test sees whether leaving frees it.
+fn live_feed_after_leaving(
+    size: Size,
+    leave: impl Fn(&mut Harness),
+) -> std::rc::Weak<std::cell::RefCell<muxr::features::terminal::data::feeds::demo_feed::DemoFeed>> {
+    let mut h = Harness::at(size, &["/sessions", TERMINAL_AT]);
+    h.await_terminal();
+    debug_controller().expect("a terminal").enter_live();
+    h.pump_until("the live session", |_| debug_live_probe().is_some());
+    h.pump_for(Duration::from_millis(300));
+    let feed = debug_live_probe()
+        .and_then(|probe| probe.feed.as_ref().map(std::rc::Rc::downgrade))
+        .expect("a fixture feed");
+    leave(&mut h);
+    h.pump_for(Duration::from_millis(1000));
+    feed
+}
+
+#[test]
+fn leaving_a_stage_terminal_frees_its_feed() {
+    let _g = serial();
+    let _ambient = setup();
+    let by_mode = live_feed_after_leaving(TABLET, |h| {
+        mode::go(&app_nav(), StageMode::Map, true, None);
+        h.settle();
+    });
+    assert_eq!(
+        by_mode.strong_count(),
+        0,
+        "switching the stage to the map closes the attach"
+    );
+    let by_pop = live_feed_after_leaving(TABLET, |h| {
+        app_nav().pop();
+        h.settle();
+    });
+    assert_eq!(
+        by_pop.strong_count(),
+        0,
+        "popping the terminal closes the attach"
+    );
+}
