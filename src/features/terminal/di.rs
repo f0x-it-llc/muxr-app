@@ -3,17 +3,20 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use frust::{Owner, provide_context, spawn_local, use_context};
 
 use crate::connection::expect_connection_controller;
+use crate::features::terminal::data::feeds::grpc_pane_feed::GrpcPaneStreamFeed;
+use crate::features::terminal::data::feeds::mock_pane_feed::MockPaneStreamFeed;
 use crate::features::terminal::data::repositories::{
     GrpcTerminalRepository, MockTerminalRepository,
 };
 use crate::features::terminal::domain::entities::AttachedView;
+use crate::features::terminal::domain::pane_feed::PaneStreamFeed;
 use crate::features::terminal::domain::repositories::TerminalRepository;
 use crate::features::terminal::presentation::controller::{LiveSession, TerminalController};
 
@@ -27,6 +30,11 @@ pub use crate::features::terminal::presentation::pages::{
 /// Context lookup is by exact type, so provide and expect share this alias.
 pub type SharedTerminalRepository = Arc<dyn TerminalRepository + Send + Sync>;
 
+pub type SharedPaneStreamFeed = Arc<dyn PaneStreamFeed + Send + Sync>;
+
+static MOCK_PANE_STREAM_FEED: LazyLock<MockPaneStreamFeed> =
+    LazyLock::new(MockPaneStreamFeed::default);
+
 static USE_MOCK_TERMINAL_FOR_TESTS: AtomicBool = AtomicBool::new(false);
 
 /// Idempotent; takes effect only when called before [`provide`].
@@ -36,6 +44,7 @@ pub fn use_mock_terminal_for_tests() {
 
 pub fn provide() {
     provide_context(platform_terminal_repository());
+    provide_context(platform_pane_stream_feed());
 }
 
 fn platform_terminal_repository() -> SharedTerminalRepository {
@@ -43,6 +52,25 @@ fn platform_terminal_repository() -> SharedTerminalRepository {
         return Arc::new(MockTerminalRepository::seeded());
     }
     Arc::new(GrpcTerminalRepository::new(expect_connection_controller()))
+}
+
+fn platform_pane_stream_feed() -> SharedPaneStreamFeed {
+    if USE_MOCK_TERMINAL_FOR_TESTS.load(Ordering::Relaxed) {
+        return Arc::new(mock_pane_stream_feed_for_tests());
+    }
+    Arc::new(GrpcPaneStreamFeed::new(expect_connection_controller()))
+}
+
+/// The process-wide mock the test seam provides, for a suite to script.
+#[doc(hidden)]
+pub fn mock_pane_stream_feed_for_tests() -> MockPaneStreamFeed {
+    MOCK_PANE_STREAM_FEED.clone()
+}
+
+/// Panics if called before `MuxrApp::init` has run.
+pub fn expect_pane_stream_feed() -> SharedPaneStreamFeed {
+    use_context::<SharedPaneStreamFeed>()
+        .expect("expect_pane_stream_feed: features::terminal::di::provide() must run first")
 }
 
 /// Panics if called before `MuxrApp::init` has run.

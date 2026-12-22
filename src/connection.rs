@@ -47,6 +47,9 @@ pub const CAP_SIGNALS_EXTENDED: &str = "signals-extended";
 /// `AttachReq.view_only` is honoured.
 pub const CAP_ATTACH_VIEW_ONLY: &str = "attach-view-only";
 
+/// Gates `WatchPanes`, the read-only mirrors of a tab's panes.
+pub const CAP_PANE_STREAMS: &str = "pane-streams";
+
 const UNKNOWN_VERSION: &str = "unknown";
 
 const MISSING_PIN: &str = "a pinned connection needs a certificate fingerprint";
@@ -605,6 +608,11 @@ impl ConnectionController {
         })));
         controller.connect(target);
         controller
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_server_info_for_tests(&self, info: ServerInfo) {
+        self.server_info.set(Some(info));
     }
 
     /// Named rather than the [`AsRef`] impl: `Arc<ConnectionController>` has its own `as_ref`.

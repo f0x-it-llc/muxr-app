@@ -1,7 +1,7 @@
 # Vendored proto
 
 The files under `proto/muxr/` are a byte-for-byte copy of `muxrd/proto/muxr/` in
-`f0x-it-llc/muxr-core` at rev `0abd64496380fe4bd32d5ae0155eef65644af4ae` (`main`, #64).
+`f0x-it-llc/muxr-core` at rev `b459f1e05209a1cdb6967ad8c28e4e8e9c1ba72c` (`main`, #66).
 They are the single definition of the wire this app speaks, so nothing else in the tree
 restates a field number, enum value or RPC name.
 

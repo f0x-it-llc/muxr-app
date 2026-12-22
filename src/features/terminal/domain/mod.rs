@@ -4,5 +4,6 @@
 
 pub mod entities;
 pub mod feed;
+pub mod pane_feed;
 pub mod repositories;
 pub mod use_cases;
