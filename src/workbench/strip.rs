@@ -29,6 +29,7 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use super::mode::{StageMode, go, mode_of};
 use super::navigator::model::posture_text;
 use super::navigator::source::NavigatorSource;
+use super::shell::resumable_terminal;
 
 pub const ADD_SERVER_LABEL: &str = "Add server";
 pub const SESSIONS_LABEL: &str = "Sessions";
@@ -132,7 +133,7 @@ pub(super) fn open_mode(state: &mut AppState, nav: &Nav, mode: StageMode) {
             return;
         }
     }
-    go(nav, mode, terminal_facts().is_some());
+    go(nav, mode, terminal_facts().is_some(), resumable_terminal());
 }
 
 /// The strip's content, rebuilt with the frame whenever the faces, the route or the agents move.

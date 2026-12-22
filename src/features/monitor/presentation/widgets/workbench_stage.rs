@@ -33,7 +33,7 @@ use super::process_table::{StageTable, StageTableTaps, stage_table};
 use super::processes::FILTER_PLACEHOLDER;
 
 pub const HEADER_HEIGHT: f64 = 52.0;
-pub const SHOW_NAVIGATOR: &str = "Show navigator";
+pub use crate::stage_host::{HIDE_NAVIGATOR, SHOW_NAVIGATOR};
 pub const STAGE_TITLE: &str = "monitor";
 /// The header's title while the cpu detail is on the stage.
 pub const STAGE_CPU_TITLE: &str = "monitor \u{b7} cpu";
@@ -51,7 +51,7 @@ const CARD_GAP: f64 = spacing::SHEET;
 const COLLAPSED_TABLE_HEIGHT: f64 = 520.0;
 const SEPARATOR: &str = " \u{b7} ";
 
-/// What the header reads; `navigator` raises the `Show navigator` button.
+/// What the header reads; `navigator` is the navigator button's label, `None` leaves it out.
 pub struct StageHeader<'a> {
     pub server: &'a str,
     pub link: Link,
@@ -60,7 +60,7 @@ pub struct StageHeader<'a> {
     pub interval_ms: u32,
     pub paused: bool,
     pub range: HistoryRange,
-    pub navigator: bool,
+    pub navigator: Option<&'static str>,
     /// The cpu detail is on the stage: a leading Back and the cpu title.
     pub cpu: bool,
 }
@@ -136,10 +136,10 @@ pub fn stage_header<S: 'static>(
                 .small(),
         );
     }
-    if data.navigator {
-        let reveal = Rc::clone(&taps.on_navigator);
+    if let Some(label) = data.navigator {
+        let press = Rc::clone(&taps.on_navigator);
         line = line.child(
-            button(SHOW_NAVIGATOR, move |_: &mut S| reveal())
+            button(label, move |_: &mut S| press())
                 .style(ButtonStyle::Secondary)
                 .small(),
         );

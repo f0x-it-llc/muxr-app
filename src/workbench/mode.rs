@@ -38,11 +38,15 @@ pub fn location_of(mode: StageMode, has_attached_session: bool) -> &'static str 
 }
 
 /// Switches the stage to `mode`: the inner stack becomes `/sessions` plus the mode's landing page,
-/// and nothing happens when that page is already showing.
-pub fn go(nav: &Nav, mode: StageMode, has_session: bool) {
-    let location = location_of(mode, has_session);
+/// and nothing happens when that page is already showing. `resume` is the terminal the stage last
+/// left on this server: Session goes back to it rather than to the map.
+pub fn go(nav: &Nav, mode: StageMode, has_session: bool, resume: Option<String>) {
+    let location = match resume {
+        Some(location) if mode == StageMode::Session && !has_session => location,
+        _ => location_of(mode, has_session).to_string(),
+    };
     if nav.route_observer().path() != location {
-        nav.switch_leaf(location);
+        nav.switch_leaf(&location);
     }
 }
 

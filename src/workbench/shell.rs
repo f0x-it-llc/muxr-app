@@ -18,6 +18,7 @@ use frust::{
 };
 
 use crate::AppState;
+use crate::connection::connected_endpoint;
 use crate::features::monitor::di::{
     STAGE_HEADER_HEIGHT, StageHostGuard, close_docked_process, close_process_sheet,
     dock_process as dock_monitor_pid, register_stage_host, request_process_sheet_reopen,
@@ -84,6 +85,11 @@ pub struct WorkbenchUi {
     pub overlay_progress: RwSignal<Option<f64>>,
     /// A Strip rail shows its navigator too, without being the remembered state.
     pub rail_revealed: RwSignal<bool>,
+    /// The stage mode the navigator was revealed in: another mode drops the reveal.
+    revealed_in: RwSignal<Option<StageMode>>,
+    /// The terminal location the stage last showed, and the server it belongs to, so Sessions
+    /// can go back to it once the stage has left it.
+    last_terminal: RwSignal<Option<(String, String)>>,
     /// The last [`Self::reveal_navigator_requests`] value acted on.
     reveal_seen: RwSignal<u64>,
     /// The stage location the last frame build saw: a different one means something navigated.
@@ -135,6 +141,8 @@ impl WorkbenchUi {
                 overlay_open: RwSignal::new(false),
                 overlay_progress: RwSignal::new(None),
                 rail_revealed: RwSignal::new(false),
+                revealed_in: RwSignal::new(None),
+                last_terminal: RwSignal::new(None),
                 reveal_seen: RwSignal::new(0),
                 route_seen: RwSignal::new(String::new()),
                 reopen_as_sheet: RwSignal::new(None),
@@ -286,15 +294,40 @@ impl WorkbenchUi {
     }
 
     /// Acts once on the request `requests` numbers, as the frame that saw it decided.
-    fn take_reveal(&self, requests: u64, reveal: Reveal) {
+    fn take_reveal(&self, requests: u64, reveal: Reveal, mode: Option<StageMode>) {
         if self.reveal_seen.get_untracked() == requests {
             return;
         }
         self.reveal_seen.set(requests);
         match reveal {
             Reveal::Nothing => {}
-            Reveal::ExpandRail => self.rail_revealed.set(true),
+            Reveal::ExpandRail => {
+                self.revealed_in.set(mode);
+                self.rail_revealed.set(true);
+            }
             Reveal::Overlay => self.open_overlay(),
+        }
+    }
+
+    /// Takes back a reveal; the remembered rail is untouched.
+    pub fn hide_revealed(&self) {
+        if self.rail_revealed.get_untracked() {
+            self.rail_revealed.set(false);
+        }
+    }
+
+    /// The terminal location the stage last showed on `endpoint`'s server.
+    pub fn last_terminal_on(&self, endpoint: &str) -> Option<String> {
+        self.last_terminal
+            .get_untracked()
+            .filter(|(server, _)| server == endpoint)
+            .map(|(_, location)| location)
+    }
+
+    fn note_terminal(&self, endpoint: String, location: String) {
+        let next = Some((endpoint, location));
+        if self.last_terminal.get_untracked() != next {
+            self.last_terminal.set(next);
         }
     }
 
@@ -304,6 +337,11 @@ impl WorkbenchUi {
             dock_monitor_pid(pid);
         }
     }
+}
+
+/// The terminal the stage last left on the connected server, for Sessions to go back to.
+pub fn resumable_terminal() -> Option<String> {
+    WorkbenchUi::ensure().last_terminal_on(&connected_endpoint()?)
 }
 
 fn in_root_owner<T>(make: impl FnOnce() -> T) -> T {
@@ -345,7 +383,18 @@ pub(crate) fn workbench_page(
     let chrome = session_chrome(mode);
     let immersive = chrome.as_ref().is_some_and(|chrome| chrome.immersive);
     let ui = WorkbenchUi::ensure();
-    let revealed = ui.rail_revealed.get();
+    // A reveal belongs to the mode it was asked in: leaving that mode takes it back.
+    let revealed = ui.rail_revealed.get() && ui.revealed_in.get_untracked() == mode;
+    if ui.rail_revealed.get_untracked() && !revealed {
+        spawn_local(async move { ui.hide_revealed() });
+    }
+    if mode == Some(StageMode::Session)
+        && let Some(here) = nav.route_observer().current()
+        && let Some(endpoint) = connected_endpoint()
+    {
+        let location = here.location_string();
+        spawn_local(async move { ui.note_terminal(endpoint, location) });
+    }
     let rails = [Orientation::Landscape, Orientation::Portrait].map(|orientation| {
         if immersive {
             RailState::Hidden
@@ -390,7 +439,7 @@ pub(crate) fn workbench_page(
     let requests = ui.reveal_navigator_requests.get();
     if requests != ui.reveal_seen.get_untracked() {
         let reveal = reveal_for(rails[index], rule.band);
-        spawn_local(async move { ui.take_reveal(requests, reveal) });
+        spawn_local(async move { ui.take_reveal(requests, reveal, mode) });
     }
     let band = Rc::new(Cell::new(rule.band));
     ui.note_pane_gone(
@@ -548,7 +597,7 @@ pub(crate) fn workbench_page(
         }))
         .child(component(StageHostSync {
             expanded: rails[index] == RailState::Expanded,
-            requests: ui.reveal_navigator_requests,
+            ui,
         }))
 }
 
@@ -556,7 +605,7 @@ pub(crate) fn workbench_page(
 /// mounted. Zero size.
 struct StageHostSync {
     expanded: bool,
-    requests: RwSignal<u64>,
+    ui: WorkbenchUi,
 }
 
 struct HostState {
@@ -569,14 +618,16 @@ impl Component for StageHostSync {
 
     fn init(&self) -> HostState {
         let expanded = RwSignal::new(self.expanded);
-        let requests = self.requests;
+        let ui = self.ui;
+        let requests = ui.reveal_navigator_requests;
         // A task: the bump must not happen inside the build that reads it.
         let reveal = Rc::new(move || {
             spawn_local(async move { requests.set(requests.get_untracked() + 1) });
         });
+        let hide = Rc::new(move || spawn_local(async move { ui.hide_revealed() }));
         HostState {
             expanded,
-            _registered: register_stage_host(expanded, reveal),
+            _registered: register_stage_host(expanded, reveal, hide),
         }
     }
 

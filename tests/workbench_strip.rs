@@ -310,7 +310,7 @@ fn the_selected_mode_follows_navigation_both_ways() {
 }
 
 #[test]
-fn map_lands_on_sessions_and_sessions_on_the_terminal_when_attached() {
+fn map_lands_on_sessions_and_sessions_on_the_terminal_it_left() {
     let _g = serial();
     let _ambient = setup();
     let mut h = workbench_with_three(true);
@@ -323,7 +323,10 @@ fn map_lands_on_sessions_and_sessions_on_the_terminal_when_attached() {
     h.tap_label("Map");
     assert!(h.selected("Map") && !h.selected("Sessions"));
     h.tap_label("Sessions");
-    assert!(h.selected("Map"), "nothing attached: the map");
+    assert!(
+        h.selected("Sessions") && !h.selected("Map"),
+        "the session the stage left comes back"
+    );
 }
 
 #[test]

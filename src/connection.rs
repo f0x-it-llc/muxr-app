@@ -1037,6 +1037,18 @@ pub fn expect_connection_controller() -> Arc<ConnectionController> {
     expect_controller::<Arc<ConnectionController>>()
 }
 
+/// Untracked: the endpoint of the server this app is connected to; `None` while nothing is.
+pub fn connected_endpoint() -> Option<String> {
+    let connection = frust::use_context::<Arc<ConnectionController>>()?;
+    if !connection.connected.get_untracked() {
+        return None;
+    }
+    connection
+        .server_info
+        .get_untracked()
+        .map(|info| info.endpoint)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Weak;

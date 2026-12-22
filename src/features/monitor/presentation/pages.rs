@@ -22,7 +22,7 @@ use crate::connection::{ConnectionController, expect_connection_controller, host
 use crate::failure::AppFailure;
 use crate::features::monitor::di::{
     close_docked_process, dock_process, docked_process, expect_monitor_controller,
-    expect_process_lists, stage_host, take_process_sheet_reopen,
+    expect_process_lists, take_process_sheet_reopen,
 };
 use crate::features::monitor::domain::entities::HistoryRange;
 use crate::features::monitor::presentation::controllers::{Link, MonitorController, ProcessesHold};
@@ -34,6 +34,7 @@ use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_she
 use crate::features::settings::di::workbench_prefs;
 use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{MONITOR_ROUTE, MonitorView, Nav, SESSIONS_ROUTE, app_nav, monitor_location};
+use crate::stage_host::{NavigatorToggle, navigator_toggle};
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::show_sheet;
 use crate::ui::toasts::app_toasts;
@@ -665,7 +666,7 @@ impl MonitorScreen {
         let paused = controller.paused.get();
         let (snapshot, query, filter) = (rows.snapshot.get(), rows.query.get(), rows.filter.get());
         let docked = docked_process();
-        let host = stage_host();
+        let toggle = navigator_toggle();
         let server = state
             .connection
             .server_info
@@ -679,7 +680,6 @@ impl MonitorScreen {
         let cpu_view = self.view == MonitorView::Cpu;
         let backer = state.nav.clone();
         let (ranger, pauser) = (Arc::clone(controller), Arc::clone(controller));
-        let reveal = host.as_ref().map(|host| Rc::clone(&host.reveal));
         let header = stage_header::<MonitorState>(
             &StageHeader {
                 server: &server,
@@ -689,14 +689,14 @@ impl MonitorScreen {
                 interval_ms: controller.interval_ms.get(),
                 paused,
                 range: readings.selected,
-                navigator: host.as_ref().is_some_and(|host| !host.rail_expanded()),
+                navigator: toggle.as_ref().map(NavigatorToggle::label),
                 cpu: cpu_view,
             },
             &HeaderTaps {
                 on_back: Rc::new(move || backer.pop()),
                 on_navigator: Rc::new(move || {
-                    if let Some(reveal) = &reveal {
-                        reveal();
+                    if let Some(toggle) = &toggle {
+                        (toggle.press)();
                     }
                 }),
                 on_range: Rc::new(move |range| ranger.select_range(range)),

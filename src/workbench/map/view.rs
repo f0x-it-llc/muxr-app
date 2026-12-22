@@ -351,7 +351,7 @@ fn header_view<S: 'static>(
         ))
         .on_tap(move |_state: &mut S| {
             if terminal_facts().is_some() {
-                go(&nav, StageMode::Session, true);
+                go(&nav, StageMode::Session, true, None);
             }
         });
         semantics(press).label("Close map").role(Role::Button)

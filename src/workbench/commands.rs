@@ -18,7 +18,7 @@ use crate::routes::Nav;
 
 use super::mode::{self, StageMode, mode_of};
 use super::presentation::WorkbenchPrefsHandle;
-use super::shell::WorkbenchUi;
+use super::shell::{WorkbenchUi, resumable_terminal};
 use super::state::{shown_rail, toggle_focus, toggle_navigator};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -380,7 +380,7 @@ impl Runner {
     /// Through [`mode::go`]: a `go` would re-place the shell, remounting the frame and its navigator
     /// source, and a push would stack one leaf on another.
     fn go(&self, mode: StageMode, ctx: &CommandContext) {
-        mode::go(&self.nav, mode, ctx.has_session);
+        mode::go(&self.nav, mode, ctx.has_session, resumable_terminal());
     }
 
     /// The new rail applies at once; the store catches up, and what it answers is the live value.

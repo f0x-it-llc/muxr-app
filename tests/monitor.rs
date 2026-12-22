@@ -44,8 +44,8 @@ use muxr::features::monitor::presentation::widgets::{
     sent_toast, signal_label, sort_chip,
 };
 use muxr::features::monitor::presentation::widgets::{
-    COMMAND_HIDDEN, MORE_SIGNALS, OTHER_SIGNALS_LINK, PANEL_CLOSE, PANEL_LABEL, PAUSE_BUTTON,
-    RESUME_BUTTON, SEND_A_SIGNAL, SHOW_NAVIGATOR, STAGE_TITLE,
+    COMMAND_HIDDEN, HIDE_NAVIGATOR, MORE_SIGNALS, OTHER_SIGNALS_LINK, PANEL_CLOSE, PANEL_LABEL,
+    PAUSE_BUTTON, RESUME_BUTTON, SEND_A_SIGNAL, SHOW_NAVIGATOR, STAGE_TITLE,
 };
 use muxr::features::monitor::presentation::widgets::{
     CPU_HEADING, DETAILS, MEM_HEADING, PID_HEADING, PROCESS_HEADING, SELECTED, USER_HEADING,
@@ -2687,6 +2687,14 @@ fn the_navigator_button_shows_whenever_the_column_is_not_shown_and_reveals_it() 
     assert!(
         stage_host().is_some_and(|host| host.rail_expanded()),
         "the frame shows the navigator column"
+    );
+
+    h.until("the hide button", |h| h.shows(HIDE_NAVIGATOR));
+    h.tap(HIDE_NAVIGATOR);
+    h.until("the navigator back in", |h| h.shows(SHOW_NAVIGATOR));
+    assert!(
+        stage_host().is_some_and(|host| !host.rail_expanded()),
+        "the strip alone again"
     );
 }
 

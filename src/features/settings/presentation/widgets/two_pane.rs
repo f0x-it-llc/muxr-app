@@ -13,6 +13,7 @@ use frust_glyph::section_header;
 use crate::routes::{
     APP_SETTINGS_ROUTE, Nav, SETTINGS_ROUTE, TOKENS_ROUTE, settings_section_location,
 };
+use crate::stage_host::NavigatorToggle;
 use crate::ui::list_row::{SelectedTone, list_row};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
@@ -37,8 +38,6 @@ const TITLE_SIZE: f32 = 20.0;
 const SUBTITLE_SIZE: f32 = 11.5;
 const FOOT_BUTTON_HEIGHT: f64 = 40.0;
 const LIST_TITLE: &str = "settings";
-/// The list header's leading button while the workbench rail's navigator is not out.
-pub const SHOW_NAVIGATOR: &str = "Show navigator";
 const APP_GROUP: &str = "app";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,8 +133,8 @@ pub(in super::super) struct Pane<'a> {
     /// Whether a one-pane window shows the detail rather than the list.
     pub detail_open: bool,
     pub full: bool,
-    /// Asks the workbench for its navigator; `Some` while the rail has it tucked away.
-    pub navigator: Option<Rc<dyn Fn()>>,
+    /// Shows or hides the workbench navigator; `Some` while a workbench frame hosts the page.
+    pub navigator: Option<NavigatorToggle>,
 }
 
 pub(in super::super) fn two_pane<S: 'static>(
@@ -262,11 +261,12 @@ fn back_row<S: 'static>(back: impl Fn() + 'static, colors: &Palette) -> AnyView<
     )))
 }
 
-/// `settings`, led by `Show navigator` while the rail has the navigator tucked away.
-fn list_header<S: 'static>(navigator: Option<Rc<dyn Fn()>>, colors: &Palette) -> AnyView<S> {
+/// `settings`, led by the navigator button on the workbench stage.
+fn list_header<S: 'static>(navigator: Option<NavigatorToggle>, colors: &Palette) -> AnyView<S> {
     let theme = active_theme();
-    let leading = navigator.map(|reveal| {
-        any(button(SHOW_NAVIGATOR, move |_: &mut S| reveal())
+    let leading = navigator.map(|toggle| {
+        let press = Rc::clone(&toggle.press);
+        any(button(toggle.label(), move |_: &mut S| press())
             .style(ButtonStyle::Secondary)
             .small())
     });

@@ -407,7 +407,7 @@ const MODES: [StageMode; 4] = [
 fn switch(h: &mut Harness, mode: StageMode) {
     match mode {
         StageMode::Session => app_nav().switch_leaf(TERMINAL_AT),
-        other => mode::go(&app_nav(), other, true),
+        other => mode::go(&app_nav(), other, true, None),
     }
     h.settle();
 }
@@ -1248,9 +1248,9 @@ fn mode_round_trips_then_a_pick_leave_one_terminal_leaf() {
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
     for round in 0..3 {
-        mode::go(&app_nav(), StageMode::Monitor, true);
+        mode::go(&app_nav(), StageMode::Monitor, true, None);
         h.settle();
-        mode::go(&app_nav(), StageMode::Session, true);
+        mode::go(&app_nav(), StageMode::Session, true, None);
         h.settle();
         pick(&mut h, TERMINAL_AT);
         assert_eq!(terminal_leaves(), 1, "round {round}: {:?}", stack());
@@ -1295,4 +1295,60 @@ fn on_the_phone_terminal_picks_still_push() {
     assert_eq!(stack().len(), 2, "{:?}", stack());
     pick(&mut h, OTHER_SESSION_AT);
     assert_eq!(stack().len(), 3, "{:?}", stack());
+}
+
+#[test]
+fn sessions_goes_back_to_the_terminal_the_stage_left() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    h.await_terminal();
+    h.pump_until("the terminal remembered", |_| {
+        muxr::workbench::shell::resumable_terminal().is_some()
+    });
+
+    mode::go(
+        &app_nav(),
+        StageMode::Settings,
+        true,
+        muxr::workbench::shell::resumable_terminal(),
+    );
+    h.settle();
+    assert_eq!(paths().last().map(String::as_str), Some(SETTINGS_ROUTE));
+
+    mode::go(
+        &app_nav(),
+        StageMode::Session,
+        false,
+        muxr::workbench::shell::resumable_terminal(),
+    );
+    h.settle();
+    let top = stack().last().cloned().unwrap_or_default();
+    assert!(
+        top.starts_with(TERMINAL_ROUTE) && top.contains("session=zellij:dev"),
+        "Sessions reopens the session it left, not the map: {:?}",
+        stack()
+    );
+}
+
+#[test]
+fn a_navigator_revealed_in_one_mode_is_taken_back_in_another() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    mode::go(&app_nav(), StageMode::Monitor, true, None);
+    h.settle();
+    support::reveal_navigator();
+    let ui = WorkbenchUi::ensure();
+    h.pump_until("the navigator revealed", |_| {
+        ui.rail_revealed.get_untracked()
+    });
+
+    mode::go(&app_nav(), StageMode::Map, true, None);
+    h.settle();
+    h.pump_until("the reveal dropped", |_| !ui.rail_revealed.get_untracked());
+    assert!(
+        muxr::stage_host::stage_host().is_some_and(|host| !host.rail_expanded()),
+        "the map lays out the strip alone again"
+    );
 }
