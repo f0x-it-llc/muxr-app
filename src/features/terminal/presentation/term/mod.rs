@@ -6,6 +6,7 @@ pub mod batch;
 pub mod chip;
 pub mod geometry;
 pub mod input;
+pub mod mirror_stage;
 pub mod pinch;
 pub mod selection;
 pub mod style;
@@ -39,7 +40,7 @@ pub use input::{
 };
 pub use pinch::{PinchIntent, PinchIntentTracker, PinchSink};
 pub use style::{TerminalPalette, terminal_palette};
-pub use widget::{TerminalGridView, TerminalGridWidget, terminal_grid};
+pub use widget::{GridPin, TerminalGridView, TerminalGridWidget, terminal_grid};
 
 pub const REPAINT_HZ: f64 = 30.0;
 

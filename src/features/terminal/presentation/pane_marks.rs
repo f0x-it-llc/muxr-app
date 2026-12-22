@@ -167,6 +167,69 @@ fn mark(
     }
 }
 
+/// A pane's place in its tab's area, in the remote layout's cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AreaCells {
+    pub x: u32,
+    pub y: u32,
+    pub cols: u32,
+    pub rows: u32,
+}
+
+/// The frame of the pane at `at`, its share of `stage` in proportion to an `area` of (cols, rows).
+/// An area smaller than the pane's own extent is widened to it, so no frame leaves the stage.
+pub fn proportional_frame(area: (u32, u32), at: AreaCells, stage: (f64, f64)) -> PixelRect {
+    let span = |from: u32, len: u32, whole: u32, px: f64| {
+        let end = from.saturating_add(len);
+        let whole = f64::from(whole.max(end).max(1));
+        let start = f64::from(from) / whole * px;
+        (start, f64::from(end) / whole * px - start)
+    };
+    let (x, width) = span(at.x, at.cols, area.0, stage.0);
+    let (y, height) = span(at.y, at.rows, area.1, stage.1);
+    PixelRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// `frame` less the gap on every side: the box a pane's cells are drawn in.
+pub fn content_box(frame: PixelRect, gap: PaneGap) -> PixelRect {
+    PixelRect {
+        x: frame.x + gap.side,
+        y: frame.y + gap.top,
+        width: (frame.width - gap.side * 2.0).max(0.0),
+        height: (frame.height - gap.top - gap.bottom).max(0.0),
+    }
+}
+
+/// The mark of a pane that has a frame of its own rather than a share of one composited grid.
+pub fn placed_mark(
+    pane_id: u32,
+    frame: PixelRect,
+    gap: PaneGap,
+    at: AreaCells,
+    focused: bool,
+    agent: Option<AgentMark>,
+    title: &str,
+) -> PaneMark {
+    let roomy = at.cols >= MIN_CHIP_COLS && at.rows >= MIN_CHIP_ROWS;
+    PaneMark {
+        pane_id,
+        rect: content_box(frame, gap),
+        frame,
+        chip_anchor: roomy.then_some(PixelPoint {
+            x: frame.x + frame.width - CHIP_INSET_PX,
+            y: frame.y,
+        }),
+        focused,
+        agent,
+        title: Some(title.to_string()).filter(|title| !title.is_empty()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

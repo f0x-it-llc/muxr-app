@@ -1,7 +1,9 @@
-//! The paint-only layer over the workbench grid: each pane's rounded frame with its title in the
-//! top border at the left, the agent chip on it at the right, and the link-down veil. It claims
-//! no pointer event and lays every mark out from the grid's measured cells.
+//! The paint-only layer over the workbench grid: each pane's rounded frame, its title, its agent
+//! chip and the link-down veil. It claims no pointer event; the marks come from the grid's cells,
+//! or from the mirror stage.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use frust::authoring::text::{TextContext, TextLayout, TextStyle};
@@ -151,9 +153,14 @@ fn notch_of(frame_x: f64, frame_y: f64, text: Size) -> Rect {
     )
 }
 
+/// Marks placed by a host that gives each pane its own rectangle.
+pub type PlacedMarks = Rc<RefCell<Vec<PaneMark>>>;
+
 pub struct PaneMarksView {
     pub seam: SelectionSeam,
     pub spec: MarksSpec,
+    /// `Some` takes these instead of laying marks out over the one grid.
+    pub placed: Option<PlacedMarks>,
 }
 
 struct Chip {
@@ -171,6 +178,7 @@ struct Title {
 pub struct PaneMarksWidget {
     seam: SelectionSeam,
     spec: MarksSpec,
+    placed: Option<PlacedMarks>,
     marks: Vec<PaneMark>,
     chips: Vec<Chip>,
     laid: Vec<Option<(Rect, TextLayout)>>,
@@ -183,6 +191,7 @@ impl PaneMarksWidget {
         let mut widget = Self {
             seam: view.seam.clone(),
             spec: view.spec.clone(),
+            placed: view.placed.clone(),
             marks: Vec::new(),
             chips: Vec::new(),
             laid: Vec::new(),
@@ -253,9 +262,10 @@ impl<State: 'static> View<State> for PaneMarksView {
         element: &mut PaneMarksWidget,
         _ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
-        if prev.spec == self.spec {
+        if prev.spec == self.spec && prev.placed.is_some() == self.placed.is_some() {
             return ChangeFlags::NONE;
         }
+        element.placed = self.placed.clone();
         element.spec = self.spec.clone();
         element.chips = element.chips_of();
         ChangeFlags::LAYOUT | ChangeFlags::PAINT
@@ -264,22 +274,28 @@ impl<State: 'static> View<State> for PaneMarksView {
 
 impl Widget for PaneMarksWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let Some(geometry) = self.seam.metrics() else {
-            self.marks.clear();
-            self.laid.clear();
-            self.titles.clear();
-            self.area = Size::ZERO;
-            return bc.constrain(Size::ZERO);
-        };
         let spec = &self.spec;
-        self.marks = pane_marks(
-            &spec.panes,
-            geometry,
-            spec.tab_fullscreen,
-            spec.floating_visible,
-            spec.pane_attached,
-            spec.gap,
-        );
+        let area = if let Some(placed) = &self.placed {
+            self.marks = placed.borrow().clone();
+            bc.max()
+        } else {
+            let Some(geometry) = self.seam.metrics() else {
+                self.marks.clear();
+                self.laid.clear();
+                self.titles.clear();
+                self.area = Size::ZERO;
+                return bc.constrain(Size::ZERO);
+            };
+            self.marks = pane_marks(
+                &spec.panes,
+                geometry,
+                spec.tab_fullscreen,
+                spec.floating_visible,
+                spec.pane_attached,
+                spec.gap,
+            );
+            geometry.grid_size()
+        };
         let text_ctx = ctx.text_context::<TextContext>();
         self.laid = self
             .marks
@@ -324,7 +340,7 @@ impl Widget for PaneMarksWidget {
                 Some(Title { notch, layout })
             })
             .collect();
-        self.area = geometry.grid_size();
+        self.area = area;
         bc.constrain(self.area)
     }
 

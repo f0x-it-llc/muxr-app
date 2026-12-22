@@ -11,10 +11,10 @@ use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::authoring::text::FontStyle;
 use frust::authoring::{Point, Rect, Size, WindowInsets};
 use frust::{
-    AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3, FlexView, Get,
-    GetUntracked, IconData, NavigatorController, Owner, PopResult, RwSignal, Set, SystemUiMode,
-    View, WindowMetrics, any, column, component, container, flexible, icons, inflexible,
-    on_cleanup, row, set_system_ui_mode, spawn_local, text, use_context,
+    AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3, FlexView,
+    GestureDetector, Get, GetUntracked, IconData, NavigatorController, Owner, PopResult, RwSignal,
+    Set, SystemUiMode, View, WindowMetrics, any, column, component, container, flexible, icons,
+    inflexible, on_cleanup, row, set_system_ui_mode, spawn_local, text, use_context,
 };
 use frust_glyph::{show_glyph_dialog, show_glyph_menu};
 
@@ -23,6 +23,7 @@ use crate::connection::{CAP_MOUSE_INPUT, ConnectionController, expect_connection
 use crate::failure::AppFailure;
 use crate::features::sessions::di::expect_sessions_repository;
 use crate::features::settings::di::{expect_preferences_repository, workbench_prefs};
+use crate::features::settings::domain::entities::{FONT_SIZE_MAX_PX, FONT_SIZE_MIN_PX};
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::di::{
     self, Holding, adopt_terminal, arrangement_swap_announced, expect_terminal_repository,
@@ -48,8 +49,12 @@ use super::chrome::WRAP_PAD;
 use super::controller::{LiveSession, TerminalController, pinch_opens_map, tab_shows_fullscreen};
 use super::keybar;
 use super::keyrail::{KeyRail, key_rail};
-use super::pane_marks::PaneGap;
+use super::mirrors::{PaneMirrorSnapshot, PaneMirrors};
+use super::pane_marks::{AreaCells, PaneGap};
 use super::term;
+use super::term::mirror_stage::{
+    MirrorStageView, PaneTileView, StagePane, StageSeam, StageSpec, TileBody,
+};
 use super::widgets::agents_section::{
     AgentsData, FocusedPane, PressAgent, agents_section, tree_split,
 };
@@ -134,6 +139,12 @@ pub struct TerminalState {
     holding: Rc<Holding>,
     /// A session adopted from another page, taken by the first `build`.
     adopted: Option<Rc<LiveSession>>,
+    /// What the mirror stage's last layout decided.
+    stage: StageSeam,
+    /// Bumped after a layout moved the grid's cells, so the next build forwards the resize.
+    stage_sized: RwSignal<u64>,
+    /// Whether the last build drew the mirror stage.
+    mirrored: bool,
 }
 
 impl Drop for TerminalState {
@@ -189,6 +200,8 @@ pub struct LiveProbe {
     pub selection: term::SelectionSeam,
     /// How many times the link band's Retry reached the session.
     pub retries: Rc<Cell<u32>>,
+    /// The session's pane mirrors, for a suite to tick: a demo replay has no pump that would.
+    pub mirrors: Rc<RefCell<PaneMirrors>>,
 }
 
 pub fn debug_live_probe() -> Option<LiveProbe> {
@@ -538,6 +551,9 @@ impl Component for TerminalScreen {
             rail,
             holding,
             adopted: adopted_live,
+            stage: StageSeam::default(),
+            stage_sized: RwSignal::new(0),
+            mirrored: false,
         }
     }
 
@@ -567,6 +583,7 @@ impl Component for TerminalScreen {
                 feed: session.feed.demo().map(Rc::clone),
                 selection: session.selection.clone(),
                 retries: Rc::clone(&session.retries),
+                mirrors: Rc::clone(&session.mirrors),
             });
 
             let on_content_tap: Option<term::ContentTapSink> = if controller.is_pane_attached() {
@@ -726,6 +743,18 @@ impl Component for TerminalScreen {
         let workbench = on_stage || (tablet && workbench_prefs().enabled);
         let pane_gap = PaneGap::of(controller.pane_gap_px.get());
         state.actions.tablet.set(tablet || on_stage);
+        // With no focused pane there is nowhere for the attach, so the single grid stays.
+        let mirrors = (workbench && !pane_gone && state.live.is_some())
+            .then(|| controller.pane_mirrors.get())
+            .filter(|snapshot| snapshot.panes.iter().any(|pane| pane.focused));
+        let mirrored = mirrors.is_some();
+        // Read so a layout that moved the cells wakes the build that forwards the new size.
+        let _ = state.stage_sized.get();
+        if state.mirrored && !mirrored {
+            // Runs after this frame's layout, which gives the single grid its size back.
+            bump(state.stage_sized);
+        }
+        state.mirrored = mirrored;
         if let Some(metrics) = use_context::<WindowMetrics>() {
             state.actions.menu_anchor.set(bar_trailing_slot(&metrics));
             state.actions.seen_metrics.set(Some(metrics));
@@ -768,6 +797,9 @@ impl Component for TerminalScreen {
                 .input(session.input.clone())
                 .read_only(read_only)
                 .selection(session.selection.clone());
+                if mirrored {
+                    grid = grid.pinned(state.stage.interactive_pin());
+                }
                 let mut pinch = None;
                 if let Some(hooks) = state.actions.grid_hooks.borrow().clone() {
                     if let Some(sink) = hooks.on_content_tap {
@@ -805,11 +837,17 @@ impl Component for TerminalScreen {
                         now_unix_s: now_unix_s(),
                         ink: MarksInk::from_palette(&colors),
                     };
-                    let marks = PaneMarksView {
-                        seam: session.selection.clone(),
-                        spec,
-                    };
-                    EitherOf3::A(any(frust::stack().child(surface).child(marks)))
+                    if let Some(snapshot) = mirrors.as_ref() {
+                        let stage = mirror_stage(state, session, snapshot, surface, spec);
+                        EitherOf3::A(any(stage))
+                    } else {
+                        let marks = PaneMarksView {
+                            seam: session.selection.clone(),
+                            spec,
+                            placed: None,
+                        };
+                        EitherOf3::A(any(frust::stack().child(surface).child(marks)))
+                    }
                 } else {
                     EitherOf3::A(surface)
                 }
@@ -830,7 +868,8 @@ impl Component for TerminalScreen {
                 1,
                 // The pane's title stays readable to assistive tech though no row draws it.
                 frust::Padding(
-                    workbench_grid_insets(pane_gap),
+                    // Each mirrored frame holds its own gap.
+                    workbench_grid_insets(if mirrored { PaneGap::NONE } else { pane_gap }),
                     frust::semantics(body).value(title.clone()),
                 ),
             ));
@@ -933,6 +972,122 @@ impl Component for TerminalScreen {
             }
             None => Either::Right(page),
         }
+    }
+}
+
+/// Deferred a tick, out of the build or layout that asked.
+fn bump(signal: RwSignal<u64>) {
+    spawn_local(async move {
+        if let Some(count) = signal.try_get_untracked() {
+            let _ = signal.try_set(count.wrapping_add(1));
+        }
+    });
+}
+
+/// The stage for a tab with mirrors: `surface` in the focused pane's frame, a tile in each other
+/// one, and the marks over them all.
+fn mirror_stage(
+    state: &TerminalState,
+    session: &LiveSession,
+    snapshot: &PaneMirrorSnapshot,
+    surface: AnyView<TerminalState>,
+    mut marks: MarksSpec,
+) -> MirrorStageView<TerminalState> {
+    let actions = &state.actions;
+    let controller = &actions.controller;
+    let theme = active_theme();
+    // Tracked: mirror output repaints the tiles.
+    let frames = controller.mirror_frames.get();
+    let font_size = controller.font_size.get();
+    let family = controller.font_family.get();
+    marks.panes.retain(|pane| !pane.is_plugin);
+
+    let panes: Vec<StagePane> = snapshot
+        .panes
+        .iter()
+        .map(|pane| StagePane {
+            pane_id: pane.pane_id,
+            at: AreaCells {
+                x: pane.rect.x,
+                y: pane.rect.y,
+                cols: pane.rect.cols,
+                rows: pane.rect.rows,
+            },
+            focused: pane.focused,
+            title: pane.title.clone(),
+            agent: marks
+                .panes
+                .iter()
+                .find(|entry| entry.id == pane.pane_id)
+                .and_then(|entry| entry.agent.clone()),
+        })
+        .collect();
+
+    let mut children = vec![surface];
+    for pane in snapshot.panes.iter().filter(|pane| !pane.focused) {
+        let pane_id = pane.pane_id;
+        let body = match (pane.seed, session.mirror_emulator(pane_id)) {
+            _ if !pane.mirrored => TileBody::NotShown,
+            (Some(_), Some(emulator)) => TileBody::Mirror(Box::new(
+                term::terminal_grid(emulator, frames, term::terminal_palette(&theme), font_size)
+                    .cursor(controller.cursor_style.get())
+                    .font_family(family.clone())
+                    .label(pane.title.clone())
+                    .read_only(true)
+                    .pinned(state.stage.mirror_pin()),
+            )),
+            _ => TileBody::Waiting,
+        };
+        let origin = state.stage.tile_origin(pane_id);
+        let tile = PaneTileView {
+            body,
+            gap: marks.gap,
+            fill: marks.ink.notch,
+            ink: marks.ink.title,
+            origin: Rc::clone(&origin),
+        };
+        let focus = Arc::clone(controller);
+        let (held, held_seam) = (actions.clone(), session.selection.clone());
+        let (clicked, clicked_seam) = (actions.clone(), session.selection.clone());
+        children.push(any(GestureDetector::<TerminalState, _>(tile)
+            .on_tap(move |_state: &mut TerminalState| {
+                let controller = Arc::clone(&focus);
+                spawn_local(async move {
+                    // The commit, not the grid's tap: a reconnect has to resume at this pane.
+                    let tab_key = controller.active_tab.get_untracked();
+                    controller.commit_pane(tab_key, pane_id, false).await;
+                });
+            })
+            // Wired so a held press is not also a tap; the menu opens where it lifts.
+            .on_long_press(|_state: &mut TerminalState| {
+                frust::perform_haptic(frust::HapticFeedback::Selection);
+            })
+            .on_long_press_end(move |_state: &mut TerminalState, end| {
+                held.open_pane_menu_for(end.global_position, &held_seam, pane_id);
+            })
+            .on_secondary_tap(move |_state: &mut TerminalState, tap| {
+                let at = origin.get() + tap.local_position.to_vec2();
+                clicked.open_pane_menu_for(at, &clicked_seam, pane_id);
+            })));
+    }
+    let spec = StageSpec {
+        area: (snapshot.area.cols, snapshot.area.rows),
+        panes,
+        gap: marks.gap,
+        family,
+        font_px: (FONT_SIZE_MIN_PX, FONT_SIZE_MAX_PX),
+    };
+    children.push(any(PaneMarksView {
+        seam: session.selection.clone(),
+        spec: marks,
+        placed: Some(Rc::clone(&state.stage.marks)),
+    }));
+    let sized = state.stage_sized;
+    MirrorStageView {
+        children,
+        spec,
+        seam: state.stage.clone(),
+        on_sized: Rc::new(move || bump(sized)),
     }
 }
 
@@ -1431,6 +1586,37 @@ impl Actions {
         let Some(target) = hit.or_else(front).or(tab.panes.first()) else {
             return;
         };
+        self.show_pane_menu(at, selection, &tab, target, pane_attached, true);
+    }
+
+    /// The menu for a mirrored pane: it has no selection of its own, and a paste would land in the
+    /// attached pane, so it offers neither.
+    fn open_pane_menu_for(&self, at: Point, selection: &term::SelectionSeam, pane_id: u32) {
+        let controller = &self.controller;
+        let Some(tab) = controller.effective_tab_entry() else {
+            return;
+        };
+        let Some(target) = tab
+            .panes
+            .iter()
+            .find(|pane| pane.id == pane_id && !pane.is_plugin)
+        else {
+            return;
+        };
+        let pane_attached = controller.is_pane_attached();
+        self.show_pane_menu(at, selection, &tab, target, pane_attached, false);
+    }
+
+    /// `own_grid` is whether `selection` belongs to the target's grid.
+    fn show_pane_menu(
+        &self,
+        at: Point,
+        selection: &term::SelectionSeam,
+        tab: &TabEntry,
+        target: &PaneEntry,
+        pane_attached: bool,
+        own_grid: bool,
+    ) {
         let ordinal = tab
             .panes
             .iter()
@@ -1439,8 +1625,8 @@ impl Actions {
         let read_only = self.read_only_untracked();
         let facts = PaneMenuFacts {
             header: pane_header(ordinal, &target.title),
-            has_selection: selection.range().is_some(),
-            can_paste: !read_only && selection.can_paste(),
+            has_selection: own_grid && selection.range().is_some(),
+            can_paste: own_grid && !read_only && selection.can_paste(),
             read_only,
             pane_attached,
         };

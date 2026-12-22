@@ -2984,6 +2984,11 @@ impl LiveSession {
         }
     }
 
+    /// The read-only emulator mirroring `pane_id`, while the watch holds one.
+    pub fn mirror_emulator(&self, pane_id: u32) -> Option<term::SharedEmulator> {
+        self.mirrors.borrow().emulator(pane_id)
+    }
+
     pub fn status(&self) -> Option<LinkStatus> {
         self.feed.status()
     }

@@ -11,18 +11,25 @@ use frust_core::{
     PointerButton, PointerEvent, PointerPhase, RenderRoot, WindowEdgeInsets, WindowInsets,
     WindowMetrics,
 };
+use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
-use kurbo::{Point, Size};
+use kurbo::{Point, Rect, Size};
 use muxr::features::terminal::presentation::controller::TerminalController;
 
 use muxr::agents::AgentStatus;
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::settings::domain::entities::WorkbenchPrefs;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
 };
-use muxr::features::terminal::di::{TerminalCommand, run_terminal_command};
+use muxr::features::terminal::di::{
+    TerminalCommand, mock_pane_stream_feed_for_tests, run_terminal_command,
+};
 use muxr::features::terminal::domain::entities::{AgentMark, PaneEntry};
 use muxr::features::terminal::domain::feed::{LinkStatus, Reconnect};
+use muxr::features::terminal::domain::pane_feed::{
+    self, CellRect, CellSize, PaneLayout, PaneStreamEvent,
+};
 use muxr::features::terminal::presentation::pages::{
     debug_controller, debug_live_probe, debug_page_metrics,
 };
@@ -31,6 +38,7 @@ use muxr::features::terminal::presentation::term::geometry::CellGeometry;
 use muxr::features::terminal::presentation::workbench_keybar::EXIT_IMMERSIVE_KEY;
 use muxr::routes::{SESSIONS_ROUTE, SETTINGS_ROUTE, app_nav};
 use muxr::ui::palette::{Palette, active_theme};
+use muxr::workbench::presentation::workbench_prefs_handle;
 use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
 
@@ -1305,4 +1313,363 @@ fn muxr_dark_paints_the_designs_stage_tab_bar_and_navigator_fills() {
     let palette = Palette::from_theme(&active_theme());
     assert_eq!(bytes(palette.well), hex(0x0c, 0x0f, 0x15));
     assert_eq!(bytes(palette.bar), hex(0x0d, 0x10, 0x16));
+}
+
+const HERDR: &str = "herdr:alpha";
+/// The tab's area the watch reports, and its three panes: one column left, two stacked right.
+const AREA: (u32, u32) = (100, 40);
+const LEFT: (u32, u32, u32, u32) = (0, 0, 50, 40);
+const UPPER: (u32, u32, u32, u32) = (50, 0, 50, 20);
+const LOWER: (u32, u32, u32, u32) = (50, 20, 50, 20);
+const IDS: [u32; 3] = [40, 41, 42];
+const TITLES: [&str; 3] = ["mirror-a", "mirror-b", "mirror-c"];
+
+fn layout_event(revision: u64, focused: u32, unmirrored: &[u32]) -> PaneStreamEvent {
+    let panes = [LEFT, UPPER, LOWER]
+        .iter()
+        .zip(IDS)
+        .zip(TITLES)
+        .map(
+            |((&(x, y, cols, rows), pane_id), title)| pane_feed::PaneEntry {
+                pane_id,
+                rect: CellRect { x, y, cols, rows },
+                title: title.to_string(),
+                focused: pane_id == focused,
+            },
+        )
+        .collect();
+    PaneStreamEvent::Layout(PaneLayout {
+        tab_id: 1,
+        area: CellSize {
+            cols: AREA.0,
+            rows: AREA.1,
+        },
+        panes,
+        focused: Some(focused),
+        revision,
+        unmirrored: unmirrored.to_vec(),
+    })
+}
+
+fn reset_event(pane_id: u32, (cols, rows): (u32, u32)) -> PaneStreamEvent {
+    PaneStreamEvent::Render {
+        pane_id,
+        bytes: format!("seed {pane_id}").into_bytes(),
+        reset: true,
+        revision: 1,
+        seed: Some(CellSize { cols, rows }),
+    }
+}
+
+/// A herdr stage with its watch open and nothing laid out yet.
+fn watching() -> (Harness, std::sync::Arc<TerminalController>) {
+    let mut h = Harness::attached_to(HERDR, TABLET, plain());
+    // A demo replay claims no attach of its own, and a watch needs one.
+    debug_controller().expect("mounted").attach_live();
+    let controller = go_live(&mut h);
+    seed_three(&controller, 0, [None, None, None]);
+    tick_mirrors(&mut h, &controller);
+    (h, controller)
+}
+
+/// One pump wake of the mirrors, which a demo replay has nothing to drive.
+fn tick_mirrors(h: &mut Harness, controller: &TerminalController) {
+    let probe = debug_live_probe().expect("live");
+    controller.tick_mirrors(
+        &mut probe.mirrors.borrow_mut(),
+        LinkStatus::Connected,
+        "conn-1",
+        true,
+        Instant::now(),
+    );
+    at_size(h, || true);
+}
+
+/// Pumps tasks between frames at the harness's own size, which [`Harness::pump`] does not keep,
+/// until `done` and the frames after it have settled.
+fn at_size(h: &mut Harness, done: impl Fn() -> bool) {
+    let runtime = ReactiveRuntime::get().expect("setup ran");
+    let deadline = Instant::now() + DEADLINE;
+    let mut after = 0;
+    while after < 20 {
+        assert!(Instant::now() < deadline, "timed out: {:?}", grids(h));
+        runtime.pump_local();
+        std::thread::sleep(Duration::from_millis(1));
+        h.frame();
+        if done() {
+            after += 1;
+        }
+    }
+}
+
+fn push(h: &mut Harness, controller: &TerminalController, events: Vec<PaneStreamEvent>) {
+    let feed = mock_pane_stream_feed_for_tests();
+    for event in events {
+        feed.push(event);
+    }
+    tick_mirrors(h, controller);
+}
+
+/// Pane 40 attached, 41 and 42 mirrored and seeded at their own sizes.
+fn mirrored() -> (Harness, std::sync::Arc<TerminalController>) {
+    let (mut h, controller) = watching();
+    push(
+        &mut h,
+        &controller,
+        vec![
+            layout_event(1, IDS[0], &[]),
+            reset_event(IDS[1], (50, 20)),
+            reset_event(IDS[2], (50, 20)),
+        ],
+    );
+    (h, controller)
+}
+
+/// Every terminal grid's `(read-only, label, window bounds)`.
+fn grids(h: &Harness) -> Vec<(bool, String, Rect)> {
+    h.root
+        .semantics()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Terminal)
+        .map(|(_, node)| {
+            let b = node.bounds().expect("bounds");
+            (
+                node.is_read_only(),
+                node.label().unwrap_or_default().to_string(),
+                Rect::new(b.x0, b.y0, b.x1, b.y1),
+            )
+        })
+        .collect()
+}
+
+fn mirror_grid(h: &Harness, title: &str) -> Rect {
+    grids(h)
+        .into_iter()
+        .find(|(_, label, _)| label == title)
+        .unwrap_or_else(|| panic!("no grid {title}: {:?}", grids(h)))
+        .2
+}
+
+fn interactive_grid(h: &Harness) -> Rect {
+    let found: Vec<_> = grids(h).into_iter().filter(|g| !g.0).collect();
+    assert_eq!(found.len(), 1, "one grid takes input: {:?}", grids(h));
+    found[0].2
+}
+
+fn focus_verbs() -> Vec<String> {
+    verb_log_for_tests()
+        .into_iter()
+        .filter(|entry| entry.starts_with("focus_pane"))
+        .collect()
+}
+
+#[test]
+fn three_mirrored_panes_draw_three_grids_at_the_layouts_rects_and_one_takes_input() {
+    let _g = serial();
+    let _ambient = setup();
+    let (h, _controller) = mirrored();
+    assert_eq!(grids(&h).len(), 3);
+    let attached = interactive_grid(&h);
+    let upper = mirror_grid(&h, TITLES[1]);
+    let lower = mirror_grid(&h, TITLES[2]);
+
+    let page = debug_page_metrics().expect("built").size;
+    let half_width = (upper.x0 - attached.x0) / page.width;
+    assert!((0.45..0.5).contains(&half_width), "{half_width}");
+    assert!((upper.y0 - attached.y0).abs() < 0.5);
+    assert!((lower.x0 - upper.x0).abs() < 0.5);
+    let half_height = (lower.y0 - upper.y0) / page.height;
+    assert!((0.45..0.5).contains(&half_height), "{half_height}");
+    assert!(
+        (upper.height() - lower.height()).abs() < 0.5,
+        "one type size"
+    );
+    assert!(
+        grids(&h).iter().all(|(_, _, b)| b.width() > 100.0),
+        "{:?}",
+        grids(&h)
+    );
+}
+
+#[test]
+fn the_attached_grid_takes_its_rects_cells_once_per_layout() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = mirrored();
+    let probe = debug_live_probe().expect("live");
+    let feed = probe.feed.clone().expect("a demo replay");
+    at_size(&mut h, || controller.grid_size() == Some((50, 40)));
+    assert_eq!(probe.emulator.borrow().size(), (50, 40));
+    assert_eq!(feed.borrow().last_resize(), Some((50, 40)));
+    assert_eq!(probe.emulator.borrow_mut().take_pending_resize(), None);
+
+    push(&mut h, &controller, vec![layout_event(2, IDS[1], &[])]);
+    at_size(&mut h, || controller.grid_size() == Some((50, 20)));
+    assert_eq!(feed.borrow().last_resize(), Some((50, 20)));
+    assert_eq!(probe.emulator.borrow_mut().take_pending_resize(), None);
+}
+
+#[test]
+fn a_mirror_paints_at_its_seed_size_and_its_emulator_keeps_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = mirrored();
+    let full = mirror_grid(&h, TITLES[1]);
+    push(&mut h, &controller, vec![reset_event(IDS[1], (20, 5))]);
+    h.settle();
+
+    let small = mirror_grid(&h, TITLES[1]);
+    assert!((small.x0 - full.x0).abs() < 0.5 && (small.y0 - full.y0).abs() < 0.5);
+    assert!(small.width() < full.width() * 0.5, "{small:?} in {full:?}");
+    assert!(small.height() < full.height() * 0.5);
+
+    push(&mut h, &controller, vec![reset_event(IDS[1], (200, 90))]);
+    h.settle();
+    let large = mirror_grid(&h, TITLES[1]);
+    assert!(
+        large.width() < full.width() * 1.2 && large.height() < full.height() * 1.2,
+        "cropped to its box: {large:?}"
+    );
+    let probe = debug_live_probe().expect("live");
+    let emulator = probe
+        .mirrors
+        .borrow()
+        .emulator(IDS[1])
+        .expect("a mirror emulator");
+    assert_eq!(emulator.borrow().size(), (200, 90), "layout never resizes");
+}
+
+#[test]
+fn an_unmirrored_pane_says_so_and_an_unseeded_one_is_an_empty_frame() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = watching();
+    push(
+        &mut h,
+        &controller,
+        vec![layout_event(1, IDS[0], &[IDS[2]])],
+    );
+
+    assert_eq!(grids(&h).len(), 1, "only the attached pane has a grid");
+    let not_shown = node_labels(&h.root)
+        .iter()
+        .filter(|label| *label == "not shown")
+        .count();
+    assert_eq!(not_shown, 1);
+}
+
+#[test]
+fn tapping_a_mirror_focuses_it_once_and_the_grid_follows_the_new_layout() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = mirrored();
+    let before = interactive_grid(&h);
+    let target = mirror_grid(&h, TITLES[1]);
+    clear_verb_log_for_tests();
+
+    tap(&mut h.root, &mut h.state, target.center());
+    h.expect_verb("focus_pane");
+    assert_eq!(focus_verbs().len(), 1, "{:?}", focus_verbs());
+    assert!(
+        focus_verbs()[0].ends_with(&IDS[1].to_string()),
+        "{:?}",
+        focus_verbs()
+    );
+
+    push(
+        &mut h,
+        &controller,
+        vec![layout_event(2, IDS[1], &[]), reset_event(IDS[0], (50, 40))],
+    );
+    h.settle();
+    let after = interactive_grid(&h);
+    assert!((after.x0 - target.x0).abs() < 0.5 && (after.y0 - target.y0).abs() < 0.5);
+    let old = mirror_grid(&h, TITLES[0]);
+    assert!((old.x0 - before.x0).abs() < 0.5 && (old.y0 - before.y0).abs() < 0.5);
+}
+
+#[test]
+fn a_long_press_on_a_mirror_opens_its_menu_without_paste() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, _controller) = mirrored();
+    let at = mirror_grid(&h, TITLES[1]).center();
+    clear_verb_log_for_tests();
+
+    long_press(
+        &mut h.root,
+        &mut h.logic,
+        &mut h.state,
+        &mut h.tcx,
+        Point::new(at.x, at.y),
+    );
+    h.settle();
+    h.pump_until("the menu", |h| h.menu_row("close pane").is_some());
+    assert!(h.menu_row("paste").is_none() && h.menu_row("copy").is_none());
+    h.quiet();
+    assert_eq!(focus_verbs(), Vec::<String>::new(), "a hold is not a tap");
+}
+
+#[test]
+fn rotating_refits_every_mirror_to_one_type_size() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, _controller) = mirrored();
+    let landscape = mirror_grid(&h, TITLES[1]);
+
+    h.size = Size::new(TABLET.height, TABLET.width);
+    reprovide_metrics(metrics(h.size, plain()));
+    h.settle();
+    at_size(&mut h, || true);
+
+    assert_eq!(grids(&h).len(), 3);
+    let upper = mirror_grid(&h, TITLES[1]);
+    let lower = mirror_grid(&h, TITLES[2]);
+    assert!((upper.height() - lower.height()).abs() < 0.5);
+    assert!(upper.width() < landscape.width(), "{upper:?} {landscape:?}");
+}
+
+#[test]
+fn with_the_preference_off_the_stage_keeps_its_single_grid() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = mirrored();
+    let live = workbench_prefs_handle();
+    live.publish(WorkbenchPrefs {
+        show_all_panes: false,
+        ..live.get_untracked()
+    });
+    tick_mirrors(&mut h, &controller);
+    h.settle();
+
+    assert_eq!(grids(&h).len(), 1);
+    let probe = debug_live_probe().expect("live");
+    assert!(
+        probe.emulator.borrow().size().0 > 50,
+        "the grid has the stage back"
+    );
+}
+
+#[test]
+fn mirrors_coming_back_resize_the_attached_grid_again() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = mirrored();
+    let probe = debug_live_probe().expect("live");
+    let feed = probe.feed.clone().expect("a demo replay");
+    at_size(&mut h, || controller.grid_size() == Some((50, 40)));
+
+    let prefs = workbench_prefs_handle();
+    for show_all_panes in [false, true] {
+        prefs.publish(WorkbenchPrefs {
+            show_all_panes,
+            ..prefs.get_untracked()
+        });
+        tick_mirrors(&mut h, &controller);
+    }
+    push(&mut h, &controller, vec![layout_event(1, IDS[0], &[])]);
+
+    at_size(&mut h, || controller.grid_size() == Some((50, 40)));
+    assert_eq!(feed.borrow().last_resize(), Some((50, 40)));
 }
