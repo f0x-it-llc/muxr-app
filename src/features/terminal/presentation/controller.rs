@@ -1283,6 +1283,22 @@ impl TerminalController {
         else {
             return false;
         };
+        self.go_to_tab_key(key).await
+    }
+
+    /// The tab whose `TabEntry::index` is `index`, the number the tab bar and navigator show.
+    pub async fn go_to_tab_numbered(&self, index: u32) -> bool {
+        let Some(key) = self.tabs.try_get_untracked().and_then(|tabs| {
+            tabs.into_iter()
+                .find(|tab| tab.index == index)
+                .map(|tab| tab.key)
+        }) else {
+            return false;
+        };
+        self.go_to_tab_key(key).await
+    }
+
+    async fn go_to_tab_key(&self, key: String) -> bool {
         let Some(_claim) = self.claim_user_move() else {
             return false;
         };

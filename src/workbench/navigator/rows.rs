@@ -185,7 +185,7 @@ fn tab_row(tab: &TabRow, ctx: &Rc<RowCtx>) -> AnyView<AppState> {
         .dim(true)
         .on_press(move |state: &mut AppState| {
             if press_ctx.attached_to(&session_id)
-                && run_terminal_command(TerminalCommand::GoToTab(index as usize))
+                && run_terminal_command(TerminalCommand::GoToTabIndex(index))
             {
                 return;
             }
