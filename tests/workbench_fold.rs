@@ -36,7 +36,13 @@ use muxr::features::settings::domain::repositories::PreferencesRepository;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
 };
-use muxr::features::terminal::di::{TerminalCommand, live_counts_for_tests};
+use muxr::features::terminal::di::{
+    TerminalCommand, live_counts_for_tests, mock_pane_stream_feed_for_tests,
+};
+use muxr::features::terminal::domain::feed::LinkStatus;
+use muxr::features::terminal::domain::pane_feed::{
+    CellRect, CellSize, PaneEntry, PaneLayout, PaneStreamEvent,
+};
 use muxr::features::terminal::presentation::pages::{
     debug_controller, debug_live_probe, mounted_controllers_for_tests, run_terminal_command,
 };
@@ -1393,4 +1399,91 @@ fn leaving_a_stage_terminal_frees_its_feed() {
         0,
         "popping the terminal closes the attach"
     );
+}
+
+/// Three panes, the multiplexer's focus on the first, the other two seeded.
+fn three_pane_stream() -> Vec<PaneStreamEvent> {
+    let rects = [(0, 0, 30, 20), (30, 0, 30, 10), (30, 10, 30, 10)];
+    let panes = (1..)
+        .zip(rects)
+        .map(|(pane_id, (x, y, cols, rows))| PaneEntry {
+            pane_id,
+            rect: CellRect { x, y, cols, rows },
+            title: format!("mirror {pane_id}"),
+            focused: pane_id == 1,
+        })
+        .collect();
+    let mut events = vec![PaneStreamEvent::Layout(PaneLayout {
+        tab_id: 1,
+        area: CellSize { cols: 60, rows: 20 },
+        panes,
+        focused: Some(1),
+        revision: 1,
+        unmirrored: Vec::new(),
+    })];
+    events.extend([2, 3].map(|pane_id| PaneStreamEvent::Render {
+        pane_id,
+        bytes: b"seed".to_vec(),
+        reset: true,
+        revision: 1,
+        seed: Some(CellSize { cols: 30, rows: 10 }),
+    }));
+    events
+}
+
+#[test]
+fn leaving_a_stage_terminal_with_mirrors_up_frees_its_feed_and_emulators() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", "/terminal?session=herdr:alpha"]);
+    h.await_terminal();
+    let controller = debug_controller().expect("a terminal");
+    controller.attach_live();
+    controller.enter_live();
+    h.pump_until("the live session", |_| debug_live_probe().is_some());
+    let tick = |h: &mut Harness| {
+        let probe = debug_live_probe().expect("live");
+        controller.tick_mirrors(
+            &mut probe.mirrors.borrow_mut(),
+            LinkStatus::Connected,
+            "conn-1",
+            true,
+            Instant::now(),
+        );
+        h.pump_for(Duration::from_millis(100));
+    };
+    tick(&mut h);
+    for event in three_pane_stream() {
+        mock_pane_stream_feed_for_tests().push(event);
+    }
+    tick(&mut h);
+
+    let (feed, emulators) = {
+        let probe = debug_live_probe().expect("live");
+        let feed = probe
+            .feed
+            .as_ref()
+            .map(Rc::downgrade)
+            .expect("a fixture feed");
+        let mirrors = probe.mirrors.borrow();
+        assert_eq!(mirrors.snapshot().panes.len(), 3);
+        let emulators: Vec<_> = (1..=3)
+            .filter_map(|id| mirrors.emulator(id).map(|held| Rc::downgrade(&held)))
+            .collect();
+        (feed, emulators)
+    };
+    assert_eq!(emulators.len(), 3);
+    assert!(
+        node_labels(&h.root).iter().any(|l| l == "mirror 2"),
+        "the mirrors are drawn"
+    );
+
+    mode::go(&app_nav(), StageMode::Map, true, None);
+    h.settle();
+    h.pump_for(Duration::from_millis(1000));
+
+    assert_eq!(feed.strong_count(), 0, "the attach closed");
+    let held: Vec<_> = emulators.iter().map(|weak| weak.strong_count()).collect();
+    assert_eq!(held, [0, 0, 0], "the mirrors went with it");
+    assert_eq!(mock_pane_stream_feed_for_tests().open_streams(), 0);
 }

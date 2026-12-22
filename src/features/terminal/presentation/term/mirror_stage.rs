@@ -1,5 +1,5 @@
 //! The workbench stage with mirrors on: the tab's panes at their remote rects, the attach's grid in
-//! the focused one, read-only tiles in the rest. Zoomed, or too small for all at the smallest type,
+//! the attached one, read-only tiles in the rest. Zoomed, or too small for all at the smallest type,
 //! the attached pane takes the whole box and the children stay mounted: focus and watch carry on.
 
 use std::cell::{Cell, RefCell};
@@ -29,7 +29,7 @@ const NOT_SHOWN_SIZE: f32 = 12.0;
 pub struct StagePane {
     pub pane_id: u32,
     pub at: AreaCells,
-    pub focused: bool,
+    pub attached: bool,
     pub title: String,
     pub agent: Option<AgentMark>,
 }
@@ -38,7 +38,7 @@ pub struct StagePane {
 pub struct StageSpec {
     /// The tab's area in cells.
     pub area: (u32, u32),
-    /// Exactly one is focused.
+    /// Exactly one is attached.
     pub panes: Vec<StagePane>,
     pub gap: PaneGap,
     pub family: FontFamily,
@@ -46,7 +46,7 @@ pub struct StageSpec {
     pub font_px: (u32, u32),
     /// The chosen type size, which a pane shown alone takes.
     pub font_size: f32,
-    /// Show the focused pane alone: it is zoomed here or fullscreen on the server.
+    /// Show the attached pane alone: it is zoomed here or fullscreen on the server.
     pub solo: bool,
 }
 
@@ -108,7 +108,7 @@ fn fit_font(
 }
 
 pub struct MirrorStageView<State: 'static> {
-    /// The interactive surface, one tile per unfocused pane in spec order, then the marks.
+    /// The interactive surface, one tile per other pane in spec order, then the marks.
     pub children: Vec<AnyView<State>>,
     pub spec: StageSpec,
     pub seam: StageSeam,
@@ -124,7 +124,7 @@ pub struct MirrorStageWidget {
     /// The (attached, mirror) cells this widget last told of. A fresh stage has told of none,
     /// even where the seam still holds what an earlier one decided.
     told: Option<Cells>,
-    /// The last layout showed the focused pane alone.
+    /// The last layout showed the attached pane alone.
     alone: bool,
 }
 
@@ -201,7 +201,7 @@ impl MirrorStageWidget {
         (font_size, (width, height)): (f32, (f64, f64)),
     ) {
         let spec = &self.spec;
-        let focused = spec.panes.iter().position(|pane| pane.focused);
+        let attached = spec.panes.iter().position(|pane| pane.attached);
         let cell = CellGeometry {
             font_size,
             width,
@@ -209,7 +209,7 @@ impl MirrorStageWidget {
             cols: 1,
             rows: 1,
         };
-        let interactive = focused.map(|at| {
+        let interactive = attached.map(|at| {
             let (at, inner) = boxes[at];
             let grid = CellGeometry {
                 cols: fitting(inner.width, width, at.cols),
@@ -228,7 +228,7 @@ impl MirrorStageWidget {
                     *frame,
                     spec.gap,
                     pane.at,
-                    pane.focused,
+                    pane.attached,
                     pane.agent.clone(),
                     &pane.title,
                 )
@@ -245,13 +245,13 @@ impl MirrorStageWidget {
         if let Some((_, inner)) = interactive {
             place_surface(ctx, surface, inner, moved);
         }
-        let unfocused = self
+        let others = self
             .spec
             .panes
             .iter()
             .zip(frames)
-            .filter(|(pane, _)| !pane.focused);
-        for (tile, (_, frame)) in tiles.iter_mut().zip(unfocused) {
+            .filter(|(pane, _)| !pane.attached);
+        for (tile, (_, frame)) in tiles.iter_mut().zip(others) {
             if retyped {
                 tile.mark_layout_dirty();
             }
@@ -261,7 +261,7 @@ impl MirrorStageWidget {
         }
     }
 
-    /// The focused pane over the whole box at the chosen type size, as the single grid solves it.
+    /// The attached pane over the whole box at the chosen type size, as the single grid solves it.
     fn layout_alone(&mut self, ctx: &mut LayoutCtx, size: Size) {
         let spec = &self.spec;
         let whole = PixelRect {
@@ -290,7 +290,7 @@ impl MirrorStageWidget {
         *self.seam.marks.borrow_mut() = spec
             .panes
             .iter()
-            .filter(|pane| pane.focused)
+            .filter(|pane| pane.attached)
             .map(|pane| {
                 placed_mark(
                     pane.pane_id,
@@ -403,11 +403,11 @@ impl Widget for MirrorStageWidget {
     visit_children!(children);
 }
 
-/// What an unfocused pane's frame holds.
+/// What the frame of a pane beside the attach holds.
 pub enum TileBody {
     /// A read-only grid over the pane's mirror.
     Mirror(Box<TerminalGridView>),
-    /// Mirrored, but its first content has not arrived.
+    /// Mirrored, but it holds no content yet.
     Waiting,
     /// Over the server's cap.
     NotShown,

@@ -1523,7 +1523,10 @@ fn the_attached_grid_takes_its_rects_cells_once_per_layout() {
     assert_eq!(feed.borrow().last_resize(), Some((50, 40)));
     assert_eq!(probe.emulator.borrow_mut().take_pending_resize(), None);
 
-    push(&mut h, &controller, vec![layout_event(2, IDS[1], &[])]);
+    let target = mirror_grid(&h, TITLES[1]);
+    tap(&mut h.root, &mut h.state, target.center());
+    h.expect_verb("focus_pane");
+    push(&mut h, &controller, vec![layout_event(2, IDS[0], &[])]);
     at_size(&mut h, || controller.grid_size() == Some((50, 20)));
     assert_eq!(feed.borrow().last_resize(), Some((50, 20)));
     assert_eq!(probe.emulator.borrow_mut().take_pending_resize(), None);
@@ -1599,13 +1602,50 @@ fn tapping_a_mirror_focuses_it_once_and_the_grid_follows_the_new_layout() {
     push(
         &mut h,
         &controller,
-        vec![layout_event(2, IDS[1], &[]), reset_event(IDS[0], (50, 40))],
+        vec![layout_event(2, IDS[0], &[]), reset_event(IDS[0], (50, 40))],
     );
     h.settle();
     let after = interactive_grid(&h);
     assert!((after.x0 - target.x0).abs() < 0.5 && (after.y0 - target.y0).abs() < 0.5);
     let old = mirror_grid(&h, TITLES[0]);
     assert!((old.x0 - before.x0).abs() < 0.5 && (old.y0 - before.y0).abs() < 0.5);
+}
+
+#[test]
+fn the_grid_sits_on_the_attachs_pane_while_the_focus_stays_elsewhere() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = mirrored();
+    let first = interactive_grid(&h);
+    let upper = mirror_grid(&h, TITLES[1]);
+
+    tap(&mut h.root, &mut h.state, upper.center());
+    h.expect_verb("focus_pane");
+    push(&mut h, &controller, vec![layout_event(2, IDS[0], &[])]);
+    h.settle();
+
+    let attached = interactive_grid(&h);
+    assert!((attached.x0 - upper.x0).abs() < 0.5 && (attached.y0 - upper.y0).abs() < 0.5);
+    let shown = node_labels(&h.root);
+    assert!(!shown.iter().any(|label| label == "not shown"), "{shown:?}");
+    assert_eq!(grids(&h).len(), 2, "pane one waits for its reset");
+
+    push(&mut h, &controller, vec![reset_event(IDS[0], (50, 40))]);
+    h.settle();
+    let old = mirror_grid(&h, TITLES[0]);
+    assert!((old.x0 - first.x0).abs() < 0.5 && (old.y0 - first.y0).abs() < 0.5);
+
+    push(
+        &mut h,
+        &controller,
+        vec![layout_event(3, IDS[0], &[IDS[2]])],
+    );
+    h.settle();
+    let not_shown = node_labels(&h.root)
+        .iter()
+        .filter(|label| *label == "not shown")
+        .count();
+    assert_eq!(not_shown, 1, "only the capped pane");
 }
 
 #[test]

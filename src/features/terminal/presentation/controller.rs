@@ -142,6 +142,8 @@ pub struct TerminalController {
     /// Bumped whenever a mirror emulator took bytes.
     pub mirror_frames: RwSignal<u64>,
     mirror_host: Mutex<MirrorHost>,
+    /// The pane the attach was last pointed at (herdr, rex); `None` where the server chose it.
+    attach_pane: Mutex<Option<u32>>,
     attach_target: Mutex<Option<AttachTarget>>,
     /// The attached pane exited and the session did not: nothing is sent until a fresh stream binds.
     pane_gone: AtomicBool,
@@ -446,6 +448,7 @@ impl TerminalController {
             pane_mirrors: RwSignal::new(PaneMirrorSnapshot::default()),
             mirror_frames: RwSignal::new(0),
             mirror_host: Mutex::new(MirrorHost::default()),
+            attach_pane: Mutex::new(None),
             attach_target: Mutex::new(None),
             pane_gone: AtomicBool::new(false),
             ended_connection_id: Mutex::new(String::new()),
@@ -745,6 +748,7 @@ impl TerminalController {
             session: session.as_deref().filter(|id| is_pane_attached(id)),
             link,
             connection_id,
+            attach_pane: *lock(&self.attach_pane),
         };
         mirrors.tick(feed.as_ref(), inputs, now);
         if mirrors.take_changed() {
@@ -801,6 +805,7 @@ impl TerminalController {
         if !self.tell_move(self.terminal.go_to_tab(tab_id)).await {
             return false;
         }
+        self.point_attach(None);
         let Ok(lines) = self
             .core
             .run(&self.switch, key.clone(), RunOptions::default())
@@ -844,6 +849,7 @@ impl TerminalController {
         {
             return false;
         }
+        self.point_attach((!is_plugin).then_some(pane_id));
         self.focus_pane_locally(&tab_key, pane_id, is_plugin);
         if self.is_pane_attached() {
             self.remember_resume_pane(&tab_key, pane_id);
@@ -904,6 +910,7 @@ impl TerminalController {
         {
             return false;
         }
+        self.point_attach(None);
         if self.has_spaces() {
             self.resume.remember_space(space_id.clone());
         }
@@ -983,9 +990,14 @@ impl TerminalController {
         {
             return false;
         }
+        self.point_attach((!is_plugin).then_some(pane_id));
         self.focus_pane_locally(&tab_key, pane_id, is_plugin);
         self.reload_tabs().await;
         true
+    }
+
+    fn point_attach(&self, pane_id: Option<u32>) {
+        *lock(&self.attach_pane) = pane_id;
     }
 
     /// One focused pane per tab whatever its layer: the sheet shows one badge.
@@ -1036,6 +1048,7 @@ impl TerminalController {
         if !self.tell_move(self.terminal.switch_space(id.clone())).await {
             return false;
         }
+        self.point_attach(None);
         if self.has_spaces() {
             self.resume.remember_space(id.clone());
         }
@@ -1077,6 +1090,7 @@ impl TerminalController {
         };
         self.settle_create().await;
         if self.has_spaces() && !info.is_empty() {
+            self.point_attach(None);
             self.follow_created_space(info).await;
             return;
         }
@@ -1100,6 +1114,7 @@ impl TerminalController {
             return;
         };
         if let Some(info) = self.tell_created(true, self.terminal.new_tab(name)).await {
+            self.point_attach(None);
             self.settle_create().await;
             self.load().await;
             if self.is_pane_attached()
@@ -1164,10 +1179,11 @@ impl TerminalController {
         let pane_id = info
             .strip_prefix("terminal_")
             .and_then(|id| id.parse::<u32>().ok());
-        if self.is_pane_attached()
-            && let Some(pane_id) = pane_id
-        {
-            self.follow_created_pane(pane_id);
+        if self.is_pane_attached() {
+            self.point_attach(pane_id);
+            if let Some(pane_id) = pane_id {
+                self.follow_created_pane(pane_id);
+            }
         }
         true
     }
@@ -1336,6 +1352,7 @@ impl TerminalController {
     fn land_on_created(&self, tab_key: &str, pane_id: Option<u32>) {
         self.active_tab.set(tab_key.to_string());
         self.tabs.update_active(tab_key);
+        self.point_attach(pane_id);
         if let Some(pane_id) = pane_id {
             self.focus_pane_locally(tab_key, pane_id, false);
             self.remember_resume_pane(tab_key, pane_id);
@@ -2235,6 +2252,10 @@ impl TerminalController {
             .unwrap_or_else(PoisonError::into_inner);
         if *bound != connection_id {
             connection_id.clone_into(&mut bound);
+            // A fresh attach goes where its resume hint sends it.
+            if !connection_id.is_empty() {
+                self.point_attach(self.resume.target().pane_id);
+            }
             self.terminal
                 .bind(self.session_id.clone(), Some(connection_id.clone()));
         }
@@ -2259,9 +2280,12 @@ impl TerminalController {
             return;
         }
         let focus = lock(&self.revive_focus).take();
-        if let Some((pane_id, is_plugin)) = focus {
-            self.tell_move(self.terminal.focus_pane(pane_id, is_plugin))
-                .await;
+        if let Some((pane_id, is_plugin)) = focus
+            && self
+                .tell_move(self.terminal.focus_pane(pane_id, is_plugin))
+                .await
+        {
+            self.point_attach((!is_plugin).then_some(pane_id));
         }
         self.load().await;
     }
@@ -2892,6 +2916,8 @@ impl LiveSession {
                         )
                     };
                     mirror.mirror_reconnect(status, schedule);
+                    // Binds first: a fresh attach re-points the pane the mirrors are told of.
+                    let settled = mirror.mirror_link(status, connection_id.clone());
                     mirror.tick_mirrors(
                         &mut mirrored.borrow_mut(),
                         status,
@@ -2899,7 +2925,7 @@ impl LiveSession {
                         server.supports(CAP_PANE_STREAMS),
                         Instant::now(),
                     );
-                    if mirror.mirror_link(status, connection_id) {
+                    if settled {
                         // Settled: re-read the layout, since the mount's own load had no connection id.
                         let settled = Arc::clone(&mirror);
                         spawn_local(async move { settled.settle_attach().await });

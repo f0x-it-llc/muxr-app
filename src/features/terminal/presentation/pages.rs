@@ -748,10 +748,10 @@ impl Component for TerminalScreen {
         let workbench = on_stage || (tablet && workbench_prefs().enabled);
         let pane_gap = PaneGap::of(controller.pane_gap_px.get());
         state.actions.tablet.set(tablet || on_stage);
-        // With no focused pane there is nowhere for the attach, so the single grid stays.
+        // With the attach's pane nowhere in the layout, the single grid stays.
         let mirrors = (workbench && !pane_gone && state.live.is_some())
             .then(|| controller.pane_mirrors.get())
-            .filter(|snapshot| snapshot.panes.iter().any(|pane| pane.focused));
+            .filter(|snapshot| snapshot.panes.iter().any(|pane| pane.attached));
         let mirrored = mirrors.is_some();
         // Read so a layout that moved the cells wakes the build that forwards the new size.
         let _ = state.stage_sized.get();
@@ -989,7 +989,7 @@ fn bump(signal: RwSignal<u64>) {
     });
 }
 
-/// The stage for a tab with mirrors: `surface` in the focused pane's frame, a tile in each other
+/// The stage for a tab with mirrors: `surface` in the attached pane's frame, a tile in each other
 /// one, and the marks over them all.
 fn mirror_stage(
     state: &TerminalState,
@@ -1018,7 +1018,7 @@ fn mirror_stage(
                 cols: pane.rect.cols,
                 rows: pane.rect.rows,
             },
-            focused: pane.focused,
+            attached: pane.attached,
             title: pane.title.clone(),
             agent: marks
                 .panes
@@ -1029,10 +1029,10 @@ fn mirror_stage(
         .collect();
 
     let mut children = vec![surface];
-    for pane in snapshot.panes.iter().filter(|pane| !pane.focused) {
+    for pane in snapshot.panes.iter().filter(|pane| !pane.attached) {
         let pane_id = pane.pane_id;
         let body = match (pane.seed, session.mirror_emulator(pane_id)) {
-            _ if !pane.mirrored => TileBody::NotShown,
+            _ if pane.unmirrored => TileBody::NotShown,
             (Some(_), Some(emulator)) => TileBody::Mirror(Box::new(
                 term::terminal_grid(emulator, frames, term::terminal_palette(&theme), font_size)
                     .cursor(controller.cursor_style.get())
@@ -1609,7 +1609,22 @@ impl Actions {
             .then(|| selection.cell_at(Point::new(at.x - origin.x, at.y - origin.y)))
             .flatten()
             .and_then(|cell| resolve_tapped_pane(&tab, u32::from(cell.col), u32::from(cell.row)));
-        let front = || tab.panes.iter().find(|pane| pane.focused);
+        // With mirrors up this grid is the attach's pane, wherever the multiplexer's focus is.
+        let own = controller
+            .pane_mirrors
+            .get_untracked()
+            .panes
+            .iter()
+            .find(|pane| pane.attached)
+            .map(|pane| pane.pane_id);
+        let front = || {
+            own.and_then(|id| {
+                tab.panes
+                    .iter()
+                    .find(|pane| pane.id == id && !pane.is_plugin)
+            })
+            .or_else(|| tab.panes.iter().find(|pane| pane.focused))
+        };
         let Some(target) = hit.or_else(front).or(tab.panes.first()) else {
             return;
         };

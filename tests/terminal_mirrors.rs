@@ -20,7 +20,7 @@ use muxr::features::terminal::domain::pane_feed::{
 };
 use muxr::features::terminal::presentation::controller::{LiveSession, TerminalController};
 use muxr::features::terminal::presentation::mirrors::{
-    MIRROR_BACKOFF, MirrorInputs, MirrorPane, PaneMirrors,
+    ATTACH_SETTLE, MIRROR_BACKOFF, MirrorInputs, MirrorPane, PaneMirrors,
 };
 use muxr::responsive::OnWorkbenchStage;
 use muxr::{AppState, MuxrApp};
@@ -37,6 +37,7 @@ struct Rig {
     enabled: bool,
     link: LinkStatus,
     connection_id: &'static str,
+    attach_pane: Option<u32>,
     now: Instant,
 }
 
@@ -48,6 +49,7 @@ impl Rig {
             enabled: true,
             link: LinkStatus::Connected,
             connection_id: "conn-1",
+            attach_pane: None,
             now: Instant::now(),
         }
     }
@@ -66,6 +68,7 @@ impl Rig {
             session: Some(SESSION),
             link: self.link,
             connection_id: self.connection_id,
+            attach_pane: self.attach_pane,
         };
         self.mirrors.tick(&self.feed, inputs, self.now);
     }
@@ -239,6 +242,70 @@ fn a_focus_swap_keeps_content_with_its_pane_id() {
     rig.send(reset(1, "one"));
     assert_eq!(rig.text(1), "one");
     assert_eq!(rig.text(2), "two");
+}
+
+fn attached(rig: &Rig) -> Vec<u32> {
+    let panes = rig.mirrors.snapshot().panes;
+    panes
+        .iter()
+        .filter(|pane| pane.attached)
+        .map(|pane| pane.pane_id)
+        .collect()
+}
+
+#[test]
+fn the_attach_marks_its_own_pane_whatever_the_multiplexer_focuses() {
+    let mut rig = Rig::new();
+    rig.attach_pane = Some(3);
+    rig.tick();
+    rig.send(layout(1, &[1, 2, 3], &[]));
+
+    assert_eq!(attached(&rig), [3]);
+    assert!(rig.pane(1).unwrap().focused && !rig.pane(1).unwrap().attached);
+}
+
+#[test]
+fn an_unpointed_attach_stays_where_it_started_when_the_focus_moves() {
+    let mut rig = Rig::laid_out();
+    assert_eq!(attached(&rig), [1]);
+
+    rig.send(layout(2, &[1, 2, 3], &[3]));
+
+    assert_eq!(attached(&rig), [1]);
+}
+
+#[test]
+fn a_newly_attached_pane_drops_its_content_and_the_old_one_waits_for_its_reset() {
+    let mut rig = Rig::laid_out();
+    rig.send(reset(2, "two"));
+
+    rig.attach_pane = Some(2);
+    rig.tick();
+
+    assert_eq!(attached(&rig), [2]);
+    assert_eq!(rig.pane(2).unwrap().seed, None);
+    assert_eq!(rig.pane(1).unwrap().seed, None);
+    rig.send(reset(1, "one"));
+    assert_eq!(rig.pane(1).unwrap().seed, Some((57, 18)));
+}
+
+#[test]
+fn a_pane_missing_from_the_layout_holds_the_arrangement_and_then_attaches_nothing() {
+    let mut rig = Rig::laid_out();
+    let before = rig.mirrors.snapshot();
+
+    rig.attach_pane = Some(9);
+    rig.tick();
+    rig.send(layout(2, &[2, 3], &[3]));
+    rig.wait(ATTACH_SETTLE - Duration::from_millis(1));
+    assert_eq!(rig.mirrors.snapshot(), before);
+
+    rig.wait(Duration::from_millis(1));
+    assert!(attached(&rig).is_empty());
+    assert_eq!(rig.mirrors.snapshot().panes.len(), 2);
+
+    rig.send(layout(3, &[2, 9], &[]));
+    assert_eq!(attached(&rig), [9]);
 }
 
 #[test]

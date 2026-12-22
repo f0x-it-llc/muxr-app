@@ -20,6 +20,9 @@ pub const MIRROR_BACKOFF: [Duration; 3] = [
     Duration::from_secs(4),
 ];
 
+/// How long the last arrangement stands while the layout lacks the attach's pane.
+pub const ATTACH_SETTLE: Duration = Duration::from_secs(3);
+
 const INSTANCE_SUFFIX: &str = "-panes";
 
 /// Far above any real pane: a corrupt seed size must not size the allocation.
@@ -35,6 +38,8 @@ pub struct MirrorInputs<'a> {
     pub link: LinkStatus,
     /// The live attach's id; empty while none is minted.
     pub connection_id: &'a str,
+    /// The pane the attach was last pointed at; `None` leaves it where the server put it.
+    pub attach_pane: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,9 +47,14 @@ pub struct MirrorPane {
     pub pane_id: u32,
     pub rect: CellRect,
     pub title: String,
+    /// The multiplexer's focus, which re-pointing the attach does not move on herdr and rex.
     pub focused: bool,
-    /// An emulator exists for it; `false` draws a placeholder.
+    /// The live attach shows this pane; at most one does.
+    pub attached: bool,
+    /// An emulator exists for it.
     pub mirrored: bool,
+    /// Over the server's cap: it gets no content.
+    pub unmirrored: bool,
     /// (cols, rows) of the emulator's content; `None` until its first reset.
     pub seed: Option<(u16, u16)>,
 }
@@ -80,6 +90,14 @@ pub struct PaneMirrors {
     area: CellSize,
     revision: u64,
     slots: Vec<Slot>,
+    tab_id: u64,
+    /// The `(tab, pane)` the attach was last known on.
+    latched: Option<(u64, u32)>,
+    attached: Option<u32>,
+    /// Since when the layout has lacked the attach's pane.
+    absent_since: Option<Instant>,
+    /// The arrangement last published.
+    shown: PaneMirrorSnapshot,
     changed: bool,
     rendered: bool,
     closed: bool,
@@ -107,6 +125,7 @@ impl PaneMirrors {
             LinkStatus::Connected | LinkStatus::Idle | LinkStatus::Reconnecting => {}
         }
         self.drain(now);
+        self.settle(inputs.attach_pane, now);
     }
 
     /// The view is gone: frees everything and never opens again.
@@ -123,11 +142,7 @@ impl PaneMirrors {
     }
 
     pub fn snapshot(&self) -> PaneMirrorSnapshot {
-        PaneMirrorSnapshot {
-            area: self.area,
-            revision: self.revision,
-            panes: self.slots.iter().map(|slot| slot.pane.clone()).collect(),
-        }
+        self.shown.clone()
     }
 
     /// Whether the snapshot may differ from the last time this was asked.
@@ -151,6 +166,57 @@ impl PaneMirrors {
         self.retries = 0;
         self.retry_at = None;
         self.read_only_retried = false;
+        // A new attach sits wherever the server puts it until it is pointed again.
+        self.latched = None;
+    }
+
+    /// Marks the attach's pane and publishes, holding the last arrangement while a re-point and
+    /// the layout disagree.
+    fn settle(&mut self, hint: Option<u32>, now: Instant) {
+        let tab_id = self.tab_id;
+        let known = self.latched.filter(|(tab, _)| *tab == tab_id);
+        let wanted = hint.or(known.map(|(_, pane_id)| pane_id)).or_else(|| {
+            let own = self.slots.iter().find(|slot| slot.pane.focused);
+            own.or(self.slots.first()).map(|slot| slot.pane.pane_id)
+        });
+        let found = wanted.filter(|id| self.slots.iter().any(|slot| slot.pane.pane_id == *id));
+        if let Some(pane_id) = found {
+            self.latched = Some((tab_id, pane_id));
+            self.absent_since = None;
+            if self.attached != found {
+                // The server stops rendering it, so what it holds goes stale until a new reset.
+                for slot in &mut self.slots {
+                    if slot.pane.pane_id == pane_id {
+                        slot.seeded = false;
+                        slot.pane.seed = None;
+                    }
+                }
+                self.attached = found;
+            }
+        } else if !self.slots.is_empty() {
+            let since = *self.absent_since.get_or_insert(now);
+            let held = self.shown.panes.iter().any(|pane| pane.attached);
+            if held && now.saturating_duration_since(since) < ATTACH_SETTLE {
+                return;
+            }
+            self.attached = None;
+        }
+        let next = PaneMirrorSnapshot {
+            area: self.area,
+            revision: self.revision,
+            panes: self
+                .slots
+                .iter()
+                .map(|slot| MirrorPane {
+                    attached: Some(slot.pane.pane_id) == found,
+                    ..slot.pane.clone()
+                })
+                .collect(),
+        };
+        if self.shown != next {
+            self.shown = next;
+            self.changed = true;
+        }
     }
 
     fn open_when_due(&mut self, feed: &dyn PaneStreamFeed, session: &str, now: Instant) {
@@ -202,6 +268,7 @@ impl PaneMirrors {
 
     fn apply_layout(&mut self, layout: PaneLayout) {
         let mut old = std::mem::take(&mut self.slots);
+        self.tab_id = layout.tab_id;
         self.area = layout.area;
         self.revision = layout.revision;
         for entry in layout.panes {
@@ -224,12 +291,13 @@ impl PaneMirrors {
                 focused: layout
                     .focused
                     .map_or(entry.focused, |id| id == entry.pane_id),
+                attached: false,
+                unmirrored,
                 mirrored: slot.emulator.is_some(),
                 seed: slot.pane.seed,
             };
             self.slots.push(slot);
         }
-        self.changed = true;
     }
 
     fn apply_render(&mut self, pane_id: u32, bytes: &[u8], reset: bool, seed: Option<CellSize>) {
@@ -251,7 +319,6 @@ impl PaneMirrors {
             slot.seeded = true;
             slot.pane.mirrored = true;
             slot.pane.seed = Some((cols, rows));
-            self.changed = true;
         }
         if let Some(emulator) = slot.emulator.as_ref().filter(|_| slot.seeded) {
             emulator.borrow_mut().feed(bytes);
@@ -269,7 +336,6 @@ impl PaneMirrors {
             slot.seeded = false;
             slot.pane.mirrored = false;
             slot.pane.seed = None;
-            self.changed = true;
         }
     }
 
@@ -317,6 +383,9 @@ impl PaneMirrors {
         self.slots.clear();
         self.area = CellSize::default();
         self.revision = 0;
+        self.attached = None;
+        self.absent_since = None;
+        self.shown = PaneMirrorSnapshot::default();
         self.changed = true;
     }
 }
