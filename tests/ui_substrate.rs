@@ -1377,6 +1377,34 @@ fn touch_off_silences_every_touch_effect_and_leaves_the_bell() {
 }
 
 #[test]
+fn threads_that_record_with_opposite_switches_do_not_affect_each_other() {
+    let _g = serial();
+    let felt = || {
+        (
+            recorded_after(feedback::tick).len(),
+            recorded_after(feedback::bell).len(),
+        )
+    };
+    let published = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let other = std::thread::spawn({
+        let published = std::sync::Arc::clone(&published);
+        move || {
+            feedback::set_feedback(true, false);
+            published.wait();
+            felt()
+        }
+    });
+    feedback::set_feedback(false, true);
+    published.wait();
+    let here = felt();
+    let there = other.join().expect("the other thread records");
+    feedback::set_feedback(true, true);
+
+    assert_eq!(here, (0, 1));
+    assert_eq!(there, (1, 0));
+}
+
+#[test]
 fn bell_off_silences_the_bell_alone() {
     let _g = serial();
     feedback::set_feedback(true, false);
