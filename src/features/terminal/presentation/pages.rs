@@ -23,7 +23,6 @@ use crate::connection::{CAP_MOUSE_INPUT, ConnectionController, expect_connection
 use crate::failure::AppFailure;
 use crate::features::sessions::di::expect_sessions_repository;
 use crate::features::settings::di::{expect_preferences_repository, workbench_prefs};
-use crate::features::settings::domain::entities::FONT_SIZE_MIN_PX;
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::di::{
     self, Holding, adopt_terminal, arrangement_swap_announced, expect_terminal_repository,
@@ -53,7 +52,7 @@ use super::mirrors::{PaneMirrorSnapshot, PaneMirrors};
 use super::pane_marks::{AreaCells, PaneGap};
 use super::term;
 use super::term::mirror_stage::{
-    MirrorStageView, PaneTileView, STAGE_FIT_MAX_PX, StagePane, StageSeam, StageSpec, TileBody,
+    MirrorStageView, PaneTileView, StagePane, StageSeam, StageSpec, TileBody,
 };
 use super::widgets::agents_section::{
     AgentsData, FocusedPane, PressAgent, agents_section, tree_split,
@@ -1089,11 +1088,9 @@ fn mirror_stage(
         .is_some_and(|tab| tab == controller.active_tab.get());
     let spec = StageSpec {
         area: (snapshot.area.cols, snapshot.area.rows),
-        area_follows_attach: controller.area_follows_attach(),
         panes,
         gap: marks.gap,
         family,
-        font_px: (FONT_SIZE_MIN_PX, STAGE_FIT_MAX_PX),
         font_size: controller.font_size.get(),
         solo: zoomed || marks.tab_fullscreen,
     };

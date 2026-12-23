@@ -1481,6 +1481,23 @@ fn interactive_grid(h: &Harness) -> Rect {
     found[0].2
 }
 
+/// Half the stage each way, read off [`mirrored`]'s frames: the panes start half way across it
+/// and half way down.
+fn half_stage(h: &Harness) -> (f64, f64) {
+    let attached = interactive_grid(h);
+    let across = mirror_grid(h, TITLES[1]).x0 - attached.x0;
+    (across, mirror_grid(h, TITLES[2]).y0 - attached.y0)
+}
+
+/// The cells the content box of a `(width, height)` frame holds.
+fn box_cells(controller: &TerminalController, (width, height): (f64, f64)) -> (u16, u16) {
+    let gap = PaneGap::of(controller.pane_gap_px.get_untracked());
+    let cell = geometry();
+    let cols = (width - 2.0 * gap.side + 0.01) / cell.width;
+    let rows = (height - gap.top - gap.bottom + 0.01) / cell.height;
+    (cols.floor() as u16, rows.floor() as u16)
+}
+
 fn focus_verbs() -> Vec<String> {
     verb_log_for_tests()
         .into_iter()
@@ -1489,7 +1506,7 @@ fn focus_verbs() -> Vec<String> {
 }
 
 #[test]
-fn three_mirrored_panes_hug_their_cells_at_the_layouts_rects_and_one_takes_input() {
+fn three_mirrored_panes_take_their_share_of_the_stage_and_one_takes_input() {
     let _g = serial();
     let _ambient = setup();
     let (h, controller) = mirrored();
@@ -1498,17 +1515,15 @@ fn three_mirrored_panes_hug_their_cells_at_the_layouts_rects_and_one_takes_input
     let upper = mirror_grid(&h, TITLES[1]);
     let lower = mirror_grid(&h, TITLES[2]);
 
-    let gap = PaneGap::of(controller.pane_gap_px.get_untracked());
-    let page = debug_page_metrics().expect("built").size;
-    // Frames meet, so only the two gaps part one pane's cells from the next.
-    let between = upper.x0 - attached.x1;
-    assert!((between - 2.0 * gap.side).abs() < 1.0, "{between}");
-    let between = lower.y0 - upper.y1;
-    assert!((between - gap.top - gap.bottom).abs() < 1.0, "{between}");
+    let half = half_stage(&h);
+    let cell = geometry();
     assert!((upper.y0 - attached.y0).abs() < 0.5);
     assert!((lower.x0 - upper.x0).abs() < 0.5);
-    assert!(upper.x1 - attached.x0 + 2.0 * gap.side <= page.width + 0.5);
-    assert!(lower.y1 - upper.y0 + gap.top + gap.bottom <= page.height + 0.5);
+    // Each grid stays inside its share: the left column whole, the right one split in two.
+    let (cols, rows) = box_cells(&controller, (half.0, 2.0 * half.1));
+    assert!((attached.width() - f64::from(cols) * cell.width).abs() < 0.5);
+    assert!((attached.height() - f64::from(rows) * cell.height).abs() < 0.5);
+    assert!(upper.x1 - upper.x0 <= half.0 && upper.y1 <= lower.y0);
     assert!(
         (upper.height() - lower.height()).abs() < 0.5,
         "one type size"
@@ -1521,23 +1536,26 @@ fn three_mirrored_panes_hug_their_cells_at_the_layouts_rects_and_one_takes_input
 }
 
 #[test]
-fn the_attached_grid_takes_its_rects_cells_once_per_layout() {
+fn the_attached_grid_takes_its_shares_cells_once_per_layout() {
     let _g = serial();
     let _ambient = setup();
     let (mut h, controller) = mirrored();
     let probe = debug_live_probe().expect("live");
     let feed = probe.feed.clone().expect("a demo replay");
-    at_size(&mut h, || controller.grid_size() == Some((50, 40)));
-    assert_eq!(probe.emulator.borrow().size(), (50, 40));
-    assert_eq!(feed.borrow().last_resize(), Some((50, 40)));
+    let half = half_stage(&h);
+    let left = box_cells(&controller, (half.0, 2.0 * half.1));
+    at_size(&mut h, || controller.grid_size() == Some(left));
+    assert_eq!(probe.emulator.borrow().size(), left);
+    assert_eq!(feed.borrow().last_resize(), Some(left));
     assert_eq!(probe.emulator.borrow_mut().take_pending_resize(), None);
 
     let target = mirror_grid(&h, TITLES[1]);
     tap(&mut h.root, &mut h.state, target.center());
     h.expect_verb("focus_pane");
     push(&mut h, &controller, vec![layout_event(2, IDS[0], &[])]);
-    at_size(&mut h, || controller.grid_size() == Some((50, 20)));
-    assert_eq!(feed.borrow().last_resize(), Some((50, 20)));
+    let upper = box_cells(&controller, half);
+    at_size(&mut h, || controller.grid_size() == Some(upper));
+    assert_eq!(feed.borrow().last_resize(), Some(upper));
     assert_eq!(probe.emulator.borrow_mut().take_pending_resize(), None);
 }
 
@@ -1661,6 +1679,69 @@ fn an_attach_sized_to_the_stage_shrinks_to_its_share_and_an_echo_changes_nothing
         let size = emulator.borrow().size();
         assert_eq!((u32::from(size.0), u32::from(size.1)), (cols, rows));
     }
+}
+
+/// herdr's area is its own terminal's size, whatever the stage's proportions are.
+#[test]
+fn a_herdr_area_of_other_proportions_tiles_the_whole_stage_and_sizes_the_attach_to_its_box() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = watching();
+    let probe = debug_live_probe().expect("live");
+    let feed = probe.feed.clone().expect("a demo replay");
+    let whole = controller.grid_size().expect("the single grid's size");
+    let corner = grid_origin(&h);
+
+    let PaneStreamEvent::Layout(mut layout) = layout_event(1, IDS[0], &[]) else {
+        unreachable!("a layout");
+    };
+    layout.area = CellSize {
+        cols: 120,
+        rows: 40,
+    };
+    let rects = [(0, 0, 40, 40), (40, 0, 80, 20), (40, 20, 80, 20)];
+    for (pane, (x, y, cols, rows)) in layout.panes.iter_mut().zip(rects) {
+        pane.rect = CellRect { x, y, cols, rows };
+    }
+    push(
+        &mut h,
+        &controller,
+        vec![
+            PaneStreamEvent::Layout(layout),
+            reset_event(IDS[1], (200, 90)),
+            reset_event(IDS[2], (200, 90)),
+        ],
+    );
+    at_size(&mut h, || controller.grid_size() != Some(whole));
+
+    assert_eq!(grids(&h).len(), 3, "{:?}", grids(&h));
+    let page = debug_page_metrics().expect("built").size;
+    let gap = PaneGap::of(controller.pane_gap_px.get_untracked());
+    let (attached, upper, lower) = (
+        interactive_grid(&h),
+        mirror_grid(&h, TITLES[1]),
+        mirror_grid(&h, TITLES[2]),
+    );
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1.0, "{a} != {b}");
+    near(attached.x0, corner.x);
+    near(attached.y0, corner.y);
+    // The stage, from its corner to the far edges of the mirrors that are cropped to their frames.
+    let from = (corner.x - gap.side, corner.y - gap.top);
+    let width = lower.x1 + gap.side - from.0;
+    let height = lower.y1 + gap.bottom - from.1;
+    assert!(
+        width > page.width * 0.95 && height > page.height * 0.85,
+        "the whole stage: {width}x{height} of {page:?}"
+    );
+    near(upper.x1, lower.x1);
+    near(upper.x0, from.0 + width / 3.0 + gap.side);
+    near(upper.y0, corner.y);
+    near(lower.x0, upper.x0);
+    near(lower.y0, from.1 + height / 2.0 + gap.top);
+
+    let cells = box_cells(&controller, (width / 3.0, height));
+    assert_eq!(controller.grid_size(), Some(cells));
+    assert_eq!(feed.borrow().last_resize(), Some(cells));
 }
 
 /// A split tab losing all but the attached pane on `session`.
@@ -1884,11 +1965,12 @@ fn a_long_press_on_a_mirror_opens_its_menu_without_paste() {
 }
 
 #[test]
-fn rotating_refits_every_mirror_to_one_type_size() {
+fn rotating_shares_the_new_stage_out_in_the_chosen_type() {
     let _g = serial();
     let _ambient = setup();
-    let (mut h, _controller) = mirrored();
-    let landscape = mirror_grid(&h, TITLES[1]);
+    let (mut h, controller) = mirrored();
+    let landscape = half_stage(&h);
+    let cell = geometry();
 
     h.size = Size::new(TABLET.height, TABLET.width);
     reprovide_metrics(metrics(h.size, plain()));
@@ -1896,10 +1978,14 @@ fn rotating_refits_every_mirror_to_one_type_size() {
     at_size(&mut h, || true);
 
     assert_eq!(grids(&h).len(), 3);
-    let upper = mirror_grid(&h, TITLES[1]);
-    let lower = mirror_grid(&h, TITLES[2]);
-    assert!((upper.height() - lower.height()).abs() < 0.5);
-    assert!(upper.width() < landscape.width(), "{upper:?} {landscape:?}");
+    let portrait = half_stage(&h);
+    assert!(
+        portrait.0 < landscape.0 && portrait.1 > landscape.1,
+        "{portrait:?} {landscape:?}"
+    );
+    let left = box_cells(&controller, (portrait.0, 2.0 * portrait.1));
+    at_size(&mut h, || controller.grid_size() == Some(left));
+    assert_eq!(geometry().font_size, cell.font_size);
 }
 
 #[test]
@@ -1930,7 +2016,9 @@ fn mirrors_coming_back_resize_the_attached_grid_again() {
     let (mut h, controller) = mirrored();
     let probe = debug_live_probe().expect("live");
     let feed = probe.feed.clone().expect("a demo replay");
-    at_size(&mut h, || controller.grid_size() == Some((50, 40)));
+    let half = half_stage(&h);
+    let left = box_cells(&controller, (half.0, 2.0 * half.1));
+    at_size(&mut h, || controller.grid_size() == Some(left));
 
     let prefs = workbench_prefs_handle();
     for show_all_panes in [false, true] {
@@ -1942,8 +2030,8 @@ fn mirrors_coming_back_resize_the_attached_grid_again() {
     }
     push(&mut h, &controller, vec![layout_event(1, IDS[0], &[])]);
 
-    at_size(&mut h, || controller.grid_size() == Some((50, 40)));
-    assert_eq!(feed.borrow().last_resize(), Some((50, 40)));
+    at_size(&mut h, || controller.grid_size() == Some(left));
+    assert_eq!(feed.borrow().last_resize(), Some(left));
 }
 
 fn with_pane_streams() {
@@ -1954,21 +2042,14 @@ fn with_pane_streams() {
     });
 }
 
-/// The three panes in a layout four times the area, which no tablet holds at the smallest type.
-fn crowded_event(revision: u64) -> PaneStreamEvent {
+/// The attached pane two columns of the area wide: under ten cells of any tablet's stage.
+fn sliver_event(revision: u64) -> PaneStreamEvent {
     let PaneStreamEvent::Layout(mut layout) = layout_event(revision, IDS[0], &[]) else {
         unreachable!("a layout");
     };
-    layout.area.cols *= 4;
-    layout.area.rows *= 4;
-    for pane in &mut layout.panes {
-        let CellRect { x, y, cols, rows } = pane.rect;
-        pane.rect = CellRect {
-            x: x * 4,
-            y: y * 4,
-            cols: cols * 4,
-            rows: rows * 4,
-        };
+    let rects = [(0, 0, 2, 40), (2, 0, 98, 20), (2, 20, 98, 20)];
+    for (pane, (x, y, cols, rows)) in layout.panes.iter_mut().zip(rects) {
+        pane.rect = CellRect { x, y, cols, rows };
     }
     PaneStreamEvent::Layout(layout)
 }
@@ -1986,29 +2067,33 @@ fn set_fullscreen_pane(controller: &TerminalController, on: bool) {
 }
 
 #[test]
-fn a_tab_too_big_shows_the_focused_pane_over_the_whole_stage_and_returns_without_a_reattach() {
+fn a_share_too_small_shows_the_attached_pane_over_the_whole_stage_and_returns_without_a_reattach() {
     let _g = serial();
     let _ambient = setup();
     let (mut h, controller) = mirrored();
     let probe = debug_live_probe().expect("live");
     let feed = probe.feed.clone().expect("a demo replay");
     let attached = interactive_grid(&h);
-    at_size(&mut h, || controller.grid_size() == Some((50, 40)));
+    let half = half_stage(&h);
+    let left = box_cells(&controller, (half.0, 2.0 * half.1));
+    at_size(&mut h, || controller.grid_size() == Some(left));
     let before = watches();
 
-    push(&mut h, &controller, vec![crowded_event(2)]);
+    push(&mut h, &controller, vec![sliver_event(2)]);
     at_size(&mut h, || {
-        controller.grid_size().is_some_and(|(cols, _)| cols > 50)
+        controller
+            .grid_size()
+            .is_some_and(|(cols, _)| cols > left.0)
     });
     assert_eq!(grids(&h).len(), 1, "{:?}", grids(&h));
     let alone = interactive_grid(&h);
-    // The stage's own corner, which a centred layout starts at or inside of.
+    // The stage's own corner.
     assert!(alone.x0 <= attached.x0 + 0.5 && alone.y0 <= attached.y0 + 0.5);
     assert!(alone.width() > attached.width() * 1.5, "{alone:?}");
     assert_eq!(feed.borrow().last_resize(), controller.grid_size());
 
     push(&mut h, &controller, vec![layout_event(3, IDS[0], &[])]);
-    at_size(&mut h, || controller.grid_size() == Some((50, 40)));
+    at_size(&mut h, || controller.grid_size() == Some(left));
     assert_eq!(grids(&h).len(), 3);
     assert_eq!(watches(), before, "the watch ran on");
     let after = debug_live_probe().expect("live");
@@ -2034,6 +2119,8 @@ fn the_soft_keyboard_refits_the_layout_and_never_covers_a_mirror() {
         at_size(h, || true);
     };
     let lower = mirror_grid(&h, TITLES[2]);
+    let half = half_stage(&h);
+    let left = box_cells(&controller, (half.0, 2.0 * half.1));
 
     keyboard(&mut h, 120.0);
     assert_eq!(grids(&h).len(), 3, "{:?}", grids(&h));
@@ -2043,17 +2130,17 @@ fn the_soft_keyboard_refits_the_layout_and_never_covers_a_mirror() {
         "{refit:?}"
     );
 
-    keyboard(&mut h, 500.0);
+    keyboard(&mut h, 660.0);
     assert_eq!(
         grids(&h).len(),
         1,
         "no room for the layout: {:?}",
         grids(&h)
     );
-    assert!(interactive_grid(&h).y1 <= TABLET.height - 500.0);
+    assert!(interactive_grid(&h).y1 <= TABLET.height - 660.0);
 
     keyboard(&mut h, 0.0);
-    at_size(&mut h, || controller.grid_size() == Some((50, 40)));
+    at_size(&mut h, || controller.grid_size() == Some(left));
     assert_eq!(grids(&h).len(), 3);
     assert_eq!(watches(), before);
 }
