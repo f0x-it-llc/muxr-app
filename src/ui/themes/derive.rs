@@ -29,6 +29,8 @@ const OUTLINE: f32 = 0.30;
 const OUTLINE_VARIANT: f32 = 0.14;
 
 const ROLE_MIN_CONTRAST: f64 = 3.0;
+const WARNING_PRIMARY_MIN_CONTRAST: f64 = 1.6;
+const WARNING_TO_ERROR: f32 = 0.35;
 const FLOOR_STEPS: u8 = 10;
 const FLOOR_STEP: f32 = 1.0 / FLOOR_STEPS as f32;
 const FIXED_DIM_TO_PAGE: f32 = 0.35;
@@ -125,6 +127,32 @@ impl Derivation {
             .unwrap_or(self.fg)
     }
 
+    /// Slot 3, moved away from `primary` when the two would read as one colour. Every candidate
+    /// keeps the page floor; if none gets far enough from `primary`, the farthest one wins.
+    fn warning(&self, primary: Color) -> Color {
+        let preferred = self.floor(3);
+        let mut best = (preferred, contrast(preferred, primary));
+        if best.1 >= WARNING_PRIMARY_MIN_CONTRAST {
+            return preferred;
+        }
+        let yellow = self.ansi[3];
+        let candidates = [self.ansi[11], mix(yellow, self.floor(1), WARNING_TO_ERROR)]
+            .into_iter()
+            .chain(
+                (1..=FLOOR_STEPS).map(|step| mix(yellow, self.fg, f32::from(step) * FLOOR_STEP)),
+            );
+        for candidate in candidates.filter(|c| contrast(*c, self.page) >= ROLE_MIN_CONTRAST) {
+            let ratio = contrast(candidate, primary);
+            if ratio >= WARNING_PRIMARY_MIN_CONTRAST {
+                return candidate;
+            }
+            if ratio > best.1 {
+                best = (candidate, ratio);
+            }
+        }
+        best.0
+    }
+
     fn on(&self, color: Color) -> Color {
         [self.bg, self.fg, Color::BLACK, Color::WHITE]
             .into_iter()
@@ -185,9 +213,9 @@ fn surfaces(mode: ThemeMode, bg: Color, fg: Color) -> Surfaces {
     }
 }
 
-fn status_colors(d: &Derivation) -> StatusColors {
+fn status_colors(d: &Derivation, primary: Color) -> StatusColors {
     let success = d.role(d.floor(2));
-    let warning = d.role(d.floor(3));
+    let warning = d.role(d.warning(primary));
     let info = d.role(d.floor(6));
     StatusColors {
         success: success.color,
@@ -322,7 +350,7 @@ fn community_theme(spec: &ThemeSpec, base: Theme) -> Theme {
         ansi: spec.ansi.map(rgb),
     };
     let scheme = color_scheme(&d, &s, d.floor(usize::from(spec.accent)));
-    let status = status_colors(&d);
+    let status = status_colors(&d, scheme.primary);
     let brightness = match spec.mode {
         ThemeMode::Dark => Brightness::Dark,
         ThemeMode::Light => Brightness::Light,

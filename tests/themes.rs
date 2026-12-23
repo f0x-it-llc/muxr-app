@@ -25,6 +25,8 @@ const LICENSES: [&str; 7] = [
 const MIN_COMMUNITY_THEMES: usize = 60;
 const TEXT_MIN: f64 = 4.5;
 const ROLE_MIN: f64 = 3.0;
+const WARNING_APART: f64 = 1.6;
+const WARNING_APART_AT_WORST: f64 = 1.25;
 
 /// Ids excused from the floors while they wait to leave the catalogue; empty on a release branch.
 const CONTRAST_SKIP: &[&str] = &[];
@@ -201,6 +203,32 @@ fn every_community_theme_meets_the_contrast_floors() {
         .filter(|t| !CONTRAST_SKIP.contains(&t.id))
         .flat_map(|t| contrast_failures(t.id))
         .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn every_community_theme_keeps_its_warning_apart_from_its_accent() {
+    let mut fallbacks = Vec::new();
+    let mut failures = Vec::new();
+    for info in community() {
+        let p = Palette::from_theme(&themed(info.id));
+        let apart = contrast(p.warning, p.amber);
+        let on_page = contrast(p.warning, p.page);
+        if p.warning == p.amber || apart < WARNING_APART_AT_WORST || on_page < ROLE_MIN {
+            failures.push(format!(
+                "{}: apart {apart:.2}, on page {on_page:.2}",
+                info.id
+            ));
+        }
+        if apart < WARNING_APART {
+            fallbacks.push(format!("{} {apart:.2}", info.id));
+        }
+    }
+    println!(
+        "{} themes below {WARNING_APART}: {}",
+        fallbacks.len(),
+        fallbacks.join(", ")
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
