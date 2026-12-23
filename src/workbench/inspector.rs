@@ -22,7 +22,7 @@ use crate::AppState;
 use crate::connection::{BackendVersion, CAP_ATTACH_VIEW_ONLY, CAP_SESSION_CLIENTS};
 use crate::features::sessions::di::{NavigatorActions, SessionsController, ShellSessions};
 use crate::features::sessions::domain::entities::{
-    Session, SessionAgent, SessionBackend, SessionClient, TabSummary, ThirdMetric,
+    Session, SessionAgent, SessionBackend, SessionClient, ThirdMetric,
 };
 use crate::features::terminal::di::{TerminalCommand, run_terminal_command};
 use crate::ui::agent_marks::status_dot;
@@ -48,7 +48,6 @@ const VIEW_ONLY: &str = "view only";
 const PAD: f64 = spacing::LG;
 const AVATAR: f64 = 32.0;
 const MAP_HEIGHT: f64 = 110.0;
-const PANE_INDENT: f64 = 20.0;
 const NAME_SIZE: f32 = 14.0;
 const SEPARATOR: &str = " \u{b7} ";
 
@@ -250,6 +249,11 @@ fn header(
     line
 }
 
+fn counted(count: u32, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{plural}")
+}
+
 fn titled(label: String) -> impl View<AppState> + use<> {
     section_header::<AppState>(label)
         .uppercase(false)
@@ -262,11 +266,12 @@ fn content(env: &InspectorEnv, found: &Inspected, colors: &Palette) -> impl View
     let live = session.status.is_live();
     let layout = &session.layout;
     body = body.child(titled(format!(
-        "layout{SEPARATOR}{} tabs{SEPARATOR}{} panes",
-        layout.tabs, layout.panes
+        "layout{SEPARATOR}{}, {}",
+        counted(layout.tabs, "tab"),
+        counted(layout.panes, "pane")
     )));
-    if live {
-        body = body.child(layout_rows(env, found, colors));
+    if live && let Some(map) = layout_map(env, found, colors) {
+        body = body.child(map);
     }
     let agent_rows = agent_rows(env, found);
     if !agent_rows.is_empty()
@@ -300,90 +305,36 @@ fn content(env: &InspectorEnv, found: &Inspected, colors: &Palette) -> impl View
     scroll_view(body)
 }
 
-fn layout_rows(
+/// The focused tab's panes at their places; a tap on a tile focuses that pane.
+fn layout_map(
     env: &InspectorEnv,
     found: &Inspected,
     colors: &Palette,
-) -> impl View<AppState> + use<> {
+) -> Option<impl View<AppState> + use<>> {
     let session = &found.session;
-    let tabs = &session.layout.tabs_detail;
-    let mut rows = column::<AppState>().cross_axis(CrossAxisAlignment::Stretch);
-    if let Some(focused) = tabs.iter().find(|tab| tab.focused) {
-        rows = rows.child(Padding(
-            EdgeInsets::symmetric(PAD, spacing::XS),
-            NavigatorActions::pane_map::<AppState>(
-                &focused.panes,
-                INSPECTOR_WIDTH - 2.0 * PAD,
-                MAP_HEIGHT,
-                colors,
-            ),
-        ));
-    }
-    for tab in tabs {
-        rows = rows.child(tab_row(env, found, tab, colors));
-        if tab.focused {
-            for pane in &tab.panes {
-                let (actions, id) = (env.actions.clone(), session.id.clone());
-                let (attached, position, pane_id) = (found.attached, tab.index, pane.id);
-                let mut view = glyph_list_row::<AppState>(pane.title.clone())
-                    .selected(pane.focused)
-                    .divider(false)
-                    .on_press(move |state: &mut AppState| {
-                        if attached
-                            && run_terminal_command(TerminalCommand::FocusPane {
-                                tab: position,
-                                pane: pane_id,
-                            })
-                        {
-                            return;
-                        }
-                        actions.attach_pane(state, &id, position, pane_id);
-                    });
-                if let Some(cwd) = &pane.cwd {
-                    view = view.sub(cwd.clone());
+    let focused = session.layout.tabs_detail.iter().find(|tab| tab.focused)?;
+    let (actions, id) = (env.actions.clone(), session.id.clone());
+    let (attached, position) = (found.attached, focused.index);
+    Some(Padding(
+        EdgeInsets::symmetric(PAD, spacing::XS),
+        NavigatorActions::tappable_pane_map::<AppState, _>(
+            &focused.panes,
+            INSPECTOR_WIDTH - 2.0 * PAD,
+            MAP_HEIGHT,
+            move |state: &mut AppState, pane| {
+                if attached
+                    && run_terminal_command(TerminalCommand::FocusPane {
+                        tab: position,
+                        pane,
+                    })
+                {
+                    return;
                 }
-                rows = rows.child(Padding(
-                    EdgeInsets {
-                        left: PANE_INDENT,
-                        top: 0.0,
-                        right: 0.0,
-                        bottom: 0.0,
-                    },
-                    view,
-                ));
-            }
-        }
-    }
-    rows
-}
-
-fn tab_row(
-    env: &InspectorEnv,
-    found: &Inspected,
-    tab: &TabSummary,
-    colors: &Palette,
-) -> impl View<AppState> + use<> {
-    let theme = active_theme();
-    let (actions, id) = (env.actions.clone(), found.session.id.clone());
-    let (attached, position) = (found.attached, tab.index);
-    let meta = match tab.panes.len() {
-        1 => "1 pane".to_string(),
-        n => format!("{n} panes"),
-    };
-    glyph_list_row::<AppState>(tab.name.clone())
-        .leading(
-            text((tab.index + 1).to_string())
-                .style(inked(&theme.type_scale.label_small, colors.fg_dim)),
-        )
-        .meta(meta)
-        .selected(tab.focused)
-        .divider(false)
-        .on_press(move |state: &mut AppState| {
-            if attached && run_terminal_command(TerminalCommand::GoToTab(position as usize + 1)) {
-                return;
-            }
-            actions.attach_tab(state, &id, position);
-        })
+                actions.attach_pane(state, &id, position, pane);
+            },
+            colors,
+        ),
+    ))
 }
 
 fn agent_rows(env: &InspectorEnv, found: &Inspected) -> Vec<AnyView<AppState>> {

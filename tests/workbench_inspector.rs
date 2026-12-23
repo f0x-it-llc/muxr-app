@@ -1,6 +1,6 @@
 //! The session inspector, mounted through the whole app at tablet size with the workbench on: Cmd+I
-//! docks it over the stage without touching a live terminal's grid, its rows come from the poll and
-//! the clients list, its footer reuses the existing dialogs, and it folds into the phone's info sheet.
+//! docks it over the stage without touching a live terminal's grid, its layout grid focuses panes,
+//! its footer reuses the existing dialogs, and it folds into the phone's info sheet.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -176,6 +176,13 @@ impl Harness {
         node_labels(&self.root).iter().any(|l| l == label)
     }
 
+    fn count(&self, label: &str) -> usize {
+        node_labels(&self.root)
+            .iter()
+            .filter(|l| *l == label)
+            .count()
+    }
+
     fn wait_for(&mut self, label: &str) {
         self.pump_until(label, |h| h.shown(label));
     }
@@ -269,12 +276,8 @@ fn cmd_i_docks_the_panel_over_the_stage_and_the_terminal_is_never_resized() {
     h.chord_inspector();
     assert!(open());
     assert!(h.shown(INSPECTOR_LABEL), "{:?}", node_labels(&h.root));
-    assert!(h.shown("layout \u{b7} 4 tabs \u{b7} 9 panes"));
-    for tab in ["main", "build", "edit", "logs"] {
-        assert!(h.shown(tab), "{tab}");
-    }
-    assert!(h.shown("btop"), "the focused tab is expanded to its panes");
-    assert!(!h.shown("hx"), "the others are not");
+    assert!(h.shown("layout \u{b7} 4 tabs, 9 panes"));
+    assert!(h.shown("Pane btop"), "{:?}", node_labels(&h.root));
     for seen in h.resizes_over(40) {
         assert_eq!(seen, Some(before), "the grid kept its size under the panel");
     }
@@ -288,18 +291,103 @@ fn cmd_i_docks_the_panel_over_the_stage_and_the_terminal_is_never_resized() {
 }
 
 #[test]
+fn the_panel_adds_the_focused_tabs_grid_and_no_tab_or_pane_rows() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_terminal(TABLET);
+    // A row would add a node titled after its tab or pane; a tile adds only its "Pane ..." one.
+    let titles = [
+        "main",
+        "build",
+        "edit",
+        "logs",
+        "hx",
+        "journalctl",
+        "btop",
+        "ed@workbench:~",
+    ];
+    let before: Vec<usize> = titles.iter().map(|title| h.count(title)).collect();
+
+    h.chord_inspector();
+
+    let after: Vec<usize> = titles.iter().map(|title| h.count(title)).collect();
+    assert_eq!(after, before, "no tab rows and no pane rows");
+    for tile in ["Pane btop", "Pane ed@workbench:~"] {
+        assert_eq!(h.count(tile), 1, "{tile}: {:?}", node_labels(&h.root));
+    }
+    assert!(!h.shown("Pane hx"), "only the focused tab is drawn");
+}
+
+#[test]
+fn a_grid_cell_focuses_its_pane_in_the_attached_terminal() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_terminal(TABLET);
+    let controller = debug_controller().expect("a terminal");
+    let shown_tab = || {
+        let active = controller.active_tab.get_untracked();
+        let tabs = controller.tabs.get_untracked();
+        tabs.iter()
+            .find(|tab| tab.key == active)
+            .map(|tab| tab.index)
+    };
+    assert_eq!(shown_tab(), Some(3), "attached at the third tab");
+    h.chord_inspector();
+
+    h.tap_label("Pane ed@workbench:~");
+
+    assert_eq!(shown_tab(), Some(1), "the pane's tab came to the front");
+    assert_eq!(
+        app_nav().param("pane").as_deref(),
+        Some("31"),
+        "no new attach"
+    );
+    assert!(open(), "the panel stays");
+}
+
+#[test]
+fn a_grid_cell_of_another_session_attaches_at_that_pane() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_terminal(TABLET);
+    h.info_on(OPS_ACTIONS);
+
+    h.tap_label("Pane ed@ops:~");
+
+    assert_eq!(app_nav().param("session").as_deref(), Some(SEEDED_TMUX_ID));
+    assert_eq!(app_nav().param("tab").as_deref(), Some("0"));
+    assert_eq!(app_nav().param("pane").as_deref(), Some("1"));
+}
+
+#[test]
+fn the_focused_panes_cell_leaves_the_attach_as_it_is() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_terminal(TABLET);
+    h.chord_inspector();
+
+    h.tap_label("Pane btop");
+
+    assert_eq!(app_nav().param("session").as_deref(), Some("zellij:dev"));
+    assert_eq!(app_nav().param("pane").as_deref(), Some("31"));
+    assert!(open());
+    assert!(h.shown("Pane btop"));
+}
+
+#[test]
 fn the_navigator_rows_info_opens_the_inspector_on_that_session() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
-    assert!(!h.shown("monitor"), "ops's tabs are not shown yet");
+    assert!(!h.shown("Pane htop"), "ops's grid is not shown yet");
 
     h.info_on(OPS_ACTIONS);
 
     assert!(open());
     assert!(h.shown(INSPECTOR_LABEL));
-    assert!(h.shown("layout \u{b7} 2 tabs \u{b7} 3 panes"));
-    assert!(h.shown("monitor"), "ops's own tab rows");
+    assert!(h.shown("layout \u{b7} 2 tabs, 3 panes"));
+    assert!(h.shown("Pane htop"), "ops's own grid");
+    assert!(!h.shown("monitor"), "with no tab rows");
     assert!(!h.shown(DETACH_LABEL), "ops is not the attached session");
 }
 
@@ -423,7 +511,7 @@ fn the_collapsed_band_opens_the_panel_as_a_side_sheet() {
     h.chord_inspector();
 
     h.wait_for(INSPECTOR_LABEL);
-    assert!(h.shown("main"), "the sheet carries the same rows");
+    assert!(h.shown("Pane btop"), "the sheet carries the same grid");
     assert!(
         !h.shown(CLOSE_LABEL),
         "not the docked panel's own close button"
