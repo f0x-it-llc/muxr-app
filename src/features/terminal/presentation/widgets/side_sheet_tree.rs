@@ -1237,6 +1237,41 @@ mod tests {
     }
 
     #[test]
+    fn an_active_card_is_filled_apart_from_an_expanded_inactive_one_in_both_muxr_themes() {
+        let owner = reactive_graph::owner::Owner::new();
+        owner.set();
+        for id in ["muxr-dark", "muxr-light"] {
+            let theme = crate::ui::themes::theme_for(id, frust_glyph::baseline());
+            frust::provide_context(theme.clone());
+            let colors = Palette::from_theme(&theme);
+            let (tabs, acts) = (tabs(), actions(false));
+            let mut logic = |_state: &mut Log| {
+                tree_body(
+                    &TreeData {
+                        spaces: &[],
+                        tabs: &tabs,
+                        browsed: None,
+                        expanded_space: None,
+                        expanded_tab: Some("alpha"),
+                        has_spaces: false,
+                    },
+                    &acts,
+                    TreeMode::Sheet,
+                )
+            };
+            let rec = Rig::new().frame(&mut logic, 0.0);
+            let cards: Vec<Color> = rec
+                .rounded
+                .iter()
+                .filter(|(_, _, radius, _)| *radius == CARD_RADIUS)
+                .map(|(_, _, _, fill)| *fill)
+                .collect();
+            assert_eq!(cards, [colors.raised, colors.selected], "{id}");
+            assert_ne!(colors.raised, colors.selected, "{id}");
+        }
+    }
+
+    #[test]
     fn a_resting_expanded_tree_paints_every_row_in_its_first_frame() {
         let (spaces, tabs) = (vec![space("ws-1", true)], tabs());
         let acts = actions(false);

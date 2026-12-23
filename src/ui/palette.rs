@@ -1,8 +1,8 @@
 use frust::authoring::Color;
 use frust::authoring::text::TextStyle;
-use frust::{StatusPalette, Theme};
+use frust::{ColorScheme, StatusPalette, Theme};
 
-use crate::ui::themes::TerminalColors;
+use crate::ui::themes::{TerminalColors, contrast};
 
 const AMBER_FAINT_ALPHA: f32 = 0.12;
 const AMBER_BORDER_ALPHA: f32 = 0.35;
@@ -14,6 +14,10 @@ const HAIRLINE_STRONG_ALPHA: f32 = 0.12;
 /// How far the Muxr themes' workbench pane well and tab bar sit from `void` towards `page`.
 const WELL_TOWARDS_PAGE: f32 = 0.40;
 const BAR_TOWARDS_PAGE: f32 = 0.54;
+/// The least contrast that tells a selected fill from a raised one.
+const SELECTED_MIN_CONTRAST: f64 = 1.06;
+const SELECTED_STEP: f32 = 0.04;
+const SELECTED_MAX_STEPS: u8 = 4;
 /// ANSI slot 5 of a terminal colour scheme.
 const ANSI_MAGENTA_SLOT: usize = 5;
 /// The terminal's ANSI magenta, used when the theme has no terminal colours: Glyph has no magenta token.
@@ -36,7 +40,7 @@ pub struct Palette {
     pub hairline: Color,
     /// The foreground at the workbench design's control-border alpha.
     pub hairline_strong: Color,
-    /// The fill of a selected, current or latched control.
+    /// The fill of a selected, current or latched control, always apart from [`Self::raised`].
     pub selected: Color,
     /// The border of a selected, current or latched control.
     pub selected_border: Color,
@@ -100,7 +104,7 @@ impl Palette {
             rule: scheme.outline_variant,
             hairline: scheme.on_surface.with_alpha(HAIRLINE_ALPHA),
             hairline_strong: scheme.on_surface.with_alpha(HAIRLINE_STRONG_ALPHA),
-            selected: scheme.surface_container_high,
+            selected: selected_fill(scheme),
             selected_border: scheme.on_surface.with_alpha(HAIRLINE_STRONG_ALPHA),
             on_selected: scheme.on_surface,
             well,
@@ -130,6 +134,16 @@ impl Palette {
                 .map_or(MAGENTA, |terminal| terminal.ansi[ANSI_MAGENTA_SLOT]),
         }
     }
+}
+
+fn selected_fill(scheme: &ColorScheme) -> Color {
+    let raised = scheme.surface_container_high;
+    let apart = |fill: &Color| contrast(*fill, raised) >= SELECTED_MIN_CONTRAST;
+    let stepped = |step: u8| washed(raised, scheme.on_surface, f32::from(step) * SELECTED_STEP);
+    Some(scheme.surface_container_highest)
+        .filter(apart)
+        .or_else(|| (1..SELECTED_MAX_STEPS).map(stepped).find(apart))
+        .unwrap_or_else(|| stepped(SELECTED_MAX_STEPS))
 }
 
 pub fn inked(style: &TextStyle, color: Color) -> TextStyle {
@@ -281,12 +295,37 @@ mod tests {
             assert_eq!(theme.brightness, brightness);
             let scheme = theme.scheme();
             let palette = Palette::from_theme(&theme);
-            assert_eq!(palette.selected, scheme.surface_container_high);
+            assert_eq!(palette.selected, scheme.surface_container_highest);
             assert_eq!(
                 palette.selected_border,
                 scheme.on_surface.with_alpha(HAIRLINE_STRONG_ALPHA)
             );
             assert_eq!(palette.on_selected, scheme.on_surface);
+        }
+    }
+
+    #[test]
+    fn the_selected_fill_is_the_highest_surface_unless_that_reads_as_raised() {
+        let mut scheme = *frust_glyph::baseline().scheme();
+        scheme.surface_container_high = Color::from_rgb8(0x20, 0x20, 0x20);
+        scheme.surface_container_highest = Color::from_rgb8(0x30, 0x30, 0x30);
+        assert_eq!(selected_fill(&scheme), scheme.surface_container_highest);
+
+        scheme.surface_container_highest = scheme.surface_container_high;
+        let derived = selected_fill(&scheme);
+        assert!(contrast(derived, scheme.surface_container_high) >= SELECTED_MIN_CONTRAST);
+
+        scheme.on_surface = scheme.surface_container_high;
+        assert_eq!(selected_fill(&scheme), scheme.surface_container_high);
+    }
+
+    #[test]
+    fn every_catalog_theme_keeps_selected_apart_from_raised() {
+        for info in crate::ui::themes::all() {
+            let theme = crate::ui::themes::theme_for(info.id, frust_glyph::baseline());
+            let palette = Palette::from_theme(&theme);
+            let ratio = contrast(palette.selected, palette.raised);
+            assert!(ratio >= SELECTED_MIN_CONTRAST, "{}: {ratio:.3}", info.id);
         }
     }
 

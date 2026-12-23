@@ -130,7 +130,7 @@ fn key_toggle(env: &StageEnv<'_>, on: bool) -> impl View<AppState> + use<> {
     let label = if on { HIDE_KEYS_LABEL } else { SHOW_KEYS_LABEL };
     let runner = Rc::clone(env.runner);
     let (ink, fill) = if on {
-        (env.colors.amber, env.colors.amber_faint)
+        (env.colors.on_selected, env.colors.selected)
     } else {
         (env.colors.fg_dim, Color::TRANSPARENT)
     };

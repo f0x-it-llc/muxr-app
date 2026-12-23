@@ -25,6 +25,7 @@ const LICENSES: [&str; 7] = [
 const MIN_COMMUNITY_THEMES: usize = 60;
 const TEXT_MIN: f64 = 4.5;
 const ROLE_MIN: f64 = 3.0;
+const SELECTED_MIN: f64 = 1.06;
 const WARNING_TRIGGER: f64 = 1.25;
 const WARNING_TARGET: f64 = 1.6;
 
@@ -202,6 +203,20 @@ fn every_community_theme_meets_the_contrast_floors() {
         .iter()
         .filter(|t| !CONTRAST_SKIP.contains(&t.id))
         .flat_map(|t| contrast_failures(t.id))
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn every_theme_dark_and_light_fills_a_selection_apart_from_a_raised_surface() {
+    let failures: Vec<String> = all()
+        .iter()
+        .filter_map(|info| {
+            let p = Palette::from_theme(&themed(info.id));
+            let apart = contrast(p.selected, p.raised);
+            (p.selected == p.raised || apart < SELECTED_MIN)
+                .then(|| format!("{}: {apart:.3}", info.id))
+        })
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
