@@ -99,6 +99,27 @@ fn inspected_id(
     chosen.or_else(|| attached_id(source).filter(|id| listed.iter().any(|s| s.id == *id)))
 }
 
+/// The map's button. Opening with nothing inspected and nothing attached takes the first listed
+/// session, so the panel is only empty when the server has none; the attach is left alone.
+pub(super) fn toggle_from_map(ui: &WorkbenchUi) {
+    if ui.inspector_open.get_untracked() {
+        ui.inspector_open.set(false);
+        return;
+    }
+    if let Some(source) = NavigatorSource::current() {
+        let controller = source.sessions().controller;
+        if inspected_id(ui, &controller, &source).is_none() {
+            let first = controller
+                .sessions
+                .get_untracked()
+                .first()
+                .map(|s| s.id.clone());
+            ui.inspected.set(first);
+        }
+    }
+    ui.inspector_open.set(true);
+}
+
 fn version_of(versions: &[BackendVersion], backend: SessionBackend) -> Option<String> {
     versions
         .iter()

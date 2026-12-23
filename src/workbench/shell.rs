@@ -41,6 +41,7 @@ use crate::ui::palette::{Palette, active_theme};
 
 use super::commands::{COMMANDS, Group, Runner};
 use super::inspector::{InspectorEnv, InspectorFeed, InspectorSync, dock, inspector_host};
+use super::map::view::HEADER_HEIGHT as MAP_HEADER_HEIGHT;
 use super::mode::{StageMode, mode_of};
 use super::navigator::source::NavigatorSource;
 use super::navigator::view::navigator_view;
@@ -69,6 +70,9 @@ pub struct WorkbenchUi {
     /// Bumped by each request, so a repeat request is seen.
     pub filter_focus_requests: RwSignal<u64>,
     pub inspector_open: RwSignal<bool>,
+    /// The panel is docked over the frame's trailing edge, not closed or a side sheet: the map
+    /// keeps that width clear.
+    pub inspector_docked: RwSignal<bool>,
     /// The session the navigator's Info chose for the inspector; `None` follows the attached one.
     pub inspected: RwSignal<Option<String>>,
     /// The attaches the server last listed, with the session they belong to.
@@ -136,6 +140,7 @@ impl WorkbenchUi {
                 palette_open: RwSignal::new(false),
                 filter_focus_requests: RwSignal::new(0),
                 inspector_open: RwSignal::new(false),
+                inspector_docked: RwSignal::new(false),
                 inspected: RwSignal::new(None),
                 inspector_clients: RwSignal::new(None),
                 chord_fired: RwSignal::new(false),
@@ -484,9 +489,11 @@ pub(crate) fn workbench_page(
         latency_ms,
     };
     let bars = bars(&env, chrome.as_ref());
-    // The monitor's own header is its top bar, so the cards seat below it as they do below a band.
+    // The monitor's and the map's own header is their top bar, so the cards seat below it as they
+    // do below a band.
     let reserve = match mode_of(&nav.route_observer().path()) {
         Some(StageMode::Monitor) => STAGE_HEADER_HEIGHT,
+        Some(StageMode::Map) => MAP_HEADER_HEIGHT,
         // The settings detail header is the top bar, under the scaffold's back row when one pane shows.
         Some(StageMode::Settings) => {
             let back = if rule.band == WidthBand::Collapsed {
@@ -522,6 +529,10 @@ pub(crate) fn workbench_page(
     let collapsed = rule.band == WidthBand::Collapsed;
     let docked = !immersive && !collapsed && ui.inspector_open.get();
     let sheet_form = !immersive && collapsed;
+    // A tick later, as every write from this build: the map reads it in its own.
+    if docked != ui.inspector_docked.get_untracked() {
+        spawn_local(async move { ui.inspector_docked.set(docked) });
+    }
     let stage = StageView {
         child: page,
         metrics,

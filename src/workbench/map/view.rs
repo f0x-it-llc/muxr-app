@@ -1,5 +1,5 @@
 //! The map's picture on the `/sessions` route while the workbench is on: a header with the
-//! server filter and zoom controls over a pan/zoom canvas holding one region per server.
+//! server filter, zoom and info controls over a pan/zoom canvas holding one region per server.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use frust::authoring::text::TextOverflow;
-use frust::authoring::{PaintScene, Point, Rect, Role, Size, Vec2};
+use frust::authoring::{Color, PaintScene, Point, Rect, Role, Size, Vec2};
 use frust::{
     AnyView, ConstrainedBox, CrossAxisAlignment, EdgeInsets, GestureDetector, Get, GetUntracked,
     NavigatorController, Owner, Padding, PanZoomController, PanZoomTransform, PopResult, RwSignal,
@@ -27,8 +27,12 @@ use crate::features::terminal::di::discard_parked_terminal;
 use crate::routes::app_nav;
 use crate::ui::backend_mark::backend_mark;
 use crate::ui::palette::{Palette, active_theme, inked};
+use crate::ui::topbar::icon_button;
+use crate::workbench::commands::{CommandId, command};
+use crate::workbench::inspector::{INSPECTOR_WIDTH, toggle_from_map};
 use crate::workbench::navigator::source::NavigatorSource;
-use crate::workbench::stage::AnchorProbe;
+use crate::workbench::shell::WorkbenchUi;
+use crate::workbench::stage::{AnchorProbe, CONTROL_RADIUS};
 
 use super::model::{
     MapAction, MapAttached, MapInput, MapLive, MapTarget, RegionState, Scope, ServerRegion,
@@ -51,8 +55,10 @@ const CARD_MAX_COLUMNS: usize = 3;
 const GAP: f64 = 8.0;
 const CARD_PAD: f64 = 12.0;
 const REGION_PAD: f64 = 16.0;
+const INFO_BOX: f64 = 32.0;
+const INFO_MARK: f64 = 18.0;
 const FILTER_MAX_WIDTH: f64 = 240.0;
-const HEADER_HEIGHT: f64 = 52.0;
+pub(crate) const HEADER_HEIGHT: f64 = 52.0;
 const CANVAS_MARGIN: f64 = 32.0;
 const DOT_STEP: f64 = 24.0;
 const SWITCH_WAIT: Duration = Duration::from_secs(30);
@@ -200,7 +206,14 @@ pub fn map_body<S: 'static>(env: MapEnv) -> AnyView<S> {
         env.connection.is_read_only.get() || info.as_ref().is_some_and(|info| info.is_read_only);
     let new_session = (!read_only).then(|| Rc::clone(&env.new_session));
     let filter = server_filter::<S>(&ui, scope.resolved(&faces), choices, &env.overlays, &colors);
-    let header = header_view::<S, _>(&ui, filter, &colors, new_session);
+    let workbench = WorkbenchUi::ensure();
+    let header = header_view::<S, _>(&ui, &workbench, filter, &colors, new_session);
+    // The dock lies over the trailing edge so a terminal keeps its grid; the map makes room.
+    let panel_width = if workbench.inspector_docked.get() {
+        INSPECTOR_WIDTH
+    } else {
+        0.0
+    };
     let regions: Vec<AnyView<S>> = regions
         .iter()
         .map(|region| region_view(region, &env, &colors))
@@ -229,11 +242,16 @@ pub fn map_body<S: 'static>(env: MapEnv) -> AnyView<S> {
             colors.fg_faintest,
         )),
     );
-    any(column::<S>()
+    let page = column::<S>()
         .cross_axis(CrossAxisAlignment::Stretch)
         .child(header)
         .flex(1, body)
-        .child(hint))
+        .child(hint);
+    let clear = EdgeInsets {
+        right: panel_width,
+        ..EdgeInsets::all(0.0)
+    };
+    any(Padding(clear, page))
 }
 
 fn dotted_ground<S: 'static>(colors: &Palette) -> impl View<S> + use<S> {
@@ -332,6 +350,7 @@ fn open_filter_menu(
 
 fn header_view<S: 'static, F: View<S>>(
     ui: &MapUi,
+    workbench: &WorkbenchUi,
     filter: F,
     colors: &Palette,
     new_session: Option<Rc<dyn Fn()>>,
@@ -389,8 +408,30 @@ fn header_view<S: 'static, F: View<S>>(
         .child(SizedBox::<S>(Some(12.0), None))
         .child(filter)
         .flex(1, SizedBox::<S>(None, None));
-    SizedBox::<S>(None, Some(HEADER_HEIGHT))
-        .child(Padding(EdgeInsets::symmetric(16.0, 0.0), bar.child(zoom)))
+    let bar = bar
+        .child(zoom)
+        .child(SizedBox::<S>(Some(8.0), None))
+        .child(info_button::<S>(workbench, colors));
+    SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(Padding(EdgeInsets::symmetric(16.0, 0.0), bar))
+}
+
+/// The stage tab bar's info button, under the same name, for a map that has no tab bar.
+fn info_button<S: 'static>(workbench: &WorkbenchUi, colors: &Palette) -> impl View<S> + use<S> {
+    let label = command(CommandId::Inspector).map_or("", |command| command.label);
+    let (ink, fill) = if workbench.inspector_open.get() {
+        (colors.amber, colors.amber_faint)
+    } else {
+        (colors.fg_dim, Color::TRANSPARENT)
+    };
+    let workbench = *workbench;
+    icon_button(icons::INFO, label, move |_state: &mut S| {
+        toggle_from_map(&workbench)
+    })
+    .ink(ink)
+    .fill(fill)
+    .icon_size(INFO_MARK)
+    .box_size(Size::new(INFO_BOX, INFO_BOX))
+    .radius(CONTROL_RADIUS)
 }
 
 fn region_view<S: 'static>(
