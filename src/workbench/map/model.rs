@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use crate::agents::AgentStatus;
-use crate::connection::ServerInfo;
+use crate::connection::{ServerInfo, host_of};
 use crate::features::servers::domain::entities::{FaceKind, PageSnapshot, ServerFace};
 use crate::features::sessions::domain::entities::{
     PaneRect, Session, SessionAgent, SessionBackend, TabSummary, ThirdMetric,
@@ -13,22 +13,47 @@ use crate::features::sessions::domain::entities::{
 use crate::ui::recency;
 
 const SEPARATOR: &str = " \u{b7} ";
+pub const ALL_SERVERS_LABEL: &str = "All servers";
 pub const RESURRECT_CAPTION: &str = "attach to resurrect";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Which servers the map shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Scope {
-    ThisServer,
     #[default]
     AllServers,
+    /// One server, by endpoint.
+    Server(String),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Chip {
-    #[default]
-    All,
-    NeedsYou,
-    Working,
-    Saved,
+impl Scope {
+    /// The scope in effect: a server that is no longer saved falls back to every server.
+    pub fn resolved(&self, faces: &[ServerFace]) -> Scope {
+        match self {
+            Scope::Server(endpoint) if faces.iter().any(|face| face.endpoint == *endpoint) => {
+                self.clone()
+            }
+            _ => Scope::AllServers,
+        }
+    }
+
+    fn includes(&self, endpoint: &str) -> bool {
+        match self {
+            Scope::AllServers => true,
+            Scope::Server(only) => only == endpoint,
+        }
+    }
+}
+
+/// The server filter's choices in menu order: every server first, then each saved one.
+pub fn scope_choices(input: &MapInput) -> Vec<(Scope, String)> {
+    std::iter::once((Scope::AllServers, ALL_SERVERS_LABEL.to_string()))
+        .chain(input.faces.iter().map(|face| {
+            (
+                Scope::Server(face.endpoint.clone()),
+                input.name_of(&face.endpoint),
+            )
+        }))
+        .collect()
 }
 
 /// Zoom steps of the map, in percent.
@@ -39,15 +64,23 @@ pub enum ZoomLevel {
     P64,
     P80,
     P100,
+    P125,
+    P150,
+    P200,
 }
 
 impl ZoomLevel {
-    pub const STEPS: [ZoomLevel; 4] = [
+    pub const STEPS: [ZoomLevel; 7] = [
         ZoomLevel::P50,
         ZoomLevel::P64,
         ZoomLevel::P80,
         ZoomLevel::P100,
+        ZoomLevel::P125,
+        ZoomLevel::P150,
+        ZoomLevel::P200,
     ];
+    pub const MIN: ZoomLevel = Self::STEPS[0];
+    pub const MAX: ZoomLevel = Self::STEPS[Self::STEPS.len() - 1];
 
     pub fn percent(self) -> u32 {
         match self {
@@ -55,6 +88,9 @@ impl ZoomLevel {
             ZoomLevel::P64 => 64,
             ZoomLevel::P80 => 80,
             ZoomLevel::P100 => 100,
+            ZoomLevel::P125 => 125,
+            ZoomLevel::P150 => 150,
+            ZoomLevel::P200 => 200,
         }
     }
 
@@ -84,16 +120,16 @@ impl ZoomLevel {
     }
 
     pub fn can_zoom_in(self) -> bool {
-        self != ZoomLevel::P100
+        self != Self::MAX
     }
 
     pub fn can_zoom_out(self) -> bool {
-        self != ZoomLevel::P50
+        self != Self::MIN
     }
 
     /// The step nearest a free percentage, e.g. after a pinch; ties go to the smaller step.
     pub fn nearest(percent: f64) -> ZoomLevel {
-        let mut best = ZoomLevel::P50;
+        let mut best = Self::MIN;
         let mut gap = f64::MAX;
         for step in Self::STEPS {
             let distance = (f64::from(step.percent()) - percent).abs();
@@ -128,10 +164,9 @@ pub struct MapAttached {
 pub struct MapInput<'a> {
     pub live: Option<MapLive<'a>>,
     pub attached: Option<&'a MapAttached>,
-    /// Every saved server in order; the `Live` face is the live region's label source.
+    /// Every saved server in order; the filter's choices, and what a server's name must differ from.
     pub faces: &'a [ServerFace],
-    pub scope: Scope,
-    pub chip: Chip,
+    pub scope: &'a Scope,
     /// `pro` reports the multiple-servers feature blocked: other servers cannot be switched to.
     pub servers_blocked: bool,
     pub now_ms: i64,
@@ -219,44 +254,23 @@ pub struct ServerRegion {
     pub action: Option<MapTarget>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ChipCounts {
-    pub needs_you: usize,
-    pub working: usize,
-    pub saved: usize,
-}
-
-/// What the filter chips count over the unfiltered map.
-pub fn chip_counts(input: &MapInput) -> ChipCounts {
-    let all = MapInput {
-        chip: Chip::All,
-        ..*input
-    };
-    let mut counts = ChipCounts::default();
-    for card in build(&all).iter().flat_map(|region| &region.sessions) {
-        counts.needs_you += card.tabs_in(Chip::NeedsYou);
-        counts.working += card.tabs_in(Chip::Working);
-        counts.saved += usize::from(card.saved);
-    }
-    counts
-}
-
 pub fn build(input: &MapInput) -> Vec<ServerRegion> {
-    let mut regions = Vec::new();
-    if let Some(live) = input.live {
-        regions.push(live_region(input, &live));
-    }
-    if input.scope == Scope::AllServers {
-        let mut others: Vec<ServerRegion> = input
-            .faces
-            .iter()
-            .filter_map(|face| face_region(input, face))
-            .collect();
-        // Stable: the saved order survives inside each state group.
-        others.sort_by_key(|region| region.state.rank());
-        regions.extend(others);
-    }
-    regions
+    let scope = input.scope.resolved(input.faces);
+    let mut others: Vec<ServerRegion> = input
+        .faces
+        .iter()
+        .filter(|face| scope.includes(&face.endpoint))
+        .filter_map(|face| face_region(input, face))
+        .collect();
+    // Stable: the saved order survives inside each state group.
+    others.sort_by_key(|region| region.state.rank());
+    input
+        .live
+        .filter(|live| scope.includes(&live.info.endpoint))
+        .map(|live| live_region(input, &live))
+        .into_iter()
+        .chain(others)
+        .collect()
 }
 
 impl RegionState {
@@ -276,39 +290,22 @@ impl MapInput<'_> {
     fn is_attached(&self, session: &str) -> bool {
         self.attached.is_some_and(|here| here.session_id == session)
     }
-}
 
-impl SessionCard {
-    fn tabs_in(&self, chip: Chip) -> usize {
-        self.tabs.iter().filter(|tab| tab.matches(chip)).count()
-    }
-
-    fn matches(&self, chip: Chip) -> bool {
-        match chip {
-            Chip::All => true,
-            Chip::Saved => self.saved,
-            Chip::NeedsYou | Chip::Working => self.tabs.iter().any(|tab| tab.matches(chip)),
-        }
-    }
-}
-
-impl TabThumb {
-    fn matches(&self, chip: Chip) -> bool {
-        match chip {
-            Chip::All => true,
-            Chip::NeedsYou => self.mark == Some(AgentStatus::Blocked),
-            Chip::Working => self.mark == Some(AgentStatus::Working),
-            Chip::Saved => false,
-        }
+    /// How the map names a server: its host, since labels repeat between servers, with the port
+    /// only when another server, saved or connected, has the same host.
+    fn name_of(&self, endpoint: &str) -> String {
+        let host = host_of(endpoint);
+        let saved = self.faces.iter().map(|face| face.endpoint.as_str());
+        let live = self.live.map(|live| live.info.endpoint.as_str());
+        let clash = saved
+            .chain(live)
+            .any(|other| other != endpoint && host_of(other) == host);
+        if clash { endpoint } else { host }.to_string()
     }
 }
 
 fn live_region(input: &MapInput, live: &MapLive) -> ServerRegion {
-    let label = input
-        .faces
-        .iter()
-        .find(|face| face.kind == FaceKind::Live || face.endpoint == live.info.endpoint)
-        .map_or(live.info.endpoint.as_str(), |face| face.label.as_str());
+    let name = input.name_of(&live.info.endpoint);
     let mutable_server = !live.info.is_read_only;
     let sessions = live
         .sessions
@@ -324,12 +321,9 @@ fn live_region(input: &MapInput, live: &MapLive) -> ServerRegion {
         .collect();
     ServerRegion {
         endpoint: live.info.endpoint.clone(),
-        title: format!(
-            "{label}{SEPARATOR}live{SEPARATOR}{}ms",
-            live.info.latency_ms
-        ),
+        title: format!("{name}{SEPARATOR}live{SEPARATOR}{}ms", live.info.latency_ms),
         state: RegionState::Live,
-        sessions: filtered(sessions, input.chip),
+        sessions,
         action: None,
     }
 }
@@ -357,16 +351,12 @@ fn face_region(input: &MapInput, face: &ServerFace) -> Option<ServerRegion> {
         FaceKind::Never => (RegionState::Never, "never seen".to_string(), Vec::new()),
         FaceKind::Failed { .. } => (RegionState::Failed, "unreachable".to_string(), Vec::new()),
     };
-    let sessions = filtered(sessions, input.chip);
-    if input.chip != Chip::All && sessions.is_empty() {
-        return None;
-    }
     let action = (state == RegionState::Locked).then(|| MapTarget::Unlock {
         endpoint: face.endpoint.clone(),
     });
     Some(ServerRegion {
         endpoint: face.endpoint.clone(),
-        title: format!("{}{SEPARATOR}{suffix}", face.label),
+        title: format!("{}{SEPARATOR}{suffix}", input.name_of(&face.endpoint)),
         state,
         sessions,
         action,
@@ -428,13 +418,6 @@ fn backend_named(label: &str) -> Option<SessionBackend> {
     ]
     .into_iter()
     .find(|backend| backend.label() == label)
-}
-
-fn filtered(cards: Vec<SessionCard>, chip: Chip) -> Vec<SessionCard> {
-    cards
-        .into_iter()
-        .filter(|card| card.matches(chip))
-        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -741,7 +724,7 @@ mod tests {
     fn face(endpoint: &str, kind: FaceKind) -> ServerFace {
         ServerFace {
             endpoint: endpoint.to_string(),
-            label: endpoint.trim_end_matches(":7777").to_string(),
+            label: "muxrd".to_string(),
             trust_mode: TrustMode::System,
             read_only: false,
             kind,
@@ -767,7 +750,6 @@ mod tests {
         faces: Vec<ServerFace>,
         attached: Option<MapAttached>,
         scope: Scope,
-        chip: Chip,
         blocked: bool,
     }
 
@@ -801,7 +783,6 @@ mod tests {
                     tab: Some(1),
                 }),
                 scope: Scope::AllServers,
-                chip: Chip::All,
                 blocked: false,
             }
         }
@@ -820,8 +801,7 @@ mod tests {
                 }),
                 attached: self.attached.as_ref(),
                 faces: &self.faces,
-                scope: self.scope,
-                chip: self.chip,
+                scope: &self.scope,
                 servers_blocked: self.blocked,
                 now_ms: NOW_MS,
             }
@@ -905,10 +885,66 @@ mod tests {
     }
 
     #[test]
-    fn this_server_scope_shows_only_the_live_region() {
+    fn a_server_scope_shows_only_that_servers_region_connected_or_not() {
         let mut rig = Rig::new();
-        rig.scope = Scope::ThisServer;
-        assert_eq!(rig.regions().len(), 1);
+        for (endpoint, state) in [
+            ("live:7777", RegionState::Live),
+            ("cache:7777", RegionState::Cached),
+            ("lock:7777", RegionState::Locked),
+            ("new:7777", RegionState::Never),
+        ] {
+            rig.scope = Scope::Server(endpoint.to_string());
+            let regions = rig.regions();
+            assert_eq!(regions.len(), 1, "{endpoint}");
+            assert_eq!(regions[0].endpoint, endpoint);
+            assert_eq!(regions[0].state, state);
+        }
+    }
+
+    #[test]
+    fn a_scope_whose_server_is_no_longer_saved_shows_every_server() {
+        let mut rig = Rig::new();
+        rig.scope = Scope::Server("cache:7777".to_string());
+        rig.faces.remove(1);
+        assert_eq!(rig.scope.resolved(&rig.faces), Scope::AllServers);
+        assert_eq!(rig.regions().len(), 3);
+    }
+
+    #[test]
+    fn the_choices_are_every_server_then_each_saved_one_by_host() {
+        let choices = scope_choices(&Rig::new().input());
+        let names: Vec<&str> = choices.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(names, ["All servers", "live", "cache", "lock", "new"]);
+        assert_eq!(choices[0].0, Scope::AllServers);
+        assert_eq!(choices[2].0, Scope::Server("cache:7777".to_string()));
+    }
+
+    #[test]
+    fn a_port_shows_only_on_servers_that_share_a_host() {
+        let mut rig = Rig::new();
+        rig.faces[1].endpoint = "live:8888".to_string();
+        let names: Vec<String> = scope_choices(&rig.input())
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        assert_eq!(
+            names,
+            ["All servers", "live:7777", "live:8888", "lock", "new"]
+        );
+        let regions = rig.regions();
+        assert!(regions[0].title.starts_with("live:7777 "));
+        assert!(regions[1].title.starts_with("live:8888 "));
+        assert!(regions[2].title.starts_with("lock "));
+    }
+
+    #[test]
+    fn an_unsaved_connected_server_still_clashes_with_a_saved_host() {
+        let mut rig = Rig::new();
+        rig.faces = vec![face("live:8888", FaceKind::Never)];
+        assert_eq!(scope_choices(&rig.input())[1].1, "live:8888");
+        let regions = rig.regions();
+        assert!(regions[0].title.starts_with("live:7777 "));
+        assert!(regions[1].title.starts_with("live:8888 "));
     }
 
     #[test]
@@ -1041,36 +1077,6 @@ mod tests {
     }
 
     #[test]
-    fn chips_keep_sessions_with_a_tab_in_that_state() {
-        let mut rig = Rig::new();
-        rig.chip = Chip::NeedsYou;
-        let regions = rig.regions();
-        assert_eq!(regions.len(), 1);
-        assert_eq!(regions[0].sessions.len(), 1);
-        rig.chip = Chip::Working;
-        assert_eq!(rig.regions()[0].sessions[0].id, "dev");
-        rig.chip = Chip::Saved;
-        let regions = rig.regions();
-        assert_eq!(regions.len(), 1);
-        assert_eq!(regions[0].sessions.len(), 1);
-        assert_eq!(regions[0].sessions[0].id, "old");
-    }
-
-    #[test]
-    fn chip_counts_cover_the_unfiltered_map() {
-        let mut rig = Rig::new();
-        rig.chip = Chip::Saved;
-        assert_eq!(
-            chip_counts(&rig.input()),
-            ChipCounts {
-                needs_you: 1,
-                working: 1,
-                saved: 1
-            }
-        );
-    }
-
-    #[test]
     fn tab_and_session_actions_follow_the_info_sheet_rule() {
         let regions = Rig::new().regions();
         let dev = &regions[0].sessions[0];
@@ -1189,22 +1195,26 @@ mod tests {
 
     #[test]
     fn zoom_steps_clamp_at_both_ends() {
-        assert_eq!(ZoomLevel::P100.zoomed_in(), ZoomLevel::P100);
+        assert_eq!(ZoomLevel::P200.zoomed_in(), ZoomLevel::P200);
+        assert_eq!(ZoomLevel::P100.zoomed_in(), ZoomLevel::P125);
         assert_eq!(ZoomLevel::P50.zoomed_out(), ZoomLevel::P50);
         assert_eq!(ZoomLevel::P64.zoomed_in(), ZoomLevel::P80);
         assert_eq!(ZoomLevel::P64.zoomed_out(), ZoomLevel::P50);
-        assert!(!ZoomLevel::P100.can_zoom_in() && ZoomLevel::P80.can_zoom_in());
+        assert!(!ZoomLevel::P200.can_zoom_in() && ZoomLevel::P150.can_zoom_in());
         assert!(!ZoomLevel::P50.can_zoom_out() && ZoomLevel::P64.can_zoom_out());
     }
 
     #[test]
     fn zoom_labels_and_nearest_step() {
         let labels: Vec<String> = ZoomLevel::STEPS.iter().map(|z| z.label()).collect();
-        assert_eq!(labels, ["50%", "64%", "80%", "100%"]);
+        assert_eq!(
+            labels,
+            ["50%", "64%", "80%", "100%", "125%", "150%", "200%"]
+        );
         assert_eq!(ZoomLevel::default(), ZoomLevel::P64);
         assert_eq!(ZoomLevel::nearest(10.0), ZoomLevel::P50);
         assert_eq!(ZoomLevel::nearest(75.0), ZoomLevel::P80);
-        assert_eq!(ZoomLevel::nearest(400.0), ZoomLevel::P100);
+        assert_eq!(ZoomLevel::nearest(400.0), ZoomLevel::P200);
         assert!((ZoomLevel::P64.scale() - 0.64).abs() < f64::EPSILON);
     }
 }

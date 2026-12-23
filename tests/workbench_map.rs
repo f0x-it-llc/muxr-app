@@ -5,7 +5,8 @@ use std::any::Any;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use frust::{AnyView, Component, GetUntracked, spawn_local};
+use frust::authoring::{InputEvent, Role};
+use frust::{AnyView, Component, GetUntracked, PopResult, ScaleEvent, ScalePhase, spawn_local};
 use frust_core::RenderRoot;
 use frust_reactive::{ReactiveRuntime, TrackedScope};
 use frust_text::TextContext;
@@ -20,6 +21,7 @@ use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::servers::di::{expect_servers_controller, use_last_seen};
 use muxr::features::servers::domain::entities::SessionGlimpse;
 use muxr::routes::app_nav;
+use muxr::workbench::map::view::{SERVER_FILTER_LABEL, canvas_transform_for_tests};
 use muxr::{AppState, MuxrApp};
 use zeroize::Zeroizing;
 
@@ -156,7 +158,7 @@ impl Harness {
             .and_then(|node| node.bounds())
             .expect("region bounds");
         let origin = Point::new(bounds.x0, bounds.y0);
-        let t = muxr::workbench::map::view::canvas_transform_for_tests().expect("canvas");
+        let t = canvas_transform_for_tests().expect("canvas");
         let at = origin + (reported - origin) * t.scale;
         self.tap_at(at);
     }
@@ -164,6 +166,51 @@ impl Harness {
     fn tap_at(&mut self, at: Point) {
         for phase in [frust_core::PointerPhase::Down, frust_core::PointerPhase::Up] {
             self.root.event(&mut self.state, &pointer(phase, at));
+        }
+        self.settle();
+        self.park();
+    }
+
+    /// Picks `next` from the filter's menu while the filter reads `current`. A menu item has no
+    /// bounds of its own to tap, so its choice is made as its page pops.
+    fn choose_server(&mut self, current: &str, next: &str) {
+        self.tap_label(&format!("{SERVER_FILTER_LABEL}: {current}"));
+        let rows = menu(self);
+        let at = rows
+            .iter()
+            .position(|row| row == next)
+            .unwrap_or_else(|| panic!("no {next:?} in {rows:?}"));
+        self.state.overlays.pop_with_result(PopResult::of(at));
+        self.settle();
+        self.park();
+        let chosen = format!("{SERVER_FILTER_LABEL}: {next}");
+        assert!(self.has(&chosen), "no {chosen:?} in {:?}", self.labels());
+    }
+
+    fn pan(&mut self, from: Point, to: Point) {
+        support::drag(&mut self.root, &mut self.state, from, &[to]);
+        self.root
+            .event(&mut self.state, &pointer(frust_core::PointerPhase::Up, to));
+        self.settle();
+        self.park();
+    }
+
+    fn pinch(&mut self, delta: f64) {
+        for (phase, scale_delta) in [
+            (ScalePhase::Begin, 1.0),
+            (ScalePhase::Update, delta),
+            (ScalePhase::End, 1.0),
+        ] {
+            self.root.event(
+                &mut self.state,
+                &InputEvent::Scale(ScaleEvent {
+                    phase,
+                    scale_delta,
+                    focal: Point::new(700.0, 500.0),
+                    velocity: 0.0,
+                    rotation_delta: 0.0,
+                }),
+            );
         }
         self.settle();
         self.park();
@@ -273,6 +320,44 @@ fn cache_b() {
     expect_servers_controller().refresh_faces();
 }
 
+const SHARED_LABEL: &str = "muxrd";
+
+/// Gives every saved server the same label, as servers left at their default have.
+fn share_one_label() {
+    let saved = expect_saved_servers();
+    for mut server in saved.list().expect("mock store") {
+        server.label = SHARED_LABEL.to_string();
+        saved.save(server).expect("mock store");
+    }
+    expect_servers_controller().refresh_faces();
+}
+
+/// The titles of the regions on the map.
+fn regions(h: &Harness) -> Vec<String> {
+    let states = ["live", "last seen", "locked", "never seen", "unreachable"];
+    h.labels()
+        .into_iter()
+        .filter(|l| {
+            l.split_once(" \u{b7} ")
+                .is_some_and(|(_, state)| states.iter().any(|s| state.starts_with(s)))
+        })
+        .collect()
+}
+
+/// The open menu's rows, top to bottom.
+fn menu(h: &Harness) -> Vec<String> {
+    let nodes = h.root.semantics().nodes;
+    let find = |id| nodes.iter().find(|(at, _)| *at == id).map(|(_, node)| node);
+    let (_, menu) = nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Menu)
+        .expect("an open menu");
+    menu.children()
+        .iter()
+        .filter_map(|id| find(*id)?.label().map(str::to_string))
+        .collect()
+}
+
 const SEEDED_REGION: &str = "mock.example";
 const DISCONNECT_TITLE: &str = "Disconnect from server?";
 
@@ -316,23 +401,96 @@ fn the_live_region_lists_its_cards_and_their_tab_thumbnails() {
     ] {
         assert!(h.has(wanted), "no {wanted:?} in {labels:?}");
     }
-    assert!(h.has("Zoom in") && h.has("Zoom out") && h.has("Close map"));
+    assert!(h.has("Zoom in") && h.has("Zoom out"));
+    for gone in ["Close map", "all", "saved 1", "all servers"] {
+        assert!(!h.has(gone), "{gone:?} in {labels:?}");
+    }
 }
 
 #[test]
-fn a_chip_filters_the_cards_to_what_it_counts() {
+fn the_server_filter_lists_every_server_then_each_saved_one_by_host() {
     let _g = serial();
     let _ambient = setup();
     let mut h = on_the_map();
-    h.tap_label("saved 1");
-    assert!(h.has("jumping-peach"), "{:?}", h.labels());
-    assert!(
-        !h.has("herdr notes") && !h.has("dev main"),
-        "{:?}",
-        h.labels()
+    share_one_label();
+    h.settle();
+    h.park();
+    assert!(h.has("Server filter: All servers"), "{:?}", h.labels());
+    let titles = regions(&h);
+    assert_eq!(titles.len(), 3, "{:?}", h.labels());
+    for (title, (host, _)) in titles.iter().zip([A, B, C]) {
+        assert!(title.starts_with(&format!("{host} ")), "{titles:?}");
+    }
+    h.tap_label("Server filter: All servers");
+    assert_eq!(menu(&h), ["All servers", A.0, B.0, C.0]);
+}
+
+#[test]
+fn the_filter_shows_one_server_connected_or_not_and_all_of_them_again() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = on_the_map();
+    cache_b();
+    h.park();
+    assert!(h.has("api") && h.has("dev"), "{:?}", h.labels());
+    h.choose_server("All servers", B.0);
+    assert!(h.has("api") && !h.has("dev"), "{:?}", h.labels());
+    assert_eq!(regions(&h).len(), 1, "{:?}", h.labels());
+    assert_eq!(connected_endpoint().as_deref(), Some(A.1));
+    h.choose_server(B.0, A.0);
+    assert!(h.has("dev") && !h.has("api"), "{:?}", h.labels());
+    h.choose_server(A.0, "All servers");
+    assert!(h.has("dev") && h.has("api"), "{:?}", h.labels());
+}
+
+#[test]
+fn choosing_a_server_brings_a_panned_canvas_back_to_the_top() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = on_the_map();
+    let offset = || canvas_transform_for_tests().expect("canvas").offset;
+    let start = offset();
+    h.pan(Point::new(1180.0, 700.0), Point::new(1180.0, 200.0));
+    assert!(offset().y < start.y - 100.0, "{:?}", offset());
+    h.choose_server("All servers", B.0);
+    assert_eq!(offset(), start);
+}
+
+#[test]
+fn servers_that_share_a_host_are_told_apart_by_port() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = on_the_map();
+    expect_saved_servers()
+        .save(row(B.0, 7777, 3))
+        .expect("mock store");
+    expect_servers_controller().refresh_faces();
+    h.settle();
+    h.park();
+    let titles = regions(&h);
+    assert!(titles.iter().any(|t| t.starts_with("bravo.example:50051 ")));
+    assert!(titles.iter().any(|t| t.starts_with("bravo.example:7777 ")));
+    h.tap_label("Server filter: All servers");
+    assert_eq!(
+        menu(&h),
+        ["All servers", A.0, B.1, C.0, "bravo.example:7777"]
     );
-    h.tap_label("all");
-    assert!(h.has("herdr notes") && h.has("dev main"));
+}
+
+#[test]
+fn forgetting_the_chosen_server_falls_back_to_all_of_them() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = on_the_map();
+    h.choose_server("All servers", C.0);
+    assert!(!h.has("dev"), "{:?}", h.labels());
+    expect_saved_servers().remove(C.1).expect("mock store");
+    expect_servers_controller().refresh_faces();
+    h.settle();
+    h.park();
+    assert!(h.has("Server filter: All servers"), "{:?}", h.labels());
+    assert!(h.has("dev"), "{:?}", h.labels());
+    assert_eq!(regions(&h).len(), 2, "{:?}", h.labels());
 }
 
 #[test]
@@ -436,7 +594,7 @@ fn the_zoom_buttons_step_the_label_and_clamp_at_both_ends() {
     let _ambient = setup();
     let mut h = on_the_map();
     assert!(h.has_value("64%"), "{:?}", node_values(&h.root));
-    for expected in ["80%", "100%", "100%"] {
+    for expected in ["80%", "100%", "125%", "150%", "200%", "200%"] {
         h.tap_label("Zoom in");
         assert!(
             h.has_value(expected),
@@ -444,7 +602,7 @@ fn the_zoom_buttons_step_the_label_and_clamp_at_both_ends() {
             node_values(&h.root)
         );
     }
-    for expected in ["80%", "64%", "50%", "50%"] {
+    for expected in ["150%", "125%", "100%", "80%", "64%", "50%", "50%"] {
         h.tap_label("Zoom out");
         assert!(
             h.has_value(expected),
@@ -452,6 +610,23 @@ fn the_zoom_buttons_step_the_label_and_clamp_at_both_ends() {
             node_values(&h.root)
         );
     }
+}
+
+#[test]
+fn a_pinch_reaches_the_largest_step_and_no_further_and_still_pans() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = on_the_map();
+    let transform = || canvas_transform_for_tests().expect("canvas");
+    h.pinch(8.0);
+    assert!((transform().scale - 2.0).abs() < 1e-9, "{:?}", transform());
+    assert!(h.has_value("200%"), "{:?}", node_values(&h.root));
+    let before = transform().offset;
+    h.pan(Point::new(1180.0, 700.0), Point::new(1080.0, 600.0));
+    assert_ne!(transform().offset, before);
+    h.pinch(0.01);
+    assert!((transform().scale - 0.5).abs() < 1e-9, "{:?}", transform());
+    assert!(h.has_value("50%"), "{:?}", node_values(&h.root));
 }
 
 #[test]
