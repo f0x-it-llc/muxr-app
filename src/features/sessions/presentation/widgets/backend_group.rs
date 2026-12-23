@@ -341,12 +341,12 @@ pub(super) fn agents_button(
         .label(agents_label(summary))
 }
 
-/// An amber dot sized for the row's inline words.
-pub(super) fn amber_dot(size: f64, colors: &Palette) -> impl View<SessionsState> {
+/// The dot marking the current session, sized for the row's inline words.
+pub(super) fn current_dot(size: f64, colors: &Palette) -> impl View<SessionsState> {
     colored_box::<SessionsState>()
         .size(size, size)
         .radius(RADIUS_FULL)
-        .fill(colors.amber)
+        .fill(colors.on_selected)
 }
 
 #[cfg(test)]

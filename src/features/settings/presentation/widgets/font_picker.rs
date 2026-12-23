@@ -15,10 +15,10 @@ use crate::fonts::catalog::{CatalogStatus, FontState};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
-use super::pickers::{CHECK_SIZE, PICK_BLEED, PICK_PAD_X, PICK_PAD_Y, PickerKind, bleeding_scroll};
+use super::pickers::{CHECK_SIZE, PICK_PAD_X, PICK_PAD_Y, PickerKind, bleeding_scroll, pick_face};
 use super::rows::{
     CONTROL_RADIUS, GROUP_PAD_BOTTOM, GROUP_PAD_TOP, HAIRLINE, ROW_GAP, ROW_LINE_GAP, centered_row,
-    h_gap, rounded_fill, stretch_column,
+    h_gap, stretch_column,
 };
 
 const FONT_SHEET_CAPTION: &str = "Downloads are kept on this device.";
@@ -204,7 +204,11 @@ fn font_pick_row<S: 'static>(
     on_tap: impl Fn(&mut S) + 'static,
 ) -> impl View<S> {
     let theme = active_theme();
-    let ink = if selected { colors.amber } else { colors.fg };
+    let ink = if selected {
+        colors.on_selected
+    } else {
+        colors.fg
+    };
     let body = stretch_column((
         text(entry.display.clone()).style(inked(&theme.type_scale.label_large, ink)),
         SizedBox::<S>(None, Some(ROW_LINE_GAP)),
@@ -213,7 +217,9 @@ fn font_pick_row<S: 'static>(
     let mut children = vec![flexible(1, body)];
     if selected {
         children.push(h_gap(ROW_GAP));
-        children.push(inflexible(icon(CHECK).size(CHECK_SIZE).color(colors.amber)));
+        children.push(inflexible(
+            icon(CHECK).size(CHECK_SIZE).color(colors.on_selected),
+        ));
     } else if entry.state == FontState::Downloading {
         children.push(h_gap(ROW_GAP));
         children.push(font_row_progress::<S>(entry.download_progress));
@@ -224,25 +230,13 @@ fn font_pick_row<S: 'static>(
         ));
     }
 
-    let fill = if selected {
-        colors.amber_faint
-    } else {
-        Color::TRANSPARENT
-    };
-    let mut box_ = rounded_fill(
-        Padding(
-            EdgeInsets::symmetric(PICK_PAD_X, PICK_PAD_Y),
-            centered_row(children),
-        ),
-        fill,
+    let box_ = pick_face(
+        centered_row(children),
+        selected,
+        ruled,
         theme.shape.small,
+        colors,
     );
-    if selected {
-        box_ = box_.bleed(PICK_BLEED);
-    }
-    if ruled {
-        box_ = box_.bottom_rule(colors.rule);
-    }
     GestureDetector(box_).on_tap(on_tap)
 }
 
@@ -274,10 +268,12 @@ fn font_button<S: 'static>(
     }
     if selected {
         children.push(h_gap(ROW_GAP));
-        children.push(inflexible(icon(CHECK).size(CHECK_SIZE).color(colors.amber)));
+        children.push(inflexible(
+            icon(CHECK).size(CHECK_SIZE).color(colors.on_selected),
+        ));
     }
     let (fill, border) = if selected {
-        (colors.amber_faint, colors.amber_border)
+        (colors.selected, colors.selected_border)
     } else {
         (Color::TRANSPARENT, colors.rule)
     };
