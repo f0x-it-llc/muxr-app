@@ -1,8 +1,6 @@
-//! The terminal and appearance section of the workbench's settings: a live preview, then the
-//! font size, cursor and pane spacing controls, the Muxr Pro card on a free account, the font
-//! list and the theme picker with its credits link. A narrow stage stacks them in that order; a
-//! wide one puts the controls and font list on the left, and the card above the themes on the
-//! right.
+//! The terminal and appearance section of the workbench settings: preview, size, cursor and pane
+//! spacing, the Muxr Pro card on a free account, then the font list and themes. A wide stage puts
+//! the controls and fonts on the left, the card and themes on the right.
 
 use std::rc::Rc;
 
