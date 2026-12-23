@@ -219,6 +219,7 @@ mod tests {
         let next = PollPrefs {
             layout_refresh_secs: 10,
             bell_notifications: false,
+            touch_feedback: false,
         };
 
         let stored = block_on(repo.save_poll_prefs(next)).expect("save");

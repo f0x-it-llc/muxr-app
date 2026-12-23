@@ -1,5 +1,5 @@
 //! The workbench's settings details that are not a page of their own: the scrolling column every
-//! detail but the token table sits in, and the behaviour section's refresh choices and bell.
+//! detail but the token table sits in, and the behaviour section's refresh choices and switches.
 
 use frust::{
     Align, Alignment, AnyView, Axis, CrossAxisAlignment, EdgeInsets, FlexView, Padding,
@@ -11,7 +11,7 @@ use crate::features::settings::domain::entities::PollPrefs;
 use crate::features::settings::presentation::app_pages::AppSettingsState;
 use crate::ui::palette::{Palette, active_theme, inked};
 
-use super::misc::bell_notifications_row;
+use super::misc::{bell_notifications_row, touch_feedback_row};
 use super::rows::{
     DETAIL_PAD_TOP, DETAIL_PAD_X, ROW_PAD_X, ROW_PAD_Y, SCROLL_PAD_BOTTOM, group_label,
 };
@@ -42,7 +42,7 @@ pub(in super::super) fn scrolled<S: 'static>(
     }
 }
 
-/// The refresh choices as one segmented control, then the bell row, then `extra`.
+/// The refresh choices as one segmented control, then the bell and touch rows, then `extra`.
 pub(in super::super) fn behaviour_rows(
     poll: &PollPrefs,
     extra: Vec<AnyView<AppSettingsState>>,
@@ -80,6 +80,11 @@ pub(in super::super) fn behaviour_rows(
             poll.bell_notifications,
             colors,
             |state: &mut AppSettingsState| state.actions.toggle_bell(),
+        ),
+        touch_feedback_row(
+            poll.touch_feedback,
+            colors,
+            |state: &mut AppSettingsState| state.actions.toggle_touch_feedback(),
         ),
     ];
     rows.extend(extra);

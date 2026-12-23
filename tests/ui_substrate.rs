@@ -3,8 +3,8 @@
 //! Pushed pages have no semantics, so taps are addressed by painted geometry; toast tests use semantics.
 
 use frust::{
-    AnyView, Component, CrossAxisAlignment, NavigatorController, NavigatorView, Theme, any, button,
-    column, navigator, row, spawn_local, text,
+    AnyView, Component, CrossAxisAlignment, HapticFeedback, NavigatorController, NavigatorView,
+    Theme, any, button, column, navigator, row, spawn_local, text,
 };
 use frust_core::accesskit::Role;
 use frust_core::{NamedKey, PaintScene, PointerPhase, RenderRoot};
@@ -17,6 +17,7 @@ use muxr::agents::AgentSummary;
 use muxr::failure::AppFailure;
 use muxr::ui::agent_marks::{count_pills, kind_tile, kind_tiles};
 use muxr::ui::dialogs::{confirm_dialog, name_input_dialog};
+use muxr::ui::feedback;
 use muxr::ui::list_row::list_row;
 use muxr::ui::notice::{NoticeSpec, NoticeTone, notice, pick_notice};
 use muxr::ui::palette::{Palette, active_theme};
@@ -1355,4 +1356,46 @@ fn skeleton_rows_builds_its_rows_at_the_list_row_height_under_one_loading_status
     assert_eq!(node_labels(&rows.root), vec!["Loading".to_string()]);
     assert!(node_values(&rows.root).is_empty());
     assert!(node_roles(&rows.root).contains(&Role::Status));
+}
+
+fn recorded_after(effect: fn()) -> Vec<HapticFeedback> {
+    feedback::use_recording_feedback_for_tests();
+    effect();
+    feedback::recorded_feedback_for_tests()
+}
+
+#[test]
+fn touch_off_silences_every_touch_effect_and_leaves_the_bell() {
+    let _g = serial();
+    feedback::set_feedback(false, true);
+
+    assert!(recorded_after(feedback::tick).is_empty());
+    assert!(recorded_after(feedback::confirm).is_empty());
+    assert!(recorded_after(feedback::attention).is_empty());
+    assert_eq!(recorded_after(feedback::bell), [HapticFeedback::Warning]);
+    feedback::set_feedback(true, true);
+}
+
+#[test]
+fn bell_off_silences_the_bell_alone() {
+    let _g = serial();
+    feedback::set_feedback(true, false);
+
+    assert!(recorded_after(feedback::bell).is_empty());
+    assert_eq!(recorded_after(feedback::tick).len(), 1);
+    feedback::set_feedback(true, true);
+}
+
+#[test]
+fn each_effect_is_recorded_once_with_both_switches_on() {
+    let _g = serial();
+    feedback::set_feedback(true, true);
+
+    assert_eq!(recorded_after(feedback::tick), [HapticFeedback::Selection]);
+    assert_eq!(recorded_after(feedback::confirm), [HapticFeedback::Light]);
+    assert_eq!(
+        recorded_after(feedback::attention),
+        [HapticFeedback::Warning]
+    );
+    assert_eq!(recorded_after(feedback::bell), [HapticFeedback::Warning]);
 }

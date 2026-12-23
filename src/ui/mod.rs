@@ -10,6 +10,7 @@ pub mod backend_mark;
 pub mod backend_pill;
 pub mod dialogs;
 pub mod dot_grid;
+pub mod feedback;
 pub mod list_row;
 pub mod notice;
 pub mod paint;

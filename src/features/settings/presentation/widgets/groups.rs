@@ -10,7 +10,7 @@ use crate::features::settings::presentation::pages::{self, SettingsState};
 use crate::features::settings::presentation::theme_credits_page::community_themes;
 use crate::ui::palette::Palette;
 
-use super::misc::bell_notifications_row;
+use super::misc::{bell_notifications_row, touch_feedback_row};
 use super::pickers::PickerKind;
 use super::rows::{self, RowAction, ValueTone, settings_row};
 use super::server_sheet::{DELETE_LABEL, FORGET_SERVER_LABEL, SAVED_CREDENTIAL_LABEL};
@@ -216,6 +216,11 @@ pub(in super::super) fn poll_rows(
             prefs.bell_notifications,
             colors,
             |state: &mut AppSettingsState| state.actions.toggle_bell(),
+        ),
+        touch_feedback_row(
+            prefs.touch_feedback,
+            colors,
+            |state: &mut AppSettingsState| state.actions.toggle_touch_feedback(),
         ),
     ]
 }
