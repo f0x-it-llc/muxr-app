@@ -43,6 +43,7 @@ use crate::features::terminal::domain::use_cases::{
 use crate::fonts;
 use crate::net::client::MuxrClient;
 use crate::responsive::OnWorkbenchStage;
+use crate::ui::feedback;
 use crate::ui::toasts::app_toasts;
 
 use super::mirrors::{MirrorInputs, PaneMirrorSnapshot, PaneMirrors};
@@ -135,6 +136,8 @@ pub struct TerminalController {
     settle_generation: AtomicU64,
     published_generation: AtomicU64,
     layout_writes: AtomicU64,
+    /// Cleared by each attach, so its first layout rings no bell.
+    bell_armed: AtomicBool,
     /// Written only by user-driven moves.
     resume: Arc<ResumeSlot>,
     /// `Relaxed`: atomics for the `Send + Sync` bound on the UI executor, not for concurrency.
@@ -446,6 +449,7 @@ impl TerminalController {
             settle_generation: AtomicU64::new(0),
             published_generation: AtomicU64::new(0),
             layout_writes: AtomicU64::new(0),
+            bell_armed: AtomicBool::new(false),
             resume: Arc::new(ResumeSlot::default()),
             docked: AtomicBool::new(false),
             pane_mirrors: RwSignal::new(PaneMirrorSnapshot::default()),
@@ -1954,10 +1958,13 @@ impl TerminalController {
     /// the mount's life, so an unconditional `set` rebuilds forever on an idle session.
     fn publish_tabs(&self, tabs: Vec<TabEntry>, seed: Seed) {
         self.settle_fullscreen_expectation(&tabs);
-        let Some((unchanged, resting)) = self
-            .tabs
-            .try_with_untracked(|current| (*current == tabs, rest_tab_key(current)))
-        else {
+        let Some((unchanged, resting, rung)) = self.tabs.try_with_untracked(|current| {
+            (
+                *current == tabs,
+                rest_tab_key(current),
+                newly_rung(current, &tabs),
+            )
+        }) else {
             return;
         };
         let mut wrote = false;
@@ -1978,6 +1985,9 @@ impl TerminalController {
         if current != active {
             self.active_tab.set(active.clone());
             wrote = true;
+        }
+        if self.bell_armed.swap(true, Ordering::SeqCst) && rung.iter().any(|key| *key != active) {
+            feedback::bell();
         }
         let moved = rest_tab_key(&tabs);
         if !unchanged {
@@ -2327,6 +2337,7 @@ impl TerminalController {
             connection_id.clone_into(&mut bound);
             // A fresh attach goes where its resume hint sends it.
             if !connection_id.is_empty() {
+                self.bell_armed.store(false, Ordering::SeqCst);
                 self.point_attach(self.resume.target().pane_id);
             }
             self.terminal
@@ -2721,6 +2732,20 @@ fn rest_tab_key(tabs: &[TabEntry]) -> Option<String> {
     tabs.iter()
         .find(|tab| tab.active)
         .map(|tab| tab.key.clone())
+}
+
+/// Keys of the tabs whose bell came on; a tab `before` did not hold has no earlier state.
+fn newly_rung(before: &[TabEntry], after: &[TabEntry]) -> Vec<String> {
+    after
+        .iter()
+        .filter(|tab| {
+            tab.has_bell
+                && before
+                    .iter()
+                    .any(|old| old.key == tab.key && old.tab_id == tab.tab_id && !old.has_bell)
+        })
+        .map(|tab| tab.key.clone())
+        .collect()
 }
 
 fn resolve_attach_target<'a>(

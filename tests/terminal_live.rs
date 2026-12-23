@@ -6,15 +6,15 @@ use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use frust::input::TOUCH_SLOP;
 use frust::{
-    AnyView, Component, GetUntracked, NavigatorController, RwSignal, Set, SizedBox, Stack, any,
-    navigator, provide_context,
+    AnyView, Component, GetUntracked, HapticFeedback, NavigatorController, RwSignal, Set, SizedBox,
+    Stack, any, navigator, provide_context,
 };
 use frust_core::accesskit::Role;
 use frust_core::{RenderRoot, WindowEdgeInsets, WindowInsets};
@@ -59,6 +59,9 @@ use muxr::features::terminal::presentation::term::{
 };
 use muxr::features::terminal::presentation::term::{PinchIntent, PinchSink};
 use muxr::routes::{app_nav, install_app_router};
+use muxr::ui::feedback::{
+    recorded_feedback_for_tests, set_feedback, use_recording_feedback_for_tests,
+};
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
 
@@ -3117,4 +3120,139 @@ fn a_failed_fresh_attach_stays_on_no_pane_open_with_a_toast() {
     assert!(!app_toasts().pending_untracked().is_empty());
     assert_eq!(c.link.get_untracked(), Some(LinkStatus::PaneGone));
     assert_no_pane(&h, true);
+}
+
+/// The mock's layout with the bell flags this test turns, which the mock cannot.
+struct BellWire {
+    inner: SharedTerminalRepository,
+    rung: Mutex<Vec<String>>,
+}
+
+impl BellWire {
+    fn ring(&self, keys: &[&str]) {
+        *self.rung.lock().expect("unpoisoned") = keys.iter().map(|key| key.to_string()).collect();
+    }
+}
+
+#[clean_signals::async_trait]
+impl TerminalRepository for BellWire {
+    async fn list_spaces(&self) -> Result<Vec<Space>, AppFailure> {
+        self.inner.list_spaces().await
+    }
+    async fn list_tabs(&self) -> Result<Vec<TabEntry>, AppFailure> {
+        let mut tabs = self.inner.list_tabs().await?;
+        let rung = self.rung.lock().expect("unpoisoned");
+        for tab in &mut tabs {
+            tab.has_bell = rung.contains(&tab.key);
+        }
+        Ok(tabs)
+    }
+    async fn tab_lines(&self, _key: String) -> Result<Vec<TermLine>, AppFailure> {
+        Ok(Vec::new())
+    }
+    async fn switch_space(&self, space_id: String) -> Result<(), AppFailure> {
+        self.inner.switch_space(space_id).await
+    }
+    async fn go_to_tab(&self, tab_id: u64) -> Result<(), AppFailure> {
+        self.inner.go_to_tab(tab_id).await
+    }
+    async fn detach_session(&self, id: String) -> Result<(), AppFailure> {
+        self.inner.detach_session(id).await
+    }
+    async fn focus_pane(&self, pane_id: u32, is_plugin: bool) -> Result<(), AppFailure> {
+        self.inner.focus_pane(pane_id, is_plugin).await
+    }
+}
+
+fn bell_link(rung: &[&str]) -> (Arc<BellWire>, TerminalController) {
+    let _state = MuxrApp.init();
+    set_feedback(true, true);
+    let wire = Arc::new(BellWire {
+        inner: expect_terminal_repository(),
+        rung: Mutex::new(Vec::new()),
+    });
+    wire.ring(rung);
+    let repository: SharedTerminalRepository = wire.clone();
+    let controller = TerminalController::new(
+        repository,
+        expect_sessions_repository(),
+        expect_preferences_repository(),
+        Some(SESSION_ID.to_string()),
+    );
+    (wire, controller)
+}
+
+#[test]
+fn a_bell_coming_on_is_felt_once_per_layout() {
+    let _g = serial();
+    let _ambient = setup();
+    let rt = runtime();
+    let (wire, c) = bell_link(&[]);
+    use_recording_feedback_for_tests();
+    rt.block_on(c.load());
+    let felt = |rung: &[&str]| {
+        wire.ring(rung);
+        use_recording_feedback_for_tests();
+        rt.block_on(c.reload_tabs());
+        recorded_feedback_for_tests()
+    };
+
+    assert_eq!(felt(&["lumen"]), [HapticFeedback::Warning]);
+    assert_eq!(felt(&["lumen"]), [], "still on");
+    assert_eq!(felt(&[]), [], "cleared");
+    assert_eq!(
+        felt(&["lumen", "harbor"]),
+        [HapticFeedback::Warning],
+        "two tabs, one bell"
+    );
+    felt(&[]);
+    assert_eq!(felt(&["devbox"]), [], "the tab in front needs no bell");
+}
+
+#[test]
+fn a_bell_already_on_at_an_attach_is_silent() {
+    let _g = serial();
+    let _ambient = setup();
+    let rt = runtime();
+    let (wire, c) = bell_link(&["lumen"]);
+    c.attach_live();
+    use_recording_feedback_for_tests();
+    rt.block_on(c.load());
+    assert!(c.mirror_link(LinkStatus::Connected, Some("c-1".to_string())));
+    rt.block_on(c.settle_attach());
+    assert_eq!(recorded_feedback_for_tests(), []);
+
+    // It came on while the link was away.
+    wire.ring(&["lumen", "harbor"]);
+    c.mirror_link(LinkStatus::Connected, Some("c-2".to_string()));
+    rt.block_on(c.reload_tabs());
+    assert_eq!(recorded_feedback_for_tests(), []);
+
+    wire.ring(&["lumen", "harbor", "btop"]);
+    rt.block_on(c.reload_tabs());
+    assert_eq!(recorded_feedback_for_tests(), [HapticFeedback::Warning]);
+}
+
+#[test]
+fn a_pinch_is_felt_only_with_touch_feedback_on() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session("zellij:dev");
+    let on_pinch = pinch_hook(&mut h);
+    let scene = h.settle();
+    let at = cell_point(&scene, FOCUSED_CELL.0, FOCUSED_CELL.1);
+    let mut felt = |touch: bool, intent: PinchIntent| {
+        set_feedback(touch, true);
+        use_recording_feedback_for_tests();
+        on_pinch(intent, at);
+        let felt = recorded_feedback_for_tests();
+        h.pump_for(Duration::from_millis(100));
+        felt
+    };
+
+    assert_eq!(felt(false, PinchIntent::EnterFullscreen), []);
+    assert_eq!(
+        felt(true, PinchIntent::ExitFullscreen),
+        [HapticFeedback::Selection]
+    );
 }

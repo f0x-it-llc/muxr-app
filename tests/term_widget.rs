@@ -24,8 +24,11 @@ use muxr::features::terminal::presentation::term::widget::{
     CURSOR_BLINK_PERIOD_MS, TerminalGridWidget, cursor_lit, terminal_grid,
 };
 use muxr::features::terminal::presentation::term::{
-    CursorStyle, Emission, InputSeam, SharedEmulator, SharedFeed, TerminalEmulator,
+    CursorStyle, Emission, InputSeam, SelectionSeam, SharedEmulator, SharedFeed, TerminalEmulator,
     TerminalPalette, pump_wake, spawn_feed_pump,
+};
+use muxr::ui::feedback::{
+    recorded_feedback_for_tests, set_feedback, use_recording_feedback_for_tests,
 };
 
 mod support;
@@ -836,4 +839,18 @@ fn a_palette_from_another_theme_repaints_with_its_background_and_red() {
         "the red run uses B's red"
     );
     assert!(scene.fills_in(a.ansi[1]).is_empty());
+}
+
+#[test]
+fn a_selection_is_felt_only_with_touch_feedback_on() {
+    let _g = serial();
+    let felt = |touch: bool| {
+        set_feedback(touch, true);
+        use_recording_feedback_for_tests();
+        SelectionSeam::new(Rc::new(RefCell::new(TerminalEmulator::new(20, 4, 0)))).begin();
+        recorded_feedback_for_tests()
+    };
+
+    assert_eq!(felt(false), []);
+    assert_eq!(felt(true), [frust::HapticFeedback::Selection]);
 }
