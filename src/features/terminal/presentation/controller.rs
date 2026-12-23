@@ -106,7 +106,7 @@ pub struct TerminalController {
     /// Seeded with the shipped default so the first live frame is right before the prefs read lands.
     pub cursor_style: RwSignal<term::CursorStyle>,
     pub font_size: RwSignal<f32>,
-    /// The workbench's spacing between a pane's frame and its content, in logical pixels.
+    /// The distance between neighbouring pane frames on the workbench stage, in logical pixels.
     pub pane_gap_px: RwSignal<u32>,
     pub font_family: RwSignal<FontFamily>,
     /// Resolved once by the factory, never per poll tick.

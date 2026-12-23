@@ -18,7 +18,7 @@ use crate::features::terminal::domain::entities::{AgentMark, PaneEntry};
 use crate::ui::agent_marks::status_tone;
 use crate::ui::palette::{Palette, active_theme, inked};
 
-use super::super::pane_marks::{PaneGap, PaneMark, pane_marks};
+use super::super::pane_marks::{FRAME_INSET, PaneMark, pane_marks};
 use super::super::term::SelectionSeam;
 
 const CHIP_PAD_X: f64 = 8.0;
@@ -44,7 +44,6 @@ pub struct MarksSpec {
     pub pane_attached: bool,
     /// Draws the veil that takes the grid to half strength.
     pub dim: bool,
-    pub gap: PaneGap,
     pub now_unix_s: u64,
     pub ink: MarksInk,
 }
@@ -292,7 +291,7 @@ impl Widget for PaneMarksWidget {
                 spec.tab_fullscreen,
                 spec.floating_visible,
                 spec.pane_attached,
-                spec.gap,
+                FRAME_INSET,
             );
             geometry.grid_size()
         };
@@ -467,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn no_title_notch_reaches_the_first_grid_row_at_gap_zero_or_twelve() {
+    fn no_title_notch_reaches_the_first_grid_row() {
         use crate::features::terminal::domain::entities::PaneEntry;
         use crate::features::terminal::presentation::term::geometry::CellGeometry;
         let geo = CellGeometry {
@@ -492,18 +491,16 @@ mod tests {
             cols: 100,
             agent: None,
         };
-        for gap in [0, 12] {
-            let marks = pane_marks(
-                std::slice::from_ref(&pane),
-                geo,
-                false,
-                false,
-                false,
-                PaneGap::of(gap),
-            );
-            let notch = notch_of(marks[0].frame.x, marks[0].frame.y, Size::new(30.0, 16.0));
-            assert!(notch.y1 <= marks[0].rect.y, "gap {gap}: {notch:?}");
-        }
+        let marks = pane_marks(
+            std::slice::from_ref(&pane),
+            geo,
+            false,
+            false,
+            false,
+            FRAME_INSET,
+        );
+        let notch = notch_of(marks[0].frame.x, marks[0].frame.y, Size::new(30.0, 16.0));
+        assert!(notch.y1 <= marks[0].rect.y, "{notch:?}");
     }
 
     #[test]

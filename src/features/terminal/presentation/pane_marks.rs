@@ -5,15 +5,7 @@
 use super::term::geometry::CellGeometry;
 use crate::features::terminal::domain::entities::{AgentMark, PaneEntry};
 
-/// The design's frame padding is 12 px at the sides and top and 8 px at the bottom.
-const BOTTOM_NUMERATOR: u32 = 2;
-const BOTTOM_DENOMINATOR: u32 = 3;
-
-/// How far a frame's top edge sits above the grid at the least: a title notch and an agent chip
-/// are centred on that edge and about 20 px tall, so this keeps both off the first row.
-pub const TOP_CLEARANCE_PX: f64 = 10.0;
-
-/// The inner spacing between a pane's frame and its terminal content, by side.
+/// The inset between a pane's frame and its terminal content, by side.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaneGap {
     pub side: f64,
@@ -21,17 +13,15 @@ pub struct PaneGap {
     pub bottom: f64,
 }
 
-impl PaneGap {
-    /// One logical gap value in the design's proportions: sides and top take it, the bottom two
-    /// thirds of it (12 gives 12, 12, 8); the top never drops below [`TOP_CLEARANCE_PX`].
-    pub fn of(gap_px: u32) -> Self {
-        PaneGap {
-            side: f64::from(gap_px),
-            top: f64::from(gap_px).max(TOP_CLEARANCE_PX),
-            bottom: f64::from(gap_px * BOTTOM_NUMERATOR / BOTTOM_DENOMINATOR),
-        }
-    }
+/// Every frame's inset. A title notch and an agent chip are centred on the frame's top edge and
+/// about 20 px tall, so the top keeps both off the first row.
+pub const FRAME_INSET: PaneGap = PaneGap {
+    side: 12.0,
+    top: 12.0,
+    bottom: 8.0,
+};
 
+impl PaneGap {
     pub const NONE: PaneGap = PaneGap {
         side: 0.0,
         top: 0.0,
@@ -380,35 +370,30 @@ mod tests {
     }
 
     #[test]
-    fn the_design_gap_is_twelve_at_the_sides_and_top_and_eight_below() {
+    fn content_sits_twelve_in_at_the_sides_and_top_and_eight_above_the_bottom() {
+        let frame = PixelRect {
+            x: 100.0,
+            y: 50.0,
+            width: 400.0,
+            height: 300.0,
+        };
         assert_eq!(
-            PaneGap::of(12),
-            PaneGap {
-                side: 12.0,
-                top: 12.0,
-                bottom: 8.0
-            }
-        );
-        assert_eq!(
-            PaneGap::of(0),
-            PaneGap {
-                side: 0.0,
-                top: TOP_CLEARANCE_PX,
-                bottom: 0.0
+            content_box(frame, FRAME_INSET),
+            PixelRect {
+                x: 112.0,
+                y: 62.0,
+                width: 376.0,
+                height: 280.0
             }
         );
     }
 
     #[test]
-    fn the_frame_top_clears_the_grid_by_the_notch_half_at_every_gap() {
-        for gap in [0, 4, 12, 24] {
-            let marks = pane_marks(&three(), geo(), false, false, false, PaneGap::of(gap));
-            for mark in marks.iter().filter(|mark| mark.rect.y == 0.0) {
-                assert!(
-                    mark.frame.y + TOP_CLEARANCE_PX <= mark.rect.y,
-                    "gap {gap}: {mark:?}"
-                );
-            }
+    fn the_frame_top_clears_the_grid_by_the_notch_half() {
+        const NOTCH_HALF_PX: f64 = 10.0;
+        let marks = pane_marks(&three(), geo(), false, false, false, FRAME_INSET);
+        for mark in marks.iter().filter(|mark| mark.rect.y == 0.0) {
+            assert!(mark.frame.y + NOTCH_HALF_PX <= mark.rect.y, "{mark:?}");
         }
     }
 
@@ -420,8 +405,7 @@ mod tests {
 
     #[test]
     fn the_gap_grows_the_frame_fully_on_the_grid_border_and_by_half_between_panes() {
-        let gap = PaneGap::of(12);
-        let marks = pane_marks(&three(), geo(), false, false, false, gap);
+        let marks = pane_marks(&three(), geo(), false, false, false, FRAME_INSET);
         assert_eq!(
             marks[0].frame,
             PixelRect {
@@ -453,7 +437,7 @@ mod tests {
     fn a_pane_attached_frame_wraps_the_whole_grid_and_counts_as_focused() {
         let mut panes = three();
         panes[2].focused = false;
-        let marks = pane_marks(&panes, geo(), false, false, true, PaneGap::of(12));
+        let marks = pane_marks(&panes, geo(), false, false, true, FRAME_INSET);
         assert!(marks[0].focused);
         assert_eq!(
             marks[0].frame,

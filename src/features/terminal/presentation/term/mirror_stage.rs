@@ -14,7 +14,7 @@ use frust::authoring::{
 };
 
 use super::super::pane_marks::{
-    AreaCells, PaneGap, PaneMark, PixelRect, content_box, placed_mark, proportional_frame,
+    AreaCells, FRAME_INSET, PaneMark, PixelRect, content_box, placed_mark, proportional_frame,
 };
 use super::geometry::{CellGeometry, MAX_CELLS_PER_AXIS, measure_cell, solve_cell_geometry};
 use super::style::CellStyle;
@@ -44,7 +44,8 @@ pub struct StageSpec {
     pub area: (u32, u32),
     /// Exactly one is attached.
     pub panes: Vec<StagePane>,
-    pub gap: PaneGap,
+    /// Pixels between neighbouring frames.
+    pub separation: f64,
     pub family: FontFamily,
     /// The chosen type size.
     pub font_size: f32,
@@ -153,6 +154,27 @@ struct Arrangement {
     grid: Option<((u16, u16), PixelRect)>,
 }
 
+/// A share's frame on `stage`: an edge with a neighbour gives up half the `separation`, one on the
+/// stage's own border none.
+fn separated_frame(share: PixelRect, stage: (f64, f64), separation: f64) -> PixelRect {
+    const ON_BORDER: f64 = 1e-6;
+    let span = |from: f64, len: f64, px: f64| {
+        let to = from + len;
+        let cut = |shared: bool| if shared { separation / 2.0 } else { 0.0 };
+        let start = from * px + cut(from > ON_BORDER);
+        let end = to * px - cut(to < 1.0 - ON_BORDER);
+        (start, (end - start).max(0.0))
+    };
+    let (x, width) = span(share.x, share.width, stage.0);
+    let (y, height) = span(share.y, share.height, stage.1);
+    PixelRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
 /// Every pane at its share of `stage` in the chosen type; `None` if the attached one's is too small.
 fn arrange_shares(
     spec: &StageSpec,
@@ -164,12 +186,7 @@ fn arrange_shares(
     let frames: Vec<PixelRect> = shares
         .panes
         .iter()
-        .map(|(_, share)| PixelRect {
-            x: share.x * stage.0,
-            y: share.y * stage.1,
-            width: share.width * stage.0,
-            height: share.height * stage.1,
-        })
+        .map(|(_, share)| separated_frame(*share, stage, spec.separation))
         .collect();
     let grid = attached_grid(spec, &frames, cell);
     if grid.is_some_and(|((cols, rows), _)| cols < SHARE_MIN_COLS || rows < SHARE_MIN_ROWS) {
@@ -189,7 +206,7 @@ fn attached_grid(
         .iter()
         .zip(frames)
         .find(|(pane, _)| pane.attached)?;
-    let inner = content_box(*frame, spec.gap);
+    let inner = content_box(*frame, FRAME_INSET);
     Some((box_cells(inner, cell), inner))
 }
 
@@ -307,7 +324,7 @@ impl MirrorStageWidget {
             .iter()
             .zip(frames)
             .map(|(pane, frame)| {
-                let (cols, rows) = box_cells(content_box(*frame, spec.gap), arranged.cell);
+                let (cols, rows) = box_cells(content_box(*frame, FRAME_INSET), arranged.cell);
                 let at = AreaCells {
                     cols: u32::from(cols),
                     rows: u32::from(rows),
@@ -316,7 +333,7 @@ impl MirrorStageWidget {
                 placed_mark(
                     pane.pane_id,
                     *frame,
-                    spec.gap,
+                    FRAME_INSET,
                     at,
                     pane.attached,
                     pane.agent.clone(),
@@ -360,15 +377,15 @@ impl MirrorStageWidget {
             width: size.width,
             height: size.height,
         };
-        let inner = content_box(whole, spec.gap);
+        let inner = content_box(whole, FRAME_INSET);
         let grid =
             solve_cell_geometry(Size::new(inner.width, inner.height), spec.font_size, |px| {
                 measure_cell(ctx, px, &spec.family)
             });
         // The frame hugs the grid, as it does where no mirror was ever up.
         let frame = PixelRect {
-            width: grid.grid_width() + spec.gap.side * 2.0,
-            height: grid.grid_height() + spec.gap.top + spec.gap.bottom,
+            width: grid.grid_width() + FRAME_INSET.side * 2.0,
+            height: grid.grid_height() + FRAME_INSET.top + FRAME_INSET.bottom,
             ..whole
         };
         let at = AreaCells {
@@ -385,7 +402,7 @@ impl MirrorStageWidget {
                 placed_mark(
                     pane.pane_id,
                     frame,
-                    spec.gap,
+                    FRAME_INSET,
                     at,
                     true,
                     pane.agent.clone(),
@@ -498,7 +515,6 @@ pub enum TileBody {
 
 pub struct PaneTileView {
     pub body: TileBody,
-    pub gap: PaneGap,
     /// The stage well behind a mirror smaller than its box.
     pub fill: Color,
     pub ink: Color,
@@ -510,7 +526,6 @@ pub struct PaneTileWidget {
     grid: Option<ChildPod>,
     not_shown: bool,
     placeholder: Option<TextLayout>,
-    gap: PaneGap,
     fill: Color,
     ink: Color,
     origin: Rc<Cell<Point>>,
@@ -533,7 +548,6 @@ impl<State: 'static> View<State> for PaneTileView {
             grid: self.grid().map(|grid| build_child::<State, _>(grid, ctx)),
             not_shown: matches!(self.body, TileBody::NotShown),
             placeholder: None,
-            gap: self.gap,
             fill: self.fill,
             ink: self.ink,
             origin: Rc::clone(&self.origin),
@@ -562,13 +576,8 @@ impl<State: 'static> View<State> for PaneTileView {
             }
         }
         let not_shown = matches!(self.body, TileBody::NotShown);
-        if element.not_shown != not_shown
-            || element.gap != self.gap
-            || element.fill != self.fill
-            || element.ink != self.ink
-        {
+        if element.not_shown != not_shown || element.fill != self.fill || element.ink != self.ink {
             element.not_shown = not_shown;
-            element.gap = self.gap;
             element.fill = self.fill;
             element.ink = self.ink;
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
@@ -592,7 +601,7 @@ impl PaneTileWidget {
             width: size.width,
             height: size.height,
         };
-        content_box(frame, self.gap)
+        content_box(frame, FRAME_INSET)
     }
 }
 
@@ -672,12 +681,6 @@ mod tests {
         assert_eq!(fitting(1e9, 7.0), MAX_CELLS_PER_AXIS);
     }
 
-    const GAP: PaneGap = PaneGap {
-        side: 12.0,
-        top: 12.0,
-        bottom: 8.0,
-    };
-
     type Cells4 = (u32, u32, u32, u32);
 
     /// Panes 1.. at `(x, y, cols, rows)`, the first attached.
@@ -695,7 +698,7 @@ mod tests {
                     agent: None,
                 })
                 .collect(),
-            gap: GAP,
+            separation: 0.0,
             family: FontFamily::default(),
             font_size: 14.0,
             solo: false,
@@ -740,6 +743,11 @@ mod tests {
     fn echoed_areas_never_move_the_attachs_cells_whatever_the_split() {
         for step in 0..400 {
             let split = 0.25 + f64::from(step) * 0.0012;
+            let separation = f64::from(step % 17) * 2.0;
+            let split_at = |split, area| StageSpec {
+                separation,
+                ..split_at(split, area)
+            };
             let mut spec = split_at(split, (120, 40));
             let mut shares = Shares::of(&spec, None);
             let first = arrange_shares(&spec, &shares, STAGE, face).expect("room");
@@ -786,12 +794,93 @@ mod tests {
             let spec = split_at(0.5, (100, 40));
             arrange_shares(&spec, &Shares::of(&spec, None), stage, face)
         };
-        // Ten columns of 7 px and the gap either side, in half the width.
+        // Ten columns of 7 px and the inset either side, in half the width.
         assert!(arranged((188.0, 700.0)).is_some());
         assert!(arranged((186.0, 700.0)).is_none());
-        // Five rows of 14 px and the gap above and below.
+        // Five rows of 14 px and the inset above and below.
         assert!(arranged((1000.0, 90.0)).is_some());
         assert!(arranged((1000.0, 89.0)).is_none());
+    }
+
+    #[test]
+    fn the_minimum_is_judged_after_the_separation() {
+        let arranged = |stage| {
+            let mut spec = split_at(0.5, (100, 40));
+            spec.separation = 32.0;
+            arrange_shares(&spec, &Shares::of(&spec, None), stage, face)
+        };
+        // Half the separation comes off the one shared edge of the half: 94 + 16.
+        assert!(arranged((220.0, 700.0)).is_some());
+        assert!(arranged((218.0, 700.0)).is_none());
+        // Its top and bottom are the stage's own.
+        assert!(arranged((1000.0, 90.0)).is_some());
+        assert!(arranged((1000.0, 89.0)).is_none());
+    }
+
+    fn frames(separation: f64, area: (u32, u32), rects: &[Cells4]) -> Vec<PixelRect> {
+        let mut spec = spec(area, rects);
+        spec.separation = separation;
+        arrange_shares(&spec, &Shares::of(&spec, None), STAGE, face)
+            .expect("room")
+            .frames
+    }
+
+    /// The pixels between two frames, across and down; negative where their spans overlap.
+    fn between(a: PixelRect, b: PixelRect) -> (f64, f64) {
+        (
+            (b.x - a.x - a.width).max(a.x - b.x - b.width),
+            (b.y - a.y - a.height).max(a.y - b.y - b.height),
+        )
+    }
+
+    fn near(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-6, "{a} != {b}");
+    }
+
+    #[test]
+    fn two_panes_stand_the_separation_apart_and_flush_with_the_stage() {
+        for separation in [0.0, 12.0, 32.0] {
+            let pair = frames(separation, (100, 40), &[(0, 0, 50, 40), (50, 0, 50, 40)]);
+            near(between(pair[0], pair[1]).0, separation);
+            near(pair[0].width, pair[1].width);
+            near(pair[0].x, 0.0);
+            near(pair[1].x + pair[1].width, STAGE.0);
+            for frame in &pair {
+                near(frame.y, 0.0);
+                near(frame.height, STAGE.1);
+            }
+
+            let pair = frames(separation, (100, 40), &[(0, 0, 100, 20), (0, 20, 100, 20)]);
+            near(between(pair[0], pair[1]).1, separation);
+            near(pair[0].height, pair[1].height);
+            near(pair[0].y, 0.0);
+            near(pair[1].y + pair[1].height, STAGE.1);
+            for frame in &pair {
+                near(frame.x, 0.0);
+                near(frame.width, STAGE.0);
+            }
+        }
+    }
+
+    #[test]
+    fn three_panes_stand_twelve_apart_pairwise_and_none_overlaps() {
+        // Thirds, so the shares meet the stage's border in floating point.
+        let rects = [(0, 0, 33, 41), (33, 0, 66, 13), (33, 13, 66, 28)];
+        let three = frames(12.0, (99, 41), &rects);
+        near(between(three[0], three[1]).0, 12.0);
+        near(between(three[0], three[2]).0, 12.0);
+        near(between(three[1], three[2]).1, 12.0);
+        near(three[1].x + three[1].width, STAGE.0);
+        near(three[2].y + three[2].height, STAGE.1);
+        near(three[0].height, STAGE.1);
+    }
+
+    #[test]
+    fn a_share_narrower_than_the_separation_has_no_width_rather_than_a_negative_one() {
+        let rects = [(0, 0, 60, 40), (60, 0, 1, 40), (61, 0, 39, 40)];
+        let three = frames(32.0, (100, 40), &rects);
+        assert_eq!(three[1].width, 0.0);
+        near(between(three[0], three[2]).0, 42.0);
     }
 
     #[test]

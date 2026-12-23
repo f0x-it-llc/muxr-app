@@ -49,7 +49,7 @@ use super::controller::{LiveSession, TerminalController, pinch_opens_map, tab_sh
 use super::keybar;
 use super::keyrail::{KeyRail, key_rail};
 use super::mirrors::{PaneMirrorSnapshot, PaneMirrors};
-use super::pane_marks::{AreaCells, PaneGap};
+use super::pane_marks::{AreaCells, FRAME_INSET, PaneGap};
 use super::term;
 use super::term::mirror_stage::{
     MirrorStageView, PaneTileView, StagePane, StageSeam, StageSpec, TileBody,
@@ -98,13 +98,13 @@ const STAGE_PAD_SIDE_PX: f64 = 8.0;
 const STAGE_PAD_TOP_PX: f64 = 14.0;
 const STAGE_PAD_BOTTOM_PX: f64 = 6.0;
 
-/// The grid's inset from the page: the stage padding, then the user's gap inside the frame.
-pub(super) fn workbench_grid_insets(gap: PaneGap) -> EdgeInsets {
+/// The grid's inset from the page: the stage padding, then `inset` inside the frame.
+pub(super) fn workbench_grid_insets(inset: PaneGap) -> EdgeInsets {
     EdgeInsets {
-        left: STAGE_PAD_SIDE_PX + gap.side,
-        top: STAGE_PAD_TOP_PX + gap.top,
-        right: STAGE_PAD_SIDE_PX + gap.side,
-        bottom: STAGE_PAD_BOTTOM_PX + gap.bottom,
+        left: STAGE_PAD_SIDE_PX + inset.side,
+        top: STAGE_PAD_TOP_PX + inset.top,
+        right: STAGE_PAD_SIDE_PX + inset.side,
+        bottom: STAGE_PAD_BOTTOM_PX + inset.bottom,
     }
 }
 
@@ -748,7 +748,6 @@ impl Component for TerminalScreen {
         // The workbench frame mounts only for the preference on a tablet-class window.
         let on_stage = OnWorkbenchStage::of(use_context());
         let workbench = on_stage || (tablet && workbench_prefs().enabled);
-        let pane_gap = PaneGap::of(controller.pane_gap_px.get());
         state.actions.tablet.set(tablet || on_stage);
         // With the attach's pane nowhere in the layout, the single grid stays.
         let mirrors = (workbench && !pane_gone && state.live.is_some())
@@ -840,7 +839,6 @@ impl Component for TerminalScreen {
                         panes: tab.map(|tab| tab.panes).unwrap_or_default(),
                         pane_attached: controller.is_pane_attached(),
                         dim: link == Some(LinkStatus::Reconnecting),
-                        gap: pane_gap,
                         now_unix_s: now_unix_s(),
                         ink: MarksInk::from_palette(&colors),
                     };
@@ -875,8 +873,8 @@ impl Component for TerminalScreen {
                 1,
                 // The pane's title stays readable to assistive tech though no row draws it.
                 frust::Padding(
-                    // Each mirrored frame holds its own gap.
-                    workbench_grid_insets(if mirrored { PaneGap::NONE } else { pane_gap }),
+                    // Each mirrored frame insets its own content.
+                    workbench_grid_insets(if mirrored { PaneGap::NONE } else { FRAME_INSET }),
                     frust::semantics(body).value(title.clone()),
                 ),
             ));
@@ -1053,7 +1051,6 @@ fn mirror_stage(
         let origin = state.stage.tile_origin(pane_id);
         let tile = PaneTileView {
             body,
-            gap: marks.gap,
             fill: marks.ink.notch,
             ink: marks.ink.title,
             origin: Rc::clone(&origin),
@@ -1089,7 +1086,7 @@ fn mirror_stage(
     let spec = StageSpec {
         area: (snapshot.area.cols, snapshot.area.rows),
         panes,
-        gap: marks.gap,
+        separation: f64::from(controller.pane_gap_px.get()),
         family,
         font_size: controller.font_size.get(),
         solo: zoomed || marks.tab_fullscreen,
