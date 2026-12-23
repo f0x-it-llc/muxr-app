@@ -20,7 +20,7 @@ use crate::ui::spacing;
 
 const RADIUS: f64 = 8.0;
 const NESTED_RADIUS: f64 = 6.0;
-const HEIGHT: f64 = 34.0;
+pub(crate) const HEIGHT: f64 = 34.0;
 const NESTED_HEIGHT: f64 = 28.0;
 const PAD_X: f64 = spacing::MD;
 const PAD_Y: f64 = 4.0;

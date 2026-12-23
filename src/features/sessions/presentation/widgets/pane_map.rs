@@ -310,7 +310,7 @@ fn tile<S: 'static>(
     let (fill, border, ink) = if pane.focused {
         (colors.selected, colors.selected_border, colors.on_selected)
     } else {
-        (colors.surface, colors.outline, colors.fg_muted)
+        (colors.raised, colors.outline, colors.fg_muted)
     };
     let shows_text = frame.w >= MIN_TEXT_WIDTH && frame.h >= MIN_TEXT_HEIGHT;
     let tall = frame.h >= MIN_CWD_HEIGHT;
@@ -628,8 +628,8 @@ mod tests {
                 fills(|| tile::<()>(&pane, frame, None, &colors))
             };
             assert_eq!(painted(true), [colors.selected], "{id}");
-            assert_eq!(painted(false), [colors.surface], "{id}");
-            assert_ne!(colors.selected, colors.surface, "{id}");
+            assert_eq!(painted(false), [colors.raised], "{id}");
+            assert_ne!(colors.selected, colors.raised, "{id}");
 
             let tab = TabSummary {
                 index: 0,

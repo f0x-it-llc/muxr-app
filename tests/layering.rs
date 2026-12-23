@@ -518,3 +518,54 @@ fn the_workbench_dependency_scanners_flag_a_planted_violation() {
         ]
     );
 }
+
+const HAPTIC_GATE: &str = "ui/feedback.rs";
+
+/// The lines that call the framework's haptic directly; a trailing comment is not code.
+fn direct_haptic_calls(contents: &str) -> Vec<usize> {
+    contents
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| {
+            let code = line.split("//").next().unwrap_or("");
+            code.contains("perform_haptic(")
+        })
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+#[test]
+fn only_the_feedback_gate_performs_a_haptic() {
+    let mut failures = Vec::new();
+    let mut gated = 0;
+    for path in rust_files(&src_dir()) {
+        let relp = rel(&path);
+        let contents =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+        let calls = direct_haptic_calls(&contents);
+        if relp == HAPTIC_GATE {
+            gated = calls.len();
+            continue;
+        }
+        failures.extend(calls.iter().map(|line| format!("{relp}:{line}")));
+    }
+    assert!(
+        failures.is_empty(),
+        "a haptic is performed past the user's switches; call ui::feedback instead:\n{}",
+        failures.join("\n"),
+    );
+    assert_eq!(gated, 1, "{HAPTIC_GATE} holds the one call");
+}
+
+#[test]
+fn the_haptic_scanner_flags_a_direct_call_and_no_prose_or_sink_wiring() {
+    let planted = "fn tap() {\n    frust::perform_haptic(HapticFeedback::Light);\n}\n\
+                   use frust::perform_haptic;\n    perform_haptic(effect); // felt\n";
+    assert_eq!(direct_haptic_calls(planted), [2, 5]);
+
+    let clean = "/// `perform_haptic(effect)` in prose\n// perform_haptic(effect);\n\
+                 feedback::tick(); // not perform_haptic(effect)\n\
+                 set_haptic_sink(Some(perform_plugin_haptic));\n\
+                 fn perform_plugin_haptic(feedback: HapticFeedback) {}\n";
+    assert!(direct_haptic_calls(clean).is_empty());
+}

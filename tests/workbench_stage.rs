@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, Role};
 use frust::{AnyView, Component, GetUntracked, PopResult, Set, Update};
 use frust_core::{
-    PointerButton, PointerEvent, PointerPhase, RenderRoot, WindowEdgeInsets, WindowInsets,
-    WindowMetrics,
+    PaintScene, PointerButton, PointerEvent, PointerPhase, RenderRoot, WindowEdgeInsets,
+    WindowInsets, WindowMetrics,
 };
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
-use kurbo::{Point, Rect, Size};
+use kurbo::{BezPath, Point, Rect, Shape, Size};
 use muxr::features::terminal::presentation::controller::TerminalController;
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
 
@@ -46,6 +46,7 @@ use muxr::ui::palette::{Palette, active_theme};
 use muxr::workbench::presentation::workbench_prefs_handle;
 use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
+use peniko::{Brush, Color};
 
 mod support;
 use support::{
@@ -536,6 +537,65 @@ fn the_key_bar_toggle_flips_the_key_bar() {
     assert!(h.shown("Show key bar"));
     h.tap_label("Show key bar");
     assert!(controller.key_bar_visible.get_untracked());
+}
+
+/// Every colour painted by a box or mark no larger than the key-bar toggle, around one point.
+struct TogglePaint {
+    at: Point,
+    fills: Vec<Color>,
+    inks: Vec<Color>,
+}
+
+impl TogglePaint {
+    fn covers(&self, bounds: Rect) -> bool {
+        bounds.contains(self.at) && bounds.width() <= 40.0 && bounds.height() <= 40.0
+    }
+
+    fn ink(&mut self, origin: Point, path: &BezPath, brush: &Brush) {
+        if let Brush::Solid(color) = brush
+            && self.covers(path.bounding_box() + origin.to_vec2())
+        {
+            self.inks.push(*color);
+        }
+    }
+}
+
+impl PaintScene for TogglePaint {
+    fn fill_rect(&mut self, origin: Point, size: Size, color: Color) {
+        self.fill_rounded_rect(origin, size, 0.0, color);
+    }
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn fill_rounded_rect(&mut self, origin: Point, size: Size, _radius: f64, color: Color) {
+        if self.covers(Rect::from_origin_size(origin, size)) {
+            self.fills.push(color);
+        }
+    }
+    fn fill_path(&mut self, origin: Point, path: &BezPath, brush: &Brush) {
+        self.ink(origin, path, brush);
+    }
+    fn stroke_path(&mut self, origin: Point, path: &BezPath, _width: f64, brush: &Brush) {
+        self.ink(origin, path, brush);
+    }
+}
+
+#[test]
+fn the_key_bar_toggle_shows_its_on_state_in_the_neutral_selection() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    h.settle();
+    let mut paint = TogglePaint {
+        at: node_centers_by_label(&h.root, "Hide key bar")[0],
+        fills: Vec::new(),
+        inks: Vec::new(),
+    };
+    h.root.paint(&mut paint, ms(0.0));
+
+    let colors = Palette::from_theme(&frust_glyph::baseline());
+    assert!(paint.fills.contains(&colors.selected), "{:?}", paint.fills);
+    assert!(paint.inks.contains(&colors.on_selected), "{:?}", paint.inks);
+    let accent = |color: &Color| color.components[..3] == colors.amber.components[..3];
+    assert!(!paint.fills.iter().chain(&paint.inks).any(accent));
 }
 
 #[test]

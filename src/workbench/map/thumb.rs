@@ -124,6 +124,14 @@ pub fn tab_thumb<S: 'static>(
 mod tests {
     use super::*;
 
+    use std::any::Any;
+
+    use frust::Color;
+    use frust_core::{FrameTime, RenderRoot};
+    use frust_text::TextContext;
+
+    use crate::workbench::map::model::MapTarget;
+
     #[test]
     fn a_pane_fills_its_fraction_of_the_drawing_area_less_the_gap() {
         let half = PaneRect {
@@ -137,6 +145,70 @@ mod tests {
         assert!((origin.x - (INSET + PANE_GAP / 2.0)).abs() < 1e-9);
         assert!((size.width - ((THUMB_W - 2.0 * INSET) / 2.0 - PANE_GAP)).abs() < 1e-9);
         assert!((size.height - (THUMB_H - 2.0 * INSET - PANE_GAP)).abs() < 1e-9);
+    }
+
+    #[derive(Default)]
+    struct PaneFills(Vec<Color>);
+
+    impl PaintScene for PaneFills {
+        fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+        fn draw_text(&mut self, _origin: Point, _text: &str) {}
+        fn fill_rounded_rect(&mut self, _origin: Point, _size: Size, radius: f64, color: Color) {
+            if radius == PANE_RADIUS {
+                self.0.push(color);
+            }
+        }
+    }
+
+    fn pane_fills(is_here: bool, colors: &Palette) -> Vec<Color> {
+        let thumb = TabThumb {
+            index: 0,
+            name: "main".to_string(),
+            panes: vec![PaneRect {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            }],
+            mark: None,
+            bell: false,
+            is_here,
+            target: MapTarget::OpenTab {
+                session: "dev".to_string(),
+                tab: 0,
+            },
+            actions: Vec::new(),
+        };
+        let mut root = RenderRoot::new();
+        root.rebuild(
+            &mut |_: &mut ()| {
+                let handlers = ThumbHandlers {
+                    open: Rc::new(|| {}),
+                    hold: Rc::new(|_| {}),
+                };
+                tab_thumb::<()>("dev", &thumb, colors, handlers)
+            },
+            &mut (),
+        );
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(300.0, 200.0), &mut tcx as &mut dyn Any);
+        let mut scene = PaneFills::default();
+        root.paint(&mut scene, FrameTime::ZERO);
+        scene.0
+    }
+
+    #[test]
+    fn the_current_tabs_panes_are_filled_apart_from_another_tabs() {
+        let owner = reactive_graph::owner::Owner::new();
+        owner.set();
+        for id in ["muxr-dark", "muxr-light"] {
+            let theme = crate::ui::themes::theme_for(id, frust_glyph::baseline());
+            frust::provide_context(theme.clone());
+            let colors = Palette::from_theme(&theme);
+            assert_eq!(pane_fills(true, &colors), [colors.selected], "{id}");
+            assert_eq!(pane_fills(false, &colors), [colors.raised], "{id}");
+            assert_ne!(colors.selected, colors.raised, "{id}");
+        }
     }
 
     #[test]

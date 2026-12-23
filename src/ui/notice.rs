@@ -120,15 +120,7 @@ pub fn notice<S: 'static>(spec: NoticeSpec<S>) -> impl View<S> {
 
     let mut lines: Vec<AnyView<S>> = vec![any(text(spec.title).style(title_style))];
     if let Some(detail) = spec.detail {
-        lines.push(any(Padding(
-            EdgeInsets {
-                left: 0.0,
-                top: LINE_GAP,
-                right: 0.0,
-                bottom: 0.0,
-            },
-            text(detail).style(detail_style.clone()),
-        )));
+        lines.push(any(text(detail).style(detail_style.clone())));
     }
     let body = Padding(
         EdgeInsets {
@@ -139,17 +131,16 @@ pub fn notice<S: 'static>(spec: NoticeSpec<S>) -> impl View<S> {
         },
         column()
             .children(lines)
+            .gap(LINE_GAP)
             .cross_axis(CrossAxisAlignment::Start),
     );
 
     let content = row()
         .flex(1, body)
-        .when(spec.action.is_some(), |content| {
-            content.children(
-                spec.action
-                    .map(|action| action_button(action, detail_style, colors.fg)),
-            )
-        })
+        .children(
+            spec.action
+                .map(|action| action_button(action, detail_style, colors.fg)),
+        )
         .cross_axis(CrossAxisAlignment::Center);
 
     semantics(
