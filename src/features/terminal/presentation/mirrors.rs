@@ -66,6 +66,14 @@ pub struct PaneMirrorSnapshot {
     pub panes: Vec<MirrorPane>,
 }
 
+/// What [`PaneMirrors::hand_over`] exchanged, for [`PaneMirrors::give_back`] to undo.
+#[derive(Debug)]
+pub struct HandOver {
+    from: u32,
+    to: u32,
+    seed: Option<(u16, u16)>,
+}
+
 struct Slot {
     pane: MirrorPane,
     emulator: Option<SharedEmulator>,
@@ -151,6 +159,71 @@ impl PaneMirrors {
             .map_or(0, |slot| slot.generation)
     }
 
+    /// Moves the attach's arrangement to `to` before the server answers: the attach's tile keeps
+    /// a copy of `attach`'s screen, and `attach` takes over `to`'s mirror. `None`, with nothing
+    /// moved, unless both panes have a mirror to exchange.
+    pub fn hand_over(&mut self, to: u32, attach: &SharedEmulator) -> Option<HandOver> {
+        let from = self.attached.filter(|from| *from != to)?;
+        let source = self.slot_mut(to).filter(|slot| !slot.unmirrored)?;
+        let seed = Some(source.pane.seed?);
+        let shown = source.emulator.clone()?;
+        let vacated = self.slot_mut(from).filter(|slot| !slot.unmirrored)?;
+
+        let picture = attach.borrow().pictured();
+        vacated.pane.seed = Some(picture.size());
+        vacated.pane.mirrored = true;
+        // Increments wait for the reset the stream sends once the attach has left this pane.
+        vacated.seeded = false;
+        vacated.generation = vacated.generation.wrapping_add(1);
+        let tile = vacated.emulator.get_or_insert_with(blank_emulator);
+        *tile.borrow_mut() = picture;
+        attach.borrow_mut().adopt(&shown.borrow());
+
+        // Still `seeded`: its output keeps landing until the server moves, in case of an undo.
+        if let Some(slot) = self.slot_mut(to) {
+            slot.pane.seed = None;
+        }
+        self.rendered = true;
+        self.point(to);
+        self.publish();
+        Some(HandOver { from, to, seed })
+    }
+
+    /// Undoes a [`hand_over`](Self::hand_over) the server refused; `false`, with `attach`
+    /// untouched, when the arrangement has moved on since.
+    pub fn give_back(&mut self, handed: HandOver, attach: &SharedEmulator) -> bool {
+        let HandOver { from, to, seed } = handed;
+        if let Some(slot) = self.slot_mut(to).filter(|slot| slot.emulator.is_some()) {
+            slot.pane.seed = slot.pane.seed.or(seed);
+        }
+        if self.attached != Some(to) {
+            return false;
+        }
+        let Some(slot) = self.slot_mut(from) else {
+            return false;
+        };
+        slot.seeded = false;
+        slot.pane.seed = None;
+        if let Some(picture) = &slot.emulator {
+            attach.borrow_mut().adopt(&picture.borrow());
+        }
+        self.point(from);
+        self.publish();
+        true
+    }
+
+    fn slot_mut(&mut self, pane_id: u32) -> Option<&mut Slot> {
+        self.slots
+            .iter_mut()
+            .find(|slot| slot.pane.pane_id == pane_id)
+    }
+
+    fn point(&mut self, pane_id: u32) {
+        self.latched = Some((self.tab_id, pane_id));
+        self.absent_since = None;
+        self.attached = Some(pane_id);
+    }
+
     pub fn snapshot(&self) -> PaneMirrorSnapshot {
         self.shown.clone()
     }
@@ -191,18 +264,14 @@ impl PaneMirrors {
         });
         let found = wanted.filter(|id| self.slots.iter().any(|slot| slot.pane.pane_id == *id));
         if let Some(pane_id) = found {
-            self.latched = Some((tab_id, pane_id));
-            self.absent_since = None;
-            if self.attached != found {
+            if self.attached != found
+                && let Some(slot) = self.slot_mut(pane_id)
+            {
                 // The server stops rendering it, so what it holds goes stale until a new reset.
-                for slot in &mut self.slots {
-                    if slot.pane.pane_id == pane_id {
-                        slot.seeded = false;
-                        slot.pane.seed = None;
-                    }
-                }
-                self.attached = found;
+                slot.seeded = false;
+                slot.pane.seed = None;
             }
+            self.point(pane_id);
         } else if !self.slots.is_empty() {
             let since = *self.absent_since.get_or_insert(now);
             let held = self.shown.panes.iter().any(|pane| pane.attached);
@@ -211,6 +280,10 @@ impl PaneMirrors {
             }
             self.attached = None;
         }
+        self.publish();
+    }
+
+    fn publish(&mut self) {
         let next = PaneMirrorSnapshot {
             area: self.area,
             revision: self.revision,
@@ -218,7 +291,7 @@ impl PaneMirrors {
                 .slots
                 .iter()
                 .map(|slot| MirrorPane {
-                    attached: Some(slot.pane.pane_id) == found,
+                    attached: Some(slot.pane.pane_id) == self.attached,
                     ..slot.pane.clone()
                 })
                 .collect(),
@@ -408,4 +481,210 @@ fn blank_emulator() -> SharedEmulator {
 
 fn seed_cells(cells: u32) -> u16 {
     cells.clamp(1, MAX_SEED_CELLS) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::terminal::data::feeds::mock_pane_feed::MockPaneStreamFeed;
+    use crate::features::terminal::domain::pane_feed::PaneEntry;
+
+    const A: u32 = 1;
+    const B: u32 = 2;
+    const UNSEEDED: u32 = 3;
+    const CAPPED: u32 = 4;
+    const ATTACH_SIZE: (u16, u16) = (40, 12);
+    const MIRROR_SIZE: (u16, u16) = (30, 6);
+
+    struct Rig {
+        feed: MockPaneStreamFeed,
+        mirrors: PaneMirrors,
+        attach: SharedEmulator,
+        attach_pane: Option<u32>,
+    }
+
+    impl Rig {
+        /// The attach on A with A's text; B seeded, the third pane not yet, the fourth capped.
+        fn new() -> Self {
+            let (cols, rows) = ATTACH_SIZE;
+            let mut attach = TerminalEmulator::new(cols, rows, 100);
+            attach.feed(b"text of a");
+            let mut rig = Rig {
+                feed: MockPaneStreamFeed::default(),
+                mirrors: PaneMirrors::default(),
+                attach: Rc::new(RefCell::new(attach)),
+                attach_pane: Some(A),
+            };
+            rig.tick();
+            let panes = [A, B, UNSEEDED, CAPPED].map(|pane_id| PaneEntry {
+                pane_id,
+                rect: CellRect::default(),
+                title: String::new(),
+                focused: pane_id == A,
+            });
+            rig.feed.push(PaneStreamEvent::Layout(PaneLayout {
+                tab_id: 7,
+                area: CellSize { cols: 80, rows: 24 },
+                panes: panes.to_vec(),
+                focused: Some(A),
+                revision: 1,
+                unmirrored: vec![CAPPED],
+            }));
+            rig.render(B, "text of b", Some(MIRROR_SIZE));
+            rig.mirrors.take_changed();
+            rig.mirrors.take_rendered();
+            rig
+        }
+
+        fn tick(&mut self) {
+            let inputs = MirrorInputs {
+                enabled: true,
+                session: Some("herdr:alpha"),
+                link: LinkStatus::Connected,
+                connection_id: "conn-1",
+                attach_pane: self.attach_pane,
+            };
+            self.mirrors.tick(&self.feed, inputs, Instant::now());
+        }
+
+        /// A reset at `seed`, or an increment.
+        fn render(&mut self, pane_id: u32, text: &str, seed: Option<(u16, u16)>) {
+            self.feed.push(PaneStreamEvent::Render {
+                pane_id,
+                bytes: text.as_bytes().to_vec(),
+                reset: seed.is_some(),
+                revision: 1,
+                seed: seed.map(|(cols, rows)| CellSize {
+                    cols: cols.into(),
+                    rows: rows.into(),
+                }),
+            });
+            self.tick();
+        }
+
+        fn hand_over(&mut self, to: u32) -> Option<HandOver> {
+            let handed = self.mirrors.hand_over(to, &self.attach);
+            if handed.is_some() {
+                self.attach_pane = Some(to);
+            }
+            handed
+        }
+
+        fn attached(&self) -> Vec<u32> {
+            let panes = self.mirrors.snapshot().panes;
+            let attached = panes.iter().filter(|pane| pane.attached);
+            attached.map(|pane| pane.pane_id).collect()
+        }
+
+        fn seed(&self, pane_id: u32) -> Option<(u16, u16)> {
+            let panes = self.mirrors.snapshot().panes;
+            panes.iter().find(|pane| pane.pane_id == pane_id)?.seed
+        }
+
+        fn tile(&self, pane_id: u32) -> String {
+            let emulator = self.mirrors.emulator(pane_id).expect("an emulator");
+            emulator.borrow().screen().contents()
+        }
+
+        fn grid(&self) -> String {
+            self.attach.borrow().screen().contents()
+        }
+    }
+
+    #[test]
+    fn a_hand_over_swaps_the_two_panes_content_and_publishes_at_once() {
+        let mut rig = Rig::new();
+        let tile = rig.mirrors.emulator(A).expect("a blank emulator");
+        let generation = rig.mirrors.generation(A);
+
+        assert!(rig.hand_over(B).is_some());
+
+        assert_eq!(rig.attached(), [B]);
+        assert_eq!(rig.seed(A), Some(ATTACH_SIZE));
+        assert_eq!(rig.tile(A), "text of a");
+        assert!(Rc::ptr_eq(&tile, &rig.mirrors.emulator(A).expect("kept")));
+        assert_ne!(rig.mirrors.generation(A), generation);
+        assert_eq!(rig.grid(), "text of b");
+        assert_eq!(rig.attach.borrow().size(), MIRROR_SIZE);
+        assert_eq!(
+            rig.attach.borrow_mut().take_pending_resize(),
+            Some(MIRROR_SIZE)
+        );
+        assert!(rig.mirrors.take_changed() && rig.mirrors.take_rendered());
+    }
+
+    #[test]
+    fn a_tick_after_a_hand_over_changes_nothing_further() {
+        let mut rig = Rig::new();
+        assert!(rig.hand_over(B).is_some());
+        let published = rig.mirrors.snapshot();
+        rig.mirrors.take_changed();
+
+        rig.tick();
+
+        assert!(!rig.mirrors.take_changed());
+        assert_eq!(rig.mirrors.snapshot(), published);
+        assert_eq!(rig.tile(A), "text of a");
+    }
+
+    #[test]
+    fn the_vacated_panes_copy_waits_for_its_reset_and_is_replaced_by_it() {
+        let mut rig = Rig::new();
+        assert!(rig.hand_over(B).is_some());
+
+        rig.render(A, " and more", None);
+        assert_eq!(rig.tile(A), "text of a", "no increment before the reset");
+
+        rig.render(A, "fresh a", Some((50, 20)));
+        assert_eq!(rig.tile(A), "fresh a");
+        assert_eq!(rig.seed(A), Some((50, 20)));
+        assert_eq!(rig.attached(), [B]);
+    }
+
+    #[test]
+    fn giving_back_restores_both_panes_and_the_arrangement() {
+        let mut rig = Rig::new();
+        let before = rig.mirrors.snapshot();
+        let handed = rig.hand_over(B).expect("both panes have content");
+        rig.render(B, ", still going", None);
+
+        assert!(rig.mirrors.give_back(handed, &rig.attach));
+        assert_eq!(rig.mirrors.snapshot(), before);
+        assert_eq!(rig.grid(), "text of a");
+        assert_eq!(rig.attach.borrow().size(), ATTACH_SIZE);
+        assert_eq!(rig.tile(B), "text of b, still going");
+
+        rig.attach_pane = Some(A);
+        rig.mirrors.take_changed();
+        rig.tick();
+        assert!(!rig.mirrors.take_changed());
+    }
+
+    #[test]
+    fn giving_back_leaves_an_arrangement_that_moved_on() {
+        let mut rig = Rig::new();
+        let handed = rig.hand_over(B).expect("both panes have content");
+        rig.attach_pane = Some(A);
+        rig.tick();
+
+        assert!(!rig.mirrors.give_back(handed, &rig.attach));
+        assert_eq!(rig.attached(), [A]);
+        assert_eq!(rig.grid(), "text of b", "the new attach repaints it");
+    }
+
+    #[test]
+    fn a_pane_without_content_declines_the_hand_over_and_nothing_moves() {
+        let mut rig = Rig::new();
+        let before = rig.mirrors.snapshot();
+        for pane_id in [A, UNSEEDED, CAPPED, 99] {
+            assert!(rig.hand_over(pane_id).is_none(), "pane {pane_id}");
+        }
+        assert!(!rig.mirrors.take_changed() && !rig.mirrors.take_rendered());
+        assert_eq!(rig.mirrors.snapshot(), before);
+        assert_eq!(rig.grid(), "text of a");
+        assert_eq!(rig.attach.borrow_mut().take_pending_resize(), None);
+
+        let mut off = PaneMirrors::default();
+        assert!(off.hand_over(B, &rig.attach).is_none(), "mirrors off");
+    }
 }

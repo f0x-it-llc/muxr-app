@@ -21,6 +21,7 @@ use muxr::connection::{CAP_PANE_STREAMS, ConnectTarget, TrustMode, expect_connec
 use muxr::features::settings::domain::entities::{
     PANE_GAP_MAX_PX, PANE_INSET_MAX_PX, WorkbenchPrefs,
 };
+use muxr::features::terminal::data::feeds::demo_feed::DemoFeed;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
 };
@@ -28,7 +29,7 @@ use muxr::features::terminal::di::{
     TerminalCommand, mock_pane_stream_feed_for_tests, run_terminal_command,
 };
 use muxr::features::terminal::domain::entities::{AgentMark, PaneEntry};
-use muxr::features::terminal::domain::feed::{LinkStatus, Reconnect};
+use muxr::features::terminal::domain::feed::{LinkStatus, Reconnect, TerminalFeed};
 use muxr::features::terminal::domain::pane_feed::{
     self, CellRect, CellSize, PaneLayout, PaneStreamEvent,
 };
@@ -2033,6 +2034,127 @@ fn tapping_a_mirror_focuses_it_once_and_the_grid_follows_the_new_layout() {
     assert!((old.x0 - before.x0).abs() < 0.5 && (old.y0 - before.y0).abs() < 0.5);
 }
 
+/// One background per pane, so what a frame paints says whose content it is.
+const INKS: [(u8, u8, u8); 3] = [(201, 11, 12), (13, 202, 14), (15, 16, 203)];
+
+fn inked_text(at: usize) -> Vec<u8> {
+    let (r, g, b) = INKS[at];
+    format!("\x1b[2J\x1b[H\x1b[48;2;{r};{g};{b}mtext {at}\x1b[0m").into_bytes()
+}
+
+/// [`mirrored`] with each pane showing its own text on its own ink, the panes under `ids`, and an
+/// attach stream that sends nothing more.
+fn inked(ids: [u32; 3]) -> (Harness, std::sync::Arc<TerminalController>) {
+    let (mut h, controller) = mirrored();
+    let probe = debug_live_probe().expect("live");
+    let feed = probe.feed.expect("a demo replay");
+    *feed.borrow_mut() = DemoFeed::manual();
+    let PaneStreamEvent::Layout(mut layout) = layout_event(2, ids[0], &[]) else {
+        unreachable!("a layout");
+    };
+    for (pane, id) in layout.panes.iter_mut().zip(ids) {
+        pane.pane_id = id;
+    }
+    layout.focused = Some(ids[0]);
+    let mut events = vec![PaneStreamEvent::Layout(layout)];
+    events.extend([1, 2].map(|at| PaneStreamEvent::Render {
+        pane_id: ids[at],
+        bytes: inked_text(at),
+        reset: true,
+        revision: 2,
+        seed: Some(CellSize { cols: 50, rows: 20 }),
+    }));
+    push(&mut h, &controller, events);
+    // The replay's first chunk is due at once; the text goes in over it, through the pump.
+    at_size(&mut h, || feed.borrow().fed_chunks() == 1);
+    feed.borrow_mut().send_input(&inked_text(0));
+    at_size(&mut h, || {
+        probe.emulator.borrow().screen().contents() == "text 0"
+    });
+    (h, controller)
+}
+
+/// Which pane's ink `scene` paints inside `frame`.
+fn inks_in(scene: &RecScene, frame: Rect) -> Vec<usize> {
+    (0..INKS.len())
+        .filter(|&at| {
+            let (r, g, b) = INKS[at];
+            let ink = frust::Color::from_rgb8(r, g, b);
+            scene
+                .fills
+                .iter()
+                .any(|(origin, _, color)| *color == ink && frame.contains(*origin))
+        })
+        .collect()
+}
+
+/// Taps the upper right mirror and paints frames until the focus verb has been answered. Answers
+/// the attached pane and what the left and the tapped frame painted, one entry per change.
+fn tap_and_paint(
+    h: &mut Harness,
+    controller: &TerminalController,
+) -> Vec<(u32, Vec<usize>, Vec<usize>)> {
+    let runtime = ReactiveRuntime::get().expect("setup ran");
+    let left = interactive_grid(h);
+    let tapped = mirror_grid(h, TITLES[1]);
+    let mut seen = Vec::new();
+    tap(&mut h.root, &mut h.state, below_the_card(tapped));
+    for _ in 0..80 {
+        let scene = h.frame();
+        let snapshot = controller.pane_mirrors.get_untracked();
+        let attached = snapshot.panes.iter().find(|pane| pane.attached);
+        let id = attached.expect("an attached pane").pane_id;
+        seen.push((id, inks_in(&scene, left), inks_in(&scene, tapped)));
+        runtime.pump_local();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    seen.dedup();
+    seen
+}
+
+#[test]
+fn a_tapped_mirror_keeps_its_text_as_it_becomes_the_interactive_grid() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = inked(IDS);
+    let left = interactive_grid(&h);
+    let tapped = mirror_grid(&h, TITLES[1]);
+    clear_verb_log_for_tests();
+
+    let seen = tap_and_paint(&mut h, &controller);
+
+    assert_eq!(
+        seen,
+        [(IDS[0], vec![0], vec![1]), (IDS[1], vec![0], vec![1])],
+        "each frame paints its own pane throughout, with no stream event"
+    );
+    assert_eq!(focus_verbs(), [format!("focus_pane:{}", IDS[1])]);
+    let grid = interactive_grid(&h);
+    assert!((grid.x0 - tapped.x0).abs() < 0.5 && (grid.y0 - tapped.y0).abs() < 0.5);
+    let tile = mirror_grid(&h, TITLES[0]);
+    assert!((tile.x0 - left.x0).abs() < 0.5 && (tile.y0 - left.y0).abs() < 0.5);
+    let probe = debug_live_probe().expect("live");
+    assert_eq!(probe.emulator.borrow().screen().contents(), "text 1");
+}
+
+#[test]
+fn a_refused_tap_puts_both_panes_back_where_they_were() {
+    let _g = serial();
+    let _ambient = setup();
+    // The mock has no such pane, so it fails the focus verb.
+    let ids = [IDS[0], 9_999, IDS[2]];
+    let (mut h, controller) = inked(ids);
+    let before = grids(&h);
+
+    let seen = tap_and_paint(&mut h, &controller);
+
+    let own = |id: u32| (id, vec![0], vec![1]);
+    assert_eq!(seen, [own(ids[0]), own(ids[1]), own(ids[0])]);
+    assert_eq!(grids(&h), before);
+    let probe = debug_live_probe().expect("live");
+    assert_eq!(probe.emulator.borrow().screen().contents(), "text 0");
+}
+
 #[test]
 fn the_grid_sits_on_the_attachs_pane_while_the_focus_stays_elsewhere() {
     let _g = serial();
@@ -2050,7 +2172,11 @@ fn the_grid_sits_on_the_attachs_pane_while_the_focus_stays_elsewhere() {
     assert!((attached.x0 - upper.x0).abs() < 0.5 && (attached.y0 - upper.y0).abs() < 0.5);
     let shown = node_labels(&h.root);
     assert!(!shown.iter().any(|label| label == "not shown"), "{shown:?}");
-    assert_eq!(grids(&h).len(), 2, "pane one waits for its reset");
+    let old = mirror_grid(&h, TITLES[0]);
+    assert!(
+        (old.x0 - first.x0).abs() < 0.5,
+        "pane one keeps its picture"
+    );
 
     push(&mut h, &controller, vec![reset_event(IDS[0], (50, 40))]);
     h.settle();

@@ -48,7 +48,7 @@ use super::chrome::WRAP_PAD;
 use super::controller::{LiveSession, TerminalController, pinch_opens_map, tab_shows_fullscreen};
 use super::keybar;
 use super::keyrail::{KeyRail, key_rail};
-use super::mirrors::{PaneMirrorSnapshot, PaneMirrors};
+use super::mirrors::{HandOver, PaneMirrorSnapshot, PaneMirrors};
 use super::pane_marks::{AreaCells, PaneGap};
 use super::term;
 use super::term::mirror_stage::{
@@ -995,6 +995,52 @@ fn bump(signal: RwSignal<u64>) {
     });
 }
 
+/// What a tap on a mirror tile exchanges with the interactive grid while its focus verb is out.
+#[derive(Clone)]
+struct StageExchange {
+    controller: Arc<TerminalController>,
+    mirrors: Rc<RefCell<PaneMirrors>>,
+    emulator: term::SharedEmulator,
+    generation: RwSignal<u64>,
+    selection: term::SelectionSeam,
+}
+
+impl StageExchange {
+    fn new(controller: &Arc<TerminalController>, session: &LiveSession) -> Self {
+        Self {
+            controller: Arc::clone(controller),
+            mirrors: Rc::clone(&session.mirrors),
+            emulator: Rc::clone(&session.emulator),
+            generation: session.generation,
+            selection: session.selection.clone(),
+        }
+    }
+
+    fn hand_over(&self, pane_id: u32) -> Option<HandOver> {
+        let handed = self
+            .mirrors
+            .borrow_mut()
+            .hand_over(pane_id, &self.emulator)?;
+        self.repaint();
+        Some(handed)
+    }
+
+    fn give_back(&self, handed: HandOver) {
+        if self.mirrors.borrow_mut().give_back(handed, &self.emulator) {
+            self.repaint();
+        }
+    }
+
+    fn repaint(&self) {
+        self.selection.clear();
+        if let Some(generation) = self.generation.try_get_untracked() {
+            let _ = self.generation.try_set(generation + 1);
+        }
+        self.controller
+            .publish_mirrors(&mut self.mirrors.borrow_mut());
+    }
+}
+
 /// The stage for a tab with mirrors: `surface` in the attached pane's frame, a tile in each other
 /// one, and the marks over them all.
 fn mirror_stage(
@@ -1062,16 +1108,24 @@ fn mirror_stage(
             ink: marks.ink.title,
             origin: Rc::clone(&origin),
         };
-        let focus = Arc::clone(controller);
+        let exchange = StageExchange::new(controller, session);
         let (held, held_seam) = (actions.clone(), session.selection.clone());
         let (clicked, clicked_seam) = (actions.clone(), session.selection.clone());
         children.push(any(GestureDetector::<TerminalState, _>(tile)
             .on_tap(move |_state: &mut TerminalState| {
-                let controller = Arc::clone(&focus);
+                let exchange = exchange.clone();
                 spawn_local(async move {
                     // The commit, not the grid's tap: a reconnect has to resume at this pane.
+                    let controller = &exchange.controller;
                     let tab_key = controller.active_tab.get_untracked();
-                    controller.commit_pane(tab_key, pane_id, false).await;
+                    controller
+                        .commit_pane_handing_over(
+                            tab_key,
+                            pane_id,
+                            || exchange.hand_over(pane_id),
+                            |handed| exchange.give_back(handed),
+                        )
+                        .await;
                 });
             })
             // Wired so a held press is not also a tap; the menu opens where it lifts.

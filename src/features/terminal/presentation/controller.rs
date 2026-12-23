@@ -754,6 +754,11 @@ impl TerminalController {
             attach_pane: *lock(&self.attach_pane),
         };
         mirrors.tick(feed.as_ref(), inputs, now);
+        self.publish_mirrors(mirrors);
+    }
+
+    /// Publishes what moved in `mirrors` since the last time.
+    pub fn publish_mirrors(&self, mirrors: &mut PaneMirrors) {
         if mirrors.take_changed() {
             let snapshot = mirrors.snapshot();
             let held = self.pane_mirrors.try_get_untracked();
@@ -837,19 +842,68 @@ impl TerminalController {
             .await
     }
 
+    /// [`commit_pane`](Self::commit_pane) of a terminal pane, showing the move before it lands.
+    /// `hand_over` runs right before the focus verb is sent, and only inside the active tab; when
+    /// it answers `Some` the attach is pointed at the pane at once, and a verb that does not land
+    /// points it back and runs `give_back`.
+    pub async fn commit_pane_handing_over<T>(
+        &self,
+        tab_key: String,
+        pane_id: u32,
+        hand_over: impl FnOnce() -> Option<T>,
+        give_back: impl FnOnce(T),
+    ) -> bool {
+        let Some(_claim) = self.claim_user_move() else {
+            return false;
+        };
+        if self.is_pane_gone() {
+            return self.revive_at(None, &tab_key, None, pane_id, false);
+        }
+        self.commit_pane_exchanging(tab_key, pane_id, false, hand_over, give_back)
+            .await
+    }
+
+    async fn commit_pane_unclaimed(&self, tab_key: String, pane_id: u32, is_plugin: bool) -> bool {
+        self.commit_pane_exchanging(tab_key, pane_id, is_plugin, || None, |()| {})
+            .await
+    }
+
     /// Teardown-safe: every read on this path is `try_*`, since the tap resumes a pump (or a
     /// switch) later; a commit whose screen is gone answers `false`.
-    async fn commit_pane_unclaimed(&self, tab_key: String, pane_id: u32, is_plugin: bool) -> bool {
+    async fn commit_pane_exchanging<T>(
+        &self,
+        tab_key: String,
+        pane_id: u32,
+        is_plugin: bool,
+        hand_over: impl FnOnce() -> Option<T>,
+        give_back: impl FnOnce(T),
+    ) -> bool {
         let Some(active) = self.active_tab.try_get_untracked() else {
             return false;
         };
-        if tab_key != active && !self.switch_tab(tab_key.clone()).await {
+        let in_tab = tab_key == active;
+        if !in_tab && !self.switch_tab(tab_key.clone()).await {
             return false;
         }
-        if !self
-            .tell_move(self.terminal.focus_pane(pane_id, is_plugin))
-            .await
-        {
+        let mut handed = None;
+        // Inside the told work, which a verb dropped before its RPC never polls.
+        let told = async {
+            if in_tab && let Some(token) = hand_over() {
+                handed = Some((*lock(&self.attach_pane), token));
+                self.point_attach(Some(pane_id));
+            }
+            self.terminal.focus_pane(pane_id, is_plugin).await
+        };
+        if !self.tell_move(told).await {
+            if let Some((before, token)) = handed {
+                // An attach bound meanwhile was pointed by its own resume target.
+                let mut pointed = lock(&self.attach_pane);
+                if *pointed == Some(pane_id) {
+                    *pointed = before;
+                }
+                drop(pointed);
+                give_back(token);
+            }
             return false;
         }
         self.point_attach((!is_plugin).then_some(pane_id));
@@ -4161,6 +4215,85 @@ mod tests {
             Some(10),
             "the badge stays on the pane the session is actually on"
         );
+    }
+
+    /// Commits `pane_id` with a hand-over that logs itself, and the verbs sent before it, then
+    /// answers `token`; the undo logs what it was given.
+    fn commit_logged(
+        c: &TerminalController,
+        repository: &RecordingRepository,
+        (tab_key, pane_id): (&str, u32),
+        token: Option<u8>,
+    ) -> (bool, Vec<String>) {
+        let log = RefCell::new(Vec::new());
+        let landed = block_on(c.commit_pane_handing_over(
+            tab_key.to_string(),
+            pane_id,
+            || {
+                let sent = repository.actions().len();
+                log.borrow_mut().push(format!("hand over after {sent}"));
+                token
+            },
+            |token| log.borrow_mut().push(format!("give back {token}")),
+        ));
+        (landed, log.into_inner())
+    }
+
+    #[test]
+    fn a_hand_over_runs_right_before_the_focus_verb_is_sent() {
+        let (c, repository) = recorded("herdr:work");
+        c.attach_live();
+
+        let (landed, log) = commit_logged(&c, &repository, ("alpha", 11), Some(7));
+
+        assert!(landed);
+        assert_eq!(log, ["hand over after 0"]);
+        assert_eq!(repository.actions(), ["focus_pane(11,false)"]);
+        assert_eq!(*lock(&c.attach_pane), Some(11));
+        assert_eq!(focused_pane(&c, "alpha"), Some(11));
+    }
+
+    #[test]
+    fn a_failed_focus_verb_gives_back_and_leaves_the_attach_where_it_was() {
+        let (c, repository) = recorded("herdr:work");
+        c.attach_live();
+        c.point_attach(Some(10));
+        repository.refuse("focus_pane");
+
+        let (landed, log) = commit_logged(&c, &repository, ("alpha", 11), Some(7));
+        assert!(!landed);
+        assert_eq!(log, ["hand over after 0", "give back 7"]);
+        assert_eq!(*lock(&c.attach_pane), Some(10));
+
+        let (landed, log) = commit_logged(&c, &repository, ("alpha", 11), None);
+        assert!(!landed);
+        assert_eq!(log, ["hand over after 1"], "nothing taken, nothing undone");
+        assert_eq!(*lock(&c.attach_pane), Some(10));
+    }
+
+    #[test]
+    fn a_commit_that_is_refused_revives_or_changes_tab_hands_nothing_over() {
+        let (c, repository) = recorded("herdr:work");
+        c.attach_live();
+        let claim = c.claim_move().expect("free");
+        let (landed, log) = commit_logged(&c, &repository, ("alpha", 11), Some(7));
+        assert!(!landed && log.is_empty(), "{log:?}");
+        drop(claim);
+
+        c.exit_due.store(true, Ordering::SeqCst);
+        let (landed, log) = commit_logged(&c, &repository, ("alpha", 11), Some(7));
+        assert!(!landed && log.is_empty(), "an ended stream: {log:?}");
+        c.exit_due.store(false, Ordering::SeqCst);
+        assert!(repository.actions().is_empty());
+
+        let (landed, log) = commit_logged(&c, &repository, ("beta", 21), Some(7));
+        assert!(landed && log.is_empty(), "{log:?}");
+
+        c.pane_gone.store(true, Ordering::SeqCst);
+        let sent = repository.actions().len();
+        let (_, log) = commit_logged(&c, &repository, ("beta", 20), Some(7));
+        assert!(log.is_empty(), "{log:?}");
+        assert_eq!(repository.actions().len(), sent, "a revive sends no verb");
     }
 
     #[test]

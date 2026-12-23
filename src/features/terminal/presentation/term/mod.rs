@@ -565,6 +565,8 @@ pub fn terminal_surface_with_pinch<State: 'static>(
 /// The only place naming `vt100`'s `(rows, cols)` order; everything above speaks `(cols, rows)`.
 pub struct TerminalEmulator {
     parser: vt100::Parser,
+    /// Rows of scrollback kept; [`adopt`](Self::adopt) keeps the capacity, not the rows.
+    scrollback: usize,
     /// Drained by whoever owns the feed, which turns it into `SIGWINCH`.
     pending_resize: Option<(u16, u16)>,
     fed_bytes: usize,
@@ -575,6 +577,7 @@ impl TerminalEmulator {
     pub fn new(cols: u16, rows: u16, scrollback: usize) -> Self {
         Self {
             parser: vt100::Parser::new(rows.max(1), cols.max(1), scrollback),
+            scrollback,
             pending_resize: None,
             fed_bytes: 0,
             fed_writes: 0,
@@ -613,6 +616,35 @@ impl TerminalEmulator {
         self.parser.screen_mut().set_size(rows, cols);
         self.pending_resize = Some((cols, rows));
         true
+    }
+
+    /// Shows `from`'s visible screen, at `from`'s size, in place of what this one held.
+    pub fn adopt(&mut self, from: &Self) {
+        let size = from.size();
+        if self.size() != size {
+            self.pending_resize = Some(size);
+        }
+        self.parser = from.redrawn(self.scrollback);
+    }
+
+    /// A copy of the visible screen, with no scrollback and nothing pending.
+    pub fn pictured(&self) -> Self {
+        let (cols, rows) = self.size();
+        Self {
+            parser: self.redrawn(0),
+            ..Self::new(cols, rows, 0)
+        }
+    }
+
+    fn redrawn(&self, scrollback: usize) -> vt100::Parser {
+        let (rows, cols) = self.screen().size();
+        let mut parser = vt100::Parser::new(rows, cols, scrollback);
+        if self.alternate_screen() {
+            // `state_formatted` leaves this mode out.
+            parser.process(b"\x1b[?1049h");
+        }
+        parser.process(&self.screen().state_formatted());
+        parser
     }
 
     pub fn take_pending_resize(&mut self) -> Option<(u16, u16)> {
@@ -797,6 +829,61 @@ mod tests {
         let mut emulator = TerminalEmulator::new(20, 4, 0);
         emulator.resize(0, 0);
         assert_eq!(emulator.size(), (1, 1), "never a zero-cell screen");
+    }
+
+    /// (contents, foreground, bold) of a cell.
+    fn inked(emulator: &TerminalEmulator, row: u16, col: u16) -> (String, vt100::Color, bool) {
+        let cell = emulator.screen().cell(row, col).expect("a cell");
+        (cell.contents().to_string(), cell.fgcolor(), cell.bold())
+    }
+
+    #[test]
+    fn a_copied_screen_keeps_text_attributes_cursor_and_modes_at_the_sources_size() {
+        let mut source = TerminalEmulator::new(20, 4, 0);
+        source.feed(b"plain\r\n\x1b[1;31mred\x1b[0m\x1b[?2004h\x1b[3;7H");
+        for copy in [source.pictured(), {
+            let mut other = TerminalEmulator::new(20, 4, 10);
+            other.feed(b"old text\x1b[?1049hmore");
+            other.adopt(&source);
+            assert_eq!(other.take_pending_resize(), None, "the size stood");
+            other
+        }] {
+            assert_eq!(copy.size(), (20, 4));
+            assert_eq!(copy.screen().contents(), source.screen().contents());
+            assert_eq!(
+                inked(&copy, 1, 0),
+                ("r".to_string(), vt100::Color::Idx(1), true)
+            );
+            assert_eq!(copy.screen().cursor_position(), (2, 6));
+            assert!(copy.screen().bracketed_paste());
+            assert!(!copy.alternate_screen());
+        }
+    }
+
+    #[test]
+    fn a_copy_of_an_alternate_screen_is_on_the_alternate_screen() {
+        let mut source = TerminalEmulator::new(20, 4, 0);
+        source.feed(b"shell\x1b[?1049h\x1b[Heditor");
+        let copy = source.pictured();
+        assert!(copy.alternate_screen());
+        assert_eq!(copy.screen().contents(), source.screen().contents());
+    }
+
+    #[test]
+    fn adopting_a_screen_of_another_size_takes_that_size_and_queues_the_resize() {
+        let mut source = TerminalEmulator::new(30, 6, 0);
+        source.feed(b"b's prompt");
+        let mut attach = TerminalEmulator::new(20, 4, 3);
+        attach.feed(b"a's prompt");
+        attach.adopt(&source);
+
+        assert_eq!(attach.size(), (30, 6));
+        assert_eq!(attach.screen().contents(), "b's prompt");
+        assert_eq!(attach.take_pending_resize(), Some((30, 6)));
+
+        attach.feed(&b"\r\n".repeat(20));
+        attach.parser.screen_mut().set_scrollback(usize::MAX);
+        assert_eq!(attach.screen().scrollback(), 3, "its own capacity");
     }
 
     #[test]
