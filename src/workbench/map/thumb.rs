@@ -65,7 +65,7 @@ pub fn tab_thumb<S: 'static>(
     let theme = active_theme();
     let panes = thumb.panes.clone();
     let pane_fill = if thumb.is_here {
-        colors.amber_faint
+        colors.selected
     } else {
         colors.raised
     };
@@ -77,7 +77,7 @@ pub fn tab_thumb<S: 'static>(
     .on_hit(|_, _| false)
     .size(Size::new(THUMB_W, THUMB_H));
     let border = if thumb.is_here {
-        colors.amber
+        colors.on_selected
     } else {
         colors.rule
     };
@@ -99,7 +99,7 @@ pub fn tab_thumb<S: 'static>(
     if thumb.is_here {
         caption = caption
             .child(SizedBox::<S>(Some(4.0), None))
-            .child(text(HERE_TAG).style(inked(small, colors.amber)));
+            .child(text(HERE_TAG).style(inked(small, colors.on_selected)));
     }
     if thumb.bell {
         caption = caption

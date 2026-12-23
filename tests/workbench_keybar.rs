@@ -4,22 +4,28 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use frust::authoring::{EditingState, ImeEvent, InputEvent, Key, KeyEvent, Modifiers};
+use frust::authoring::{
+    Brush, Color, EditingState, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, PaintScene,
+};
 use frust::{
     AnyView, Axis, Component, FlexView, Get, RwSignal, View, any, component, flexible, inflexible,
     provide_context,
 };
 use frust_core::{PointerPhase, RenderRoot};
 use frust_text::TextContext;
-use kurbo::{Point, Size};
+use kurbo::{BezPath, Point, Rect, Shape, Size};
 
 use muxr::features::terminal::data::feeds::demo_feed::DemoFeed;
 use muxr::features::terminal::domain::feed::TerminalFeed;
+use muxr::features::terminal::presentation::keybar::tablet_key_bar;
 use muxr::features::terminal::presentation::keyrail::KeyRail;
 use muxr::features::terminal::presentation::term::{
-    InputSeam, SharedEmulator, SharedFeed, TerminalEmulator, TerminalPalette, terminal_grid,
+    InputSeam, LatchState, Modifier, SharedEmulator, SharedFeed, TerminalEmulator, TerminalPalette,
+    terminal_grid,
 };
 use muxr::features::terminal::presentation::workbench_keybar::{BarSpec, workbench_key_bar};
+use muxr::responsive::WidthBand;
+use muxr::ui::palette::Palette;
 
 mod support;
 use support::{
@@ -38,6 +44,7 @@ struct Stage {
     emulator: SharedEmulator,
     rail: KeyRail,
     fn_row: RwSignal<bool>,
+    tablet: bool,
 }
 
 impl Component for Stage {
@@ -59,7 +66,22 @@ impl Component for Stage {
             available: true,
             lap: 0.0,
         };
-        let bar = workbench_key_bar::<Self::State>(spec, self.fn_row, &self.seam, &self.rail, None);
+        let bar = if self.tablet {
+            any(tablet_key_bar::<Self::State>(
+                true,
+                WidthBand::Full,
+                self.fn_row,
+                &self.seam,
+            ))
+        } else {
+            any(workbench_key_bar::<Self::State>(
+                spec,
+                self.fn_row,
+                &self.seam,
+                &self.rail,
+                None,
+            ))
+        };
         any(FlexView::new(
             Axis::Vertical,
             vec![flexible(1, grid), inflexible(bar)],
@@ -81,6 +103,10 @@ struct Mounted {
 
 impl Mounted {
     fn new(size: Size, keyboard: f64) -> Self {
+        Self::with_bar(size, keyboard, false)
+    }
+
+    fn with_bar(size: Size, keyboard: f64, tablet: bool) -> Self {
         provide_context(ime_bottom_inset(keyboard));
         let feed = Rc::new(RefCell::new(DemoFeed::manual()));
         let seam = InputSeam::new(Rc::clone(&feed) as SharedFeed);
@@ -94,6 +120,7 @@ impl Mounted {
                 emulator: Rc::clone(&emulator),
                 rail: rail.clone(),
                 fn_row,
+                tablet,
             }))
         });
         let mut root = RenderRoot::new();
@@ -197,6 +224,74 @@ impl Mounted {
         self.root
             .event(&mut self.state, &pointer(PointerPhase::Up, at));
         self.frame();
+    }
+}
+
+const FACE_MAX: f64 = 80.0;
+
+/// The fills and strokes of the cap face around one point.
+struct FacePaint {
+    at: Point,
+    fills: Vec<Color>,
+    strokes: Vec<Color>,
+}
+
+impl FacePaint {
+    fn covers(&self, bounds: Rect) -> bool {
+        bounds.contains(self.at) && bounds.width() < FACE_MAX && bounds.height() < FACE_MAX
+    }
+}
+
+impl PaintScene for FacePaint {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn fill_rounded_rect(&mut self, origin: Point, size: Size, _radius: f64, color: Color) {
+        if self.covers(Rect::from_origin_size(origin, size)) {
+            self.fills.push(color);
+        }
+    }
+    fn stroke_path(&mut self, origin: Point, path: &BezPath, _width: f64, brush: &Brush) {
+        if let Brush::Solid(color) = brush
+            && self.covers(path.bounding_box() + origin.to_vec2())
+        {
+            self.strokes.push(*color);
+        }
+    }
+}
+
+fn face_of(mounted: &mut Mounted, label: &str) -> (Vec<Color>, Vec<Color>) {
+    let mut paint = FacePaint {
+        at: mounted.centre(label),
+        fills: Vec::new(),
+        strokes: Vec::new(),
+    };
+    mounted.root.paint(&mut paint, ms(0.0));
+    (paint.fills, paint.strokes)
+}
+
+#[test]
+fn idle_latched_and_locked_modifiers_paint_apart_on_both_bars() {
+    let _serial = serial();
+    let _owner = setup();
+    let colors = Palette::from_theme(&frust_glyph::baseline());
+
+    for tablet in [false, true] {
+        let mut mounted = Mounted::with_bar(WIDE, 0.0, tablet);
+        let idle = face_of(&mut mounted, "Control");
+        mounted.tap_key("Control");
+        let latched = face_of(&mut mounted, "Control");
+        // The tablet cap only toggles the latch: a lock reaches it from another key source.
+        mounted.seam.cycle_latch(Modifier::Ctrl);
+        mounted.frame();
+        assert_eq!(mounted.seam.latch().ctrl, LatchState::Locked);
+        let locked = face_of(&mut mounted, "Control");
+
+        // The face is the last fill; a border is painted as a fill or a stroke around it.
+        assert_eq!(idle.0.last(), Some(&colors.raised));
+        assert!(!idle.0.contains(&colors.on_selected) && !idle.1.contains(&colors.on_selected));
+        assert_eq!(latched.0.last(), Some(&colors.selected));
+        assert!(latched.0.contains(&colors.on_selected) || latched.1.contains(&colors.on_selected));
+        assert_eq!(locked.0.last(), Some(&colors.on_selected));
     }
 }
 

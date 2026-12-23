@@ -198,7 +198,7 @@ pub(crate) fn mini_rail<State: 'static>(
     let colors = Palette::from_theme(&theme);
     let mark = |source: IconData, label: &str, active: bool, press: Rc<dyn Fn(&mut State)>| {
         let (fill, ink) = if active {
-            (colors.amber_faint, colors.amber)
+            (colors.selected, colors.on_selected)
         } else {
             (colors.base, colors.fg_dim)
         };

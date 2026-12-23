@@ -982,7 +982,6 @@ fn a_ctrl_tap_cycles_off_once_locked_off_with_three_looks() {
     mounted.set_bar(true);
     mounted.drain();
     let colors = palette();
-    let on_amber = frust_glyph::baseline().scheme().on_primary;
     let key = mounted.bounds("Control");
     let in_key = |scene: &RecScene, color| {
         rounded_in(scene, color)
@@ -992,20 +991,24 @@ fn a_ctrl_tap_cycles_off_once_locked_off_with_three_looks() {
 
     let rest = mounted.scene();
     assert_eq!(mounted.toggled("Control"), Some(Toggled::False));
-    assert!(!in_key(&rest, colors.amber) && !in_key(&rest, colors.amber_faint));
+    assert!(!in_key(&rest, colors.selected) && !in_key(&rest, colors.on_selected));
 
     mounted.tap_cap("Control");
     let once = mounted.scene();
     assert_eq!(mounted.seam.latch().ctrl, LatchState::Once);
     assert_eq!(mounted.toggled("Control"), Some(Toggled::True));
-    assert!(in_key(&once, colors.amber_faint), "the one-shot wash");
+    assert!(in_key(&once, colors.selected), "the one-shot fill");
+    assert!(!in_key(&once, colors.on_selected));
+    assert!(!in_key(&once, colors.amber) && !in_key(&once, colors.amber_faint));
 
     mounted.tap_cap("Control");
     let locked = mounted.scene();
     assert_eq!(mounted.seam.latch().ctrl, LatchState::Locked);
     assert_eq!(mounted.toggled("Control"), Some(Toggled::Mixed));
-    assert!(in_key(&locked, colors.amber), "the solid lock");
-    let underline = rounded_in(&locked, on_amber)
+    assert!(in_key(&locked, colors.on_selected), "the solid lock");
+    assert!(!in_key(&locked, colors.selected));
+    assert!(!in_key(&locked, colors.amber));
+    let underline = rounded_in(&locked, colors.surface)
         .into_iter()
         .any(|(_, s, _)| (s.width - 16.0).abs() < EPSILON && (s.height - 2.0).abs() < EPSILON);
     assert!(underline, "the lock's underline");
@@ -2724,7 +2727,8 @@ impl Mounted {
 fn chips(scene: &RecScene) -> Vec<(Point, Size)> {
     rounded_in(scene, palette().raised)
         .into_iter()
-        .filter(|(_, s, _)| (s.height - CHIP_HEIGHT).abs() < EPSILON)
+        // A latched rail key is as tall as a chip; only its width tells them apart.
+        .filter(|(_, s, _)| (s.height - CHIP_HEIGHT).abs() < EPSILON && s.width > KEY_SIZE)
         .map(|(o, s, _)| (o, s))
         .collect()
 }

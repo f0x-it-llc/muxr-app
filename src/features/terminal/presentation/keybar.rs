@@ -22,7 +22,7 @@ use crate::ui::palette::{Palette, active_theme};
 use crate::ui::spacing;
 
 use super::term::input::BarKey;
-use super::term::{InputSeam, ModifierLatch};
+use super::term::{InputSeam, LatchState, ModifierLatch};
 use super::widgets::card::CardInk;
 
 const CAP_RADIUS: f64 = 8.0;
@@ -76,6 +76,14 @@ fn arrow_mark(key: BarKey) -> Option<IconSource> {
         BarKey::Left => Some(icons::ARROW_BACK),
         BarKey::Right => Some(icons::ARROW_FORWARD),
         _ => None,
+    }
+}
+
+fn locked(key: BarKey, latch: ModifierLatch) -> bool {
+    match key {
+        BarKey::Ctrl => latch.ctrl == LatchState::Locked,
+        BarKey::Alt => latch.alt == LatchState::Locked,
+        _ => false,
     }
 }
 
@@ -244,8 +252,10 @@ impl<'a> Kit<'a> {
         on_press: Rc<dyn Fn(&mut State)>,
     ) -> KeyCapView<State> {
         let colors = &self.colors;
-        let (fill, border, ink) = if armed {
-            (colors.amber_faint, colors.amber_border, colors.amber)
+        let (fill, border, ink) = if locked(key, self.latch) {
+            (colors.on_selected, colors.on_selected, colors.surface)
+        } else if armed {
+            (colors.selected, colors.on_selected, colors.on_selected)
         } else if key.is_danger() {
             (
                 colors.raised,

@@ -144,7 +144,7 @@ pub(crate) fn status_row<State: 'static, F: Fn(&mut State) + 'static>(
     };
     // `.expand-btn.on{...}`, the same trio as `:hover`, which a touch screen has no notion of.
     let (fill, tint, border) = if fullscreen {
-        (colors.amber_faint, colors.amber, colors.amber_border)
+        (colors.selected, colors.on_selected, colors.selected_border)
     } else {
         (ink.expand_fill, colors.fg_muted, ink.card_border)
     };
