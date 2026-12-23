@@ -80,6 +80,7 @@ impl Preferences {
                 cursor_style: CursorStyle::Block,
                 theme_id: DEFAULT_THEME_ID.to_string(),
                 pane_gap_px: PANE_GAP_DEFAULT_PX,
+                pane_inset_px: PANE_INSET_DEFAULT_PX,
             },
             poll: PollPrefs {
                 layout_refresh_secs: DEFAULT_REFRESH_SECS,
@@ -103,14 +104,20 @@ pub struct AppearancePrefs {
     pub cursor_style: CursorStyle,
     /// Kept as stored even when no catalogue entry or entitlement covers it.
     pub theme_id: String,
-    /// Space between a pane's frame and its terminal content on the tablet workbench.
+    /// Space between neighbouring pane frames on the tablet workbench.
     pub pane_gap_px: u32,
+    /// Space between a pane's frame and its terminal content there.
+    pub pane_inset_px: u32,
 }
 
-/// The design's 12 px frame padding; the stepper walks 0 to the cap in steps of two.
+/// Each stepper walks 0 to its cap in steps of two.
 pub const PANE_GAP_DEFAULT_PX: u32 = 12;
 pub const PANE_GAP_MAX_PX: u32 = 32;
 pub const PANE_GAP_STEP_PX: u32 = 2;
+
+pub const PANE_INSET_DEFAULT_PX: u32 = 6;
+pub const PANE_INSET_MAX_PX: u32 = 32;
+pub const PANE_INSET_STEP_PX: u32 = 2;
 
 pub const FONT_SIZE_MIN_PX: u32 = 10;
 pub const FONT_SIZE_MAX_PX: u32 = 24;
@@ -259,7 +266,8 @@ mod tests {
         assert_eq!(prefs.appearance.font_family, "JetBrains Mono");
         assert_eq!(prefs.appearance.font_size_label(), "12px");
         assert_eq!(prefs.appearance.cursor_style.label(), "block");
-        assert_eq!(prefs.appearance.pane_gap_px, PANE_GAP_DEFAULT_PX);
+        assert_eq!(prefs.appearance.pane_gap_px, 12);
+        assert_eq!(prefs.appearance.pane_inset_px, 6);
         assert_eq!(prefs.appearance.theme_id, "muxr-dark");
         assert_eq!(prefs.poll.layout_refresh_label(), "every 3s");
         assert!(prefs.poll.bell_notifications);

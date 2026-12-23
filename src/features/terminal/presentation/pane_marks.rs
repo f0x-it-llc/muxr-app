@@ -13,13 +13,9 @@ pub struct PaneGap {
     pub bottom: f64,
 }
 
-/// Every frame's inset. A title notch and an agent chip are centred on the frame's top edge and
-/// about 20 px tall, so the top keeps both off the first row.
-pub const FRAME_INSET: PaneGap = PaneGap {
-    side: 12.0,
-    top: 12.0,
-    bottom: 8.0,
-};
+/// The least inset at the top: a title notch and an agent chip are centred on the frame's top edge
+/// and about 20 px tall, so this keeps both off the first row.
+pub const TOP_CLEARANCE_PX: u32 = 10;
 
 impl PaneGap {
     pub const NONE: PaneGap = PaneGap {
@@ -27,6 +23,15 @@ impl PaneGap {
         top: 0.0,
         bottom: 0.0,
     };
+
+    /// The inset a padding preference of `px` asks for: whole at the sides, two thirds below.
+    pub fn of(px: u32) -> Self {
+        PaneGap {
+            side: f64::from(px),
+            top: f64::from(px.max(TOP_CLEARANCE_PX)),
+            bottom: f64::from(px.saturating_mul(2) / 3),
+        }
+    }
 }
 
 /// The chip hangs this far in from the frame's right edge, as the design's `right:10px`.
@@ -370,6 +375,18 @@ mod tests {
     }
 
     #[test]
+    fn an_inset_keeps_the_top_clear_and_two_thirds_below() {
+        let of = |px| {
+            let gap = PaneGap::of(px);
+            (gap.side, gap.top, gap.bottom)
+        };
+        assert_eq!(of(0), (0.0, 10.0, 0.0));
+        assert_eq!(of(6), (6.0, 10.0, 4.0));
+        assert_eq!(of(12), (12.0, 12.0, 8.0));
+        assert_eq!(of(32), (32.0, 32.0, 21.0));
+    }
+
+    #[test]
     fn content_sits_twelve_in_at_the_sides_and_top_and_eight_above_the_bottom() {
         let frame = PixelRect {
             x: 100.0,
@@ -378,7 +395,7 @@ mod tests {
             height: 300.0,
         };
         assert_eq!(
-            content_box(frame, FRAME_INSET),
+            content_box(frame, PaneGap::of(12)),
             PixelRect {
                 x: 112.0,
                 y: 62.0,
@@ -391,9 +408,11 @@ mod tests {
     #[test]
     fn the_frame_top_clears_the_grid_by_the_notch_half() {
         const NOTCH_HALF_PX: f64 = 10.0;
-        let marks = pane_marks(&three(), geo(), false, false, false, FRAME_INSET);
-        for mark in marks.iter().filter(|mark| mark.rect.y == 0.0) {
-            assert!(mark.frame.y + NOTCH_HALF_PX <= mark.rect.y, "{mark:?}");
+        for px in [0, 6, 12, 32] {
+            let marks = pane_marks(&three(), geo(), false, false, false, PaneGap::of(px));
+            for mark in marks.iter().filter(|mark| mark.rect.y == 0.0) {
+                assert!(mark.frame.y + NOTCH_HALF_PX <= mark.rect.y, "{mark:?}");
+            }
         }
     }
 
@@ -405,7 +424,7 @@ mod tests {
 
     #[test]
     fn the_gap_grows_the_frame_fully_on_the_grid_border_and_by_half_between_panes() {
-        let marks = pane_marks(&three(), geo(), false, false, false, FRAME_INSET);
+        let marks = pane_marks(&three(), geo(), false, false, false, PaneGap::of(12));
         assert_eq!(
             marks[0].frame,
             PixelRect {
@@ -437,7 +456,7 @@ mod tests {
     fn a_pane_attached_frame_wraps_the_whole_grid_and_counts_as_focused() {
         let mut panes = three();
         panes[2].focused = false;
-        let marks = pane_marks(&panes, geo(), false, false, true, FRAME_INSET);
+        let marks = pane_marks(&panes, geo(), false, false, true, PaneGap::of(12));
         assert!(marks[0].focused);
         assert_eq!(
             marks[0].frame,

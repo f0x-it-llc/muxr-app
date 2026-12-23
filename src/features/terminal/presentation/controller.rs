@@ -108,6 +108,8 @@ pub struct TerminalController {
     pub font_size: RwSignal<f32>,
     /// The distance between neighbouring pane frames on the workbench stage, in logical pixels.
     pub pane_gap_px: RwSignal<u32>,
+    /// The distance between a pane's frame and its content there.
+    pub pane_inset_px: RwSignal<u32>,
     pub font_family: RwSignal<FontFamily>,
     /// Resolved once by the factory, never per poll tick.
     preferences: Arc<dyn PreferencesRepository + Send + Sync>,
@@ -182,8 +184,8 @@ pub struct AttachTarget {
 
 /// Transcribed from settings' `Preferences::defaults()`.
 const DEFAULT_LIVE_FONT_SIZE: f32 = 12.0;
-/// The design's frame padding, shown until the preference read lands.
 const DEFAULT_PANE_GAP_PX: u32 = 12;
+const DEFAULT_PANE_INSET_PX: u32 = 6;
 
 /// `PreferencesRepository` has no push seam; `sessions`' own 3s cadence.
 const APPEARANCE_POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -428,6 +430,7 @@ impl TerminalController {
             cursor_style: RwSignal::new(term::CursorStyle::Block),
             font_size: RwSignal::new(DEFAULT_LIVE_FONT_SIZE),
             pane_gap_px: RwSignal::new(DEFAULT_PANE_GAP_PX),
+            pane_inset_px: RwSignal::new(DEFAULT_PANE_INSET_PX),
             font_family: RwSignal::new(fonts::default_terminal_family()),
             preferences,
             appearance_writes: AtomicU64::new(0),
@@ -2498,6 +2501,10 @@ impl TerminalController {
         }
         if self.pane_gap_px.get_untracked() != prefs.appearance.pane_gap_px {
             self.pane_gap_px.set(prefs.appearance.pane_gap_px);
+            wrote = true;
+        }
+        if self.pane_inset_px.get_untracked() != prefs.appearance.pane_inset_px {
+            self.pane_inset_px.set(prefs.appearance.pane_inset_px);
             wrote = true;
         }
         let font_family = fonts::resolve_terminal_family(&prefs.appearance.font_family);
@@ -6557,6 +6564,7 @@ mod tests {
             cursor_style: SettingsCursorStyle::Block,
             theme_id: "muxr-dark".to_string(),
             pane_gap_px: 12,
+            pane_inset_px: 6,
         }));
 
         block_on(c.refresh_appearance());
@@ -6585,6 +6593,7 @@ mod tests {
             cursor_style: SettingsCursorStyle::Block,
             theme_id: "muxr-dark".to_string(),
             pane_gap_px: 12,
+            pane_inset_px: 6,
         }));
 
         block_on(c.refresh_appearance());
@@ -6609,6 +6618,24 @@ mod tests {
         block_on(c.refresh_appearance());
 
         assert_eq!(c.pane_gap_px.get_untracked(), 4);
+        assert_eq!(c.pane_inset_px.get_untracked(), 6);
+    }
+
+    #[test]
+    fn refresh_appearance_follows_the_stored_pane_inset() {
+        let prefs = Arc::new(MockPreferencesRepository::seeded());
+        let c = controller_over(&prefs);
+        assert_eq!(c.pane_inset_px.get_untracked(), 6);
+        let stored = AppearancePrefs {
+            pane_inset_px: 20,
+            ..Preferences::defaults().appearance
+        };
+        let _ = block_on(prefs.save_appearance(stored));
+
+        block_on(c.refresh_appearance());
+
+        assert_eq!(c.pane_inset_px.get_untracked(), 20);
+        assert_eq!(c.pane_gap_px.get_untracked(), 12);
     }
 
     #[test]
@@ -6621,6 +6648,7 @@ mod tests {
             cursor_style: SettingsCursorStyle::Block,
             theme_id: "muxr-dark".to_string(),
             pane_gap_px: 12,
+            pane_inset_px: 6,
         }));
 
         block_on(c.refresh_appearance());

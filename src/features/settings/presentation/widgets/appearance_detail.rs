@@ -1,5 +1,5 @@
-//! The terminal and appearance section of the workbench settings: preview, size, cursor and pane
-//! spacing, the Muxr Pro card on a free account, then the font list and themes. A wide stage puts
+//! The terminal and appearance section of the workbench settings: preview, size, cursor, pane
+//! spacing and padding, the Muxr Pro card on a free account, then the font list and themes. A wide stage puts
 //! the controls and fonts on the left, the card and themes on the right.
 
 use std::rc::Rc;
@@ -12,7 +12,7 @@ use frust_glyph::{glyph_stepper, segmented_control};
 
 use crate::features::settings::domain::entities::{
     AppearancePrefs, CursorStyle, FONT_SIZE_MAX_PX, FONT_SIZE_MIN_PX, PANE_GAP_MAX_PX,
-    PANE_GAP_STEP_PX, font_size_label,
+    PANE_GAP_STEP_PX, PANE_INSET_MAX_PX, PANE_INSET_STEP_PX, font_size_label,
 };
 use crate::features::settings::presentation::app_pages::AppSettingsState;
 use crate::ui::palette::{Palette, active_theme, inked};
@@ -30,6 +30,8 @@ use super::theme_row::{ThemeRow, theme_card, theme_switch};
 const PINCH_CAPTION: &str = "or pinch in a pane";
 const GAP_CAPTION: &str = "pane spacing";
 const GAP_SUBLINE: &str = "space between pane frames; applies to the tablet layout";
+const INSET_CAPTION: &str = "pane padding";
+const INSET_SUBLINE: &str = "space inside each pane frame; applies to the tablet layout";
 const UPGRADE_TITLE: &str = "Muxr Pro";
 const UPGRADE_COPY: &str = "Every theme, more servers and the server monitor. One-time purchase.";
 const UPGRADE_LABEL: &str = "Upgrade";
@@ -151,7 +153,7 @@ fn group_caption(label: &str, colors: &Palette) -> AnyView<AppSettingsState> {
     ))
 }
 
-/// Font size, cursor and pane spacing, each under its caption.
+/// Font size, cursor, pane spacing and pane padding, each under its caption.
 fn control_blocks(detail: &TerminalDetail<'_>, colors: &Palette) -> Vec<AnyView<AppSettingsState>> {
     vec![
         any(caption("font size", colors)),
@@ -160,6 +162,8 @@ fn control_blocks(detail: &TerminalDetail<'_>, colors: &Palette) -> Vec<AnyView<
         cursor_row(detail.prefs.cursor_style),
         group_caption(GAP_CAPTION, colors),
         gap_row(detail.prefs.pane_gap_px, colors),
+        group_caption(INSET_CAPTION, colors),
+        inset_row(detail.prefs.pane_inset_px, colors),
     ]
 }
 
@@ -249,18 +253,45 @@ fn size_row(prefs: &AppearancePrefs, colors: &Palette) -> AnyView<AppSettingsSta
 }
 
 fn gap_row(gap_px: u32, colors: &Palette) -> AnyView<AppSettingsState> {
+    pane_px_row(
+        gap_px,
+        (PANE_GAP_MAX_PX, PANE_GAP_STEP_PX),
+        GAP_SUBLINE,
+        colors,
+        |state, value| state.actions.set_pane_gap(value as u32),
+    )
+}
+
+fn inset_row(inset_px: u32, colors: &Palette) -> AnyView<AppSettingsState> {
+    pane_px_row(
+        inset_px,
+        (PANE_INSET_MAX_PX, PANE_INSET_STEP_PX),
+        INSET_SUBLINE,
+        colors,
+        |state, value| state.actions.set_pane_inset(value as u32),
+    )
+}
+
+/// A stepper from zero to `max` in `step`s beside its subline.
+fn pane_px_row(
+    px: u32,
+    (max, step): (u32, u32),
+    subline: &'static str,
+    colors: &Palette,
+    on_change: fn(&mut AppSettingsState, f64),
+) -> AnyView<AppSettingsState> {
     let theme = active_theme();
-    let stepper = glyph_stepper::<AppSettingsState>(f64::from(gap_px))
-        .range(0.0, f64::from(PANE_GAP_MAX_PX))
-        .step(f64::from(PANE_GAP_STEP_PX))
+    let stepper = glyph_stepper::<AppSettingsState>(f64::from(px))
+        .range(0.0, f64::from(max))
+        .step(f64::from(step))
         .width(VALUE_WIDTH)
         .format(|value| font_size_label(value as u32))
-        .on_change(|state: &mut AppSettingsState, value| state.actions.set_pane_gap(value as u32));
+        .on_change(on_change);
     any(centered_row(vec![
         inflexible(stepper),
         flexible(
             1,
-            text(GAP_SUBLINE).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
+            text(subline).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
         ),
     ])
     .gap(spacing::BASE))

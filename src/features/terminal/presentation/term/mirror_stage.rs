@@ -14,7 +14,7 @@ use frust::authoring::{
 };
 
 use super::super::pane_marks::{
-    AreaCells, FRAME_INSET, PaneMark, PixelRect, content_box, placed_mark, proportional_frame,
+    AreaCells, PaneGap, PaneMark, PixelRect, content_box, placed_mark, proportional_frame,
 };
 use super::geometry::{CellGeometry, MAX_CELLS_PER_AXIS, measure_cell, solve_cell_geometry};
 use super::style::CellStyle;
@@ -46,6 +46,8 @@ pub struct StageSpec {
     pub panes: Vec<StagePane>,
     /// Pixels between neighbouring frames.
     pub separation: f64,
+    /// Between each frame and its content.
+    pub inset: PaneGap,
     pub family: FontFamily,
     /// The chosen type size.
     pub font_size: f32,
@@ -206,7 +208,7 @@ fn attached_grid(
         .iter()
         .zip(frames)
         .find(|(pane, _)| pane.attached)?;
-    let inner = content_box(*frame, FRAME_INSET);
+    let inner = content_box(*frame, spec.inset);
     Some((box_cells(inner, cell), inner))
 }
 
@@ -324,7 +326,7 @@ impl MirrorStageWidget {
             .iter()
             .zip(frames)
             .map(|(pane, frame)| {
-                let (cols, rows) = box_cells(content_box(*frame, FRAME_INSET), arranged.cell);
+                let (cols, rows) = box_cells(content_box(*frame, spec.inset), arranged.cell);
                 let at = AreaCells {
                     cols: u32::from(cols),
                     rows: u32::from(rows),
@@ -333,7 +335,7 @@ impl MirrorStageWidget {
                 placed_mark(
                     pane.pane_id,
                     *frame,
-                    FRAME_INSET,
+                    spec.inset,
                     at,
                     pane.attached,
                     pane.agent.clone(),
@@ -377,15 +379,15 @@ impl MirrorStageWidget {
             width: size.width,
             height: size.height,
         };
-        let inner = content_box(whole, FRAME_INSET);
+        let inner = content_box(whole, spec.inset);
         let grid =
             solve_cell_geometry(Size::new(inner.width, inner.height), spec.font_size, |px| {
                 measure_cell(ctx, px, &spec.family)
             });
         // The frame hugs the grid, as it does where no mirror was ever up.
         let frame = PixelRect {
-            width: grid.grid_width() + FRAME_INSET.side * 2.0,
-            height: grid.grid_height() + FRAME_INSET.top + FRAME_INSET.bottom,
+            width: grid.grid_width() + spec.inset.side * 2.0,
+            height: grid.grid_height() + spec.inset.top + spec.inset.bottom,
             ..whole
         };
         let at = AreaCells {
@@ -402,7 +404,7 @@ impl MirrorStageWidget {
                 placed_mark(
                     pane.pane_id,
                     frame,
-                    FRAME_INSET,
+                    spec.inset,
                     at,
                     true,
                     pane.agent.clone(),
@@ -515,6 +517,7 @@ pub enum TileBody {
 
 pub struct PaneTileView {
     pub body: TileBody,
+    pub inset: PaneGap,
     /// The stage well behind a mirror smaller than its box.
     pub fill: Color,
     pub ink: Color,
@@ -525,6 +528,7 @@ pub struct PaneTileView {
 pub struct PaneTileWidget {
     grid: Option<ChildPod>,
     not_shown: bool,
+    inset: PaneGap,
     placeholder: Option<TextLayout>,
     fill: Color,
     ink: Color,
@@ -547,6 +551,7 @@ impl<State: 'static> View<State> for PaneTileView {
         PaneTileWidget {
             grid: self.grid().map(|grid| build_child::<State, _>(grid, ctx)),
             not_shown: matches!(self.body, TileBody::NotShown),
+            inset: self.inset,
             placeholder: None,
             fill: self.fill,
             ink: self.ink,
@@ -582,6 +587,10 @@ impl<State: 'static> View<State> for PaneTileView {
             element.ink = self.ink;
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
+        if element.inset != self.inset {
+            element.inset = self.inset;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
         element.origin = Rc::clone(&self.origin);
         flags
     }
@@ -601,7 +610,7 @@ impl PaneTileWidget {
             width: size.width,
             height: size.height,
         };
-        content_box(frame, FRAME_INSET)
+        content_box(frame, self.inset)
     }
 }
 
@@ -699,6 +708,7 @@ mod tests {
                 })
                 .collect(),
             separation: 0.0,
+            inset: PaneGap::of(12),
             family: FontFamily::default(),
             font_size: 14.0,
             solo: false,

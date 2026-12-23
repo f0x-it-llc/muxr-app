@@ -6274,47 +6274,77 @@ mod workbench_settings {
         let mut wb = Wb::connected(FULL);
         wb.switch(&app_at("terminal"));
         assert!(wb.shows("PANE SPACING"), "{}", wb.digest());
-        let gap_stepper = |wb: &Wb| {
-            wb.root
+        assert!(wb.shows("space between pane frames; applies to the tablet layout"));
+        let gap = || stored().appearance.pane_gap_px;
+        assert_eq!(gap(), 12, "the design's spacing until it is changed");
+        a_px_stepper_walks_in_twos_and_holds_at_zero(&mut wb, 1, &gap, |prefs| AppearancePrefs {
+            pane_gap_px: 0,
+            ..prefs
+        });
+        assert_eq!(stored().appearance.pane_inset_px, 6);
+    }
+
+    #[test]
+    fn the_pane_padding_stepper_walks_in_twos_and_leaves_the_spacing_alone() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("terminal"));
+        assert!(wb.shows("PANE PADDING"), "{}", wb.digest());
+        assert!(wb.shows("space inside each pane frame; applies to the tablet layout"));
+        let padding = || stored().appearance.pane_inset_px;
+        assert_eq!(padding(), 6);
+        a_px_stepper_walks_in_twos_and_holds_at_zero(&mut wb, 2, &padding, |prefs| {
+            AppearancePrefs {
+                pane_inset_px: 0,
+                ..prefs
+            }
+        });
+        assert_eq!(stored().appearance.pane_gap_px, 12);
+    }
+
+    /// Steps the `nth` stepper up, back down, and then below the zero that `zeroed` stores.
+    fn a_px_stepper_walks_in_twos_and_holds_at_zero(
+        wb: &mut Wb,
+        nth: usize,
+        value: &dyn Fn() -> u32,
+        zeroed: AppearanceEdit,
+    ) {
+        let ends = |wb: &Wb| {
+            let b = wb
+                .root
                 .semantics()
                 .nodes
                 .iter()
                 .filter(|(_, node)| node.role() == Role::SpinButton)
                 .filter_map(|(_, node)| node.bounds())
-                .nth(1)
-                .expect("the second stepper is the pane spacing")
+                .nth(nth)
+                .expect("the stepper");
+            let middle = (b.y0 + b.y1) / 2.0;
+            (
+                Point::new(b.x0 + 14.0, middle),
+                Point::new(b.x1 - 14.0, middle),
+            )
         };
-        let gap = || stored().appearance.pane_gap_px;
-        assert_eq!(gap(), 12, "the design's spacing until it is changed");
-        let plus = |wb: &Wb| {
-            let b = gap_stepper(wb);
-            Point::new(b.x1 - 14.0, (b.y0 + b.y1) / 2.0)
-        };
-        let minus = |wb: &Wb| {
-            let b = gap_stepper(wb);
-            Point::new(b.x0 + 14.0, (b.y0 + b.y1) / 2.0)
-        };
-        let at = plus(&wb);
-        wb.tap_at(at);
-        wb.until("the step up", |_| gap() == 14);
-        let at = minus(&wb);
-        wb.tap_at(at);
-        wb.until("the step down", |_| gap() == 12);
+        let start = value();
+        let (_, plus) = ends(wb);
+        wb.tap_at(plus);
+        wb.until("the step up", |_| value() == start + 2);
+        let (minus, _) = ends(wb);
+        wb.tap_at(minus);
+        wb.until("the step down", |_| value() == start);
 
         let repository = expect_preferences_repository();
-        let zero = AppearancePrefs {
-            pane_gap_px: 0,
-            ..stored().appearance
-        };
+        let zero = zeroed(stored().appearance);
         block_on_theme(async move { repository.save_appearance(zero).await })
             .expect("the mock store never fails");
         wb.switch(&app_at("behaviour"));
         wb.switch(&app_at("terminal"));
-        wb.until("the stored gap", |wb| wb.shows("0px"));
-        let at = minus(&wb);
-        wb.tap_at(at);
+        wb.until("the stored zero", |wb| wb.shows("0px"));
+        let (minus, _) = ends(wb);
+        wb.tap_at(minus);
         wb.pump();
-        assert_eq!(gap(), 0, "the stepper holds at no spacing");
+        assert_eq!(value(), 0, "the stepper holds at zero");
     }
 
     #[test]
@@ -6606,8 +6636,8 @@ mod workbench_settings {
         wb
     }
 
-    /// The tops of the size stepper, the cursor control and the pane spacing stepper.
-    fn control_tops(wb: &Wb) -> [f64; 3] {
+    /// The tops of the size stepper, the cursor control, the pane spacing and the pane padding.
+    fn control_tops(wb: &Wb) -> [f64; 4] {
         let tops = |role: Role| -> Vec<f64> {
             wb.root
                 .semantics()
@@ -6619,7 +6649,7 @@ mod workbench_settings {
                 .collect()
         };
         let steppers = tops(Role::SpinButton);
-        assert_eq!(steppers.len(), 2, "{}", wb.digest());
+        assert_eq!(steppers.len(), 3, "{}", wb.digest());
         let cursor = wb
             .root
             .semantics()
@@ -6629,7 +6659,7 @@ mod workbench_settings {
             .and_then(|(_, node)| node.bounds())
             .expect("the cursor control")
             .y0;
-        [steppers[0], cursor, steppers[1]]
+        [steppers[0], cursor, steppers[1], steppers[2]]
     }
 
     #[test]
@@ -6637,12 +6667,15 @@ mod workbench_settings {
         let _g = serial();
         let _ambient = setup();
         let wb = stacked_terminal_page();
-        let [size, cursor, gap] = control_tops(&wb);
+        let [size, cursor, gap, padding] = control_tops(&wb);
         let upgrade = button_bounds(&wb, "Upgrade");
         let font = button_bounds(&wb, "JetBrains Mono");
         let theme = button_bounds(&wb, "Muxr Dark");
-        assert!(size < cursor && cursor < gap, "{size} {cursor} {gap}");
-        assert!(gap < upgrade.y0, "{gap} {upgrade:?}");
+        assert!(
+            size < cursor && cursor < gap && gap < padding,
+            "{size} {cursor} {gap} {padding}"
+        );
+        assert!(padding < upgrade.y0, "{padding} {upgrade:?}");
         assert!(upgrade.y1 < font.y0, "{upgrade:?} {font:?}");
         assert!(font.y1 < theme.y0, "{font:?} {theme:?}");
     }
@@ -6656,11 +6689,14 @@ mod workbench_settings {
         let pro = expect_pro_controller();
         spawn_local(async move { pro.refresh().await });
         wb.until("the card to leave", |wb| !wb.listed("Upgrade"));
-        let [size, cursor, gap] = control_tops(&wb);
+        let [size, cursor, gap, padding] = control_tops(&wb);
         let font = button_bounds(&wb, "JetBrains Mono");
         let theme = button_bounds(&wb, "Muxr Dark");
-        assert!(size < cursor && cursor < gap, "{size} {cursor} {gap}");
-        assert!(gap < font.y0, "{gap} {font:?}");
+        assert!(
+            size < cursor && cursor < gap && gap < padding,
+            "{size} {cursor} {gap} {padding}"
+        );
+        assert!(padding < font.y0, "{padding} {font:?}");
         assert!(font.y1 < theme.y0, "{font:?} {theme:?}");
     }
 

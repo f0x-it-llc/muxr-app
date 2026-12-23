@@ -18,7 +18,7 @@ use crate::features::terminal::domain::entities::{AgentMark, PaneEntry};
 use crate::ui::agent_marks::status_tone;
 use crate::ui::palette::{Palette, active_theme, inked};
 
-use super::super::pane_marks::{FRAME_INSET, PaneMark, pane_marks};
+use super::super::pane_marks::{PaneGap, PaneMark, pane_marks};
 use super::super::term::SelectionSeam;
 
 const CHIP_PAD_X: f64 = 8.0;
@@ -42,6 +42,8 @@ pub struct MarksSpec {
     pub tab_fullscreen: bool,
     pub floating_visible: bool,
     pub pane_attached: bool,
+    /// Between a frame and its cells; frames placed by a layout already carry theirs.
+    pub inset: PaneGap,
     /// Draws the veil that takes the grid to half strength.
     pub dim: bool,
     pub now_unix_s: u64,
@@ -291,7 +293,7 @@ impl Widget for PaneMarksWidget {
                 spec.tab_fullscreen,
                 spec.floating_visible,
                 spec.pane_attached,
-                FRAME_INSET,
+                spec.inset,
             );
             geometry.grid_size()
         };
@@ -491,16 +493,18 @@ mod tests {
             cols: 100,
             agent: None,
         };
-        let marks = pane_marks(
-            std::slice::from_ref(&pane),
-            geo,
-            false,
-            false,
-            false,
-            FRAME_INSET,
-        );
-        let notch = notch_of(marks[0].frame.x, marks[0].frame.y, Size::new(30.0, 16.0));
-        assert!(notch.y1 <= marks[0].rect.y, "{notch:?}");
+        for px in [0, 6, 12] {
+            let marks = pane_marks(
+                std::slice::from_ref(&pane),
+                geo,
+                false,
+                false,
+                false,
+                PaneGap::of(px),
+            );
+            let notch = notch_of(marks[0].frame.x, marks[0].frame.y, Size::new(30.0, 16.0));
+            assert!(notch.y1 <= marks[0].rect.y, "{notch:?}");
+        }
     }
 
     #[test]

@@ -49,7 +49,7 @@ use super::controller::{LiveSession, TerminalController, pinch_opens_map, tab_sh
 use super::keybar;
 use super::keyrail::{KeyRail, key_rail};
 use super::mirrors::{PaneMirrorSnapshot, PaneMirrors};
-use super::pane_marks::{AreaCells, FRAME_INSET, PaneGap};
+use super::pane_marks::{AreaCells, PaneGap};
 use super::term;
 use super::term::mirror_stage::{
     MirrorStageView, PaneTileView, StagePane, StageSeam, StageSpec, TileBody,
@@ -786,6 +786,11 @@ impl Component for TerminalScreen {
             }
         };
 
+        let inset = if workbench {
+            PaneGap::of(controller.pane_inset_px.get())
+        } else {
+            PaneGap::NONE
+        };
         let body = match state.live.as_ref() {
             Some(_) if pane_gone => EitherOf3::C(no_pane_body(!tablet)),
             Some(session) => {
@@ -838,6 +843,7 @@ impl Component for TerminalScreen {
                             .is_some_and(|tab| tab.floating_panes_visible),
                         panes: tab.map(|tab| tab.panes).unwrap_or_default(),
                         pane_attached: controller.is_pane_attached(),
+                        inset,
                         dim: link == Some(LinkStatus::Reconnecting),
                         now_unix_s: now_unix_s(),
                         ink: MarksInk::from_palette(&colors),
@@ -874,7 +880,7 @@ impl Component for TerminalScreen {
                 // The pane's title stays readable to assistive tech though no row draws it.
                 frust::Padding(
                     // Each mirrored frame insets its own content.
-                    workbench_grid_insets(if mirrored { PaneGap::NONE } else { FRAME_INSET }),
+                    workbench_grid_insets(if mirrored { PaneGap::NONE } else { inset }),
                     frust::semantics(body).value(title.clone()),
                 ),
             ));
@@ -1051,6 +1057,7 @@ fn mirror_stage(
         let origin = state.stage.tile_origin(pane_id);
         let tile = PaneTileView {
             body,
+            inset: marks.inset,
             fill: marks.ink.notch,
             ink: marks.ink.title,
             origin: Rc::clone(&origin),
@@ -1087,6 +1094,7 @@ fn mirror_stage(
         area: (snapshot.area.cols, snapshot.area.rows),
         panes,
         separation: f64::from(controller.pane_gap_px.get()),
+        inset: marks.inset,
         family,
         font_size: controller.font_size.get(),
         solo: zoomed || marks.tab_fullscreen,

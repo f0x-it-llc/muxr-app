@@ -697,6 +697,16 @@ impl AppActions {
         spawn_local(async move { controller.set_appearance(next).await });
     }
 
+    /// Persists a padding the stepper asked for, clamped as the gap is.
+    pub(super) fn set_pane_inset(&self, px: u32) {
+        let controller = Arc::clone(&self.controller);
+        let next = AppearancePrefs {
+            pane_inset_px: px,
+            ..controller.appearance_untracked()
+        };
+        spawn_local(async move { controller.set_appearance(next).await });
+    }
+
     pub(super) fn set_refresh(&self, index: usize) {
         self.pick(PickerKind::LayoutRefresh, index);
     }

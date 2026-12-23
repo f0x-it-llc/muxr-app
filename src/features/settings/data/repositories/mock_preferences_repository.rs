@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use crate::failure::AppFailure;
 use crate::features::settings::domain::entities::{
-    AppearancePrefs, CursorStyle, PANE_GAP_MAX_PX, PollPrefs, Preferences, WorkbenchPrefs,
+    AppearancePrefs, CursorStyle, PANE_GAP_MAX_PX, PANE_INSET_MAX_PX, PollPrefs, Preferences,
+    WorkbenchPrefs,
 };
 use crate::features::settings::domain::repositories::PreferencesRepository;
 
@@ -57,6 +58,12 @@ fn validate_appearance(prefs: &AppearancePrefs) -> Result<(), AppFailure> {
         return Err(AppFailure::Internal(format!(
             "save_appearance: pane gap {} past the cap",
             prefs.pane_gap_px
+        )));
+    }
+    if prefs.pane_inset_px > PANE_INSET_MAX_PX {
+        return Err(AppFailure::Internal(format!(
+            "save_appearance: pane inset {} past the cap",
+            prefs.pane_inset_px
         )));
     }
     // Exhaustive so a variant added without being offered fails to compile.
@@ -152,6 +159,7 @@ mod tests {
             cursor_style: CursorStyle::Bar,
             theme_id: Preferences::defaults().appearance.theme_id,
             pane_gap_px: 12,
+            pane_inset_px: 6,
         };
 
         let stored = block_on(repo.save_appearance(next.clone())).expect("save");

@@ -528,6 +528,7 @@ fn a_settings_change_reaches_the_live_panes_widget_inputs() {
                 cursor_style: SettingsCursorStyle::Underline,
                 theme_id: "muxr-dark".to_string(),
                 pane_gap_px: 12,
+                pane_inset_px: 6,
             })
             .await;
     }));
@@ -585,6 +586,7 @@ fn an_idle_poll_with_unchanged_prefs_writes_nothing() {
                 cursor_style: SettingsCursorStyle::Underline,
                 theme_id: "muxr-dark".to_string(),
                 pane_gap_px: 12,
+                pane_inset_px: 6,
             })
             .await;
     }));

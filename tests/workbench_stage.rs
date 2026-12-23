@@ -18,7 +18,9 @@ use muxr::features::terminal::presentation::controller::TerminalController;
 
 use muxr::agents::AgentStatus;
 use muxr::connection::{CAP_PANE_STREAMS, ConnectTarget, TrustMode, expect_connection_controller};
-use muxr::features::settings::domain::entities::{PANE_GAP_MAX_PX, WorkbenchPrefs};
+use muxr::features::settings::domain::entities::{
+    PANE_GAP_MAX_PX, PANE_INSET_MAX_PX, WorkbenchPrefs,
+};
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
 };
@@ -33,7 +35,7 @@ use muxr::features::terminal::domain::pane_feed::{
 use muxr::features::terminal::presentation::pages::{
     debug_controller, debug_live_probe, debug_page_metrics,
 };
-use muxr::features::terminal::presentation::pane_marks::{FRAME_INSET, pane_marks};
+use muxr::features::terminal::presentation::pane_marks::{PaneGap, pane_marks};
 use muxr::features::terminal::presentation::term::geometry::CellGeometry;
 use muxr::features::terminal::presentation::term::widget::debug_mirror_shapes;
 use muxr::features::terminal::presentation::workbench_keybar::EXIT_IMMERSIVE_KEY;
@@ -749,7 +751,7 @@ fn marks_sit_at_the_models_rects_and_follow_a_resize() {
         let scene = h.settle();
         let geo = geometry();
         let tab = controller.effective_tab_entry().expect("a tab");
-        let marks = pane_marks(&tab.panes, geo, false, false, false, FRAME_INSET);
+        let marks = pane_marks(&tab.panes, geo, false, false, false, inset());
         let mark = &marks[focused];
         let origin = grid_origin(h);
         let (x, y) = (origin.x + mark.frame.x, origin.y + mark.frame.y);
@@ -783,9 +785,28 @@ fn marks_sit_at_the_models_rects_and_follow_a_resize() {
     );
 }
 
+/// The padding preference as the inset of every frame.
+fn inset() -> PaneGap {
+    let controller = debug_controller().expect("mounted");
+    PaneGap::of(controller.pane_inset_px.get_untracked())
+}
+
+/// A padding preference and the (side, top, bottom) pixels it leaves inside a frame.
+const PADDINGS: [(u32, (f64, f64, f64)); 3] = [
+    (6, (6.0, 10.0, 4.0)),
+    (12, (12.0, 12.0, 8.0)),
+    (0, (0.0, 10.0, 0.0)),
+];
+
 /// The frame stroked around `grid`: its content sits the inset in from the top left corner.
 fn frame_around(scene: &RecScene, grid: Rect) -> Rect {
-    let corner = Point::new(grid.x0 - FRAME_INSET.side, grid.y0 - FRAME_INSET.top);
+    frame_at(
+        scene,
+        Point::new(grid.x0 - inset().side, grid.y0 - inset().top),
+    )
+}
+
+fn frame_at(scene: &RecScene, corner: Point) -> Rect {
     let (at, size) = scene
         .strokes
         .iter()
@@ -796,7 +817,7 @@ fn frame_around(scene: &RecScene, grid: Rect) -> Rect {
 }
 
 #[test]
-fn the_inset_holds_the_single_grid_inside_its_frame_and_the_preference_never_moves_it() {
+fn the_inset_holds_the_single_grid_inside_its_frame_and_the_spacing_never_moves_it() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::attached(TABLET, plain());
@@ -810,9 +831,9 @@ fn the_inset_holds_the_single_grid_inside_its_frame_and_the_preference_never_mov
     let frame = frame_around(&h.settle(), grid);
     let first = controller.effective_tab_entry().expect("a tab").panes[0].clone();
     // Whole at the grid's border on the left, half on the side it shares.
-    let width = f64::from(first.cols) * geometry().width + FRAME_INSET.side * 1.5;
+    let width = f64::from(first.cols) * geometry().width + inset().side * 1.5;
     assert!((frame.width() - width).abs() < 0.01, "{frame:?} {width}");
-    let height = grid.height() + FRAME_INSET.top + FRAME_INSET.bottom;
+    let height = grid.height() + inset().top + inset().bottom;
     assert!((frame.height() - height).abs() < 0.01, "{frame:?} {height}");
 
     for px in [0, PANE_GAP_MAX_PX] {
@@ -823,6 +844,68 @@ fn the_inset_holds_the_single_grid_inside_its_frame_and_the_preference_never_mov
         assert_eq!(controller.grid_size(), cells);
         assert_eq!(feed.borrow().last_resize(), resized);
     }
+}
+
+/// Each distinct size the replay is told of over a run of frames, starting at the one it holds.
+fn resizes(h: &mut Harness) -> Vec<Option<(u16, u16)>> {
+    let feed = debug_live_probe().expect("live").feed.expect("a replay");
+    let runtime = ReactiveRuntime::get().expect("setup ran");
+    let mut sent = vec![feed.borrow().last_resize()];
+    for _ in 0..60 {
+        runtime.pump_local();
+        h.frame();
+        sent.push(feed.borrow().last_resize());
+    }
+    sent.dedup();
+    sent
+}
+
+/// Every padding in turn over a stage showing one grid: the frame stays at the stage's corner, its
+/// content moves in, and the attach hears of its new cells once. `relaid` answers a resize as the
+/// server does.
+fn padding_moves_the_one_grid(
+    h: &mut Harness,
+    controller: &TerminalController,
+    relaid: impl Fn(&TerminalController),
+) {
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.01, "{a} != {b}");
+    let mut corner = None;
+    let mut seen = vec![controller.grid_size()];
+    for (px, (side, top, bottom)) in PADDINGS {
+        let before = controller.grid_size();
+        controller.pane_inset_px.set(px);
+        let sent = resizes(h);
+        let cells = controller.grid_size();
+        assert!(sent.len() <= 2, "padding {px}: {sent:?}");
+        assert_eq!(sent.first(), Some(&before), "padding {px}");
+        assert_eq!(sent.last(), Some(&cells), "padding {px}");
+        seen.push(cells);
+        relaid(controller);
+
+        let grid = interactive_grid(h);
+        let at = Point::new(grid.x0 - side, grid.y0 - top);
+        let frame = frame_at(&h.settle(), at);
+        near(frame.y1 - grid.y1, bottom);
+        let first = *corner.get_or_insert(at);
+        near(at.x, first.x);
+        near(at.y, first.y);
+    }
+    seen.dedup();
+    assert!(seen.len() >= 3, "the cells follow the padding: {seen:?}");
+}
+
+#[test]
+fn the_padding_moves_the_single_grid_inside_its_frame_in_one_resize() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let controller = go_live(&mut h);
+    assert_eq!(controller.pane_inset_px.get_untracked(), 6);
+    seed_three(&controller, 0, [None, None, None]);
+    at_size(&mut h, || controller.grid_size().is_some());
+    padding_moves_the_one_grid(&mut h, &controller, |controller| {
+        seed_three(controller, 0, [None, None, None]);
+    });
 }
 
 #[test]
@@ -871,7 +954,7 @@ fn a_tap_inside_a_pane_under_its_chip_still_focuses_it() {
     h.tap_label("Dismiss");
     let geo = geometry();
     let tab = controller.effective_tab_entry().expect("a tab");
-    let marks = pane_marks(&tab.panes, geo, false, false, false, FRAME_INSET);
+    let marks = pane_marks(&tab.panes, geo, false, false, false, inset());
     let anchor = marks[1].chip_anchor.expect("room for a chip");
     let origin = grid_origin(&h);
     clear_verb_log_for_tests();
@@ -881,7 +964,7 @@ fn a_tap_inside_a_pane_under_its_chip_still_focuses_it() {
         // Three px into the first row, which starts the inset under the chip's centre.
         Point::new(
             origin.x + anchor.x - 24.0,
-            origin.y + anchor.y + FRAME_INSET.top + 3.0,
+            origin.y + anchor.y + inset().top + 3.0,
         ),
     );
     h.settle();
@@ -1455,6 +1538,11 @@ fn mirror_grid(h: &Harness, title: &str) -> Rect {
         .2
 }
 
+/// A point in the lower half of `grid`: the needs-you card floats over the stage's top right.
+fn below_the_card(grid: Rect) -> Point {
+    Point::new(grid.center().x, grid.y1 - grid.height() / 4.0)
+}
+
 fn interactive_grid(h: &Harness) -> Rect {
     let found: Vec<_> = grids(h).into_iter().filter(|g| !g.0).collect();
     assert_eq!(found.len(), 1, "one grid takes input: {:?}", grids(h));
@@ -1479,8 +1567,8 @@ fn half_stage(h: &Harness) -> (f64, f64) {
 /// The cells the content box of a `(width, height)` frame holds.
 fn box_cells((width, height): (f64, f64)) -> (u16, u16) {
     let cell = geometry();
-    let cols = (width - 2.0 * FRAME_INSET.side + 0.01) / cell.width;
-    let rows = (height - FRAME_INSET.top - FRAME_INSET.bottom + 0.01) / cell.height;
+    let cols = (width - 2.0 * inset().side + 0.01) / cell.width;
+    let rows = (height - inset().top - inset().bottom + 0.01) / cell.height;
     (cols.floor() as u16, rows.floor() as u16)
 }
 
@@ -1540,14 +1628,17 @@ fn cropped_mirrors() -> (Harness, std::sync::Arc<TerminalController>) {
 }
 
 #[test]
-fn the_preference_is_the_distance_between_frames_and_leaves_each_ones_inset_alone() {
+fn the_spacing_is_the_distance_between_frames_whatever_the_padding_inside_them() {
     let _g = serial();
     let _ambient = setup();
     let (mut h, controller) = cropped_mirrors();
     let near = |a: f64, b: f64| assert!((a - b).abs() < 0.01, "{a} != {b}");
     let mut stage = None;
-    for px in [0, 12, PANE_GAP_MAX_PX] {
+    let spacings = [0, 12, PANE_GAP_MAX_PX];
+    let pairs = PADDINGS.map(|padding| spacings.map(|px| (px, padding)));
+    for (px, (padding, (side, top, bottom))) in pairs.into_iter().flatten() {
         controller.pane_gap_px.set(px);
+        controller.pane_inset_px.set(padding);
         at_size(&mut h, || true);
         let scene = h.settle();
         let grids = [
@@ -1556,10 +1647,11 @@ fn the_preference_is_the_distance_between_frames_and_leaves_each_ones_inset_alon
             mirror_grid(&h, TITLES[2]),
         ];
         // Found by the inset at the top left; the cropped mirrors show the other two sides.
-        let [left, upper, lower] = grids.map(|grid| frame_around(&scene, grid));
+        let [left, upper, lower] =
+            grids.map(|grid| frame_at(&scene, Point::new(grid.x0 - side, grid.y0 - top)));
         for (grid, frame) in [(grids[1], upper), (grids[2], lower)] {
-            near(frame.x1 - grid.x1, FRAME_INSET.side);
-            near(frame.y1 - grid.y1, FRAME_INSET.bottom);
+            near(frame.x1 - grid.x1, side);
+            near(frame.y1 - grid.y1, bottom);
         }
         let cells = box_cells((left.width(), left.height()));
         at_size(&mut h, || controller.grid_size() == Some(cells));
@@ -1594,15 +1686,23 @@ fn a_wider_separation_shrinks_the_attachs_cells_in_one_resize() {
     controller.pane_gap_px.set(PANE_GAP_MAX_PX);
     let after = left_cells(half);
     assert!(after.0 < before.0 && after.1 == before.1, "{after:?}");
-    let runtime = ReactiveRuntime::get().expect("setup ran");
-    let mut sent = vec![feed.borrow().last_resize()];
-    for _ in 0..60 {
-        runtime.pump_local();
-        h.frame();
-        sent.push(feed.borrow().last_resize());
-    }
-    sent.dedup();
-    assert_eq!(sent, [Some(before), Some(after)]);
+    assert_eq!(resizes(&mut h), [Some(before), Some(after)]);
+    assert_eq!(controller.grid_size(), Some(after));
+}
+
+#[test]
+fn a_wider_padding_shrinks_the_attachs_cells_in_one_resize() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, controller) = mirrored();
+    let half = half_stage(&h);
+    let before = left_cells(half);
+    at_size(&mut h, || controller.grid_size() == Some(before));
+
+    controller.pane_inset_px.set(PANE_INSET_MAX_PX);
+    let after = left_cells(half);
+    assert!(after.0 < before.0 && after.1 < before.1, "{after:?}");
+    assert_eq!(resizes(&mut h), [Some(before), Some(after)]);
     assert_eq!(controller.grid_size(), Some(after));
 }
 
@@ -1643,7 +1743,7 @@ fn the_attached_grid_takes_its_shares_cells_once_per_layout() {
     assert_eq!(probe.emulator.borrow_mut().take_pending_resize(), None);
 
     let target = mirror_grid(&h, TITLES[1]);
-    tap(&mut h.root, &mut h.state, target.center());
+    tap(&mut h.root, &mut h.state, below_the_card(target));
     h.expect_verb("focus_pane");
     push(&mut h, &controller, vec![layout_event(2, IDS[0], &[])]);
     let upper = upper_cells(half);
@@ -1755,7 +1855,7 @@ fn an_attach_sized_to_the_stage_shrinks_to_its_share_and_an_echo_changes_nothing
         "the chosen type"
     );
     assert!(
-        (right.width() - (frame.0 - 2.0 * FRAME_INSET.side)).abs() < 1.0,
+        (right.width() - (frame.0 - 2.0 * inset().side)).abs() < 1.0,
         "cropped to its frame: {right:?}"
     );
     assert!((below.width() - 20.0 * cell.width).abs() < 0.5, "{below:?}");
@@ -1819,19 +1919,19 @@ fn a_herdr_area_of_other_proportions_tiles_the_whole_stage_and_sizes_the_attach_
     near(attached.x0, corner.x);
     near(attached.y0, corner.y);
     // The stage, from its corner to the far edges of the mirrors that are cropped to their frames.
-    let from = (corner.x - FRAME_INSET.side, corner.y - FRAME_INSET.top);
-    let width = lower.x1 + FRAME_INSET.side - from.0;
-    let height = lower.y1 + FRAME_INSET.bottom - from.1;
+    let from = (corner.x - inset().side, corner.y - inset().top);
+    let width = lower.x1 + inset().side - from.0;
+    let height = lower.y1 + inset().bottom - from.1;
     assert!(
         width > page.width * 0.95 && height > page.height * 0.85,
         "the whole stage: {width}x{height} of {page:?}"
     );
     near(upper.x1, lower.x1);
     let past = separation() / 2.0;
-    near(upper.x0, from.0 + width / 3.0 + past + FRAME_INSET.side);
+    near(upper.x0, from.0 + width / 3.0 + past + inset().side);
     near(upper.y0, corner.y);
     near(lower.x0, upper.x0);
-    near(lower.y0, from.1 + height / 2.0 + past + FRAME_INSET.top);
+    near(lower.y0, from.1 + height / 2.0 + past + inset().top);
 
     let cells = box_cells((width / 3.0 - past, height));
     assert_eq!(controller.grid_size(), Some(cells));
@@ -1867,6 +1967,7 @@ fn lone_pane_fills_the_stage(session: &str) {
         assert_eq!(frame_around(&h.settle(), grid), frame, "preference {px}");
         assert_eq!(feed.borrow().last_resize(), Some(whole));
     }
+    padding_moves_the_one_grid(&mut h, &controller, |_| {});
 }
 
 #[test]
@@ -1911,7 +2012,7 @@ fn tapping_a_mirror_focuses_it_once_and_the_grid_follows_the_new_layout() {
     let target = mirror_grid(&h, TITLES[1]);
     clear_verb_log_for_tests();
 
-    tap(&mut h.root, &mut h.state, target.center());
+    tap(&mut h.root, &mut h.state, below_the_card(target));
     h.expect_verb("focus_pane");
     assert_eq!(focus_verbs().len(), 1, "{:?}", focus_verbs());
     assert!(
@@ -1940,7 +2041,7 @@ fn the_grid_sits_on_the_attachs_pane_while_the_focus_stays_elsewhere() {
     let first = interactive_grid(&h);
     let upper = mirror_grid(&h, TITLES[1]);
 
-    tap(&mut h.root, &mut h.state, upper.center());
+    tap(&mut h.root, &mut h.state, below_the_card(upper));
     h.expect_verb("focus_pane");
     push(&mut h, &controller, vec![layout_event(2, IDS[0], &[])]);
     h.settle();
@@ -1976,7 +2077,7 @@ fn a_menu_verb_on_the_focused_mirror_moves_the_attach_there_before_the_zoom() {
     let _ambient = setup();
     let (mut h, controller) = mirrored();
     let upper = mirror_grid(&h, TITLES[1]);
-    tap(&mut h.root, &mut h.state, upper.center());
+    tap(&mut h.root, &mut h.state, below_the_card(upper));
     h.expect_verb("focus_pane");
     push(
         &mut h,
@@ -2057,7 +2158,7 @@ fn a_long_press_on_a_mirror_opens_its_menu_without_paste() {
     let _g = serial();
     let _ambient = setup();
     let (mut h, _controller) = mirrored();
-    let at = mirror_grid(&h, TITLES[1]).center();
+    let at = below_the_card(mirror_grid(&h, TITLES[1]));
     clear_verb_log_for_tests();
 
     h.long_press_at_size(at);
