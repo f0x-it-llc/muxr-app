@@ -29,7 +29,8 @@ const OUTLINE: f32 = 0.30;
 const OUTLINE_VARIANT: f32 = 0.14;
 
 const ROLE_MIN_CONTRAST: f64 = 3.0;
-const WARNING_PRIMARY_MIN_CONTRAST: f64 = 1.6;
+const WARNING_TRIGGER_CONTRAST: f64 = 1.25;
+const WARNING_TARGET_CONTRAST: f64 = 1.6;
 const WARNING_TO_ERROR: f32 = 0.35;
 const FLOOR_STEPS: u8 = 10;
 const FLOOR_STEP: f32 = 1.0 / FLOOR_STEPS as f32;
@@ -109,6 +110,7 @@ struct Derivation {
     page: Color,
     surface: Color,
     ansi: [Color; 16],
+    mode: ThemeMode,
 }
 
 impl Derivation {
@@ -127,23 +129,29 @@ impl Derivation {
             .unwrap_or(self.fg)
     }
 
-    /// Slot 3, moved away from `primary` when the two would read as one colour. Every candidate
-    /// keeps the page floor; if none gets far enough from `primary`, the farthest one wins.
+    /// Slot 3, re-derived only when it would read as one colour with `primary`. Every candidate
+    /// keeps the page floor; if none reaches the target, the farthest one wins.
     fn warning(&self, primary: Color) -> Color {
         let preferred = self.floor(3);
         let mut best = (preferred, contrast(preferred, primary));
-        if best.1 >= WARNING_PRIMARY_MIN_CONTRAST {
+        if best.1 >= WARNING_TRIGGER_CONTRAST {
             return preferred;
         }
         let yellow = self.ansi[3];
+        let deeper = match self.mode {
+            ThemeMode::Dark => Color::BLACK,
+            ThemeMode::Light => Color::WHITE,
+        };
+        let ladder = |end: Color| {
+            (1..=FLOOR_STEPS).map(move |step| mix(yellow, end, f32::from(step) * FLOOR_STEP))
+        };
         let candidates = [self.ansi[11], mix(yellow, self.floor(1), WARNING_TO_ERROR)]
             .into_iter()
-            .chain(
-                (1..=FLOOR_STEPS).map(|step| mix(yellow, self.fg, f32::from(step) * FLOOR_STEP)),
-            );
+            .chain(ladder(self.fg))
+            .chain(ladder(deeper));
         for candidate in candidates.filter(|c| contrast(*c, self.page) >= ROLE_MIN_CONTRAST) {
             let ratio = contrast(candidate, primary);
-            if ratio >= WARNING_PRIMARY_MIN_CONTRAST {
+            if ratio >= WARNING_TARGET_CONTRAST {
                 return candidate;
             }
             if ratio > best.1 {
@@ -348,6 +356,7 @@ fn community_theme(spec: &ThemeSpec, base: Theme) -> Theme {
         page: s.low,
         surface: s.surface,
         ansi: spec.ansi.map(rgb),
+        mode: spec.mode,
     };
     let scheme = color_scheme(&d, &s, d.floor(usize::from(spec.accent)));
     let status = status_colors(&d, scheme.primary);

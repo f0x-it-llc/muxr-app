@@ -25,8 +25,8 @@ const LICENSES: [&str; 7] = [
 const MIN_COMMUNITY_THEMES: usize = 60;
 const TEXT_MIN: f64 = 4.5;
 const ROLE_MIN: f64 = 3.0;
-const WARNING_APART: f64 = 1.6;
-const WARNING_APART_AT_WORST: f64 = 1.25;
+const WARNING_TRIGGER: f64 = 1.25;
+const WARNING_TARGET: f64 = 1.6;
 
 /// Ids excused from the floors while they wait to leave the catalogue; empty on a release branch.
 const CONTRAST_SKIP: &[&str] = &[];
@@ -206,30 +206,68 @@ fn every_community_theme_meets_the_contrast_floors() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The theme's own yellow held to the page floor, before any move away from the accent.
+fn own_yellow(theme: &Theme) -> Color {
+    let term = terminal(theme);
+    let page = Palette::from_theme(theme).page;
+    let readable = |c: &Color| contrast(*c, page) >= ROLE_MIN;
+    let (yellow, fg) = (term.ansi[3], term.foreground);
+    [yellow, term.ansi[11]]
+        .into_iter()
+        .chain((1..=10u8).map(|step| {
+            let t = f32::from(step) * 0.1;
+            let (a, b) = (yellow.components, fg.components);
+            Color::new(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t))
+        }))
+        .find(readable)
+        .unwrap_or(fg)
+}
+
 #[test]
 fn every_community_theme_keeps_its_warning_apart_from_its_accent() {
-    let mut fallbacks = Vec::new();
+    let mut moved = Vec::new();
+    let mut under_target = Vec::new();
     let mut failures = Vec::new();
     for info in community() {
-        let p = Palette::from_theme(&themed(info.id));
+        let theme = themed(info.id);
+        let p = Palette::from_theme(&theme);
+        let own = own_yellow(&theme);
+        let before = contrast(own, p.amber);
         let apart = contrast(p.warning, p.amber);
         let on_page = contrast(p.warning, p.page);
-        if p.warning == p.amber || apart < WARNING_APART_AT_WORST || on_page < ROLE_MIN {
+        if p.warning == p.amber || apart < WARNING_TRIGGER || on_page < ROLE_MIN {
             failures.push(format!(
                 "{}: apart {apart:.2}, on page {on_page:.2}",
                 info.id
             ));
         }
-        if apart < WARNING_APART {
-            fallbacks.push(format!("{} {apart:.2}", info.id));
+        if before >= WARNING_TRIGGER {
+            if p.warning != own {
+                failures.push(format!("{}: moved although {before:.2} apart", info.id));
+            }
+        } else {
+            moved.push(format!("{} {before:.2} -> {apart:.2}", info.id));
+        }
+        if apart < WARNING_TARGET {
+            under_target.push(format!("{} {apart:.2}", info.id));
         }
     }
+    println!("{} themes re-derived: {}", moved.len(), moved.join(", "));
     println!(
-        "{} themes below {WARNING_APART}: {}",
-        fallbacks.len(),
-        fallbacks.join(", ")
+        "{} themes below {WARNING_TARGET}: {}",
+        under_target.len(),
+        under_target.join(", ")
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_theme_whose_yellow_is_already_apart_from_its_accent_keeps_it() {
+    let theme = themed("nord");
+    let p = Palette::from_theme(&theme);
+    let own = own_yellow(&theme);
+    assert!((WARNING_TRIGGER..WARNING_TARGET).contains(&contrast(own, p.amber)));
+    assert_eq!(p.warning, own);
 }
 
 #[test]
