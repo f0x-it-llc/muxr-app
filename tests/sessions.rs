@@ -43,7 +43,10 @@ use muxr::features::servers::presentation::controller::{SwitchGate, peer_endpoin
 use muxr::features::sessions::data::repositories::mock_sessions_repository::{
     MockSessionsRepository, SEEDED_DEV_ID, SEEDED_HERDR_ID, SEEDED_TMUX_ID,
 };
-use muxr::features::sessions::di::{SharedSessionsRepository, expect_mock_sessions_repository};
+use muxr::features::sessions::di::{
+    NavigatorActions, SharedSessionsRepository, expect_mock_recency_repository,
+    expect_mock_sessions_repository, expect_recency_repository, expect_sessions_repository,
+};
 use muxr::features::sessions::domain::entities::{
     CreateSessionParams, LayoutSummary, RenameRequest, Session, SessionAgent, SessionBackend,
     SessionStatus, ThirdMetric,
@@ -53,9 +56,9 @@ use muxr::features::sessions::presentation::controllers::{
     ConnectionTrouble, POLL_PERIOD_SECS, SessionsController, snapshots_built_for_tests,
 };
 use muxr::features::sessions::presentation::pages::{
-    DISMISS_LABEL, STALE_SUFFIX, TEASER_TEXT, TEASER_VALUE, VITALS_LABEL,
-    deferred_rain_arms_for_tests, rain_overlay_builds_for_tests, resolve_poll_interval,
-    sessions_page, set_loading_rain_for_tests, trouble_reconnects_for_tests,
+    Actions, BodyInput, DISMISS_LABEL, STALE_SUFFIX, TEASER_TEXT, TEASER_VALUE, VITALS_LABEL,
+    deferred_rain_arms_for_tests, install_body_slot, rain_overlay_builds_for_tests,
+    resolve_poll_interval, sessions_page, set_loading_rain_for_tests, trouble_reconnects_for_tests,
 };
 use muxr::features::settings::data::repositories::MockPreferencesRepository;
 use muxr::features::settings::di::SharedPreferencesRepository;
@@ -4734,4 +4737,211 @@ fn another_sessions_agents_dialog_never_lends_its_rows_to_the_tablet_detail() {
         has_value(h, "AI AGENTS \u{b7} 4") && has_value(h, "reviewer \u{b7} claude")
     });
     assert!(!has_value(&h, "builder \u{b7} codex"));
+}
+
+/// The ids stored for `endpoint`, oldest first.
+fn opened_ids(endpoint: &str) -> Vec<String> {
+    let repository = expect_recency_repository();
+    block_on_ready(repository.load(endpoint))
+        .into_iter()
+        .map(|entry| entry.session_id)
+        .collect()
+}
+
+fn block_on_ready<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a current-thread runtime")
+        .block_on(future)
+}
+
+fn await_opened(h: &mut Harness, wanted: &[&str]) {
+    h.pump_until("the open to be stored", |_| {
+        opened_ids(MOCK_ENDPOINT) == wanted
+    });
+}
+
+/// The page's own session actions, which it hands to whatever fills the Tablet body.
+fn page_actions(h: &mut Harness) -> Actions {
+    let captured: std::rc::Rc<std::cell::RefCell<Option<Actions>>> = Default::default();
+    let sink = std::rc::Rc::clone(&captured);
+    install_body_slot(std::rc::Rc::new(move |input: &BodyInput| {
+        *sink.borrow_mut() = Some(input.actions.clone());
+        None
+    }));
+    h.pump_until("the tablet body to build", |_| captured.borrow().is_some());
+    captured.borrow().clone().expect("captured")
+}
+
+/// A controller built afresh over the same store, once its first list and recency have loaded.
+fn reloaded_controller(h: &mut Harness) -> Arc<SessionsController> {
+    let controller = Arc::new(SessionsController::new(expect_sessions_repository()));
+    let first_load = Arc::clone(&controller);
+    spawn_local(async move { first_load.refresh_background().await });
+    h.pump_until("the reload", |_| controller.loaded.get_untracked());
+    pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 2);
+    controller
+}
+
+fn recency_ids(controller: &SessionsController) -> Vec<String> {
+    let mut ids: Vec<String> = controller.recency.get_untracked().into_keys().collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn tapping_a_row_records_the_open_and_a_reload_returns_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    assert!(opened_ids(MOCK_ENDPOINT).is_empty());
+
+    h.tap_value("ops");
+    h.settle();
+    await_opened(&mut h, &[SEEDED_TMUX_ID]);
+
+    let reloaded = reloaded_controller(&mut h);
+    assert_eq!(recency_ids(&reloaded), [SEEDED_TMUX_ID]);
+    assert!(reloaded.recency.get_untracked()[SEEDED_TMUX_ID] > 0);
+}
+
+#[test]
+fn a_view_only_attach_records_the_open() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    expect_connection_controller().is_read_only.set(true);
+    h.frame();
+
+    open_info_sheet(&mut h, SEEDED[0]);
+    h.tap_label("Attach (view only)");
+    h.settle();
+    await_opened(&mut h, &[SEEDED_DEV_ID]);
+}
+
+#[test]
+fn attaching_from_an_agent_row_records_the_open() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = dialog_harness(&repo, false);
+    open_agents(&mut h, HERDR_PILL, HERDR_ROWS[1]);
+
+    h.tap_label(HERDR_ROWS[1]);
+    h.flush();
+    h.settle();
+    assert_eq!(h.depth(), 2);
+    await_opened(&mut h, &[SEEDED_HERDR_ID]);
+}
+
+#[test]
+fn attaching_from_a_detail_pane_tile_records_the_open() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = select_dev_on_full_tablet();
+    assert!(opened_ids(MOCK_ENDPOINT).is_empty(), "selecting is no open");
+
+    h.tap_label("Tab edit");
+    h.settle();
+    h.tap_label("Pane tests");
+    h.settle();
+    await_opened(&mut h, &[SEEDED_DEV_ID]);
+}
+
+#[test]
+fn attaching_a_tab_from_the_page_or_the_navigator_records_the_open() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(FULL_TABLET, None);
+    h.await_sessions();
+    let actions = page_actions(&mut h);
+
+    actions.attach_tab(SEEDED_DEV_ID, 1);
+    await_opened(&mut h, &[SEEDED_DEV_ID]);
+    assert_eq!(recency_ids(&actions.controller), [SEEDED_DEV_ID]);
+
+    let navigator = NavigatorActions::new(&h.nav, Arc::clone(&actions.controller));
+    navigator.attach_tab(&h.state, SEEDED_TMUX_ID, 0);
+    await_opened(&mut h, &[SEEDED_DEV_ID, SEEDED_TMUX_ID]);
+}
+
+#[test]
+fn an_offline_snapshot_records_no_open() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(FULL_TABLET, None);
+    h.await_sessions();
+    let actions = page_actions(&mut h);
+
+    actions.controller.set_offline(true);
+    actions.attach(SEEDED_DEV_ID);
+    pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 2);
+
+    assert_eq!(h.depth(), 1);
+    assert!(opened_ids(MOCK_ENDPOINT).is_empty());
+    assert!(actions.controller.recency.get_untracked().is_empty());
+}
+
+#[test]
+fn killing_a_session_forgets_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount();
+    let store = expect_recency_repository();
+    block_on_ready(store.touch(MOCK_ENDPOINT, SEEDED_DEV_ID, 1));
+    block_on_ready(store.touch(MOCK_ENDPOINT, SEEDED_TMUX_ID, 2));
+    expect_connection_controller().connect(mock_target(false));
+    h.await_sessions();
+
+    kill_through_the_sheet(&mut h, SEEDED[0], true);
+    await_opened(&mut h, &[SEEDED_TMUX_ID]);
+    assert_eq!(recency_ids(&reloaded_controller(&mut h)), [SEEDED_TMUX_ID]);
+}
+
+#[test]
+fn a_corrupt_stored_value_loads_as_empty_without_a_toast() {
+    let _g = serial();
+    let _ambient = setup();
+    let toasts = muxr::ui::toasts::app_toasts();
+    toasts.clear();
+    let mut h = Harness::mount();
+    expect_mock_recency_repository().set_raw(
+        MOCK_ENDPOINT,
+        vec!["junk".to_string(), "when|dev".to_string()],
+    );
+    expect_connection_controller().connect(mock_target(false));
+    h.await_sessions();
+
+    let controller = reloaded_controller(&mut h);
+    assert!(controller.recency.get_untracked().is_empty());
+    assert!(opened_ids(MOCK_ENDPOINT).is_empty());
+    assert!(
+        toasts.pending_untracked().is_empty(),
+        "no toast: {:?}",
+        toasts.pending_untracked()
+    );
+}
+
+#[test]
+fn the_store_holds_fifty_opens_per_server_and_keeps_servers_apart() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount();
+    let store = expect_recency_repository();
+    for n in 0..60 {
+        block_on_ready(store.touch(MOCK_ENDPOINT, &format!("s{n}"), n));
+    }
+    block_on_ready(store.touch("other.example:7777", "elsewhere", 1));
+
+    let ids = opened_ids(MOCK_ENDPOINT);
+    assert_eq!(ids.len(), 50);
+    assert_eq!((ids[0].as_str(), ids[49].as_str()), ("s10", "s59"));
+    assert_eq!(opened_ids("other.example:7777"), ["elsewhere"]);
+
+    expect_connection_controller().connect(mock_target(false));
+    h.await_sessions();
+    let controller = reloaded_controller(&mut h);
+    let recency = controller.recency.get_untracked();
+    assert_eq!(recency.len(), 50);
+    assert!(!recency.contains_key("elsewhere"));
 }
