@@ -334,7 +334,7 @@ pub(super) fn settings_row<S: RowHost>(
 }
 
 /// The switch owns its own tap target, so the row has no outer `GestureDetector`.
-fn switch_row<S: 'static>(
+pub(super) fn switch_row<S: 'static>(
     mark: RowMark,
     label: &'static str,
     value: &'static str,
@@ -481,6 +481,7 @@ pub(super) const MARK_FONT_SIZE: RowMark = RowMark::Vector(FORMAT_SIZE);
 pub(super) const MARK_CURSOR: RowMark = RowMark::Text("\u{25ae}");
 pub(super) const MARK_REFRESH: RowMark = RowMark::Vector(REFRESH);
 pub(super) const MARK_BELL: RowMark = RowMark::Vector(NOTIFICATIONS);
+pub(super) const MARK_TOUCH: RowMark = RowMark::Text("\u{25cf}");
 pub(super) const MARK_APP_SETTINGS: RowMark = RowMark::Vector(SETTINGS);
 pub(super) const MARK_VERSION: RowMark = RowMark::Text("i");
 pub(super) const MARK_GETTING_STARTED: RowMark = RowMark::Text("?");

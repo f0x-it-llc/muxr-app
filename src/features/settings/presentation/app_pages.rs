@@ -721,6 +721,16 @@ impl AppActions {
         spawn_local(async move { controller.set_poll_prefs(next).await });
     }
 
+    pub fn toggle_touch_feedback(&self) {
+        let controller = Arc::clone(&self.controller);
+        let current = controller.poll_untracked();
+        let next = PollPrefs {
+            touch_feedback: !current.touch_feedback,
+            ..current
+        };
+        spawn_local(async move { controller.set_poll_prefs(next).await });
+    }
+
     /// Flips only the switch, keeping the live rail memory; the shell follows once it is stored.
     pub fn toggle_workbench(&self) {
         let current = self.workbench.get_untracked();

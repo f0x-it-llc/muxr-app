@@ -2088,6 +2088,7 @@ async fn changing_the_pref_mid_mount_changes_the_next_scheduled_interval_for_bot
         .save_poll_prefs(PollPrefs {
             layout_refresh_secs: 10,
             bell_notifications: true,
+            touch_feedback: true,
         })
         .await
         .expect("a legal choice-set value is accepted");

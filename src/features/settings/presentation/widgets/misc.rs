@@ -9,14 +9,16 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
 use super::rows::{
-    MARK_BELL, ROW_GAP, ROW_LINE_GAP, ROW_PAD_X, ROW_PAD_Y, centered_row, h_gap, mark_tile,
-    stretch_column,
+    MARK_BELL, MARK_TOUCH, ROW_GAP, ROW_LINE_GAP, ROW_PAD_X, ROW_PAD_Y, centered_row, h_gap,
+    mark_tile, stretch_column, switch_row,
 };
 
 /// `.disconnect-btn{margin:20px 16px 4px}`.
 const DISCONNECT_MARGIN_TOP: f64 = spacing::XXL;
 const DISCONNECT_MARGIN_BOTTOM: f64 = spacing::TIGHT;
 const BELL_VALUE: &str = "haptic + badge";
+const TOUCH_LABEL: &str = "Touch feedback";
+const TOUCH_VALUE: &str = "light taps on keys and tab changes";
 pub(in super::super) const DISCONNECT_COPY: &str = "Locks the keyring on this device and \
                                                     disconnects. You will unlock with Face ID \
                                                     or your fingerprint next time.";
@@ -54,6 +56,15 @@ pub(super) fn bell_notifications_row<S: 'static>(
     ));
 
     any(box_)
+}
+
+pub(super) fn touch_feedback_row<S: 'static>(
+    on: bool,
+    colors: &Palette,
+    on_toggle: impl Fn(&mut S) + 'static,
+) -> AnyView<S> // erasure: keep accumulator into Vec<AnyView>
+{
+    switch_row(MARK_TOUCH, TOUCH_LABEL, TOUCH_VALUE, on, colors, on_toggle)
 }
 
 pub(in super::super) fn disconnect_button() -> impl View<SettingsState> {

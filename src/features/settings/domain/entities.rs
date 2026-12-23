@@ -85,6 +85,7 @@ impl Preferences {
             poll: PollPrefs {
                 layout_refresh_secs: DEFAULT_REFRESH_SECS,
                 bell_notifications: true,
+                touch_feedback: true,
             },
             workbench: WorkbenchPrefs::default(),
         }
@@ -175,6 +176,7 @@ impl CursorStyle {
 pub struct PollPrefs {
     pub layout_refresh_secs: u32,
     pub bell_notifications: bool,
+    pub touch_feedback: bool,
 }
 
 impl PollPrefs {
@@ -271,6 +273,7 @@ mod tests {
         assert_eq!(prefs.appearance.theme_id, "muxr-dark");
         assert_eq!(prefs.poll.layout_refresh_label(), "every 3s");
         assert!(prefs.poll.bell_notifications);
+        assert!(prefs.poll.touch_feedback);
     }
 
     #[test]
