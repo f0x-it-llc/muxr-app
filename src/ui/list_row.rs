@@ -36,14 +36,6 @@ const DIVIDER_WIDTH: f64 = 1.0;
 type OnPress<S> = Rc<dyn Fn(&mut S)>;
 type OnSecondaryTap<S> = Rc<dyn Fn(&mut S, SecondaryTapDetails)>;
 
-/// How a selected row shows: the neutral selection fill and its foreground, or the accent wash and
-/// an accent title.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SelectedTone {
-    Neutral,
-    Accent,
-}
-
 pub struct ListRowView<S: 'static> {
     title: String,
     sub: Option<String>,
@@ -51,7 +43,6 @@ pub struct ListRowView<S: 'static> {
     leading: Option<AnyView<S>>,
     trailing: Option<AnyView<S>>,
     selected: Option<bool>,
-    tone: SelectedTone,
     nested: bool,
     dim: bool,
     divider: bool,
@@ -71,7 +62,6 @@ pub fn list_row<S: 'static>(title: impl Into<String>) -> ListRowView<S> {
         leading: None,
         trailing: None,
         selected: None,
-        tone: SelectedTone::Neutral,
         nested: false,
         dim: false,
         divider: false,
@@ -109,11 +99,6 @@ impl<S: 'static> ListRowView<S> {
     /// Makes the row selectable and sets whether it is selected.
     pub fn selected(mut self, on: bool) -> Self {
         self.selected = Some(on);
-        self
-    }
-
-    pub fn tone(mut self, tone: SelectedTone) -> Self {
-        self.tone = tone;
         self
     }
 
@@ -193,10 +178,10 @@ impl<S: 'static> ListRowView<S> {
         let theme = active_theme();
         let colors = Palette::from_theme(&theme);
         let on = self.selected == Some(true);
-        let (fill, mut ink) = match (on, self.tone) {
-            (false, _) => (None, if self.dim { colors.fg_dim } else { colors.fg }),
-            (true, SelectedTone::Neutral) => (Some(colors.selected), colors.on_selected),
-            (true, SelectedTone::Accent) => (Some(colors.amber_faint), colors.amber),
+        let (fill, mut ink) = if on {
+            (Some(colors.selected), colors.on_selected)
+        } else {
+            (None, if self.dim { colors.fg_dim } else { colors.fg })
         };
         if let Some(own) = self.title_ink {
             ink = own;
@@ -828,28 +813,15 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_row_paints_one_rounded_fill_of_its_tone() {
+    fn a_selected_row_paints_one_rounded_neutral_fill() {
         let colors = Palette::from_theme(&frust_glyph::baseline());
-        let cases = [
-            (SelectedTone::Neutral, false, colors.selected, RADIUS),
-            (SelectedTone::Accent, false, colors.amber_faint, RADIUS),
-            (
-                SelectedTone::Accent,
-                true,
-                colors.amber_faint,
-                NESTED_RADIUS,
-            ),
-        ];
-        for (tone, nested, color, radius) in cases {
-            let (mut root, _, _) = mount(
-                move || deploy().selected(true).tone(tone).nested(nested),
-                None,
-            );
+        for (nested, radius) in [(false, RADIUS), (true, NESTED_RADIUS)] {
+            let (mut root, _, _) = mount(move || deploy().selected(true).nested(nested), None);
             let scene = painted(&mut root);
             assert!(scene.squares.is_empty());
-            assert_eq!(scene.rounded.len(), 1, "{tone:?}");
+            assert_eq!(scene.rounded.len(), 1);
             let (size, got_radius, got) = scene.rounded[0];
-            assert_eq!((got, got_radius), (color, radius), "{tone:?}");
+            assert_eq!((got, got_radius), (colors.selected, radius));
             assert_eq!(size.width, WIDTH);
         }
     }
@@ -870,21 +842,22 @@ mod tests {
     }
 
     #[test]
-    fn a_community_theme_row_is_transparent_and_selects_in_its_own_accent() {
-        let theme = theme_for("dracula", frust_glyph::baseline());
+    fn a_row_in_any_theme_is_transparent_at_rest_and_selects_in_its_neutral_role() {
         let owner = reactive_graph::owner::Owner::new();
         owner.set();
-        let accent = Palette::from_theme(&theme).amber_faint;
-        let muxr = Palette::from_theme(&frust_glyph::baseline()).amber_faint;
-        assert_ne!(accent, muxr);
-        let (mut root, _, _) = mount(deploy, Some(theme.clone()));
-        let rest = painted(&mut root);
-        assert!(rest.squares.is_empty() && rest.rounded.is_empty());
-        let (mut root, _, _) = mount(
-            || deploy().selected(true).tone(SelectedTone::Accent),
-            Some(theme),
-        );
-        assert_eq!(painted(&mut root).rounded[0].2, accent);
+        for id in ["muxr-dark", "muxr-light", "dracula"] {
+            let theme = theme_for(id, frust_glyph::baseline());
+            let colors = Palette::from_theme(&theme);
+            assert_ne!(colors.selected, colors.base, "{id}");
+            assert_ne!(colors.selected, colors.surface, "{id}");
+            let (mut root, _, _) = mount(deploy, Some(theme.clone()));
+            let rest = painted(&mut root);
+            assert!(rest.squares.is_empty() && rest.rounded.is_empty(), "{id}");
+            let (mut root, _, _) = mount(|| deploy().selected(true), Some(theme));
+            let scene = painted(&mut root);
+            assert_eq!(scene.rounded[0].2, colors.selected, "{id}");
+            assert!(scene.text.iter().all(|c| *c == colors.on_selected), "{id}");
+        }
     }
 
     #[test]

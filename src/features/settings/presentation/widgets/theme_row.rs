@@ -18,7 +18,7 @@ use super::pickers::CHECK_SIZE;
 use super::pro::PRO_TAG_LABEL;
 use super::rows::{
     CONTROL_RADIUS, GROUP_PAD_BOTTOM, GROUP_PAD_TOP, HAIRLINE, RADIUS_FULL, ROW_GAP, ROW_PAD_X,
-    ROW_PAD_Y, centered_row, group_label, stretch_column,
+    ROW_PAD_Y, centered_row, group_label, rounded_fill, stretch_column,
 };
 
 /// The row's accessible value when it is the installed theme.
@@ -70,7 +70,7 @@ pub(in super::super) fn theme_row<S: 'static>(
 ) -> impl View<S> {
     let theme = active_theme();
     let ink = if model.current {
-        colors.amber
+        colors.on_selected
     } else {
         colors.fg
     };
@@ -85,7 +85,9 @@ pub(in super::super) fn theme_row<S: 'static>(
         children.push(inflexible(tag::<S>(PRO_TAG_LABEL)));
     }
     if model.current {
-        children.push(inflexible(icon(CHECK).size(CHECK_SIZE).color(colors.amber)));
+        children.push(inflexible(
+            icon(CHECK).size(CHECK_SIZE).color(colors.on_selected),
+        ));
     }
     let body = stretch_column((
         Padding(
@@ -94,7 +96,12 @@ pub(in super::super) fn theme_row<S: 'static>(
         ),
         divider(colors.rule),
     ));
-    let node = semantics(GestureDetector(body).on_tap(on_tap))
+    let fill = if model.current {
+        colors.selected
+    } else {
+        Color::TRANSPARENT
+    };
+    let node = semantics(GestureDetector(rounded_fill(body, fill, 0.0)).on_tap(on_tap))
         .button()
         .label(model.info.name);
     match model.accessible_value() {
@@ -104,7 +111,7 @@ pub(in super::super) fn theme_row<S: 'static>(
 }
 
 /// The workbench's picker cell: a swatch painted in the theme's colours with the name under it,
-/// the Pro tag on the swatch of a locked theme and the accent border on the installed one.
+/// the Pro tag on the swatch of a locked theme and the selection border on the installed one.
 pub(in super::super) fn theme_card<S: 'static>(
     model: &ThemeRow,
     colors: &Palette,
@@ -161,7 +168,7 @@ fn card_swatch<S: 'static>(model: &ThemeRow, colors: &Palette) -> impl View<S> {
         .flex(1, SizedBox::<S>(None, None))
         .child(dots);
     let border = if model.current {
-        (colors.amber, CARD_CURRENT_BORDER)
+        (colors.on_selected, CARD_CURRENT_BORDER)
     } else {
         (colors.rule, HAIRLINE)
     };

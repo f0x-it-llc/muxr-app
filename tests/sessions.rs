@@ -2579,23 +2579,22 @@ fn fills_sized(scene: &RecScene, color: Color, width: Option<f64>, height: f64) 
 }
 
 #[test]
-fn a_selected_tablet_row_carries_the_amber_wash_and_a_2px_leading_bar() {
+fn a_selected_tablet_row_carries_the_selection_fill_and_a_2px_leading_bar() {
     let _g = serial();
     let _ambient = setup();
     let mut h = sized(FULL_TABLET, None);
     h.await_sessions();
     let colors = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline());
-    let wash = colors.amber.with_alpha(0.08);
     let marks = |scene: &RecScene| {
         (
-            fills_sized(scene, wash, None, ROW_HEIGHT),
-            fills_sized(scene, colors.amber, Some(2.0), ROW_HEIGHT),
+            fills_sized(scene, colors.selected, None, ROW_HEIGHT),
+            fills_sized(scene, colors.on_selected, Some(2.0), ROW_HEIGHT),
         )
     };
     assert_eq!(marks(&h.frame()), (0, 0), "nothing selected yet");
 
     h.tap_value(SEEDED[1]);
-    assert_eq!(marks(&h.settle()), (1, 1), "the wash and the bar");
+    assert_eq!(marks(&h.settle()), (1, 1), "the fill and the bar");
 
     h.tap_value(SEEDED[3]);
     assert_eq!(marks(&h.settle()), (1, 1), "they moved, never doubled");

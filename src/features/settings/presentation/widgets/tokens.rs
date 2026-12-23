@@ -147,7 +147,7 @@ fn meta_line(token: &AuthToken, this_device: bool, colors: &Palette) -> impl Vie
     let (label, ink) = if this_device {
         (
             format!("{THIS_DEVICE_PREFIX}{}", token.created_label()),
-            colors.amber,
+            colors.on_selected,
         )
     } else {
         (token.created_label(), colors.fg_dim)

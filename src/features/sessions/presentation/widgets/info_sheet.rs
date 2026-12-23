@@ -552,9 +552,9 @@ fn footer<F: Fn(&mut InfoSheetState) + 'static>(
                 colored_box::<InfoSheetState>()
                     .size(CLIENT_DOT, CLIENT_DOT)
                     .radius(RADIUS_FULL)
-                    .fill(colors.amber),
+                    .fill(colors.on_selected),
             )
-            .child(text(THIS_DEVICE).style(style(colors.amber)));
+            .child(text(THIS_DEVICE).style(style(colors.on_selected)));
     }
     line = line.child(text(clients_line(session)).style(style(colors.fg_dim)));
     Either::Right(
