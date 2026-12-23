@@ -156,6 +156,7 @@ struct Kit<'a> {
     colors: Palette,
     on_amber: Color,
     seam: &'a InputSeam,
+    keyboard_down: bool,
 }
 
 impl Kit<'_> {
@@ -208,6 +209,7 @@ impl Kit<'_> {
             expanded: None,
             face,
             seam: self.seam.clone(),
+            keyboard_down: self.keyboard_down,
             tap,
             lift: None,
             swipe: None,
@@ -313,6 +315,7 @@ pub fn workbench_key_bar<State: 'static>(
         on_amber: theme.scheme().on_primary,
         theme,
         seam,
+        keyboard_down: !keyboard_up,
     };
     let latch = seam.latch();
     let mut items: Vec<AnyView<State>> = Vec::with_capacity(32);
@@ -331,7 +334,13 @@ pub fn workbench_key_bar<State: 'static>(
         kit.latch(Modifier::Shift),
     ));
     items.push(kit.separator());
-    items.push(nub_with_strip(seam, rail, &kit.theme, BAND_PAD_Y));
+    items.push(nub_with_strip(
+        seam,
+        rail,
+        &kit.theme,
+        BAND_PAD_Y,
+        kit.keyboard_down,
+    ));
     items.push(kit.separator());
 
     let toggle = Rc::new(move || fn_row.set(!fn_row.get_untracked()));

@@ -7,8 +7,9 @@ use std::rc::Rc;
 use frust::AnyView;
 use frust::authoring::{
     Action, Affine, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color, EventCtx, EventResult,
-    InputEvent, LayoutCtx, PaintCtx, PaintScene, Point, PointerPhase, Role, SemanticsCtx, Size,
-    Toggled, Vec2, View, Widget, build_child, rebuild_child, route_event_single, teardown_child,
+    ImeState, InputEvent, LayoutCtx, PaintCtx, PaintScene, Point, PointerPhase, Role, SemanticsCtx,
+    Size, Toggled, Vec2, View, Widget, build_child, rebuild_child, route_event_single,
+    teardown_child,
 };
 
 use super::super::keybar::{PRESS_SCALE, inside};
@@ -29,6 +30,14 @@ pub(crate) struct Lift {
     pub send: Press,
 }
 
+/// What a bar cap publishes. An unsuppressed state raises the soft keyboard, so a cap pressed
+/// while it is down keeps the input surface (hardware keys still arrive) and asks for none.
+pub(super) fn cap_ime_state(seam: &InputSeam, keyboard_down: bool) -> ImeState {
+    let mut state = seam.ime_state(None);
+    state.suppress_soft_keyboard |= keyboard_down;
+    state
+}
+
 pub(crate) struct KeyView<State: 'static> {
     /// A word, never the glyph the key draws.
     pub name: &'static str,
@@ -36,6 +45,8 @@ pub(crate) struct KeyView<State: 'static> {
     pub expanded: Option<bool>,
     pub face: AnyView<State>,
     pub seam: InputSeam,
+    /// The soft keyboard is down and the press must leave it so.
+    pub keyboard_down: bool,
     pub tap: Press,
     pub lift: Option<Lift>,
     pub swipe: Option<Swipe>,
@@ -47,6 +58,7 @@ pub(crate) struct KeyWidget {
     expanded: Option<bool>,
     face: ChildPod,
     seam: InputSeam,
+    keyboard_down: bool,
     tap: Press,
     lift: Option<Lift>,
     swipe: Option<Swipe>,
@@ -91,6 +103,7 @@ impl<State: 'static> View<State> for KeyView<State> {
             expanded: self.expanded,
             face: build_child(&self.face, ctx),
             seam: self.seam.clone(),
+            keyboard_down: self.keyboard_down,
             tap: Rc::clone(&self.tap),
             lift: self.lift.as_ref().map(Lift::share),
             swipe: self.swipe.clone(),
@@ -105,6 +118,7 @@ impl<State: 'static> View<State> for KeyView<State> {
     fn rebuild(&self, prev: &Self, element: &mut KeyWidget, ctx: &mut BuildCtx<'_>) -> ChangeFlags {
         // Closures and the `Rc`-backed seam aren't comparable; reinstall them every time.
         element.seam = self.seam.clone();
+        element.keyboard_down = self.keyboard_down;
         element.tap = Rc::clone(&self.tap);
         element.lift = self.lift.as_ref().map(Lift::share);
         element.swipe = self.swipe.clone();
@@ -169,7 +183,7 @@ impl Widget for KeyWidget {
             if self.seam.absorb(event).is_none() {
                 return EventResult::Ignored;
             }
-            ctx.publish_ime_state(self.seam.ime_state(None));
+            ctx.publish_ime_state(cap_ime_state(&self.seam, self.keyboard_down));
             ctx.request_redraw();
             return EventResult::Handled;
         };
@@ -178,7 +192,7 @@ impl Widget for KeyWidget {
                 // Claim focus first: a hand-off, not a session blur, so the grid must not scrub.
                 self.seam.claim_focus();
                 ctx.request_focus();
-                ctx.publish_ime_state(self.seam.ime_state(None));
+                ctx.publish_ime_state(cap_ime_state(&self.seam, self.keyboard_down));
                 self.pressed = true;
                 self.captured = true;
                 self.start = pointer.position;
@@ -220,7 +234,7 @@ impl Widget for KeyWidget {
                 self.release(ctx);
                 if let Some(action) = action {
                     action();
-                    ctx.publish_ime_state(self.seam.ime_state(None));
+                    ctx.publish_ime_state(cap_ime_state(&self.seam, self.keyboard_down));
                 }
                 EventResult::Handled
             }

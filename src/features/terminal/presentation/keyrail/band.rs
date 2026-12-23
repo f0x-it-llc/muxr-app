@@ -320,6 +320,7 @@ impl Kit<'_> {
             expanded: None,
             face: self.face(look, any(content)),
             seam: self.seam.clone(),
+            keyboard_down: false,
             tap: slot.tap(self.seam, self.rail),
             lift: Some(Lift {
                 slot,
@@ -425,6 +426,8 @@ impl Kit<'_> {
                 muted: colors.fg_muted,
                 amber: colors.amber,
             },
+            // The rail only mounts with the keyboard up.
+            keyboard_down: false,
         };
         let rest = PAGING_KEYS.map(|key| {
             let ink = if key == BarKey::Del {
@@ -504,6 +507,7 @@ impl Kit<'_> {
             expanded: None,
             face: self.face(Look::Rest, any(Align(Alignment::CENTER, content))),
             seam: self.seam.clone(),
+            keyboard_down: false,
             tap,
             lift,
             swipe: None,
@@ -528,6 +532,7 @@ impl Kit<'_> {
             expanded: Some(open),
             face: self.face(look, any(content)),
             seam: self.seam.clone(),
+            keyboard_down: false,
             tap: Rc::new(move || mux_open.set(!mux_open.get_untracked())),
             lift: None,
             swipe: Some(Rc::new(move |left| swipe_tab(&rail, left))),

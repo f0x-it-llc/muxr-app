@@ -22,6 +22,7 @@ use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::Palette;
 
 use super::super::term::{BarKey, InputSeam};
+use super::key::cap_ime_state;
 use super::{KeyRail, NUB_SLOT, POP_SHADOW_ALPHA};
 
 /// How far the finger travels before a drag picks a direction.
@@ -141,6 +142,8 @@ pub(crate) struct NubView {
     pub seam: InputSeam,
     pub rail: KeyRail,
     pub ink: NubInk,
+    /// The soft keyboard is down and a press must leave it so.
+    pub keyboard_down: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -165,6 +168,7 @@ pub(crate) struct NubWidget {
     seam: InputSeam,
     rail: KeyRail,
     ink: NubInk,
+    keyboard_down: bool,
     gesture: Gesture,
     thumb: Vec2,
     /// A repeat paint found due, sent on the next housekeeping pass.
@@ -217,7 +221,7 @@ impl NubWidget {
                 // Claim focus first, as every rail key does: a hand-off, not a session blur.
                 self.seam.claim_focus();
                 ctx.request_focus();
-                ctx.publish_ime_state(self.seam.ime_state(None));
+                ctx.publish_ime_state(cap_ime_state(&self.seam, self.keyboard_down));
                 ctx.capture_pointer();
                 self.finish();
                 self.gesture = Gesture::Pressed {
@@ -266,7 +270,7 @@ impl NubWidget {
                     Gesture::Steering { .. } => {}
                 }
                 self.finish();
-                ctx.publish_ime_state(self.seam.ime_state(None));
+                ctx.publish_ime_state(cap_ime_state(&self.seam, self.keyboard_down));
             }
             // A cancelled gesture sends nothing more.
             PointerPhase::Cancel => self.finish(),
@@ -305,7 +309,7 @@ impl NubWidget {
         {
             self.send(key);
             if ctx.has_focus() {
-                ctx.publish_ime_state(self.seam.ime_state(None));
+                ctx.publish_ime_state(cap_ime_state(&self.seam, self.keyboard_down));
             }
         }
     }
@@ -374,6 +378,7 @@ impl<State: 'static> View<State> for NubView {
             seam: self.seam.clone(),
             rail: self.rail.clone(),
             ink: self.ink,
+            keyboard_down: self.keyboard_down,
             gesture: Gesture::Idle,
             thumb: Vec2::ZERO,
             owed: false,
@@ -389,6 +394,7 @@ impl<State: 'static> View<State> for NubView {
     ) -> ChangeFlags {
         element.seam = self.seam.clone();
         element.rail = self.rail.clone();
+        element.keyboard_down = self.keyboard_down;
         if prev.ink == self.ink {
             return ChangeFlags::NONE;
         }
@@ -470,7 +476,7 @@ impl Widget for NubWidget {
             }
             // Focus-routed `Key`/`Ime` fold into the shared source exactly as the grid's do.
             _ if ctx.has_focus() && self.seam.absorb(event).is_some() => {
-                ctx.publish_ime_state(self.seam.ime_state(None));
+                ctx.publish_ime_state(cap_ime_state(&self.seam, self.keyboard_down));
                 ctx.request_redraw();
                 EventResult::Handled
             }
@@ -672,6 +678,7 @@ pub(crate) fn nub_with_strip<State: 'static>(
     rail: &KeyRail,
     theme: &Theme,
     band_pad_y: f64,
+    keyboard_down: bool,
 ) -> AnyView<State> {
     let colors = Palette::from_theme(theme);
     let on_amber = theme.scheme().on_primary;
@@ -693,6 +700,7 @@ pub(crate) fn nub_with_strip<State: 'static>(
             muted: colors.fg_muted,
             amber: colors.amber,
         },
+        keyboard_down,
     };
     let label = |key: BarKey, weight: FontWeight, ink: Color| {
         any(text(key.label()).style(style(STRIP_LABEL, weight, ink)))
