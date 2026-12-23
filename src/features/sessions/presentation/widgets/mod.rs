@@ -41,7 +41,6 @@ pub(in crate::features::sessions::presentation) use list::{
 pub(in crate::features::sessions::presentation) use new_session_dialog::{
     BackendChoice, open_new_session_dialog, open_new_session_dialog_for,
 };
-pub(in crate::features::sessions::presentation) use pane_map::pane_map;
 pub(in crate::features::sessions::presentation) use server_strip::{DOT, server_strip};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

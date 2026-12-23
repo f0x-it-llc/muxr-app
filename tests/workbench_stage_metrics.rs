@@ -40,8 +40,8 @@ use support::{
 };
 
 const DEADLINE: Duration = Duration::from_secs(5);
-/// The map's close button; the Compact page has none.
-const MAP_ONLY: &str = "Close map";
+/// A map zoom button; the Compact page has none.
+const MAP_ONLY: &str = "Zoom in";
 /// A row action only the Compact page shows.
 const COMPACT_ONLY: &str = "Info";
 const TERMINAL_AT: &str = "/terminal?session=zellij:dev&tab=2&pane=31";

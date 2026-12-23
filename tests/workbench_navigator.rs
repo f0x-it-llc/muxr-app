@@ -353,7 +353,7 @@ fn with_the_workbench_on_one_list_poll_runs_on_sessions_and_keeps_running_under_
         "the frame owns a source"
     );
     assert!(
-        !node_centers_by_label(&h.root, "Close map").is_empty(),
+        !node_centers_by_label(&h.root, "Zoom in").is_empty(),
         "/sessions shows the map, which joins the frame's poll"
     );
 
