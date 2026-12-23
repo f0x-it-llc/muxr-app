@@ -14,13 +14,13 @@ use crate::features::settings::domain::entities::{Orientation, RailMemory, Workb
 use crate::features::settings::domain::use_cases::UpdateWorkbenchPrefs;
 use crate::features::terminal::di::{TerminalCommand, run_terminal_command, terminal_facts};
 use crate::responsive::WidthBand;
-use crate::routes::Nav;
+use crate::routes::{Nav, is_empty_stage};
 
 use super::mode::{self, StageMode, mode_of};
 use super::presentation::WorkbenchPrefsHandle;
 use super::shell::{WorkbenchUi, resumable_terminal};
 use super::stage::mirrored_panes;
-use super::state::{shown_rail, toggle_focus, toggle_navigator};
+use super::state::{empty_stage_rail, shown_rail, toggle_focus, toggle_navigator};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CommandId {
@@ -409,11 +409,18 @@ impl Runner {
     fn update_rail(&self, change: fn(RailMemory, Orientation) -> RailMemory) {
         let current = self.prefs.get_untracked();
         let orientation = self.orientation.get();
-        // A revealed Strip reads as Expanded, so the change starts from what the user sees.
-        let seen = shown_rail(
+        // A revealed Strip reads as Expanded, and so does any rail on the empty stage: the change
+        // starts from what the user sees.
+        let mut seen = shown_rail(
             current.rail.get(orientation),
             self.ui.rail_revealed.get_untracked(),
         );
+        let here = self.nav.route_observer().current();
+        if here.as_ref().is_some_and(is_empty_stage) && self.band.get() == WidthBand::Full {
+            let folded = self.ui.empty_stage_folded;
+            seen = empty_stage_rail(seen, WidthBand::Full, folded.get_untracked());
+            folded.set(true);
+        }
         let next = WorkbenchPrefs {
             rail: change(current.rail.with(orientation, seen), orientation),
             ..current

@@ -54,6 +54,8 @@ use support::{
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
+/// The Full band whose stage, beside the expanded navigator, is under the phone's 600 line.
+const PHONE_SIZED_STAGE: Size = Size::new(900.0, 834.0);
 /// Portrait and narrow: the rail is hidden and the stage is 700 wide, under the compact line.
 const NARROW: Size = Size::new(700.0, 834.0);
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -1072,6 +1074,7 @@ fn a_gone_pane_shows_the_empty_state_and_asks_the_navigator_to_open() {
     let before = ui.reveal_navigator_requests.get_untracked();
     controller.link.set(Some(LinkStatus::PaneGone));
     h.pump_until("the empty state", |h| text_shown(h, "No pane open"));
+    assert!(!text_shown(&h, "Panes & tabs"));
     assert!(text_shown(&h, "Pick a pane to continue."));
     h.pump_for(Duration::from_millis(200));
     assert_eq!(ui.reveal_navigator_requests.get_untracked(), before + 1);
@@ -1081,6 +1084,20 @@ fn a_gone_pane_shows_the_empty_state_and_asks_the_navigator_to_open() {
         before + 1,
         "one request per loss"
     );
+}
+
+#[test]
+fn a_gone_pane_on_a_stage_as_narrow_as_a_phone_offers_no_panes_button() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(PHONE_SIZED_STAGE, plain());
+    assert!(h.shown(NAVIGATOR_LABEL));
+    let page = debug_page_metrics().expect("a page").size;
+    assert!(page.width < 600.0, "the stage reads as a phone: {page:?}");
+    let controller = go_live(&mut h);
+    controller.link.set(Some(LinkStatus::PaneGone));
+    h.pump_until("the empty state", |h| text_shown(h, "No pane open"));
+    assert!(!text_shown(&h, "Panes & tabs"));
 }
 
 #[test]

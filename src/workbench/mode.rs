@@ -27,25 +27,28 @@ pub fn mode_of(path: &str) -> Option<StageMode> {
     }
 }
 
-/// A Session without an attached session has nothing to show, so it resolves to the map.
-pub fn location_of(mode: StageMode, has_attached_session: bool) -> &'static str {
+/// Session is the bare terminal route, which shows the empty stage.
+pub fn location_of(mode: StageMode) -> &'static str {
     match mode {
-        StageMode::Session if has_attached_session => TERMINAL_ROUTE,
-        StageMode::Session | StageMode::Map => SESSIONS_ROUTE,
+        StageMode::Session => TERMINAL_ROUTE,
+        StageMode::Map => SESSIONS_ROUTE,
         StageMode::Monitor => MONITOR_ROUTE,
         StageMode::Settings => SETTINGS_ROUTE,
     }
 }
 
 /// Switches the stage to `mode`: the inner stack becomes `/sessions` plus the mode's landing page,
-/// and nothing happens when that page is already showing. `resume` is the terminal the stage last
-/// left on this server: Session goes back to it rather than to the map.
+/// and nothing happens when that page is already showing, the empty stage included. `resume` is the
+/// terminal the stage last left on this server: Session goes back to it rather than to the empty
+/// stage.
 pub fn go(nav: &Nav, mode: StageMode, has_session: bool, resume: Option<String>) {
+    let here = nav.route_observer().path();
     let location = match resume {
         Some(location) if mode == StageMode::Session && !has_session => location,
-        _ => location_of(mode, has_session).to_string(),
+        _ => location_of(mode).to_string(),
     };
-    if nav.route_observer().path() != location {
+    let on_stage = mode == StageMode::Session && mode_of(&here) == Some(StageMode::Session);
+    if !on_stage && here != location {
         nav.switch_leaf(&location);
     }
 }
@@ -53,6 +56,8 @@ pub fn go(nav: &Nav, mode: StageMode, has_session: bool, resume: Option<String>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routes::is_empty_stage;
+    use frust::Location;
 
     #[test]
     fn every_shell_route_maps_to_its_mode() {
@@ -91,16 +96,17 @@ mod tests {
 
     #[test]
     fn a_mode_opens_its_landing_route() {
-        assert_eq!(location_of(StageMode::Session, true), TERMINAL_ROUTE);
-        assert_eq!(location_of(StageMode::Map, true), SESSIONS_ROUTE);
-        assert_eq!(location_of(StageMode::Map, false), SESSIONS_ROUTE);
-        assert_eq!(location_of(StageMode::Monitor, false), MONITOR_ROUTE);
-        assert_eq!(location_of(StageMode::Settings, false), SETTINGS_ROUTE);
+        assert_eq!(location_of(StageMode::Map), SESSIONS_ROUTE);
+        assert_eq!(location_of(StageMode::Monitor), MONITOR_ROUTE);
+        assert_eq!(location_of(StageMode::Settings), SETTINGS_ROUTE);
     }
 
     #[test]
-    fn a_session_without_an_attached_session_falls_back_to_the_map() {
-        assert_eq!(location_of(StageMode::Session, false), SESSIONS_ROUTE);
+    fn a_session_without_an_attached_session_opens_the_empty_stage() {
+        let location = Location::parse(location_of(StageMode::Session));
+        assert!(is_empty_stage(&location));
+        assert!(!is_empty_stage(&Location::parse("/terminal?session=a")));
+        assert!(!is_empty_stage(&Location::parse(SESSIONS_ROUTE)));
     }
 
     #[test]
@@ -111,7 +117,7 @@ mod tests {
             StageMode::Monitor,
             StageMode::Settings,
         ] {
-            assert_eq!(mode_of(location_of(mode, true)), Some(mode));
+            assert_eq!(mode_of(location_of(mode)), Some(mode));
         }
     }
 }

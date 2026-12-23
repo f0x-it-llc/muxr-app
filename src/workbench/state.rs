@@ -67,6 +67,16 @@ pub fn rail_for_mode(rail: RailState, mode: Option<StageMode>) -> RailState {
     }
 }
 
+/// The empty stage has only the navigator to offer, so the Full band lays it out whatever the
+/// memory says, until the user folds it there. The Collapsed band keeps its drawer.
+pub fn empty_stage_rail(rail: RailState, band: WidthBand, folded: bool) -> RailState {
+    if band == WidthBand::Full && !folded {
+        RailState::Expanded
+    } else {
+        rail
+    }
+}
+
 /// The strip column's width: it stays with a collapsed navigator and goes only with the rail.
 pub fn strip_width(rail: RailState) -> f64 {
     match rail {
@@ -216,6 +226,19 @@ mod tests {
         for rail in [RailState::Expanded, RailState::Strip, RailState::Hidden] {
             assert_eq!(rail_for_mode(rail, Some(StageMode::Session)), rail);
             assert_eq!(rail_for_mode(rail, None), rail);
+        }
+    }
+
+    #[test]
+    fn the_empty_stage_opens_the_navigator_until_it_is_folded() {
+        for rail in [RailState::Expanded, RailState::Strip, RailState::Hidden] {
+            let shown = rail_for_mode(rail, Some(StageMode::Session));
+            assert_eq!(
+                empty_stage_rail(shown, WidthBand::Full, false),
+                RailState::Expanded
+            );
+            assert_eq!(empty_stage_rail(shown, WidthBand::Full, true), rail);
+            assert_eq!(empty_stage_rail(shown, WidthBand::Collapsed, false), rail);
         }
     }
 

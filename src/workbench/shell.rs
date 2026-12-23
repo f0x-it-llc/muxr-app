@@ -36,7 +36,7 @@ use crate::features::settings::domain::entities::{Orientation, RailState, Workbe
 use crate::features::terminal::di::discard_parked_terminal;
 use crate::features::terminal::domain::feed::LinkStatus;
 use crate::responsive::{OnWorkbenchStage, Responsive, SizeClass, WidthBand};
-use crate::routes::{Nav, stage_transition};
+use crate::routes::{Nav, app_nav, is_empty_stage, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
 
 use super::commands::{COMMANDS, Group, Runner};
@@ -51,8 +51,9 @@ use super::rail::{
 };
 use super::stage::{StageEnv, bars, server_facts, session_chrome};
 use super::state::{
-    NAVIGATOR_WIDTH, Reveal, STRIP_WIDTH, corner_clearance, effective_rail, navigator_width,
-    rail_for_mode, reveal_for, shown_rail, stage_insets, stage_metrics, strip_width, without_bars,
+    NAVIGATOR_WIDTH, Reveal, STRIP_WIDTH, corner_clearance, effective_rail, empty_stage_rail,
+    navigator_width, rail_for_mode, reveal_for, shown_rail, stage_insets, stage_metrics,
+    strip_width, without_bars,
 };
 use super::strip::strip_view;
 use super::switcher::view::{PaletteSync, palette_host};
@@ -87,6 +88,8 @@ pub struct WorkbenchUi {
     pub rail_revealed: RwSignal<bool>,
     /// The stage mode the navigator was revealed in: another mode drops the reveal.
     revealed_in: RwSignal<Option<StageMode>>,
+    /// The rail was changed on the empty stage, which until then lays out its navigator.
+    pub empty_stage_folded: RwSignal<bool>,
     /// The terminal location the stage last showed, and the server it belongs to, so Sessions
     /// can go back to it once the stage has left it.
     last_terminal: RwSignal<Option<(String, String)>>,
@@ -142,6 +145,7 @@ impl WorkbenchUi {
                 overlay_progress: RwSignal::new(None),
                 rail_revealed: RwSignal::new(false),
                 revealed_in: RwSignal::new(None),
+                empty_stage_folded: RwSignal::new(false),
                 last_terminal: RwSignal::new(None),
                 reveal_seen: RwSignal::new(0),
                 route_seen: RwSignal::new(String::new()),
@@ -163,7 +167,9 @@ impl WorkbenchUi {
     /// Records what this build mounts and answers the arrangement the previous build of the same
     /// shell `placement` mounted: `None` on a placement's first build, which also drops any
     /// terminal parked by an earlier shell. Calls [`Self::on_class_change`] when the class moved.
+    /// A connect waiting for its landing settles here, where the arrangement is first known.
     pub fn observe_arrangement(&self, now: Arrangement, placement: u64) -> Option<Arrangement> {
+        app_nav().settle_home_landing(now.workbench);
         let last = self.last_arrangement.get_untracked();
         if last.map(|(_, arrangement)| arrangement) != Some(now)
             || last.map(|(id, _)| id) != Some(placement)
@@ -388,8 +394,15 @@ pub(crate) fn workbench_page(
     if ui.rail_revealed.get_untracked() && !revealed {
         spawn_local(async move { ui.hide_revealed() });
     }
+    let here = nav.route_observer().current();
+    let empty_stage = here.as_ref().is_some_and(is_empty_stage);
+    if !empty_stage && ui.empty_stage_folded.get_untracked() {
+        spawn_local(async move { ui.empty_stage_folded.set(false) });
+    }
+    // The empty stage is no terminal to come back to.
     if mode == Some(StageMode::Session)
-        && let Some(here) = nav.route_observer().current()
+        && !empty_stage
+        && let Some(here) = here
         && let Some(endpoint) = connected_endpoint()
     {
         let location = here.location_string();
@@ -400,7 +413,12 @@ pub(crate) fn workbench_page(
             RailState::Hidden
         } else {
             let remembered = effective_rail(prefs.rail, orientation, rule.band);
-            shown_rail(rail_for_mode(remembered, mode), revealed)
+            let shown = shown_rail(rail_for_mode(remembered, mode), revealed);
+            if empty_stage {
+                empty_stage_rail(shown, rule.band, ui.empty_stage_folded.get())
+            } else {
+                shown
+            }
         }
     });
     // The window's orientation picks the rail the columns lay out by, as `RailColumnWidget` does.
@@ -511,6 +529,8 @@ pub(crate) fn workbench_page(
         leading_hidden: rails.map(|rail| strip_width(rail) == 0.0),
         fill: if chrome.is_some() && !immersive {
             colors.well
+        } else if empty_stage {
+            colors.void
         } else {
             colors.page
         },

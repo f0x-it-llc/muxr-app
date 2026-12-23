@@ -21,6 +21,8 @@ const LINK_LEAVE: &str = "Back to sessions";
 
 const NO_PANE_TITLE: &str = "No pane open";
 const NO_PANE_LINE: &str = "Pick a pane to continue.";
+const EMPTY_STAGE_TITLE: &str = "No tab open";
+const EMPTY_STAGE_LINE: &str = "Select a tab to open it.";
 
 /// Reconnecting offers no button, since one would invite interrupting it; disconnected offers the
 /// retry, and a server-ended session the way back to the list. A gone pane is no link problem.
@@ -122,7 +124,16 @@ pub(crate) fn read_only_band() -> impl View<TerminalState> {
     )
 }
 
-/// The phone's only way to the tree is the sheet, so it gets the button; a docked rail is the tree.
+/// The workbench stage before a tab is picked: the navigator beside it offers them.
+pub(crate) fn empty_stage_body() -> impl View<TerminalState> {
+    Align(
+        Alignment::CENTER,
+        empty_state(EMPTY_STAGE_TITLE, EMPTY_STAGE_LINE),
+    )
+}
+
+/// The phone's only way to the tree is the sheet, so it gets the button; a docked rail or the
+/// workbench's navigator is the tree.
 pub(crate) fn no_pane_body(open_tree: bool) -> impl View<TerminalState> {
     let mut state = empty_state(NO_PANE_TITLE, NO_PANE_LINE);
     if open_tree {
@@ -159,5 +170,11 @@ mod tests {
         assert_eq!(NO_PANE_TITLE, "No pane open");
         assert_eq!(NO_PANE_LINE, "Pick a pane to continue.");
         assert_eq!(PANES_LABEL, "Panes & tabs");
+    }
+
+    #[test]
+    fn the_empty_stage_reads_exactly_as_specified() {
+        assert_eq!(EMPTY_STAGE_TITLE, "No tab open");
+        assert_eq!(EMPTY_STAGE_LINE, "Select a tab to open it.");
     }
 }

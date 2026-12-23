@@ -80,6 +80,11 @@ pub const CONNECT_MODE_ADD: &str = "add";
 pub const CONNECT_SERVER_QUERY_KEY: &str = "server";
 pub const ADD_SERVER_LOCATION: &str = "/?mode=add";
 
+/// The terminal route with no session named: the workbench's stage before a tab is picked.
+pub fn is_empty_stage(location: &Location) -> bool {
+    location.path == TERMINAL_ROUTE && !location.query.contains_key(TERMINAL_SESSION_QUERY_KEY)
+}
+
 /// The endpoint is percent-encoded whole, so no character in it can end its value.
 pub fn add_server_location(endpoint: Option<&str>) -> String {
     match endpoint {
@@ -277,6 +282,9 @@ pub struct Nav {
     /// Moves on every placement and every unwind, so two builds of the shell page agree on it
     /// only while the same shell stays placed.
     placements: Rc<Cell<u64>>,
+    /// A connect placed the shell and its first build has yet to say whether it is the workbench,
+    /// which nothing knows while Connect is still up.
+    home_landing: Rc<Cell<bool>>,
 }
 
 /// The inner navigator's stack as far as [`Nav::switch_leaf`] needs it.
@@ -454,9 +462,14 @@ impl Nav {
     }
 
     /// Queues `pages` (from [`Self::inner_pages_above_root`]) onto the inner navigator, which a
-    /// mount drains in order. Inner pushes only: the outer stack is not touched.
+    /// mount drains in order. Inner pushes only: the outer stack is not touched. The empty stage
+    /// is the workbench's alone, so a fold to the phone leaves it out.
     pub(crate) fn restore_inner_pages(&self, pages: &[String]) {
+        let on_stage = crate::workbench::shell::WorkbenchUi::ensure().workbench_mounted();
         for location in pages {
+            if !on_stage && is_empty_stage(&Location::parse(location)) {
+                continue;
+            }
             self.push(location);
         }
     }
@@ -633,14 +646,17 @@ impl Nav {
                 .is_some_and(|route| route.path == SESSIONS_ROUTE)
     }
 
-    /// A settled connect or switch: a Sessions shell returns to its root, whatever lies above it;
-    /// any other shell is replaced by a Sessions shell placed as a connect places it, so Back
-    /// there asks to disconnect. Only the Sessions-shell return honours a dead `mark`: anywhere
-    /// else the user backed away from a connection that is live regardless, so it lands anyway.
+    /// A settled connect or switch: a Sessions shell returns to its root, whatever lies above it,
+    /// or to the empty stage while the workbench is up; any other shell is replaced by one placed
+    /// as a connect places it, so Back on Sessions asks to disconnect. Only the Sessions-shell
+    /// return honours a dead `mark`: anywhere else the user backed away from a connection that is
+    /// live regardless, so it lands anyway.
     pub fn land_on_sessions(&self, mark: &PageMark) {
         let live = self.mark_is_live(mark);
         if self.in_sessions_shell() && !self.shell_is_covered() {
-            if live {
+            if live && crate::workbench::shell::WorkbenchUi::ensure().workbench_mounted() {
+                self.switch_leaf(TERMINAL_ROUTE);
+            } else if live {
                 for _ in 1..self.inner.depth() {
                     self.pop_on(false);
                 }
@@ -648,23 +664,58 @@ impl Nav {
         } else if self.shell_is_placed() {
             self.place_sessions();
         } else if !live {
-            self.push(SESSIONS_ROUTE);
+            self.push_home();
         }
     }
 
-    /// A Home-mode connect settled from Connect: Sessions over no shell, and a replacement Sessions
-    /// shell over one Connect's gear placed while the dial was in flight.
+    /// A Home-mode connect settled from Connect, by a token or an unlock: Sessions over no shell,
+    /// and a replacement Sessions shell over one Connect's gear placed while the dial was in
+    /// flight. The workbench opens its empty stage over it.
     pub fn land_home(&self) {
         if self.shell_is_placed() && !self.in_sessions_shell() {
             self.place_sessions();
         } else {
-            self.push(SESSIONS_ROUTE);
+            self.push_home();
         }
     }
 
     fn place_sessions(&self) {
         self.go(CONNECT_LOCATION);
+        self.push_home();
+    }
+
+    fn push_home(&self) {
         self.push(SESSIONS_ROUTE);
+        self.home_landing.set(self.shell_is_placed());
+    }
+
+    /// Asked by every shell build: the first after a connect opens the empty stage over Sessions on
+    /// the workbench and leaves Sessions showing elsewhere. The page goes to the inner navigator
+    /// directly, since the router does not see the shell until its placement is published.
+    pub(crate) fn settle_home_landing(&self, workbench: bool) {
+        if !self.home_landing.replace(false) || !workbench {
+            return;
+        }
+        let Resolution::Matched {
+            location, pages, ..
+        } = self.router.resolve(TERMINAL_ROUTE)
+        else {
+            return;
+        };
+        let Some(leaf) = pages.into_iter().next_back() else {
+            return;
+        };
+        if location.path != TERMINAL_ROUTE {
+            return;
+        }
+        *self.last_location.borrow_mut() = Some(location.clone());
+        // No transition: the map underneath never shows.
+        self.inner.push_with_options(
+            move || leaf.build(),
+            PushOptions::opaque()
+                .transition(TransitionSpec::NONE)
+                .route(location),
+        );
     }
 
     /// An add page's settled connect takes only itself off over a Sessions shell (or none) and
@@ -817,6 +868,7 @@ pub fn install_app_router(
             queued_pop: Rc::new(Cell::new(None)),
             inner_shape: Rc::new(RefCell::new(None)),
             placements: Rc::new(Cell::new(0)),
+            home_landing: Rc::new(Cell::new(false)),
         });
     });
     router

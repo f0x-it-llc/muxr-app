@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers};
 use frust::{AnyView, Component, GetUntracked, Set, provide_context};
 use frust_core::RenderRoot;
 use frust_core::accesskit::Role;
@@ -17,6 +18,9 @@ use kurbo::{Point, Size};
 
 use muxr::connection::{CAP_HOST_VITALS, ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::failure::AppFailure;
+use muxr::features::connect::di::{expect_saved_servers, mock_credentials};
+use muxr::features::connect::domain::entities::{SavedServer, epoch_millis};
+use muxr::features::connect::presentation::controller::set_biometrics_available_for_tests;
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::sessions::data::repositories::mock_sessions_repository::MockSessionsRepository;
@@ -30,7 +34,7 @@ use muxr::features::sessions::domain::entities::{
 use muxr::features::sessions::domain::repositories::SessionsRepository;
 use muxr::features::settings::di::{SharedPreferencesRepository, expect_preferences_repository};
 use muxr::features::settings::domain::entities::{
-    AppearancePrefs, PollPrefs, Preferences, WorkbenchPrefs,
+    AppearancePrefs, PollPrefs, Preferences, RailState, WorkbenchPrefs,
 };
 use muxr::features::settings::domain::repositories::PreferencesRepository;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
@@ -53,7 +57,8 @@ use muxr::routes::{
 use muxr::ui::topbar::BACK_LABEL;
 use muxr::workbench::mode::{self, StageMode};
 use muxr::workbench::navigator::source::NavigatorSource;
-use muxr::workbench::shell::{STRIP_LABEL, WorkbenchUi};
+use muxr::workbench::presentation::workbench_prefs_handle;
+use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -193,6 +198,11 @@ impl Harness {
 
     /// With `published` false the workbench preference is left in the store, as a launch finds it.
     fn mount_with(size: Size, count_lists: bool, published: bool) -> Self {
+        Harness::mount_seeded(size, count_lists, published, || {})
+    }
+
+    /// `seed` runs over the installed mocks, before Connect reads them in the first frame.
+    fn mount_seeded(size: Size, count_lists: bool, published: bool, seed: impl FnOnce()) -> Self {
         spend_cold_start();
         reprovide_metrics(metrics_at(size.width, size.height));
         let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
@@ -224,6 +234,7 @@ impl Harness {
         } else {
             store_workbench_enabled();
         }
+        seed();
         h.frame();
         h
     }
@@ -1127,6 +1138,252 @@ fn a_new_connection_after_a_disconnect_lands_on_sessions_whatever_the_class() {
     assert!(app_nav().on_sessions());
 }
 
+/// Full band in portrait, whose rail is hidden by default.
+const LARGE_PORTRAIT: Size = Size::new(1024.0, 1366.0);
+/// Tablet-class and under the 840 band: the navigator is a drawer.
+const NARROW: Size = Size::new(700.0, 900.0);
+const EMPTY_TITLE: &str = "No tab open";
+const EMPTY_LINE: &str = "Select a tab to open it.";
+const PANES_BUTTON: &str = "Panes & tabs";
+const SAVED: (&str, u16) = ("bravo.example", 50051);
+
+impl Harness {
+    fn texts(&self) -> Vec<String> {
+        let nodes = self.root.semantics().nodes;
+        nodes
+            .iter()
+            .flat_map(|(_, node)| [node.label(), node.value(), node.description()])
+            .flatten()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn reads(&self, text: &str) -> bool {
+        self.texts().iter().any(|t| t == text)
+    }
+
+    fn has_grid(&self) -> bool {
+        let nodes = self.root.semantics().nodes;
+        nodes.iter().any(|(_, node)| node.role() == Role::Terminal)
+    }
+
+    fn tap_label(&mut self, label: &str) {
+        let at = node_center_labeled(self, label)
+            .unwrap_or_else(|| panic!("nothing labelled {label}: {:?}", node_labels(&self.root)));
+        tap(&mut self.root, &mut self.state, at);
+        self.settle();
+        self.pump_for(Duration::from_millis(300));
+    }
+
+    /// A connect settled from Connect's form, as its controller lands it.
+    fn connected_from_connect(size: Size) -> Self {
+        let mut h = Harness::fresh(size);
+        h.open(&[]);
+        app_nav().land_home();
+        h.settle();
+        h.pump_for(Duration::from_millis(300));
+        h
+    }
+}
+
+fn assert_empty_stage(h: &Harness, context: &str) {
+    assert_eq!(stack(), [SESSIONS_ROUTE, TERMINAL_ROUTE], "{context}");
+    assert!(
+        WorkbenchUi::ensure().workbench_mounted(),
+        "{context}: the frame"
+    );
+    assert!(h.reads(EMPTY_TITLE), "{context}: {:?}", h.texts());
+    assert!(h.reads(EMPTY_LINE), "{context}: {:?}", h.texts());
+    assert!(!h.reads(PANES_BUTTON), "{context}");
+    assert!(!h.has_grid(), "{context}: no grid");
+    assert!(debug_live_probe().is_none(), "{context}: no stream");
+    for bar in ["Escape", "Function keys", "Hide key bar", "Go to anything"] {
+        assert!(!h.reads(bar), "{context}: no {bar}");
+    }
+    assert_eq!(
+        muxr::ui::toasts::app_toasts().pending_untracked(),
+        Vec::<String>::new(),
+        "{context}: no error"
+    );
+}
+
+#[test]
+fn a_connect_on_the_workbench_lands_on_the_empty_stage_beside_its_navigator() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected_from_connect(TABLET);
+    assert_empty_stage(&h, "after the connect");
+    assert!(h.shown(NAVIGATOR_LABEL), "the navigator is laid out");
+
+    h.tap_label("dev");
+    h.await_terminal();
+    assert_eq!(paths(), [SESSIONS_ROUTE, TERMINAL_ROUTE]);
+    assert!(stack()[1].contains("session="), "{:?}", stack());
+    assert!(!h.reads(EMPTY_TITLE));
+    h.pump_until("the tab bar", |h| h.shown("Go to anything"));
+}
+
+#[test]
+fn an_unlock_on_the_workbench_lands_on_the_empty_stage_beside_its_navigator() {
+    let _g = serial();
+    let _ambient = setup();
+    set_biometrics_available_for_tests(Some(true));
+    let mut h = Harness::mount_seeded(TABLET, false, true, || {
+        let saved = expect_saved_servers();
+        for row in saved.list().expect("mock store") {
+            saved.remove(&row.endpoint()).expect("mock store");
+        }
+        let row = SavedServer {
+            host: SAVED.0.to_string(),
+            port: SAVED.1,
+            trust_mode: TrustMode::System,
+            label: "Bravo".to_string(),
+            last_used_ms: epoch_millis(),
+            read_only: false,
+            has_credential: true,
+            token_name: None,
+            fingerprint: None,
+        };
+        let endpoint = row.endpoint();
+        saved.save(row).expect("mock store");
+        mock_credentials()
+            .expect("mock credentials")
+            .seed_vault(&[(&endpoint, "t0ken")]);
+    });
+    set_biometrics_available_for_tests(Some(false));
+    h.settle();
+    let dock = node_labels(&h.root)
+        .into_iter()
+        .find(|label| label.starts_with("Unlock"))
+        .unwrap_or_else(|| panic!("no unlock button: {:?}", node_labels(&h.root)));
+    h.tap_label(&dock);
+    h.pump_until("the dock's connect", |_| {
+        expect_connection_controller().connected.get_untracked()
+    });
+    h.pump_until("the stage", |h| h.reads(EMPTY_TITLE));
+    h.pump_for(Duration::from_millis(300));
+    assert_empty_stage(&h, "after the unlock");
+    assert!(h.shown(NAVIGATOR_LABEL), "the navigator is laid out");
+}
+
+#[test]
+fn the_empty_stage_opens_the_navigator_over_any_remembered_rail_until_it_is_folded() {
+    let _g = serial();
+    let _ambient = setup();
+    let remembered = || workbench_prefs_handle().get_untracked().rail;
+    let mut h = Harness::connected_from_connect(LARGE_PORTRAIT);
+    let before = remembered();
+    assert_eq!(before.portrait, RailState::Hidden, "the default");
+    assert_empty_stage(&h, "portrait");
+    assert!(h.shown(NAVIGATOR_LABEL), "over a hidden rail");
+    assert_eq!(remembered(), before, "nothing is written");
+
+    toggle_navigator_chord(&mut h);
+    assert!(!h.shown(NAVIGATOR_LABEL) && h.shown(STRIP_LABEL), "folded");
+    assert_eq!(remembered().portrait, RailState::Strip);
+    toggle_navigator_chord(&mut h);
+    assert!(h.shown(NAVIGATOR_LABEL), "and back");
+}
+
+fn toggle_navigator_chord(h: &mut Harness) {
+    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+    let chord = InputEvent::Key(KeyEvent {
+        key: Key::Character("\\".to_string()),
+        modifiers: Modifiers {
+            ctrl: !apple,
+            meta: apple,
+            ..Modifiers::default()
+        },
+        repeat: false,
+    });
+    h.root.event(&mut h.state, &chord);
+    h.settle();
+    h.pump_for(Duration::from_millis(300));
+}
+
+#[test]
+fn the_collapsed_band_keeps_its_drawer_closed_on_the_empty_stage() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::connected_from_connect(NARROW);
+    assert_empty_stage(&h, "the collapsed band");
+    assert!(!h.shown(NAVIGATOR_LABEL), "the drawer opens on request");
+}
+
+#[test]
+fn a_connect_on_the_phone_lands_on_sessions_and_an_unfold_opens_no_stage() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected_from_connect(PHONE);
+    assert_eq!(paths(), [SESSIONS_ROUTE]);
+    assert!(!h.reads(EMPTY_TITLE));
+
+    h.resize(TABLET);
+    h.pump_until("the workbench frame", |h| h.workbench_mounted());
+    assert_eq!(paths(), [SESSIONS_ROUTE], "the landing was spent");
+}
+
+#[test]
+fn a_fold_from_the_empty_stage_leaves_the_phone_on_sessions() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected_from_connect(TABLET);
+    h.resize(PHONE);
+    h.pump_for(Duration::from_millis(300));
+    assert_eq!(paths(), [SESSIONS_ROUTE], "{:?}", stack());
+    assert!(!h.workbench_mounted());
+}
+
+#[test]
+fn sessions_with_nothing_attached_opens_the_empty_stage_and_map_the_map() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected_from_connect(TABLET);
+    h.tap_label("Map");
+    assert_eq!(paths(), [SESSIONS_ROUTE], "the map");
+    h.tap_label("Sessions");
+    assert_empty_stage(&h, "from the map");
+    assert!(h.shown(NAVIGATOR_LABEL));
+    h.tap_label("Sessions");
+    assert_empty_stage(&h, "a second tap stays");
+}
+
+#[test]
+fn the_empty_stage_is_never_the_terminal_sessions_goes_back_to() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    h.pump_until("the terminal remembered", |_| {
+        muxr::workbench::shell::resumable_terminal().is_some()
+    });
+    app_nav().switch_leaf(TERMINAL_ROUTE);
+    h.settle();
+    h.pump_for(Duration::from_millis(300));
+    assert_empty_stage(&h, "the bare route");
+    h.tap_label("Sessions");
+    assert_empty_stage(&h, "Sessions leaves the stage it is on");
+
+    h.tap_label("Map");
+    h.tap_label("Sessions");
+    let top = stack().pop().unwrap_or_default();
+    assert!(
+        top.contains("session=zellij:dev") && top.contains("pane=31"),
+        "back to the one it left: {top}"
+    );
+}
+
+#[test]
+fn a_switch_settled_from_the_settings_stage_lands_on_the_empty_stage() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(TABLET, &["/sessions", SETTINGS_ROUTE]);
+    let mark = app_nav().mark_top();
+    app_nav().land_on_sessions(&mark);
+    h.settle();
+    h.pump_for(Duration::from_millis(300));
+    assert_empty_stage(&h, "after the switch");
+}
+
 const SECOND_TAB: &str = "/terminal?session=zellij:dev&tab=1";
 const THIRD_PANE: &str = "/terminal?session=zellij:dev&tab=2&pane=32";
 
@@ -1332,7 +1589,7 @@ fn sessions_goes_back_to_the_terminal_the_stage_left() {
     let top = stack().last().cloned().unwrap_or_default();
     assert!(
         top.starts_with(TERMINAL_ROUTE) && top.contains("session=zellij:dev"),
-        "Sessions reopens the session it left, not the map: {:?}",
+        "Sessions reopens the session it left, not the empty stage: {:?}",
         stack()
     );
 }

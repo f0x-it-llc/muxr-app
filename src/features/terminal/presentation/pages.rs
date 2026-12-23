@@ -58,7 +58,9 @@ use super::widgets::agents_section::{
     AgentsData, FocusedPane, PressAgent, agents_section, tree_split,
 };
 use super::widgets::card::{CardInk, card_body};
-use super::widgets::link_strip::{link_strip, no_pane_body, read_only_band, workbench_link_band};
+use super::widgets::link_strip::{
+    empty_stage_body, link_strip, no_pane_body, read_only_band, workbench_link_band,
+};
 use super::widgets::new_tab_dialog::new_tab_dialog;
 use super::widgets::pane_marks_view::{MarksInk, MarksSpec, PaneMarksView, now_unix_s};
 use super::widgets::pane_menu::{
@@ -494,10 +496,14 @@ impl Component for TerminalScreen {
             controller.attach_live();
         }
 
-        let tablet = Responsive::of(use_context::<WindowMetrics>()).is_tablet();
+        // A narrow stage reads as a phone by its size, so the stage marker counts beside the class.
+        let on_stage = OnWorkbenchStage::of(use_context());
+        let tablet = on_stage || Responsive::of(use_context::<WindowMetrics>()).is_tablet();
         controller.set_docked(tablet);
 
-        if !swapped_in {
+        // The empty stage has no session whose workspace could load; asking would only fail.
+        let empty_stage = on_stage && controller.session_id().is_none();
+        if !swapped_in && !empty_stage {
             let first_load = Arc::clone(&controller);
             spawn_local(async move { first_load.load().await });
         }
@@ -744,11 +750,13 @@ impl Component for TerminalScreen {
 
         // The gutters go to the stage, which animates them to zero itself.
         let responsive = Responsive::of(use_context::<WindowMetrics>());
-        let tablet = responsive.is_tablet();
-        // The workbench frame mounts only for the preference on a tablet-class window.
+        // The workbench frame mounts only for the preference on a tablet-class window, but its
+        // stage can be narrow enough to read as a phone.
         let on_stage = OnWorkbenchStage::of(use_context());
+        let tablet = on_stage || responsive.is_tablet();
         let workbench = on_stage || (tablet && workbench_prefs().enabled);
-        state.actions.tablet.set(tablet || on_stage);
+        let empty_stage = on_stage && controller.session_id().is_none();
+        state.actions.tablet.set(tablet);
         // With the attach's pane nowhere in the layout, the single grid stays.
         let mirrors = (workbench && !pane_gone && state.live.is_some())
             .then(|| controller.pane_mirrors.get())
@@ -792,7 +800,7 @@ impl Component for TerminalScreen {
             PaneGap::NONE
         };
         let body = match state.live.as_ref() {
-            Some(_) if pane_gone => EitherOf3::C(no_pane_body(!tablet)),
+            Some(_) if pane_gone => EitherOf3::C(Either::Left(no_pane_body(!tablet))),
             Some(session) => {
                 // Tracked: the pump's one write per wake repaints the live pane.
                 let generation = session.generation.get();
@@ -863,13 +871,14 @@ impl Component for TerminalScreen {
                     EitherOf3::A(surface)
                 }
             }
+            None if empty_stage => EitherOf3::C(Either::Right(empty_stage_body())),
             None => EitherOf3::B(card_body(lines, epoch, &ink)),
         };
 
         let page: AnyView<TerminalState> = if workbench {
             let schedule = controller.reconnect.get();
             let mut column_children = Vec::new();
-            if read_only {
+            if read_only && !empty_stage {
                 column_children.push(inflexible(read_only_band()));
             }
             if let Some(band) = workbench_link_band(link, schedule) {
