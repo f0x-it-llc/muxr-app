@@ -32,7 +32,7 @@ use super::{
     CAPSULE_PAD, CAPSULE_RADIUS, CONTEXT_GLYPH, CONTEXT_LABEL, CORNER_ALPHA, CORNER_RIGHT,
     CORNER_SIZE, CORNER_TOP, KEY_GAP, KEY_RADIUS, KEY_SIZE, KeyRail, LABEL_SIZE, LATCH_BORDER,
     MUX_ICON, PAD_X, PAD_Y, POP_GLYPH, POP_NAME, POP_SHADOW_ALPHA, RailSlot, UNDERLINE_H,
-    UNDERLINE_LIFT, UNDERLINE_W,
+    UNDERLINE_LIFT, UNDERLINE_W, tick_sent,
 };
 
 const ABOVE: Alignment = Alignment { x: 0.0, y: 1.0 };
@@ -118,18 +118,18 @@ impl RailSlot {
         let (seam, rail) = (seam.clone(), rail.clone());
         match (self, self.modifier()) {
             (_, Some(modifier)) => Rc::new(move || {
-                rail.note_sent(seam.cycle_latch(modifier).as_ref());
+                rail.key_sent(seam.cycle_latch(modifier).as_ref());
                 if modifier == Modifier::Ctrl && seam.latch().ctrl != LatchState::Off {
                     rail.close_mux();
                 }
             }),
             (RailSlot::Esc, None) => Rc::new(move || {
-                rail.note_sent(seam.press_bar_key(BarKey::Esc).as_ref());
+                rail.key_sent(seam.press_bar_key(BarKey::Esc).as_ref());
             }),
             // The context key never goes through here: it builds its own tap.
             (RailSlot::Context, None) => Rc::new(|| {}),
             _ => Rc::new(move || {
-                rail.note_sent(seam.press_bar_key(BarKey::Tab).as_ref());
+                rail.key_sent(seam.press_bar_key(BarKey::Tab).as_ref());
             }),
         }
     }
@@ -145,13 +145,13 @@ impl RailSlot {
             RailSlot::Alt => {
                 return Rc::new(move || {
                     if !seam.latch().shift {
-                        rail.note_sent(seam.cycle_latch(Modifier::Shift).as_ref());
+                        rail.key_sent(seam.cycle_latch(Modifier::Shift).as_ref());
                     }
                 });
             }
         };
         Rc::new(move || {
-            rail.note_sent(seam.press_rail_key(rail_key).as_ref());
+            rail.key_sent(seam.press_rail_key(rail_key).as_ref());
         })
     }
 }
@@ -492,11 +492,11 @@ impl Kit<'_> {
         let (seam, rail) = (self.seam.clone(), self.rail.clone());
         let tap: Press = if editor {
             Rc::new(move || {
-                seam.absorb(&typed(":"));
+                tick_sent(seam.absorb(&typed(":")).as_ref());
             })
         } else {
             Rc::new(move || {
-                rail.note_sent(seam.press_rail_key(RailKey::Chord('r')).as_ref());
+                rail.key_sent(seam.press_rail_key(RailKey::Chord('r')).as_ref());
             })
         };
         // Only the editor lane has a swipe up: it toggles the editor row and sends nothing.

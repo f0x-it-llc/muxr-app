@@ -17,7 +17,7 @@ use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme};
 
 use super::keybar::{band_backdrop_over, keyboard_inset};
-use super::keyrail::{KeyRail, KeyView, NUB_SLOT, Press, nub_with_strip};
+use super::keyrail::{KeyRail, KeyView, NUB_SLOT, Press, nub_with_strip, tick_sent};
 use super::term::chip::system_clipboard_source;
 use super::term::{BarKey, InputSeam, LatchState, Modifier, RailKey};
 use super::widgets::card::CardInk;
@@ -228,21 +228,21 @@ impl Kit<'_> {
     fn bar_key(&self, key: BarKey) -> Press {
         let seam = self.seam.clone();
         Rc::new(move || {
-            seam.press_bar_key(key);
+            tick_sent(seam.press_bar_key(key).as_ref());
         })
     }
 
     fn latch(&self, modifier: Modifier) -> Press {
         let seam = self.seam.clone();
         Rc::new(move || {
-            seam.cycle_latch(modifier);
+            tick_sent(seam.cycle_latch(modifier).as_ref());
         })
     }
 
     fn chord(&self, letter: char) -> Press {
         let seam = self.seam.clone();
         Rc::new(move || {
-            seam.press_rail_key(RailKey::Chord(letter));
+            tick_sent(seam.press_rail_key(RailKey::Chord(letter)).as_ref());
         })
     }
 
@@ -251,7 +251,7 @@ impl Kit<'_> {
         let source = system_clipboard_source();
         Rc::new(move || {
             if let Some(clip) = source() {
-                seam.paste(&clip);
+                tick_sent(seam.paste(&clip).as_ref());
             }
         })
     }

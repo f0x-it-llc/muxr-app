@@ -15,6 +15,7 @@ use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
 use kurbo::{Point, Rect, Size};
 use muxr::features::terminal::presentation::controller::TerminalController;
+use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
 
 use muxr::agents::AgentStatus;
 use muxr::connection::{CAP_PANE_STREAMS, ConnectTarget, TrustMode, expect_connection_controller};
@@ -340,7 +341,19 @@ fn the_chips_carry_their_index_name_and_status_and_a_tap_goes_to_the_tab() {
 
     let third = debug_controller().expect("mounted").tabs.get_untracked()[2].tab_id;
     let at = nodes[2].1;
+    let current = expected
+        .iter()
+        .position(|chip| chip.active)
+        .expect("active");
+    assert_ne!(current, 2);
+    use_recording_feedback_for_tests();
+    tap(&mut h.root, &mut h.state, nodes[current].1);
+    assert_eq!(recorded_feedback_for_tests(), [], "already the current tab");
     tap(&mut h.root, &mut h.state, at);
+    assert_eq!(
+        recorded_feedback_for_tests(),
+        [frust::HapticFeedback::Selection]
+    );
     h.expect_verb(&format!("go_to_tab:{third}"));
 }
 

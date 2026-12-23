@@ -20,6 +20,7 @@ use crate::AppState;
 use crate::features::settings::domain::entities::RailState;
 use crate::features::terminal::di::{TerminalChrome, TerminalCommand, run_terminal_command};
 use crate::ui::agent_marks::status_dot as agent_dot;
+use crate::ui::feedback;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 use crate::ui::topbar::icon_button;
@@ -132,12 +133,16 @@ fn chips(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppState> + u
         })
         .collect();
     let numbers: Vec<u32> = chrome.tabs.iter().map(|chip| chip.index).collect();
+    let selected = chrome.tabs.iter().position(|chip| chip.active);
     let mut strip = tab_chips(items)
-        .selected(chrome.tabs.iter().position(|chip| chip.active))
+        .selected(selected)
         .show_index(true)
         .height(BAR_HEIGHT)
         .on_select(move |_state: &mut AppState, at: usize| {
             if let Some(number) = numbers.get(at) {
+                if selected != Some(at) {
+                    feedback::tick();
+                }
                 run_terminal_command(TerminalCommand::GoToTabIndex(*number));
             }
         });

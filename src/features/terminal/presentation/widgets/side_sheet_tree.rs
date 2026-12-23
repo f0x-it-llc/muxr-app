@@ -25,6 +25,7 @@ use frust_glyph::{
 use crate::agents::AgentStatus;
 use crate::features::terminal::domain::entities::{PaneEntry, Space, TabEntry};
 use crate::ui::agent_marks::{kind_tile, status_dot};
+use crate::ui::feedback;
 use crate::ui::paint::{DASH_OFF, DASH_ON, HAIRLINE, RADIUS_FULL};
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::spacing;
@@ -310,7 +311,9 @@ pub(crate) fn tree_body<State: 'static>(
     } else {
         for tab in data.tabs {
             let expanded = data.expanded_tab == Some(tab.key.as_str());
-            children.push(any(tab_group(tab, None, true, expanded, &tones, actions)));
+            children.push(any(tab_group(
+                tab, tab.active, None, true, expanded, &tones, actions,
+            )));
             children.push(any(v_gap(GROUP_GAP)));
         }
         if let Some(mutations) = &actions.mutations {
@@ -396,6 +399,7 @@ fn space_group<State: 'static>(
                 let tab_expanded = expanded && data.expanded_tab == Some(tab.key.as_str());
                 kids.push(any(tab_group(
                     tab,
+                    space.selected && tab.active,
                     Some(space.id.as_str()),
                     false,
                     tab_expanded,
@@ -432,6 +436,7 @@ fn space_group<State: 'static>(
 /// `promoted` gives a zellij tab the card shape a space would wear.
 fn tab_group<State: 'static>(
     tab: &TabEntry,
+    current: bool,
     space_id: Option<&str>,
     promoted: bool,
     expanded: bool,
@@ -447,7 +452,7 @@ fn tab_group<State: 'static>(
     let mut kids: Vec<AnyView<State>> = tab // erasure: keep accumulator into Vec<AnyView>
         .panes
         .iter()
-        .map(|pane| any(pane_row(pane, &path, tones, actions)))
+        .map(|pane| any(pane_row(pane, &path, current, tones, actions)))
         .collect();
     if let Some(mutations) = &actions.mutations {
         let create = Rc::clone(&mutations.on_new_pane);
@@ -615,6 +620,7 @@ fn tab_row<State: 'static>(
 fn pane_row<State: 'static>(
     pane: &PaneEntry,
     path: &TabPath,
+    current: bool,
     tones: &Tones<'_>,
     actions: &TreeActions<State>,
 ) -> impl View<State> {
@@ -713,7 +719,12 @@ fn pane_row<State: 'static>(
     boxed_row(
         centered_row(children),
         boxed,
-        move |state: &mut State| commit(state, &target, id, is_plugin),
+        move |state: &mut State| {
+            if !current {
+                feedback::tick();
+            }
+            commit(state, &target, id, is_plugin)
+        },
         hold,
         overflow(menu_target, actions, tones),
     )
