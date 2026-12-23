@@ -1231,6 +1231,7 @@ impl Actions {
         if self.controller.is_offline() {
             return;
         }
+        self.controller.note_opened(id);
         self.pause_for_push();
         self.app_nav.open_terminal(&terminal_location(id, None));
     }
@@ -1240,6 +1241,7 @@ impl Actions {
         if self.controller.is_offline() {
             return;
         }
+        self.controller.note_opened(id);
         self.pause_for_push();
         self.app_nav.open_terminal(&terminal_tab_location(id, tab));
     }
@@ -1250,6 +1252,7 @@ impl Actions {
         if self.controller.is_offline() {
             return;
         }
+        self.controller.note_opened(id);
         self.pause_for_push();
         self.app_nav
             .open_terminal(&terminal_location(id, Some((tab, pane))));
@@ -1264,6 +1267,7 @@ impl Actions {
         if self.controller.is_offline() {
             return;
         }
+        self.controller.note_opened(id);
         self.pause_for_push();
         self.app_nav.open_terminal(&location);
     }
@@ -1273,6 +1277,7 @@ impl Actions {
         if self.controller.is_offline() {
             return;
         }
+        self.controller.note_opened(id);
         self.pause_for_push();
         self.app_nav.open_terminal(&terminal_view_only_location(id));
     }
@@ -1461,6 +1466,7 @@ impl NavigatorActions {
         if actions.controller.is_offline() {
             return;
         }
+        actions.controller.note_opened(id);
         actions.pause_for_push();
         actions
             .app_nav
