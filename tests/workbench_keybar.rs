@@ -25,6 +25,7 @@ use muxr::features::terminal::presentation::term::{
 };
 use muxr::features::terminal::presentation::workbench_keybar::{BarSpec, workbench_key_bar};
 use muxr::responsive::WidthBand;
+use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
 use muxr::ui::palette::Palette;
 
 mod support;
@@ -400,4 +401,27 @@ fn a_sideways_drag_on_the_nub_steers_and_never_scrolls_the_row() {
         "still steering after turning back"
     );
     assert_eq!(mounted.centre("Arrow and paging keys"), nub);
+}
+
+#[test]
+fn a_key_that_sends_or_latches_is_felt_once_on_both_bars() {
+    let _serial = serial();
+    let _owner = setup();
+
+    for tablet in [false, true] {
+        let mut mounted = Mounted::with_bar(WIDE, 0.0, tablet);
+        for key in ["Escape", "Control"] {
+            use_recording_feedback_for_tests();
+            mounted.tap_key(key);
+            assert_eq!(
+                recorded_feedback_for_tests(),
+                [frust::HapticFeedback::Selection],
+                "{key}, tablet {tablet}"
+            );
+        }
+        use_recording_feedback_for_tests();
+        mounted.tap_key("Function keys");
+        mounted.hardware("q");
+        assert_eq!(recorded_feedback_for_tests(), [], "tablet {tablet}");
+    }
 }

@@ -21,6 +21,7 @@ use crate::responsive::WidthBand;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::spacing;
 
+use super::keyrail::tick_sent;
 use super::term::input::BarKey;
 use super::term::{InputSeam, LatchState, ModifierLatch};
 use super::widgets::card::CardInk;
@@ -228,7 +229,7 @@ impl<'a> Kit<'a> {
         let pressed_seam = self.seam.clone();
         // Via `press_bar_key`, never hand-rolled: it holds the read-only gate.
         let on_press = Rc::new(move |_state: &mut State| {
-            pressed_seam.press_bar_key(key);
+            tick_sent(pressed_seam.press_bar_key(key).as_ref());
         });
         self.view(key, shape, key.armed(self.latch), key.is_latch(), on_press)
     }

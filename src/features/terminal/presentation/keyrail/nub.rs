@@ -18,6 +18,7 @@ use frust::{
     overlay_portal, text,
 };
 
+use crate::ui::feedback;
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::Palette;
 
@@ -173,18 +174,24 @@ pub(crate) struct NubWidget {
     thumb: Vec2,
     /// A repeat paint found due, sent on the next housekeeping pass.
     owed: bool,
+    /// The gesture's first arrow has been felt; its later ones stay silent.
+    felt: bool,
     window_origin: Point,
 }
 
 impl NubWidget {
-    fn send(&self, key: BarKey) {
-        self.rail.note_sent(self.seam.press_bar_key(key).as_ref());
+    /// `false` when the seam refused the key.
+    fn send(&self, key: BarKey) -> bool {
+        let emission = self.seam.press_bar_key(key);
+        self.rail.note_sent(emission.as_ref());
+        emission.is_some()
     }
 
     fn finish(&mut self) {
         self.gesture = Gesture::Idle;
         self.thumb = Vec2::ZERO;
         self.owed = false;
+        self.felt = false;
         self.rail.paging.close();
     }
 
@@ -212,7 +219,9 @@ impl NubWidget {
         *current = Some(next);
         *due = None;
         self.owed = false;
-        self.send(next);
+        if self.send(next) && !std::mem::replace(&mut self.felt, true) {
+            feedback::tick();
+        }
     }
 
     fn pointer(&mut self, ctx: &mut EventCtx, phase: PointerPhase, at: Point) -> EventResult {
@@ -263,8 +272,10 @@ impl NubWidget {
                     Gesture::Pressed { .. } => self.rail.note_echo(NUB_HINT),
                     Gesture::Paging => {
                         let picked = self.rail.paging.cell_at(self.window_origin + at.to_vec2());
-                        if let Some(index) = picked {
-                            self.send(PAGING_KEYS[index]);
+                        if let Some(index) = picked
+                            && self.send(PAGING_KEYS[index])
+                        {
+                            feedback::tick();
                         }
                     }
                     Gesture::Steering { .. } => {}
@@ -294,7 +305,9 @@ impl NubWidget {
         let Some(&key) = key else {
             return EventResult::Ignored;
         };
-        self.send(key);
+        if self.send(key) {
+            feedback::tick();
+        }
         ctx.request_redraw();
         EventResult::Handled
     }
@@ -382,6 +395,7 @@ impl<State: 'static> View<State> for NubView {
             gesture: Gesture::Idle,
             thumb: Vec2::ZERO,
             owed: false,
+            felt: false,
             window_origin: Point::ZERO,
         }
     }

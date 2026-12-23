@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use frust::{Either, Get, GetUntracked, RwSignal, Set, SizedBox, View};
 
-use crate::ui::spacing;
+use crate::ui::{feedback, spacing};
 
 use super::pages::Actions;
 use super::term::{Emission, InputSeam, echo_label};
@@ -68,6 +68,13 @@ const POP_SHADOW_DROP: f64 = 4.0;
 const POP_SHADOW_ALPHA: f32 = 0.4;
 
 const _: () = assert!(RAIL_HEIGHT == 64.0 && GROUP_HEIGHT == 50.0);
+
+/// Touch feedback for a key press the seam accepted.
+pub(crate) fn tick_sent(emission: Option<&Emission>) {
+    if emission.is_some() {
+        feedback::tick();
+    }
+}
 
 /// The keys a swipe up can lift; the context key only on the alternate screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +163,12 @@ impl KeyRail {
         if let Some(echo) = emission.and_then(|emission| emission.echo) {
             self.note_echo(echo_label(echo));
         }
+    }
+
+    /// [`note_sent`](Self::note_sent) for a tapped key.
+    fn key_sent(&self, emission: Option<&Emission>) {
+        tick_sent(emission);
+        self.note_sent(emission);
     }
 }
 

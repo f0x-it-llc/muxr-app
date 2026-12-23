@@ -18,6 +18,7 @@ use frust::{
 };
 
 use crate::features::terminal::domain::entities::SplitDirection;
+use crate::ui::feedback;
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::Palette;
 use crate::ui::spacing;
@@ -200,7 +201,10 @@ pub(super) fn fire(rail: &KeyRail, target: &Target) {
     };
     let controller = Arc::clone(&actions.controller);
     let act = match target {
-        Target::Tab { key, .. } => {
+        Target::Tab { key, active, .. } => {
+            if !active {
+                feedback::tick();
+            }
             let key = key.clone();
             spawn_local(async move {
                 controller.switch_tab(key).await;
