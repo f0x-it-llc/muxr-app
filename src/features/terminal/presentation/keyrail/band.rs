@@ -234,8 +234,12 @@ impl Kit<'_> {
         let colors = &self.colors;
         match look {
             Look::Rest => (None, None, colors.fg),
-            Look::Once => (Some(colors.amber_faint), Some(colors.amber), colors.amber),
-            Look::Locked | Look::On => (Some(colors.amber), None, self.on_amber),
+            Look::Once => (
+                Some(colors.selected),
+                Some(colors.on_selected),
+                colors.on_selected,
+            ),
+            Look::Locked | Look::On => (Some(colors.on_selected), None, colors.surface),
         }
     }
 

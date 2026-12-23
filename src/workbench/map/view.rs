@@ -419,7 +419,7 @@ fn header_view<S: 'static, F: View<S>>(
 fn info_button<S: 'static>(workbench: &WorkbenchUi, colors: &Palette) -> impl View<S> + use<S> {
     let label = command(CommandId::Inspector).map_or("", |command| command.label);
     let (ink, fill) = if workbench.inspector_open.get() {
-        (colors.amber, colors.amber_faint)
+        (colors.on_selected, colors.selected)
     } else {
         (colors.fg_dim, Color::TRANSPARENT)
     };
@@ -544,7 +544,7 @@ fn card_view<S: 'static>(card: &SessionCard, env: &Rc<MapEnv>, colors: &Palette)
     }
     body = body.child(thumbs);
     let fill = if card.is_attached {
-        colors.amber_wash
+        colors.selected
     } else {
         colors.surface
     };

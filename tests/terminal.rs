@@ -42,7 +42,7 @@ use muxr::features::terminal::presentation::controller::{
     TerminalController, fail_next_tab_list_for_tests, set_create_settle_for_tests,
 };
 use muxr::features::terminal::presentation::keyrail::{
-    CELL_HEIGHT, PANEL_MARGIN, RAIL_HEIGHT, TAB_CHIP_HEIGHT,
+    CELL_HEIGHT, CHORD_CHIP_MIN_WIDTH, PANEL_MARGIN, RAIL_HEIGHT, TAB_CHIP_HEIGHT,
 };
 use muxr::features::terminal::presentation::pages::{
     debug_controller, debug_grid_hooks, debug_live_probe, open_terminal_menu, terminal_page,
@@ -586,14 +586,14 @@ fn tree_pane_rows(scene: &RecScene) -> Vec<(Point, Size)> {
     candidates
 }
 
-/// A focused row's whole fill is the theme's `amber_faint` wash.
+/// A focused row's whole fill is the theme's selection fill.
 fn tree_focused_row(scene: &RecScene) -> Option<usize> {
     let colors = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline());
     let rows = tree_pane_rows(scene);
     scene
         .rounded_fills
         .iter()
-        .filter(|(_, size, r, color)| pill(*r, size) && *color == colors.amber_faint)
+        .filter(|(_, size, r, color)| pill(*r, size) && *color == colors.selected)
         .find_map(|(origin, size, _, _)| rows.iter().position(|row| same(row, &(*origin, *size))))
 }
 
@@ -2908,7 +2908,10 @@ fn chord_chips(scene: &RecScene) -> usize {
     let raised = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline()).raised;
     rounded_in(scene, raised)
         .iter()
-        .filter(|(_, size, _)| (size.height - CHIP_HEIGHT).abs() < EPSILON)
+        .filter(|(_, size, _)| {
+            (size.height - CHIP_HEIGHT).abs() < EPSILON
+                && size.width >= CHORD_CHIP_MIN_WIDTH - EPSILON
+        })
         .count()
 }
 

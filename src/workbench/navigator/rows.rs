@@ -25,7 +25,7 @@ use crate::features::terminal::di::{TerminalCommand, run_terminal_command};
 use crate::routes::Nav;
 use crate::ui::agent_marks::count_pills;
 use crate::ui::backend_mark::backend_mark;
-use crate::ui::list_row::{SelectedTone, list_row};
+use crate::ui::list_row::list_row;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 use crate::ui::topbar::icon_button;
@@ -180,7 +180,6 @@ fn tab_row(tab: &TabRow, ctx: &Rc<RowCtx>) -> AnyView<AppState> {
         .meta(meta)
         .trailing(trailing)
         .selected(tab.is_active)
-        .tone(SelectedTone::Accent)
         .nested(true)
         .dim(true)
         .on_press(move |state: &mut AppState| {

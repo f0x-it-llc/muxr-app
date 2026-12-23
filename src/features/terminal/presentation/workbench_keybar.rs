@@ -154,7 +154,6 @@ impl Cap {
 struct Kit<'a> {
     theme: Theme,
     colors: Palette,
-    on_amber: Color,
     seam: &'a InputSeam,
     keyboard_down: bool,
 }
@@ -176,8 +175,8 @@ impl Kit<'_> {
         match look {
             Look::Rest if danger => (colors.raised, colors.error.with_alpha(0.35), colors.error),
             Look::Rest => (colors.raised, colors.outline, colors.fg),
-            Look::Once | Look::On => (colors.amber_faint, colors.amber, colors.amber),
-            Look::Locked => (colors.amber, colors.amber, self.on_amber),
+            Look::Once | Look::On => (colors.selected, colors.on_selected, colors.on_selected),
+            Look::Locked => (colors.on_selected, colors.on_selected, colors.surface),
         }
     }
 
@@ -312,7 +311,6 @@ pub fn workbench_key_bar<State: 'static>(
     let theme = active_theme();
     let kit = Kit {
         colors: Palette::from_theme(&theme),
-        on_amber: theme.scheme().on_primary,
         theme,
         seam,
         keyboard_down: !keyboard_up,

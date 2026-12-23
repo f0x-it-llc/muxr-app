@@ -212,7 +212,7 @@ fn tool_colors(
 ) -> (frust::authoring::Color, frust::authoring::Color) {
     match (enabled, selected) {
         (false, _) => (colors.fg_faintest, frust::authoring::Color::TRANSPARENT),
-        (true, true) => (colors.amber, colors.amber_faint),
+        (true, true) => (colors.on_selected, colors.selected),
         (true, false) => (colors.fg_dim, frust::authoring::Color::TRANSPARENT),
     }
 }

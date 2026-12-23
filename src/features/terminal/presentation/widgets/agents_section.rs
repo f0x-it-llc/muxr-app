@@ -56,7 +56,7 @@ const LIST_PAD: EdgeInsets = EdgeInsets {
 
 pub(crate) type PressAgent<State> = Rc<dyn Fn(&mut State, &AgentEntry)>;
 
-/// The pane this connection is on; its agent's row wears the amber border.
+/// The pane this connection is on; its agent's row wears the selection fill.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FocusedPane {
     pub space_id: Option<String>,
@@ -169,7 +169,7 @@ pub(crate) fn agents_header<State: 'static>(
         .cross_axis(CrossAxisAlignment::Stretch)
 }
 
-/// Blocked rows wear the amber wash and warning border; the focused pane's row the amber border.
+/// Blocked rows wear the amber wash and warning border; the focused pane's row the selection roles.
 pub(crate) fn agent_row<State: 'static>(
     agent: &AgentEntry,
     focused: bool,
@@ -181,7 +181,7 @@ pub(crate) fn agent_row<State: 'static>(
     let (fill, border) = if blocked {
         (colors.amber_wash, colors.warning)
     } else if focused {
-        (colors.amber_faint, colors.amber_border)
+        (colors.selected, colors.selected_border)
     } else {
         (colors.base, colors.outline)
     };

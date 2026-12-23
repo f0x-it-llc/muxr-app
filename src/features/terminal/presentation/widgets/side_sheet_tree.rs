@@ -529,9 +529,8 @@ fn tab_row<State: 'static>(
     tones: &Tones<'_>,
     actions: &TreeActions<State>,
 ) -> impl View<State> {
-    // `Palette` has no on-accent colour, so the badge ink is the scheme's pair for the amber fill.
     let (badge_fill, badge_ink) = if tab.active {
-        (tones.colors.amber, tones.theme.scheme().on_primary)
+        (tones.colors.on_selected, tones.colors.surface)
     } else {
         (tones.colors.raised, tones.colors.fg_dim)
     };
@@ -553,12 +552,12 @@ fn tab_row<State: 'static>(
     } else {
         RowBox {
             fill: if tab.active {
-                tones.colors.amber_faint
+                tones.colors.selected
             } else {
                 tones.colors.surface
             },
             border: if tab.active {
-                tones.colors.amber_border
+                tones.colors.selected_border
             } else {
                 tones.colors.outline
             },
@@ -621,7 +620,7 @@ fn pane_row<State: 'static>(
 ) -> impl View<State> {
     let colors = &tones.colors;
     let (fill, border, mark) = if pane.focused {
-        (colors.amber_faint, colors.amber_border, colors.amber)
+        (colors.selected, colors.selected_border, colors.on_selected)
     } else {
         (colors.base, colors.outline, colors.raised)
     };
@@ -687,7 +686,7 @@ fn pane_row<State: 'static>(
         children.push(h_gap(ROW_GAP));
         children.push(inflexible(
             container(SizedBox::<State>(Some(FOCUS_DOT), Some(FOCUS_DOT)))
-                .fill(colors.amber)
+                .fill(colors.on_selected)
                 .radius(RADIUS_FULL),
         ));
     }
@@ -899,14 +898,14 @@ fn card_box(expanded: bool, active: bool, tones: &Tones<'_>) -> RowBox {
     let colors = &tones.colors;
     RowBox {
         fill: if active {
-            colors.amber_faint
+            colors.selected
         } else if expanded {
             colors.raised
         } else {
             colors.base
         },
         border: if expanded || active {
-            colors.amber_border
+            colors.selected_border
         } else {
             colors.outline
         },

@@ -49,7 +49,7 @@ fn range_chip<S: 'static>(
     on_tap: impl Fn() + 'static,
 ) -> SelectableView<S> {
     let (ink, fill, edge) = if selected {
-        (colors.amber, colors.amber_faint, colors.amber_border)
+        (colors.on_selected, colors.selected, colors.selected_border)
     } else {
         (colors.fg_dim, colors.raised, colors.outline)
     };
