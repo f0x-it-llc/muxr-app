@@ -35,8 +35,8 @@ use crate::features::servers::domain::entities::PageSnapshot;
 use crate::features::servers::presentation::controller::ServersSwitcherController;
 use crate::features::sessions::di::{
     SharedGroupCollapseRepository, ShellSessions, expect_group_collapse_repository,
-    expect_sessions_repository, join_shell_sessions, leave_page_sessions, offer_page_sessions,
-    take_info_sheet_reopen,
+    expect_sessions_repository, join_shell_sessions, leave_page_sessions, note_session_opened,
+    offer_page_sessions, take_info_sheet_reopen,
 };
 use crate::features::sessions::domain::entities::{Session, SessionAgent, SessionBackend};
 use crate::features::sessions::domain::groups::{BackendGroup, group_by_backend};
@@ -660,6 +660,9 @@ fn shell_sessions_poller(previous: Option<&SessionsController>) -> ShellSessions
     if !previous.is_some_and(|previous| controller.carry_over_from(previous)) {
         let first_load = Arc::clone(&controller);
         spawn_local(async move { first_load.refresh_background().await });
+    } else {
+        let carried = Arc::clone(&controller);
+        spawn_local(async move { carried.load_missing_recency().await });
     }
     spawn_list_poll(
         expect_preferences_repository(),
@@ -1205,6 +1208,12 @@ impl Actions {
         self.controller.pause_until_depth(self.stack_depth());
     }
 
+    fn note_opened(&self, id: &str) {
+        if let Some(endpoint) = self.controller.recency_endpoint() {
+            note_session_opened(&endpoint, id);
+        }
+    }
+
     pub fn open_monitor(&self) {
         if self.controller.is_offline() {
             return;
@@ -1231,7 +1240,7 @@ impl Actions {
         if self.controller.is_offline() {
             return;
         }
-        self.controller.note_opened(id);
+        self.note_opened(id);
         self.pause_for_push();
         self.app_nav.open_terminal(&terminal_location(id, None));
     }
@@ -1241,7 +1250,7 @@ impl Actions {
         if self.controller.is_offline() {
             return;
         }
-        self.controller.note_opened(id);
+        self.note_opened(id);
         self.pause_for_push();
         self.app_nav.open_terminal(&terminal_tab_location(id, tab));
     }
@@ -1252,7 +1261,7 @@ impl Actions {
         if self.controller.is_offline() {
             return;
         }
-        self.controller.note_opened(id);
+        self.note_opened(id);
         self.pause_for_push();
         self.app_nav
             .open_terminal(&terminal_location(id, Some((tab, pane))));
@@ -1267,7 +1276,7 @@ impl Actions {
         if self.controller.is_offline() {
             return;
         }
-        self.controller.note_opened(id);
+        self.note_opened(id);
         self.pause_for_push();
         self.app_nav.open_terminal(&location);
     }
@@ -1277,7 +1286,7 @@ impl Actions {
         if self.controller.is_offline() {
             return;
         }
-        self.controller.note_opened(id);
+        self.note_opened(id);
         self.pause_for_push();
         self.app_nav.open_terminal(&terminal_view_only_location(id));
     }
@@ -1466,7 +1475,7 @@ impl NavigatorActions {
         if actions.controller.is_offline() {
             return;
         }
-        actions.controller.note_opened(id);
+        actions.note_opened(id);
         actions.pause_for_push();
         actions
             .app_nav

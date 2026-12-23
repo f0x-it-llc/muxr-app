@@ -2,15 +2,18 @@
 //! no-preferences fallback.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::recency_repository::{decode, encode, push_newest, recency_key, remove};
+use tokio::sync::Notify;
+
+use super::recency_repository::{decode, encode, push_newest, recency_key, remove, rename};
 use crate::features::sessions::domain::entities::SessionRecency;
 use crate::features::sessions::domain::repositories::RecencyRepository;
 
 #[derive(Default)]
 pub struct MockRecencyRepository {
     values: Mutex<HashMap<String, Vec<String>>>,
+    held_load: Mutex<Option<Arc<Notify>>>,
 }
 
 impl MockRecencyRepository {
@@ -21,6 +24,19 @@ impl MockRecencyRepository {
     /// Stores `values` for `endpoint` as they are, so a test can plant a corrupt value.
     pub fn set_raw(&self, endpoint: &str, values: Vec<String>) {
         self.lock().insert(recency_key(endpoint), values);
+    }
+
+    /// The next load reads the store at once but answers only when the returned handle is notified.
+    pub fn hold_next_load(&self) -> Arc<Notify> {
+        let release = Arc::new(Notify::new());
+        *self.held() = Some(Arc::clone(&release));
+        release
+    }
+
+    fn held(&self) -> MutexGuard<'_, Option<Arc<Notify>>> {
+        self.held_load
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Vec<String>>> {
@@ -40,10 +56,16 @@ impl MockRecencyRepository {
 #[cfg_attr(target_arch = "wasm32", clean_signals::async_trait(?Send))]
 impl RecencyRepository for MockRecencyRepository {
     async fn load(&self, endpoint: &str) -> Vec<SessionRecency> {
-        self.lock()
+        let entries = self
+            .lock()
             .get(&recency_key(endpoint))
             .map(|values| decode(values))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let held = self.held().take();
+        if let Some(release) = held {
+            release.notified().await;
+        }
+        entries
     }
 
     async fn touch(&self, endpoint: &str, session_id: &str, now_ms: u64) {
@@ -52,5 +74,17 @@ impl RecencyRepository for MockRecencyRepository {
 
     async fn forget(&self, endpoint: &str, session_id: &str) {
         self.update(endpoint, |entries| remove(entries, session_id));
+    }
+
+    async fn rename(&self, endpoint: &str, from: &str, to: &str) {
+        self.update(endpoint, |entries| rename(entries, from, to));
+    }
+
+    async fn remove(&self, endpoint: &str) {
+        self.lock().remove(&recency_key(endpoint));
+    }
+
+    async fn clear(&self) {
+        self.lock().clear();
     }
 }

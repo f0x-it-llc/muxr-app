@@ -3,9 +3,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use frust::{Owner, provide_context, use_context};
+use frust::{Owner, provide_context, spawn_local, use_context};
 
 use crate::connection::{ConnectionController, expect_connection_controller};
+use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::sessions::data::repositories::{
     GrpcSessionsRepository, MockGroupCollapseRepository, MockRecencyRepository,
     MockSessionsRepository, PrefsGroupCollapseRepository, PrefsRecencyRepository,
@@ -47,7 +48,13 @@ pub fn use_mock_recency_for_tests() {
 pub fn provide() {
     provide_context(platform_sessions_repository());
     provide_context(platform_group_collapse_repository());
-    provide_context(platform_recency_repository());
+    let recency = platform_recency_repository();
+    RECENCY.with(|cell| *cell.borrow_mut() = Some(recency));
+}
+
+thread_local! {
+    /// Not a context value: opens and purges also come from futures, which have no owner.
+    static RECENCY: RefCell<Option<SharedRecencyRepository>> = const { RefCell::new(None) };
 }
 
 fn platform_recency_repository() -> SharedRecencyRepository {
@@ -66,12 +73,46 @@ fn platform_recency_repository() -> SharedRecencyRepository {
     }
 }
 
-/// Panics before `provide` has run.
-pub fn expect_recency_repository() -> SharedRecencyRepository {
-    use_context::<SharedRecencyRepository>().expect(
-        "expect_recency_repository: features::sessions::di::provide() must run first \
-         (MuxrApp::init calls it)",
-    )
+/// `None` before `provide` has run.
+pub fn recency_repository() -> Option<SharedRecencyRepository> {
+    RECENCY.with(|cell| cell.borrow().clone())
+}
+
+pub fn note_session_opened(endpoint: &str, session_id: &str) {
+    let now_ms = u64::try_from(epoch_millis()).unwrap_or(0);
+    for controller in slot_controllers() {
+        controller.note_opened(endpoint, session_id, now_ms);
+    }
+    let Some(repository) = recency_repository() else {
+        return;
+    };
+    let (endpoint, id) = (endpoint.to_string(), session_id.to_string());
+    spawn_local(async move { repository.touch(&endpoint, &id, now_ms).await });
+}
+
+pub fn forget_server_recency(endpoint: &str) {
+    purge_recency(Some(endpoint.to_string()));
+}
+
+pub fn clear_recency() {
+    purge_recency(None);
+}
+
+/// Spawned like the touches, so an open noted earlier is stored first; the signals wait for the
+/// task because a purge may start inside a build.
+fn purge_recency(endpoint: Option<String>) {
+    let Some(repository) = recency_repository() else {
+        return;
+    };
+    spawn_local(async move {
+        for controller in slot_controllers() {
+            controller.purge_recency(endpoint.as_deref());
+        }
+        match endpoint {
+            Some(endpoint) => repository.remove(&endpoint).await,
+            None => repository.clear().await,
+        }
+    });
 }
 
 /// Panics unless `provide` ran on the mock.
@@ -177,6 +218,17 @@ pub struct ShellSessionsHolders {
 
 thread_local! {
     static SHARED: RefCell<Option<Shared>> = const { RefCell::new(None) };
+}
+
+/// The shared controller and the one waiting to succeed it.
+fn slot_controllers() -> Vec<Arc<SessionsController>> {
+    SHARED.with(|slot| {
+        slot.borrow()
+            .iter()
+            .flat_map(|shared| std::iter::once(&shared.sessions).chain(&shared.successor))
+            .map(|sessions| Arc::clone(&sessions.controller))
+            .collect()
+    })
 }
 
 /// `None` while nothing is shared.
