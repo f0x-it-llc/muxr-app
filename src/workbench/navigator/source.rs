@@ -1,10 +1,9 @@
 //! The navigator's data for the life of one workbench frame: the shared sessions poller, the
-//! attached terminal's tabs, the filter and the view, read back as a [`NavigatorModel`].
+//! attached terminal's tabs and the filter, read back as a [`NavigatorModel`].
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use frust::{Get, GetUntracked, Owner, RwSignal, Set, Track, Update, WithUntracked, spawn_local};
 
@@ -21,9 +20,7 @@ use crate::features::terminal::di::{
     AttachedViewEvent, AttachedViewSubscription, subscribe_attached_view,
 };
 
-use super::model::{
-    AttachedView, NavAgent, NavAgents, NavView, NavVitals, NavigatorModel, VitalsReading,
-};
+use super::model::{AttachedView, NavAgent, NavVitals, NavigatorModel, VitalsReading};
 
 pub struct NavigatorSource {
     owner: Owner,
@@ -34,7 +31,6 @@ pub struct NavigatorSource {
     handovers: RwSignal<u64>,
     pub attached: RwSignal<Option<AttachedView>>,
     pub filter: RwSignal<String>,
-    pub view: RwSignal<NavView>,
     summary: Arc<VitalsSummaryController>,
     pro: Arc<ProController>,
     teaser: SharedMonitorTeaserStore,
@@ -69,7 +65,6 @@ impl NavigatorSource {
             handovers: RwSignal::new(0),
             attached: RwSignal::new(None),
             filter: RwSignal::new(String::new()),
-            view: RwSignal::new(NavView::Sessions),
             summary: expect_vitals_summary(),
             pro: expect_pro_controller(),
             teaser: expect_monitor_teaser_store(),
@@ -152,7 +147,7 @@ impl NavigatorSource {
         } = self.sessions();
         let server = connection.server_info.get()?;
         let sessions = controller.sessions.get();
-        let rows = match controller.agents_of.get() {
+        let agents: Vec<NavAgent> = match controller.agents_of.get() {
             Some(of) => controller
                 .agents
                 .get()
@@ -160,10 +155,6 @@ impl NavigatorSource {
                 .map(|agent| NavAgent::from_session_agent(&of, agent))
                 .collect(),
             None => Vec::new(),
-        };
-        let agents = NavAgents {
-            rows,
-            now_unix_s: now_unix_s(),
         };
         let attached = self.attached.get();
         Some(NavigatorModel::build(
@@ -173,7 +164,6 @@ impl NavigatorSource {
             &server,
             self.vitals(),
             &self.filter.get(),
-            self.view.get(),
         ))
     }
 
@@ -231,10 +221,4 @@ fn enter_frame() -> ShellSessions {
     });
     sessions.controller.set_detail_visible(true);
     sessions
-}
-
-fn now_unix_s() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }

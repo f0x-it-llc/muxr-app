@@ -1,5 +1,5 @@
 //! What the workbench navigator shows, built from plain data: the server header, the backend
-//! sections with the attached session's tabs, the flat agents view and the vitals footer.
+//! sections with the attached session's tabs and the vitals footer.
 
 use crate::agents::{AgentStatus, AgentSummary};
 use crate::connection::{ServerBackend, ServerInfo, TrustMode, host_of};
@@ -7,60 +7,28 @@ use crate::features::sessions::domain::entities::{
     Session, SessionAgent, SessionBackend, TabSummary,
 };
 use crate::features::sessions::domain::groups::group_by_backend;
-use crate::features::terminal::domain::entities::AgentEntry;
 pub use crate::features::terminal::domain::entities::{AttachedTab, AttachedView};
 
 pub const NEW_TAB_LABEL: &str = "+ new tab";
-const PLACE_SEPARATOR: &str = " \u{203a} ";
 const NO_READING: &str = "\u{2014}";
 const UNKNOWN_VERSION: &str = "?";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum NavView {
-    #[default]
-    Sessions,
-    Agents,
-}
-
+/// What a tab row needs of an agent: where it sits and how it is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavAgent {
     pub session_id: String,
-    pub pane_id: u32,
     pub tab_position: Option<u32>,
     pub tab_name: String,
-    pub kind: String,
-    pub name: Option<String>,
     pub status: AgentStatus,
-    pub change_seq: u64,
-    pub state_since_unix_s: Option<u64>,
 }
 
 impl NavAgent {
     pub fn from_session_agent(session_id: &str, agent: &SessionAgent) -> NavAgent {
         NavAgent {
             session_id: session_id.to_string(),
-            pane_id: agent.pane_id,
             tab_position: agent.tab_position,
             tab_name: agent.tab_name.clone(),
-            kind: agent.kind.clone(),
-            name: agent.name.clone().or_else(|| agent.display_kind.clone()),
             status: agent.status,
-            change_seq: agent.change_seq,
-            state_since_unix_s: None,
-        }
-    }
-
-    pub fn from_terminal_agent(session_id: &str, agent: &AgentEntry) -> NavAgent {
-        NavAgent {
-            session_id: session_id.to_string(),
-            pane_id: agent.pane_id,
-            tab_position: None,
-            tab_name: agent.tab_name.clone(),
-            kind: agent.kind.clone(),
-            name: Some(agent.display_name().to_string()),
-            status: agent.status,
-            change_seq: agent.change_seq,
-            state_since_unix_s: agent.state_since_unix_s,
         }
     }
 
@@ -71,13 +39,6 @@ impl NavAgent {
                 None => self.tab_name == name,
             }
     }
-}
-
-/// The agent rows and the clock their time in state is measured against.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct NavAgents {
-    pub rows: Vec<NavAgent>,
-    pub now_unix_s: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,7 +91,6 @@ pub struct NavHeader {
     pub version: String,
     pub latency: String,
     pub chips: Vec<BackendChip>,
-    pub session_count: usize,
     pub agents: Option<AgentSummary>,
     pub read_only: bool,
 }
@@ -174,18 +134,6 @@ pub struct NavSection {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentRow {
-    pub session_id: String,
-    pub pane_id: u32,
-    pub tab_position: Option<u32>,
-    pub status: AgentStatus,
-    pub kind: String,
-    pub name: String,
-    pub place: String,
-    pub in_state: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VitalsFooter {
     Readings {
         cpu: String,
@@ -200,35 +148,23 @@ pub enum VitalsFooter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavigatorModel {
     pub header: NavHeader,
-    pub view: NavView,
     pub sections: Vec<NavSection>,
-    pub agents: Vec<AgentRow>,
     pub footer: VitalsFooter,
 }
 
 impl NavigatorModel {
     pub fn build(
         sessions: &[Session],
-        agents: &NavAgents,
+        agents: &[NavAgent],
         attached: Option<&AttachedView>,
         server: &ServerInfo,
         vitals: NavVitals,
         filter: &str,
-        view: NavView,
     ) -> NavigatorModel {
         let filter = filter.trim().to_lowercase();
-        let (sections, agent_rows) = match view {
-            NavView::Sessions => (
-                sections(sessions, &agents.rows, attached, server, &filter),
-                Vec::new(),
-            ),
-            NavView::Agents => (Vec::new(), agent_rows(sessions, agents, &filter)),
-        };
         NavigatorModel {
             header: header(sessions, server),
-            view,
-            sections,
-            agents: agent_rows,
+            sections: sections(sessions, agents, attached, server, &filter),
             footer: footer(vitals),
         }
     }
@@ -266,7 +202,6 @@ fn header(sessions: &[Session], server: &ServerInfo) -> NavHeader {
                 version: chip_version(entry.backend, &entry.version),
             })
             .collect(),
-        session_count: sessions.len(),
         read_only: server.is_read_only,
         agents: (!live_agents.is_empty()).then(|| summed(&live_agents)),
     }
@@ -477,58 +412,6 @@ fn worst_status(
         .max_by_key(|status| status.priority())
 }
 
-/// Blocked first, then working, done, idle and unknown; newest change first within a status.
-fn view_rank(status: AgentStatus) -> u8 {
-    match status {
-        AgentStatus::Blocked => 0,
-        AgentStatus::Working => 1,
-        AgentStatus::Done => 2,
-        AgentStatus::Idle => 3,
-        AgentStatus::Unknown => 4,
-    }
-}
-
-fn agent_rows(sessions: &[Session], agents: &NavAgents, filter: &str) -> Vec<AgentRow> {
-    let mut ordered: Vec<&NavAgent> = agents.rows.iter().collect();
-    ordered.sort_by_key(|agent| (view_rank(agent.status), u64::MAX - agent.change_seq));
-    ordered
-        .into_iter()
-        .map(|agent| {
-            let session = sessions
-                .iter()
-                .find(|session| session.id == agent.session_id)
-                .map_or(agent.session_id.as_str(), |session| session.name.as_str());
-            AgentRow {
-                session_id: agent.session_id.clone(),
-                pane_id: agent.pane_id,
-                tab_position: agent.tab_position,
-                status: agent.status,
-                kind: agent.kind.clone(),
-                name: agent.name.clone().unwrap_or_else(|| agent.kind.clone()),
-                place: format!("{session}{PLACE_SEPARATOR}{}", agent.tab_name),
-                in_state: agent
-                    .state_since_unix_s
-                    .map(|since| time_in_state(agents.now_unix_s.saturating_sub(since))),
-            }
-        })
-        .filter(|row| {
-            filter.is_empty()
-                || [&row.name, &row.kind, &row.place]
-                    .iter()
-                    .any(|field| contains(field, filter))
-        })
-        .collect()
-}
-
-pub fn time_in_state(elapsed_secs: u64) -> String {
-    match elapsed_secs {
-        secs if secs < 60 => format!("{secs}s"),
-        secs if secs < 3_600 => format!("{}m", secs / 60),
-        secs if secs < 86_400 => format!("{}h", secs / 3_600),
-        secs => format!("{}d", secs / 86_400),
-    }
-}
-
 fn footer(vitals: NavVitals) -> VitalsFooter {
     match vitals {
         NavVitals::Entitled(Some(reading)) => VitalsFooter::Readings {
@@ -659,17 +542,12 @@ mod tests {
         }
     }
 
-    fn agent(name: &str, status: AgentStatus, tab: u32, seq: u64) -> NavAgent {
+    fn agent(status: AgentStatus, tab: u32) -> NavAgent {
         NavAgent {
             session_id: "zellij:dev".to_string(),
-            pane_id: tab,
             tab_position: Some(tab),
             tab_name: format!("tab{tab}"),
-            kind: "claude".to_string(),
-            name: Some(name.to_string()),
             status,
-            change_seq: seq,
-            state_since_unix_s: None,
         }
     }
 
@@ -693,7 +571,7 @@ mod tests {
 
     fn build_with(
         sessions: &[Session],
-        agents: &NavAgents,
+        agents: &[NavAgent],
         attached: Option<&AttachedView>,
         server: &ServerInfo,
         filter: &str,
@@ -705,7 +583,6 @@ mod tests {
             server,
             NavVitals::Unavailable,
             filter,
-            NavView::Sessions,
         )
     }
 
@@ -731,13 +608,7 @@ mod tests {
 
     #[test]
     fn sections_follow_the_backend_order_and_only_herdr_cannot_create() {
-        let model = build_with(
-            &rig(),
-            &NavAgents::default(),
-            None,
-            &server(TrustMode::System, false),
-            "",
-        );
+        let model = build_with(&rig(), &[], None, &server(TrustMode::System, false), "");
         let order: Vec<(&str, bool)> = model
             .sections
             .iter()
@@ -765,14 +636,11 @@ mod tests {
                 ("logs", &["tail"]),
             ],
         );
-        let agents = NavAgents {
-            rows: vec![
-                agent("a", AgentStatus::Working, 1, 1),
-                agent("b", AgentStatus::Blocked, 1, 2),
-                agent("c", AgentStatus::Working, 2, 3),
-            ],
-            now_unix_s: 0,
-        };
+        let agents = [
+            agent(AgentStatus::Working, 1),
+            agent(AgentStatus::Blocked, 1),
+            agent(AgentStatus::Working, 2),
+        ];
         let model = build_with(
             &rig(),
             &agents,
@@ -828,7 +696,7 @@ mod tests {
         let view = attached("zellij:dev", &[("editor", &["nvim"])]);
         let model = build_with(
             &rig(),
-            &NavAgents::default(),
+            &[],
             Some(&view),
             &server(TrustMode::System, true),
             "",
@@ -847,13 +715,7 @@ mod tests {
             saved("update", SessionBackend::Zellij),
             session("dev", SessionBackend::Zellij, Vec::new()),
         ];
-        let model = build_with(
-            &sessions,
-            &NavAgents::default(),
-            None,
-            &server(TrustMode::System, false),
-            "",
-        );
+        let model = build_with(&sessions, &[], None, &server(TrustMode::System, false), "");
         assert_eq!(
             names(&rows_of(&model, SessionBackend::Zellij)),
             vec!["dev", "saved update"]
@@ -863,7 +725,7 @@ mod tests {
     #[test]
     fn a_filter_keeps_the_ancestors_of_session_tab_and_pane_hits_and_drops_empty_groups() {
         let s = server(TrustMode::System, false);
-        let none = NavAgents::default();
+        let none: [NavAgent; 0] = [];
 
         let by_session = build_with(&rig(), &none, None, &s, "PEACH");
         assert_eq!(
@@ -912,80 +774,17 @@ mod tests {
     }
 
     #[test]
-    fn the_agents_view_orders_blocked_working_done_idle_with_time_in_state() {
-        let mut idle = agent("idle", AgentStatus::Idle, 0, 9);
-        idle.state_since_unix_s = Some(10_000 - 2 * 3_600);
-        let mut blocked = agent("blocked", AgentStatus::Blocked, 1, 1);
-        blocked.state_since_unix_s = Some(10_000 - 42);
-        let agents = NavAgents {
-            rows: vec![
-                idle,
-                agent("done", AgentStatus::Done, 0, 5),
-                agent("older work", AgentStatus::Working, 0, 2),
-                blocked,
-                agent("newer work", AgentStatus::Working, 2, 7),
-            ],
-            now_unix_s: 10_000,
-        };
-        let model = NavigatorModel::build(
-            &rig(),
-            &agents,
-            None,
-            &server(TrustMode::System, false),
-            NavVitals::Unavailable,
-            "",
-            NavView::Agents,
-        );
-        assert!(model.sections.is_empty());
-        let order: Vec<(&str, Option<&str>)> = model
-            .agents
-            .iter()
-            .map(|row| (row.name.as_str(), row.in_state.as_deref()))
-            .collect();
-        assert_eq!(
-            order,
-            vec![
-                ("blocked", Some("42s")),
-                ("newer work", None),
-                ("older work", None),
-                ("done", None),
-                ("idle", Some("2h")),
-            ]
-        );
-        assert_eq!(model.agents[0].place, "dev \u{203a} tab1");
-        assert_eq!(model.agents[0].kind, "claude");
-    }
-
-    #[test]
-    fn time_in_state_reads_in_the_largest_whole_unit() {
-        assert_eq!(time_in_state(0), "0s");
-        assert_eq!(time_in_state(59), "59s");
-        assert_eq!(time_in_state(60), "1m");
-        assert_eq!(time_in_state(3_599), "59m");
-        assert_eq!(time_in_state(3_600), "1h");
-        assert_eq!(time_in_state(86_400 * 3), "3d");
-    }
-
-    #[test]
     fn the_header_reads_label_posture_versions_and_latency() {
         for (mode, posture) in [
             (TrustMode::System, "tls"),
             (TrustMode::Pinned, "pinned"),
             (TrustMode::NoVerification, "insecure"),
         ] {
-            let header = build_with(
-                &rig(),
-                &NavAgents::default(),
-                None,
-                &server(mode, false),
-                "",
-            )
-            .header;
+            let header = build_with(&rig(), &[], None, &server(mode, false), "").header;
             assert_eq!(header.posture, posture);
             assert_eq!(header.label, "precision");
             assert_eq!(header.version, "muxrd 0.5.7");
             assert_eq!(header.latency, "32ms");
-            assert_eq!(header.session_count, 5);
             assert_eq!(
                 header
                     .chips
@@ -998,7 +797,7 @@ mod tests {
         }
         let mut silent = server(TrustMode::System, false);
         silent.server_version = String::new();
-        let header = build_with(&[], &NavAgents::default(), None, &silent, "").header;
+        let header = build_with(&[], &[], None, &silent, "").header;
         assert_eq!(header.version, "muxrd ?");
     }
 
@@ -1007,12 +806,11 @@ mod tests {
         let footer_of = |vitals| {
             NavigatorModel::build(
                 &[],
-                &NavAgents::default(),
+                &[],
                 None,
                 &server(TrustMode::System, false),
                 vitals,
                 "",
-                NavView::Sessions,
             )
             .footer
         };

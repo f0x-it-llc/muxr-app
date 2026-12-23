@@ -1,5 +1,5 @@
-//! The navigator column: server header, backend chips, filter, view switch, the scrolling rows
-//! and the vitals footer, drawn from a [`NavigatorModel`].
+//! The navigator column: server header, backend chips, filter, the scrolling rows and
+//! the vitals footer, drawn from a [`NavigatorModel`].
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,9 +9,7 @@ use frust::{
     AnyView, CrossAxisAlignment, EdgeInsets, FocusHandle, GestureDetector, Get, GetUntracked,
     Padding, Set, SizedBox, View, any, colored_box, column, row, scroll_view, semantics, text,
 };
-use frust_glyph::{
-    BadgeVariant, badge, glyph_chevron, glyph_kbd, glyph_search_field, segmented_control,
-};
+use frust_glyph::{BadgeVariant, badge, glyph_chevron, glyph_kbd, glyph_search_field};
 
 use crate::AppState;
 use crate::features::sessions::di::NavigatorActions;
@@ -23,8 +21,8 @@ use crate::ui::spacing;
 use crate::workbench::shell::WorkbenchUi;
 use crate::workbench::strip::{open_mode, open_server_menu};
 
-use super::model::{NavView, NavigatorModel, VitalsFooter};
-use super::rows::{RowCtx, agent_row, section};
+use super::model::{NavigatorModel, VitalsFooter};
+use super::rows::{RowCtx, section};
 use super::source::NavigatorSource;
 
 pub const FILTER_LABEL: &str = "Filter sessions, tabs and panes";
@@ -78,18 +76,7 @@ pub fn navigator_view(
         read_only: model.header.read_only,
         colors,
     });
-    let list = match model.view {
-        NavView::Sessions => model
-            .sections
-            .iter()
-            .flat_map(|group| section(group, &ctx))
-            .collect::<Vec<_>>(),
-        NavView::Agents => model
-            .agents
-            .iter()
-            .map(|row| agent_row(row, &ctx))
-            .collect(),
-    };
+    let list = model.sections.iter().flat_map(|group| section(group, &ctx));
     let mut rows = column::<AppState>().cross_axis(CrossAxisAlignment::Stretch);
     for view in list {
         rows = rows.child(view);
@@ -99,7 +86,6 @@ pub fn navigator_view(
         .child(header(&model, nav, &ctx.colors))
         .child(chips(&model, &ctx.colors))
         .child(filter(source))
-        .child(view_switch(&model, source))
         .flex(
             1,
             scroll_view(Padding(EdgeInsets::symmetric(spacing::SM, 0.0), rows)),
@@ -168,41 +154,6 @@ fn filter(source: &Rc<NavigatorSource>) -> impl View<AppState> + use<> {
         .semantics_label(FILTER_LABEL)
         .trailing(glyph_kbd(FILTER_HINT))
         .focus_handle(handle),
-        0.0,
-        spacing::SM,
-    )
-}
-
-pub fn switch_labels(model: &NavigatorModel) -> [String; 2] {
-    let agents = model
-        .header
-        .agents
-        .as_ref()
-        .map_or(0, |agents| agents.total);
-    [
-        format!("sessions {}", model.header.session_count),
-        format!("agents {agents}"),
-    ]
-}
-
-fn view_switch(
-    model: &NavigatorModel,
-    source: &Rc<NavigatorSource>,
-) -> impl View<AppState> + use<> {
-    let view = source.view;
-    let selected = usize::from(model.view == NavView::Agents);
-    pad(
-        segmented_control::<AppState, _>(
-            switch_labels(model).to_vec(),
-            selected,
-            move |_state, index| {
-                view.set(if index == 0 {
-                    NavView::Sessions
-                } else {
-                    NavView::Agents
-                })
-            },
-        ),
         0.0,
         spacing::SM,
     )

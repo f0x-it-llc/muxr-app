@@ -3,6 +3,7 @@
 //! line; the other modules feed the navigator column, the switcher and the map.
 
 pub mod commands;
+pub mod icons;
 pub mod inspector;
 pub mod map;
 pub mod mode;

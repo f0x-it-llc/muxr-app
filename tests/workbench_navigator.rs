@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers};
-use frust::{AnyView, Component, GetUntracked, Set, Update, provide_context};
+use frust::{AnyView, Component, GetUntracked, Update, provide_context};
 use frust_core::RenderRoot;
 use frust_text::TextContext;
 use kurbo::Size;
@@ -36,7 +36,7 @@ use muxr::features::terminal::presentation::pages::{
     debug_controller, mounted_controllers_for_tests,
 };
 use muxr::routes::app_nav;
-use muxr::workbench::navigator::model::{NavRow, NavView, TabRow};
+use muxr::workbench::navigator::model::{NavRow, TabRow};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::shell::WorkbenchUi;
 use muxr::{AppState, MuxrApp};
@@ -653,7 +653,7 @@ impl Harness {
 }
 
 #[test]
-fn the_navigator_shows_the_server_header_chips_filter_and_counts() {
+fn the_navigator_shows_the_server_header_chips_and_filter_with_no_view_switch() {
     let _g = serial();
     let _ambient = setup();
     let h = Harness::on_sessions(true);
@@ -670,8 +670,9 @@ fn the_navigator_shows_the_server_header_chips_filter_and_counts() {
     assert!(has_value(&h, "zellij 0.44.3"), "a backend pill");
     assert!(has_label(&h, "Filter sessions, tabs and panes"));
     assert!(has_label(&h, "\u{2318}P"), "the key cap");
-    assert!(has_label(&h, "sessions 5"));
-    assert!(has_label(&h, "agents 4"));
+    for switch in ["sessions 5", "agents 4"] {
+        assert!(!has_label(&h, switch) && !has_value(&h, switch), "{switch}");
+    }
 }
 
 #[test]
@@ -729,47 +730,6 @@ fn typing_in_the_filter_narrows_the_rows_and_mod_p_focuses_it() {
         "the rest narrows away"
     );
     assert!(!has_label(&h, "dev actions"));
-}
-
-#[test]
-fn the_agents_view_lists_agents_and_a_row_attaches_to_its_pane() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::on_sessions(true);
-    let source = NavigatorSource::current().expect("the frame owns a source");
-    source
-        .sessions()
-        .controller
-        .select_and_refresh_agents(SEEDED_HERDR_ID);
-    h.pump_until("the agents", |h| {
-        source
-            .model()
-            .is_some_and(|model| model.view == NavView::Sessions)
-            && !source
-                .sessions()
-                .controller
-                .agents
-                .get_untracked()
-                .is_empty()
-            && h.repo
-                .agent_fetches
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .any(|id| id == SEEDED_HERDR_ID)
-    });
-
-    h.tap_label("agents 4");
-    assert!(!has_label(&h, "dev actions"), "no session rows");
-    for name in ["reviewer", "planner", "scout", "notes"] {
-        assert!(has_label(&h, name), "{name}");
-    }
-
-    h.tap_label("scout");
-    assert!(
-        !app_nav().on_sessions(),
-        "an agent of another session attaches"
-    );
 }
 
 #[test]
@@ -865,7 +825,6 @@ fn a_refresh_in_flight_survives_the_navigator_inputs_changing() {
 
     h.mod_p();
     h.type_text("ops");
-    source.view.set(NavView::Agents);
     h.settle();
 
     assert!(

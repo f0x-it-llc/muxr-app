@@ -1,4 +1,4 @@
-//! The navigator's rows: sections, session, tab and agent rows, and what a press on each does.
+//! The navigator's rows: sections, session and tab rows, and what a press on each does.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -23,7 +23,7 @@ use crate::features::sessions::di::NavigatorActions;
 use crate::features::sessions::domain::entities::SessionBackend;
 use crate::features::terminal::di::{TerminalCommand, run_terminal_command};
 use crate::routes::Nav;
-use crate::ui::agent_marks::{count_pills, status_dot as agent_dot};
+use crate::ui::agent_marks::count_pills;
 use crate::ui::backend_mark::backend_mark;
 use crate::ui::list_row::{SelectedTone, list_row};
 use crate::ui::palette::{Palette, active_theme, inked};
@@ -34,7 +34,7 @@ use crate::workbench::shell::WorkbenchUi;
 
 use super::source::NavigatorSource;
 
-use super::model::{AgentRow, NavRow, NavSection, SessionRow, TabRow};
+use super::model::{NavRow, NavSection, SessionRow, TabRow};
 
 pub const SAVED_CAPTION: &str = "saved";
 pub const ONE_SESSION_CAPTION: &str = "one session";
@@ -229,29 +229,6 @@ fn new_tab_row() -> AnyView<AppState> {
         },
         view,
     ))
-}
-
-pub fn agent_row(agent: &AgentRow, ctx: &Rc<RowCtx>) -> AnyView<AppState> {
-    let press_ctx = Rc::clone(ctx);
-    let (id, pane, tab) = (agent.session_id.clone(), agent.pane_id, agent.tab_position);
-    let mut view = list_row::<AppState>(agent.name.clone())
-        .leading(agent_dot::<AppState>(agent.status))
-        .sub(agent.place.clone())
-        .on_press(move |state: &mut AppState| {
-            if press_ctx.attached_to(&id)
-                && let Some(tab) = tab
-                && run_terminal_command(TerminalCommand::FocusPane { tab, pane })
-            {
-                return;
-            }
-            press_ctx.actions.attach_agent(state, &id, pane);
-        });
-    let meta = match &agent.in_state {
-        Some(since) => format!("{} {since}", agent.status.label()),
-        None => agent.status.label().to_string(),
-    };
-    view = view.meta(meta);
-    any(view)
 }
 
 #[derive(Clone, Copy)]

@@ -26,6 +26,7 @@ use crate::features::terminal::di::terminal_facts;
 use crate::routes::Nav;
 use crate::ui::palette::{Palette, active_theme, inked};
 
+use super::icons::{MAP_MARK, MONITOR_MARK, SESSION_MARK};
 use super::mode::{StageMode, go, mode_of};
 use super::navigator::model::posture_text;
 use super::navigator::source::NavigatorSource;
@@ -72,17 +73,17 @@ const MODES: [ModeItem; 4] = [
     ModeItem {
         mode: StageMode::Session,
         label: SESSIONS_LABEL,
-        icon: icons::FORUM,
+        icon: SESSION_MARK,
     },
     ModeItem {
         mode: StageMode::Map,
         label: MAP_LABEL,
-        icon: icons::GLOBE,
+        icon: MAP_MARK,
     },
     ModeItem {
         mode: StageMode::Monitor,
         label: MONITOR_LABEL,
-        icon: icons::SCHEDULE,
+        icon: MONITOR_MARK,
     },
     ModeItem {
         mode: StageMode::Settings,
