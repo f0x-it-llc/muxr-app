@@ -15,10 +15,11 @@ use crate::failure::AppFailure;
 use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::servers::di::{LastSeenHandle, use_last_seen};
 use crate::features::servers::domain::entities::{PageSnapshot, SeenServer, SessionGlimpse};
+use crate::features::sessions::di::{SharedRecencyRepository, recency_repository};
 use crate::features::sessions::domain::entities::{
     CreateSessionParams, RenameRequest, Session, SessionAgent, SessionBackend, SessionClient,
 };
-use crate::features::sessions::domain::repositories::{RecencyRepository, SessionsRepository};
+use crate::features::sessions::domain::repositories::SessionsRepository;
 use crate::features::sessions::domain::use_cases::{
     CreateSession, KillSession, ListSessions, RenameSession,
 };
@@ -52,11 +53,22 @@ pub fn snapshots_built_for_tests() -> usize {
     super::widgets::snapshots_built()
 }
 
-/// Whose entries [`SessionsController::recency`] holds, and whether they were read from the store.
+/// Whose entries [`SessionsController::recency`] holds.
 #[derive(Default)]
 struct RecencyScope {
     endpoint: Option<String>,
+    /// The store's entries are merged into the map; `false` while the read is still out.
     loaded: bool,
+    /// Bumped when entries go or move: a read started before that is out of date.
+    epoch: u64,
+}
+
+impl RecencyScope {
+    fn reset(&mut self, endpoint: Option<String>) {
+        self.endpoint = endpoint;
+        self.loaded = false;
+        self.epoch += 1;
+    }
 }
 
 /// Releases a single-flight claim when dropped, however the claimed work ends.
@@ -85,8 +97,10 @@ pub struct SessionsController {
     pub agents_of: RwSignal<Option<String>>,
     /// When this device last opened each session of the current server (id to epoch ms).
     pub recency: RwSignal<HashMap<String, u64>>,
-    recency_store: Option<(Arc<dyn RecencyRepository>, Arc<ConnectionController>)>,
+    recency_store: Option<(SharedRecencyRepository, Arc<ConnectionController>)>,
     recency_scope: Mutex<RecencyScope>,
+    /// A rename is out: a list may already name the new id, so no open is dropped as unlisted.
+    renaming: AtomicBool,
     repository: Arc<dyn SessionsRepository + Send + Sync>,
     glimpse_sink: Option<(LastSeenHandle, Arc<ConnectionController>)>,
     detail_visible: AtomicBool,
@@ -133,9 +147,10 @@ impl SessionsController {
             agents: RwSignal::new(Vec::new()),
             agents_of: RwSignal::new(None),
             recency: RwSignal::new(HashMap::new()),
-            recency_store: frust::use_context::<Arc<dyn RecencyRepository>>()
+            recency_store: recency_repository()
                 .zip(frust::use_context::<Arc<ConnectionController>>()),
             recency_scope: Mutex::new(RecencyScope::default()),
+            renaming: AtomicBool::new(false),
             repository,
             glimpse_sink: use_last_seen().zip(frust::use_context::<Arc<ConnectionController>>()),
             detail_visible: AtomicBool::new(false),
@@ -211,7 +226,8 @@ impl SessionsController {
         if outcome.is_ok()
             && let Some(endpoint) = recency_endpoint
         {
-            self.load_recency(endpoint).await;
+            self.load_recency(&endpoint).await;
+            self.drop_unlisted_opens(&endpoint, my_generation).await;
         }
         Some(outcome)
     }
@@ -244,7 +260,7 @@ impl SessionsController {
     }
 
     /// Captured like [`Self::glimpse_source`], before an await a server switch could land in.
-    fn recency_endpoint(&self) -> Option<String> {
+    pub(in crate::features::sessions) fn recency_endpoint(&self) -> Option<String> {
         let (_, connection) = self.recency_store.as_ref()?;
         connection
             .server_info
@@ -265,75 +281,136 @@ impl SessionsController {
             if scope.endpoint.as_deref() == Some(endpoint) {
                 return;
             }
-            *scope = RecencyScope {
-                endpoint: Some(endpoint.to_string()),
-                loaded: false,
-            };
+            scope.reset(Some(endpoint.to_string()));
         }
         self.recency.set(HashMap::new());
     }
 
     fn clear_recency(&self) {
-        *self.recency_scope() = RecencyScope::default();
+        self.recency_scope().reset(None);
         self.recency.set(HashMap::new());
     }
 
     /// Reads the store once per server, keeping any newer open noted meanwhile.
-    async fn load_recency(&self, endpoint: String) {
+    async fn load_recency(&self, endpoint: &str) {
         let Some((repository, _)) = &self.recency_store else {
             return;
         };
-        self.scope_recency(&endpoint);
-        if std::mem::replace(&mut self.recency_scope().loaded, true) {
-            return;
-        }
-        let entries = repository.load(&endpoint).await;
-        if entries.is_empty()
-            || !self.alive()
-            || self.recency_scope().endpoint.as_deref() != Some(endpoint.as_str())
-        {
-            return;
-        }
-        self.recency.update(|recency| {
-            for entry in entries {
-                let opened = recency.entry(entry.session_id).or_default();
-                *opened = entry.opened_at_ms.max(*opened);
+        self.scope_recency(endpoint);
+        let epoch = {
+            let scope = self.recency_scope();
+            if scope.loaded {
+                return;
             }
-        });
-    }
-
-    /// Records that this device is opening `session_id` now.
-    pub fn note_opened(&self, session_id: &str) {
-        let (Some((repository, _)), Some(endpoint)) =
-            (&self.recency_store, self.recency_endpoint())
-        else {
-            return;
+            scope.epoch
         };
-        let now_ms = u64::try_from(epoch_millis()).unwrap_or(0);
-        self.scope_recency(&endpoint);
-        let id = session_id.to_string();
-        self.recency.update(|recency| {
-            recency.insert(id.clone(), now_ms);
-        });
-        let repository = Arc::clone(repository);
-        frust::spawn_local(async move { repository.touch(&endpoint, &id, now_ms).await });
-    }
-
-    async fn forget_opened(&self, endpoint: String, session_id: &str) {
-        let Some((repository, _)) = &self.recency_store else {
+        let entries = repository.load(endpoint).await;
+        if !self.alive() || self.recency_scope().epoch != epoch {
             return;
-        };
-        if self.alive()
-            && self.recency_scope().endpoint.as_deref() == Some(endpoint.as_str())
-            && self
-                .recency
-                .with_untracked(|recency| recency.contains_key(session_id))
-        {
+        }
+        if !entries.is_empty() {
             self.recency.update(|recency| {
-                recency.remove(session_id);
+                for entry in entries {
+                    let opened = recency.entry(entry.session_id).or_default();
+                    *opened = entry.opened_at_ms.max(*opened);
+                }
             });
         }
-        repository.forget(&endpoint, session_id).await;
+        self.recency_scope().loaded = true;
+    }
+
+    /// The read a controller carried over still owes when its predecessor's never landed.
+    pub async fn load_missing_recency(&self) {
+        if let Some(endpoint) = self.recency_endpoint() {
+            self.load_recency(&endpoint).await;
+        }
+    }
+
+    fn holds_recency_of(&self, endpoint: &str) -> bool {
+        self.alive() && self.recency_scope().endpoint.as_deref() == Some(endpoint)
+    }
+
+    /// Forgets the opens of sessions the list of refresh `generation` no longer names.
+    async fn drop_unlisted_opens(&self, endpoint: &str, generation: u64) {
+        if !self.holds_recency_of(endpoint)
+            || !self.recency_scope().loaded
+            || self.generation.load(Ordering::SeqCst) != generation
+            || self.renaming.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        let gone: Vec<String> = self.sessions.with_untracked(|sessions| {
+            self.recency.with_untracked(|recency| {
+                recency
+                    .keys()
+                    .filter(|id| !sessions.iter().any(|session| session.id == **id))
+                    .cloned()
+                    .collect()
+            })
+        });
+        self.forget_opened(endpoint, &gone).await;
+    }
+
+    /// The map's half of `di::note_session_opened`; another server's open is not this map's.
+    pub(in crate::features::sessions) fn note_opened(
+        &self,
+        endpoint: &str,
+        session_id: &str,
+        now_ms: u64,
+    ) {
+        if !self.alive() || self.recency_endpoint().as_deref() != Some(endpoint) {
+            return;
+        }
+        self.scope_recency(endpoint);
+        self.recency.update(|recency| {
+            recency.insert(session_id.to_string(), now_ms);
+        });
+    }
+
+    /// The map's half of a store purge: `endpoint`'s entries, or whatever it holds for `None`.
+    pub(in crate::features::sessions) fn purge_recency(&self, endpoint: Option<&str>) {
+        if self.alive() && endpoint.is_none_or(|endpoint| self.holds_recency_of(endpoint)) {
+            self.clear_recency();
+        }
+    }
+
+    async fn forget_opened(&self, endpoint: &str, ids: &[String]) {
+        let Some((repository, _)) = &self.recency_store else {
+            return;
+        };
+        if self.holds_recency_of(endpoint) {
+            self.recency_scope().epoch += 1;
+            let held = self
+                .recency
+                .with_untracked(|recency| ids.iter().any(|id| recency.contains_key(id)));
+            if held {
+                self.recency
+                    .update(|recency| recency.retain(|id, _| !ids.contains(id)));
+            }
+        }
+        for id in ids {
+            repository.forget(endpoint, id).await;
+        }
+    }
+
+    async fn move_opened(&self, endpoint: &str, from: &str, to: &str) {
+        let Some((repository, _)) = &self.recency_store else {
+            return;
+        };
+        if self.holds_recency_of(endpoint) {
+            self.recency_scope().epoch += 1;
+            let moved = self
+                .recency
+                .with_untracked(|recency| recency.get(from).copied());
+            if let Some(moved) = moved {
+                self.recency.update(|recency| {
+                    recency.remove(from);
+                    let opened = recency.entry(to.to_string()).or_default();
+                    *opened = moved.max(*opened);
+                });
+            }
+        }
+        repository.rename(endpoint, from, to).await;
     }
 
     /// Replaces the list with a cached snapshot without ever emptying it; a reply in flight from the
@@ -367,10 +444,10 @@ impl SessionsController {
         self.sessions.set(sessions);
         if let Some(recency) = previous.recency.try_get_untracked() {
             let previous = previous.recency_scope();
-            *self.recency_scope() = RecencyScope {
-                endpoint: previous.endpoint.clone(),
-                loaded: previous.loaded,
-            };
+            let mut scope = self.recency_scope();
+            scope.reset(previous.endpoint.clone());
+            scope.loaded = previous.loaded;
+            drop(scope);
             self.recency.set(recency);
         }
         self.loaded.set(true);
@@ -676,6 +753,9 @@ impl SessionsController {
     pub async fn rename(&self, id: String, name: String) {
         let was_selected = self.selected.get_untracked().as_deref() == Some(id.as_str());
         let old_id = id.clone();
+        let endpoint = self.recency_endpoint();
+        self.renaming.store(true, Ordering::SeqCst);
+        let renaming = ReleaseClaim(&self.renaming);
         let renamed = self
             .core
             .run(
@@ -689,8 +769,14 @@ impl SessionsController {
             // still holds the old id (or a refresh cleared it); one the user moved elsewhere stays put.
             let current = self.selected.get_untracked();
             if was_selected && (current.is_none() || current.as_deref() == Some(old_id.as_str())) {
-                self.selected.set(Some(renamed.id));
+                self.selected.set(Some(renamed.id.clone()));
             }
+            if let Some(endpoint) = endpoint
+                && renamed.id != old_id
+            {
+                self.move_opened(&endpoint, &old_id, &renamed.id).await;
+            }
+            drop(renaming);
             self.refresh().await;
         }
     }
@@ -704,7 +790,7 @@ impl SessionsController {
             .is_ok()
         {
             if let Some(endpoint) = endpoint {
-                self.forget_opened(endpoint, &id).await;
+                self.forget_opened(&endpoint, &[id]).await;
             }
             self.refresh().await;
         }

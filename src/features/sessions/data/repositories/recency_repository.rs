@@ -59,6 +59,24 @@ pub(super) fn remove(entries: &mut Vec<SessionRecency>, session_id: &str) {
     entries.retain(|entry| entry.session_id != session_id);
 }
 
+pub(super) fn rename(entries: &mut Vec<SessionRecency>, from: &str, to: &str) {
+    let time_of = |id: &str| {
+        entries
+            .iter()
+            .find(|entry| entry.session_id == id)
+            .map(|entry| entry.opened_at_ms)
+    };
+    let Some(moved) = time_of(from) else {
+        return;
+    };
+    let opened_at_ms = time_of(to).map_or(moved, |own| own.max(moved));
+    remove(entries, to);
+    for entry in entries.iter_mut().filter(|entry| entry.session_id == from) {
+        entry.session_id = to.to_string();
+        entry.opened_at_ms = opened_at_ms;
+    }
+}
+
 /// One store access at a time, granted in request order, so a later write never lands first.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -81,25 +99,31 @@ impl PrefsRecencyRepository {
     }
 
     // Write failures are logged, not surfaced.
+    async fn write(
+        &self,
+        job: impl FnOnce(&SharedPreferences) -> Result<(), PrefsError> + Send + 'static,
+    ) {
+        let _turn = TURN.lock().await;
+        let store = self.store.clone();
+        match spawn_blocking(move || job(&store)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => log::warn!("sessions: failed to persist recency: {err}"),
+            Err(err) => log::warn!("sessions: the recency write did not finish: {err}"),
+        }
+    }
+
     async fn update(
         &self,
         endpoint: &str,
         change: impl FnOnce(&mut Vec<SessionRecency>) + Send + 'static,
     ) {
-        let _turn = TURN.lock().await;
-        let store = self.store.clone();
         let key = recency_key(endpoint);
-        let done = spawn_blocking(move || {
-            let mut entries = read(&store, &key);
+        self.write(move |store| {
+            let mut entries = read(store, &key);
             change(&mut entries);
-            if let Err(err) = store.set_string_list(&key, encode(&entries)) {
-                log::warn!("sessions: failed to persist recency: {err}");
-            }
+            store.set_string_list(&key, encode(&entries))
         })
         .await;
-        if let Err(err) = done {
-            log::warn!("sessions: the recency write did not finish: {err}");
-        }
     }
 }
 
@@ -125,6 +149,28 @@ impl RecencyRepository for PrefsRecencyRepository {
         let id = session_id.to_string();
         self.update(endpoint, move |entries| remove(entries, &id))
             .await;
+    }
+
+    async fn rename(&self, endpoint: &str, from: &str, to: &str) {
+        let (from, to) = (from.to_string(), to.to_string());
+        self.update(endpoint, move |entries| rename(entries, &from, &to))
+            .await;
+    }
+
+    async fn remove(&self, endpoint: &str) {
+        let key = recency_key(endpoint);
+        self.write(move |store| store.remove(&key)).await;
+    }
+
+    async fn clear(&self) {
+        self.write(|store| {
+            store
+                .keys()
+                .iter()
+                .filter(|key| key.starts_with(KEY_PREFIX))
+                .try_for_each(|key| store.remove(key))
+        })
+        .await;
     }
 }
 
@@ -158,6 +204,40 @@ mod tests {
         let mut entries = vec![entry("a", 1), entry("b", 2)];
         push_newest(&mut entries, "a", 3);
         assert_eq!(entries, vec![entry("b", 2), entry("a", 3)]);
+    }
+
+    #[test]
+    fn a_rename_keeps_the_place_and_the_newer_of_two_times() {
+        let mut entries = vec![entry("a", 1), entry("b", 2)];
+        rename(&mut entries, "a", "c");
+        assert_eq!(entries, vec![entry("c", 1), entry("b", 2)]);
+        rename(&mut entries, "c", "b");
+        assert_eq!(entries, vec![entry("b", 2)]);
+        rename(&mut entries, "gone", "d");
+        assert_eq!(entries, vec![entry("b", 2)]);
+    }
+
+    #[test]
+    fn a_purge_wins_over_a_touch_already_waiting_its_turn() {
+        frust_reactive::ReactiveRuntime::init(std::sync::Arc::new(|| {}));
+        let prefs = SharedPreferences::in_memory();
+        prefs.set_string("unrelated", "kept").unwrap();
+        let store = PrefsRecencyRepository {
+            store: prefs.clone(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a current-thread runtime");
+        runtime.block_on(async {
+            store.touch("b:1", "dev", 1).await;
+            tokio::join!(store.touch("a:1", "dev", 2), store.remove("a:1"));
+            assert!(store.load("a:1").await.is_empty());
+            assert_eq!(store.load("b:1").await, [entry("dev", 1)]);
+            tokio::join!(store.touch("a:1", "dev", 3), store.clear());
+            assert!(store.load("a:1").await.is_empty());
+            assert!(store.load("b:1").await.is_empty());
+        });
+        assert_eq!(prefs.keys(), ["unrelated"]);
     }
 
     #[test]

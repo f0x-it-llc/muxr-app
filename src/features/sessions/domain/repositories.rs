@@ -45,4 +45,10 @@ pub trait RecencyRepository: Send + Sync {
     async fn touch(&self, endpoint: &str, session_id: &str, now_ms: u64);
 
     async fn forget(&self, endpoint: &str, session_id: &str);
+
+    async fn rename(&self, endpoint: &str, from: &str, to: &str);
+
+    async fn remove(&self, endpoint: &str);
+
+    async fn clear(&self);
 }

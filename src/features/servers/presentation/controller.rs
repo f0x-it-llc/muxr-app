@@ -25,6 +25,7 @@ use crate::features::servers::di::LastSeenHandle;
 use crate::features::servers::domain::entities::{
     FaceKind, PageSnapshot, SeenServer, ServerFace, faces_for,
 };
+use crate::features::sessions::di::forget_server_recency;
 use crate::routes::{ADD_SERVER_LOCATION, Nav, add_server_location};
 use crate::ui::toasts::app_toasts;
 
@@ -369,7 +370,13 @@ impl ServersSwitcherController {
         let order = {
             let mut order = self.strip_order.lock().expect("strip order lock");
             let present: Vec<String> = saved.iter().map(|row| row.endpoint()).collect();
-            order.retain(|e| present.contains(e));
+            order.retain(|e| {
+                let kept = present.contains(e);
+                if !kept {
+                    forget_server_recency(e);
+                }
+                kept
+            });
             for endpoint in present {
                 if !order.contains(&endpoint) {
                     order.push(endpoint);

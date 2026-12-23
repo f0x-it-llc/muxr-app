@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use frust::{
     AnyView, ButtonStyle, Chord, Component, CrossAxisAlignment, EdgeInsets, Get, GetUntracked,
-    NavigatorController, Owner, Padding, PopResult, RwSignal, Set, SizedBox, Update, View, any,
-    button, column, row, scroll_view, spawn_local, text,
+    Location, NavigatorController, Owner, Padding, PopResult, RwSignal, Set, SizedBox, Update,
+    View, any, button, column, row, scroll_view, spawn_local, text,
 };
 use frust_glyph::{PaletteItem, command_palette, glyph_kbd, show_command_palette};
 
@@ -20,9 +20,9 @@ use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
 use crate::features::servers::di::{expect_servers_controller, strip_gate};
 use crate::features::servers::domain::entities::FaceKind;
-use crate::features::sessions::di::ShellSessions;
+use crate::features::sessions::di::{ShellSessions, note_session_opened};
 use crate::features::sessions::domain::entities::{Session, SessionBackend};
-use crate::routes::app_nav;
+use crate::routes::{TERMINAL_SESSION_QUERY_KEY, app_nav};
 use crate::ui::agent_marks::status_glyph;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
@@ -609,9 +609,29 @@ fn refuse(ui: &SwitcherUi, backend: Option<SessionBackend>) {
     ));
 }
 
+/// The server the frame is connected to.
+pub(in crate::workbench) fn live_endpoint() -> Option<String> {
+    let connection = NavigatorSource::current()?.sessions().connection;
+    connection
+        .server_info
+        .get_untracked()
+        .map(|info| info.endpoint)
+}
+
+fn open_on(endpoint: Option<&str>, location: &str) {
+    if let Some(endpoint) = endpoint
+        && let Some(session) = Location::parse(location)
+            .query
+            .get(TERMINAL_SESSION_QUERY_KEY)
+    {
+        note_session_opened(endpoint, session);
+    }
+    app_nav().open_terminal(location);
+}
+
 fn carry_out(state: &mut AppState, runner: &Rc<Runner>, activation: Activation) {
     match activation {
-        Activation::Navigate { location } => app_nav().open_terminal(&location),
+        Activation::Navigate { location } => open_on(live_endpoint().as_deref(), &location),
         Activation::Run(id) => {
             runner.run(id);
         }
@@ -634,7 +654,7 @@ fn carry_out(state: &mut AppState, runner: &Rc<Runner>, activation: Activation) 
                     }
                     clean_signals::time::sleep(SWITCH_POLL).await;
                 }
-                app_nav().open_terminal(&location);
+                open_on(Some(&endpoint), &location);
             });
         }
     }

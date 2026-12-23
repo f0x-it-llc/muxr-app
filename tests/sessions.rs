@@ -44,8 +44,9 @@ use muxr::features::sessions::data::repositories::mock_sessions_repository::{
     MockSessionsRepository, SEEDED_DEV_ID, SEEDED_HERDR_ID, SEEDED_TMUX_ID,
 };
 use muxr::features::sessions::di::{
-    NavigatorActions, SharedSessionsRepository, expect_mock_recency_repository,
-    expect_mock_sessions_repository, expect_recency_repository, expect_sessions_repository,
+    NavigatorActions, SharedRecencyRepository, SharedSessionsRepository, clear_recency,
+    expect_mock_recency_repository, expect_mock_sessions_repository, expect_sessions_repository,
+    forget_server_recency, note_session_opened, recency_repository, start_shell_sessions,
 };
 use muxr::features::sessions::domain::entities::{
     CreateSessionParams, LayoutSummary, RenameRequest, Session, SessionAgent, SessionBackend,
@@ -99,6 +100,7 @@ const RENAME: &str = "Rename\u{2026}";
 const KILL: &str = "Kill\u{2026}";
 const NOT_RUNNING: &str = "Not running. The layout comes back when you attach.";
 const MOCK_ENDPOINT: &str = "mock.example:7777";
+const OTHER_ENDPOINT: &str = "other.example:7777";
 
 fn mock_target(offer_credential: bool) -> ConnectTarget {
     ConnectTarget {
@@ -4739,9 +4741,13 @@ fn another_sessions_agents_dialog_never_lends_its_rows_to_the_tablet_detail() {
     assert!(!has_value(&h, "builder \u{b7} codex"));
 }
 
+fn recency_store() -> SharedRecencyRepository {
+    recency_repository().expect("the app provides the recency store")
+}
+
 /// The ids stored for `endpoint`, oldest first.
 fn opened_ids(endpoint: &str) -> Vec<String> {
-    let repository = expect_recency_repository();
+    let repository = recency_store();
     block_on_ready(repository.load(endpoint))
         .into_iter()
         .map(|entry| entry.session_id)
@@ -4887,7 +4893,7 @@ fn killing_a_session_forgets_it() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::mount();
-    let store = expect_recency_repository();
+    let store = recency_store();
     block_on_ready(store.touch(MOCK_ENDPOINT, SEEDED_DEV_ID, 1));
     block_on_ready(store.touch(MOCK_ENDPOINT, SEEDED_TMUX_ID, 2));
     expect_connection_controller().connect(mock_target(false));
@@ -4927,21 +4933,184 @@ fn the_store_holds_fifty_opens_per_server_and_keeps_servers_apart() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::mount();
-    let store = expect_recency_repository();
+    let store = recency_store();
     for n in 0..60 {
         block_on_ready(store.touch(MOCK_ENDPOINT, &format!("s{n}"), n));
     }
-    block_on_ready(store.touch("other.example:7777", "elsewhere", 1));
+    block_on_ready(store.touch(OTHER_ENDPOINT, "elsewhere", 1));
 
     let ids = opened_ids(MOCK_ENDPOINT);
     assert_eq!(ids.len(), 50);
     assert_eq!((ids[0].as_str(), ids[49].as_str()), ("s10", "s59"));
-    assert_eq!(opened_ids("other.example:7777"), ["elsewhere"]);
+    assert_eq!(opened_ids(OTHER_ENDPOINT), ["elsewhere"]);
 
     expect_connection_controller().connect(mock_target(false));
     h.await_sessions();
-    let controller = reloaded_controller(&mut h);
+    await_opened(&mut h, &[]);
+    assert_eq!(
+        opened_ids(OTHER_ENDPOINT),
+        ["elsewhere"],
+        "one server's list says nothing about another's sessions"
+    );
+}
+
+/// A full tablet page with no server yet, so a test can fill the store first.
+fn unconnected_tablet() -> Harness {
+    let metrics = support::metrics_at(FULL_TABLET.width, FULL_TABLET.height);
+    support::mount_with_metrics(Some(metrics), || Harness::mount_over(None, FULL_TABLET))
+}
+
+fn seed_two_opens() {
+    let store = recency_store();
+    block_on_ready(store.touch(MOCK_ENDPOINT, SEEDED_DEV_ID, 1));
+    block_on_ready(store.touch(MOCK_ENDPOINT, SEEDED_TMUX_ID, 2));
+}
+
+#[test]
+fn a_rename_that_changes_the_id_moves_the_open_to_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = unconnected_tablet();
+    seed_two_opens();
+    expect_connection_controller().connect(mock_target(false));
+    h.await_sessions();
+    let controller = page_actions(&mut h).controller;
+    h.pump_until("the opens read back", |_| {
+        controller.recency.get_untracked().len() == 2
+    });
+
+    let renaming = Arc::clone(&controller);
+    spawn_local(async move {
+        renaming
+            .rename(SEEDED_DEV_ID.to_string(), "dev-2".to_string())
+            .await
+    });
+    await_opened(&mut h, &["zellij:dev-2", SEEDED_TMUX_ID]);
+    h.pump_until("the renamed list", |_| {
+        controller.session("zellij:dev-2").is_some()
+    });
+    pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 2);
     let recency = controller.recency.get_untracked();
-    assert_eq!(recency.len(), 50);
-    assert!(!recency.contains_key("elsewhere"));
+    assert_eq!(recency.get("zellij:dev-2"), Some(&1), "{recency:?}");
+    assert!(!recency.contains_key(SEEDED_DEV_ID), "{recency:?}");
+    assert_eq!(opened_ids(MOCK_ENDPOINT), ["zellij:dev-2", SEEDED_TMUX_ID]);
+}
+
+#[test]
+fn a_rename_while_the_first_read_is_out_still_ends_on_the_new_id_alone() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = unconnected_tablet();
+    seed_two_opens();
+    let release = expect_mock_recency_repository().hold_next_load();
+    expect_connection_controller().connect(mock_target(false));
+    h.await_sessions();
+    let controller = page_actions(&mut h).controller;
+    assert!(controller.recency.get_untracked().is_empty());
+
+    let renaming = Arc::clone(&controller);
+    spawn_local(async move {
+        renaming
+            .rename(SEEDED_DEV_ID.to_string(), "dev-2".to_string())
+            .await
+    });
+    await_opened(&mut h, &["zellij:dev-2", SEEDED_TMUX_ID]);
+    release.notify_one();
+    h.pump_until("the opens read back", |_| {
+        controller.recency.get_untracked().len() == 2
+    });
+    pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 2);
+    assert_eq!(recency_ids(&controller), [SEEDED_TMUX_ID, "zellij:dev-2"]);
+}
+
+#[test]
+fn a_session_gone_from_a_later_list_loses_its_open() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = unconnected_tablet();
+    seed_two_opens();
+    expect_connection_controller().connect(mock_target(false));
+    h.await_sessions();
+    let controller = page_actions(&mut h).controller;
+    h.pump_until("the opens read back", |_| {
+        controller.recency.get_untracked().len() == 2
+    });
+
+    let (repository, refreshing) = (expect_sessions_repository(), Arc::clone(&controller));
+    spawn_local(async move {
+        repository
+            .kill_session(SEEDED_DEV_ID.to_string())
+            .await
+            .expect("another client ends it");
+        refreshing.refresh_background().await;
+    });
+    await_opened(&mut h, &[SEEDED_TMUX_ID]);
+    assert_eq!(recency_ids(&controller), [SEEDED_TMUX_ID]);
+}
+
+#[test]
+fn a_hand_over_while_the_first_read_is_out_still_shows_the_stored_opens() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount();
+    seed_two_opens();
+    expect_connection_controller().connect(mock_target(false));
+    h.await_sessions();
+    let _never_released = expect_mock_recency_repository().hold_next_load();
+    let leaving = Arc::new(SessionsController::new(expect_sessions_repository()));
+    let first_load = Arc::clone(&leaving);
+    spawn_local(async move { first_load.refresh_background().await });
+    while !leaving.loaded.get_untracked() {
+        frust_reactive::ReactiveRuntime::get()
+            .expect("setup() installs the runtime")
+            .pump_local();
+    }
+    assert!(leaving.recency.get_untracked().is_empty());
+
+    let (sessions, owner) = start_shell_sessions(Some(&leaving));
+    h.pump_until("the stored opens", |_| {
+        sessions.controller.recency.get_untracked().len() == 2
+    });
+    assert_eq!(
+        sessions.controller.recency.get_untracked()[SEEDED_DEV_ID],
+        1
+    );
+    owner.cleanup();
+}
+
+#[test]
+fn a_purge_empties_the_store_and_the_page_and_outlasts_a_racing_open() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = unconnected_tablet();
+    seed_two_opens();
+    block_on_ready(recency_store().touch(OTHER_ENDPOINT, "elsewhere", 1));
+    expect_connection_controller().connect(mock_target(false));
+    h.await_sessions();
+    let controller = page_actions(&mut h).controller;
+    h.pump_until("the opens read back", |_| {
+        controller.recency.get_untracked().len() == 2
+    });
+
+    note_session_opened(MOCK_ENDPOINT, SEEDED_HERDR_ID);
+    assert!(
+        controller
+            .recency
+            .get_untracked()
+            .contains_key(SEEDED_HERDR_ID)
+    );
+    forget_server_recency(MOCK_ENDPOINT);
+    h.pump_until("the page's opens to go", |_| {
+        controller.recency.get_untracked().is_empty()
+    });
+    pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 2);
+    assert!(opened_ids(MOCK_ENDPOINT).is_empty());
+    assert_eq!(opened_ids(OTHER_ENDPOINT), ["elsewhere"]);
+
+    note_session_opened(MOCK_ENDPOINT, SEEDED_DEV_ID);
+    clear_recency();
+    pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 4);
+    assert!(controller.recency.get_untracked().is_empty());
+    assert!(opened_ids(MOCK_ENDPOINT).is_empty());
+    assert!(opened_ids(OTHER_ENDPOINT).is_empty());
 }

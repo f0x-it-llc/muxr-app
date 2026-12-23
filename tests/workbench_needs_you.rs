@@ -12,7 +12,7 @@ use kurbo::Size;
 use muxr::agents::AgentStatus;
 use muxr::connection::{CAP_PANE_TEXT, ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_HERDR_ID;
-use muxr::features::sessions::di::expect_mock_sessions_repository;
+use muxr::features::sessions::di::{expect_mock_sessions_repository, recency_repository};
 use muxr::features::sessions::domain::entities::SessionAgent;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_pane_text_for_tests, clear_verb_log_for_tests, refuse_pane_writes_for_tests,
@@ -40,6 +40,7 @@ const DEV: &str = "zellij:dev";
 const DEADLINE: Duration = Duration::from_secs(5);
 const DEVBOX_TITLE: &str = "ed@devbox: ~";
 const HERDR: &str = "herdr:herdr";
+const ENDPOINT: &str = "mock.example:7777";
 
 fn mock_target() -> ConnectTarget {
     ConnectTarget {
@@ -226,6 +227,17 @@ fn verbs(prefix: &str) -> Vec<String> {
         .collect()
 }
 
+fn opened_on(endpoint: &str) -> Vec<String> {
+    let store = recency_repository().expect("the app provides the recency store");
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a current-thread runtime")
+        .block_on(store.load(endpoint))
+        .into_iter()
+        .map(|entry| entry.session_id)
+        .collect()
+}
+
 fn cards(h: &Harness) -> usize {
     labels(h)
         .iter()
@@ -285,12 +297,14 @@ fn a_block_out_of_sight_in_the_attached_session_raises_a_card_and_open_pane_focu
     assert!(h.shown(SEND_LABEL));
     h.pump_until("the pane line", |h| h.shown("pane seven"));
     let before = app_nav().inner_stack_for_tests();
+    assert!(opened_on(ENDPOINT).is_empty());
     h.tap_label(OPEN_LABEL);
     h.pump_until("the focus verbs", |_| {
         !verbs("focus_pane").is_empty() || !verbs("go_to_tab").is_empty()
     });
     h.pump_until("the card gone", |h| cards(h) == 0);
     assert_eq!(app_nav().inner_stack_for_tests(), before);
+    h.pump_until("the open to be stored", |_| opened_on(ENDPOINT) == [HERDR]);
 }
 
 #[test]
@@ -306,6 +320,7 @@ fn open_pane_for_another_session_lands_on_its_terminal() {
             .last()
             .is_some_and(|top| top.starts_with("/terminal") && top.contains("herdr"))
     });
+    h.pump_until("the open to be stored", |_| opened_on(ENDPOINT) == [HERDR]);
     h.pump_until("the card gone", |h| cards(h) == 0);
 }
 

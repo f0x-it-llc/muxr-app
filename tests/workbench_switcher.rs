@@ -2,16 +2,24 @@
 //! and the mock repositories: Cmd+K opens the palette, and the keys, the preview and the quick
 //! replies are driven as a user would.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
-use frust::{AnyView, Component, GetUntracked, Update};
+use frust::{AnyView, Component, GetUntracked, Update, spawn_local};
 use frust_core::RenderRoot;
 use frust_text::TextContext;
 use kurbo::Size;
 
 use muxr::connection::{CAP_PANE_TEXT, ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::connect::di::{expect_keyring, expect_saved_servers};
+use muxr::features::connect::domain::entities::{SavedServer, epoch_millis};
+use muxr::features::connect::domain::keyring::Keyring;
+use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
+use muxr::features::pro::domain::entities::Entitlement;
+use muxr::features::servers::di::use_last_seen;
+use muxr::features::servers::domain::entities::{PageSnapshot, SeenServer};
+use muxr::features::sessions::di::{expect_mock_sessions_repository, recency_repository};
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_pane_text_for_tests, clear_pane_text_in_calls_for_tests, clear_verb_log_for_tests,
     pane_text_in_calls_for_tests, refuse_pane_writes_for_tests, seed_pane_text_for_tests,
@@ -36,6 +44,10 @@ const TABLET: Size = Size::new(1194.0, 834.0);
 const DEADLINE: Duration = Duration::from_secs(5);
 const DEVBOX_TITLE: &str = "ed@devbox: ~";
 const HERDR: &str = "herdr:herdr";
+const ENDPOINT: &str = "mock.example:7777";
+const PEER_HOST: &str = "bravo.example";
+const PEER_ENDPOINT: &str = "bravo.example:50051";
+const PEER_SESSION: &str = "zellij:dev";
 const BLOCKED_AGENT: &str = "claude \u{b7} herdr \u{203a} work";
 const SUMMARY: &str = "Waiting for approval to run the migration";
 const SETTLE: Duration = Duration::from_millis(400);
@@ -311,6 +323,94 @@ fn typing_narrows_the_rows_and_a_tab_moves_the_highlight_between_sections() {
     };
     h.key(Key::Named(NamedKey::Tab), back);
     assert!(h.shown("send 1"), "Shift+Tab is back on the agents");
+}
+
+fn opened_on(endpoint: &str) -> Vec<String> {
+    let store = recency_repository().expect("the app provides the recency store");
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a current-thread runtime")
+        .block_on(store.load(endpoint))
+        .into_iter()
+        .map(|entry| entry.session_id)
+        .collect()
+}
+
+/// A second saved server, unlocked and last seen holding [`PEER_SESSION`] alone.
+fn save_a_visited_peer(h: &mut Harness) {
+    for (host, port) in [("mock.example", 7777), (PEER_HOST, 50051)] {
+        expect_saved_servers()
+            .save(SavedServer {
+                host: host.to_string(),
+                port,
+                trust_mode: TrustMode::System,
+                label: host.to_string(),
+                last_used_ms: epoch_millis(),
+                read_only: false,
+                has_credential: true,
+                token_name: None,
+                fingerprint: None,
+            })
+            .expect("the mock store never fails");
+    }
+    let mut keyring = Keyring::new();
+    for endpoint in [ENDPOINT, PEER_ENDPOINT] {
+        keyring.insert(endpoint, zeroize::Zeroizing::new("t".to_string()));
+    }
+    expect_keyring().publish(keyring);
+    let mut sessions = expect_mock_sessions_repository().snapshot();
+    sessions.retain(|session| session.id == PEER_SESSION);
+    use_last_seen().expect("the last-seen handle").record_seen(
+        PEER_ENDPOINT,
+        SeenServer {
+            glimpses: Vec::new(),
+            seen_at_ms: epoch_millis(),
+            page: Some(Arc::new(PageSnapshot {
+                sessions,
+                info: None,
+                read_only: false,
+            })),
+        },
+    );
+    mock_entitlement()
+        .expect("the mock entitlement")
+        .set_entitlement(Entitlement::Pro);
+    let pro = expect_pro_controller();
+    let refreshing = Arc::clone(&pro);
+    spawn_local(async move { refreshing.refresh().await });
+    h.pump_until("pro", |_| pro.is_pro_untracked());
+}
+
+#[test]
+fn going_to_a_tab_records_the_open_of_its_session() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    assert!(opened_on(ENDPOINT).is_empty());
+    h.open();
+    h.key(Key::Named(NamedKey::Tab), plain());
+    h.key(Key::Named(NamedKey::Enter), plain());
+    h.pump_until("the open to be stored", |_| opened_on(ENDPOINT) == [HERDR]);
+}
+
+#[test]
+fn a_server_switch_records_the_open_on_the_server_switched_to() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    save_a_visited_peer(&mut h);
+    h.open();
+    h.type_text("bravo");
+    h.key(Key::Named(NamedKey::Enter), plain());
+    h.pump_until("the open to be stored", |_| {
+        opened_on(PEER_ENDPOINT) == [PEER_SESSION]
+    });
+    assert!(opened_on(ENDPOINT).is_empty());
+    let live = expect_connection_controller().server_info.get_untracked();
+    assert_eq!(
+        live.map(|info| info.endpoint).as_deref(),
+        Some(PEER_ENDPOINT)
+    );
 }
 
 #[test]
