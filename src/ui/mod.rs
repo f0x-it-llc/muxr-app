@@ -11,19 +11,22 @@ pub mod backend_pill;
 pub mod dialogs;
 pub mod dot_grid;
 pub mod list_row;
+pub mod notice;
 pub mod paint;
 pub mod palette;
+pub mod popover;
 pub mod recency;
 pub mod sheet;
 pub mod side_sheet;
+pub mod skeleton;
 pub mod spacing;
 pub mod splash;
 pub mod themes;
 pub mod toasts;
 pub mod topbar;
 
-/// One-shot dismissal gate shared by both sheet adapters: a close fires at most once, so a
-/// duplicate close cannot pop the route underneath the sheet.
+/// One-shot dismissal gate shared by the sheet and popover adapters: a close fires at most once,
+/// so a duplicate close cannot pop the route underneath the overlay.
 #[derive(Clone)]
 pub struct SheetHandle {
     inner: Rc<SheetGuard>,
