@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::{
-    Component, Get, NavigatorController, View, WindowMetrics, any, component, spawn_local,
+    Component, Either, Get, NavigatorController, View, WindowMetrics, any, component, spawn_local,
     use_context,
 };
 
@@ -18,19 +18,47 @@ use crate::features::pro::presentation::UpgradeContext;
 use crate::features::pro::presentation::controller::ProController;
 use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
 use crate::features::settings::di::{expect_preferences_repository, expect_theme_selection};
-use crate::responsive::Responsive;
+use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::themes::{self, MUXR_DARK_ID, ThemeInfo, ThemeMode};
 use crate::ui::toasts::app_toasts;
 
+use super::app_pages::AppSettingsScreen;
 use super::controller::AppSettingsController;
 use super::widgets::{self, ThemeRow};
+use super::workbench_prefs::workbench_prefs;
 
 /// A locked tap while the store has not answered: no paywall, the store is asked again.
 pub const CHECKING_PRO_TOAST: &str = "Checking Muxr Pro. Tap the theme again in a moment.";
 
 pub fn theme_page(overlays: NavigatorController<AppState>) -> impl View<AppState> {
-    component(ThemeScreen { overlays })
+    component(ThemeRoute { overlays })
+}
+
+/// The route shows the workbench's terminal section scrolled to its themes, or the pushed page.
+struct ThemeRoute {
+    overlays: NavigatorController<AppState>,
+}
+
+impl Component for ThemeRoute {
+    type State = ();
+
+    fn init(&self) {}
+
+    fn build(&self, _state: &mut ()) -> impl View<()> {
+        let responsive = Responsive::of(use_context::<WindowMetrics>());
+        if OnWorkbenchStage::of(use_context())
+            || (responsive.is_tablet() && workbench_prefs().enabled)
+        {
+            Either::Left(component(AppSettingsScreen::at_themes(
+                self.overlays.clone(),
+            )))
+        } else {
+            Either::Right(component(ThemeScreen {
+                overlays: self.overlays.clone(),
+            }))
+        }
+    }
 }
 
 pub struct ThemeScreen {
@@ -39,10 +67,53 @@ pub struct ThemeScreen {
 
 /// What a tap on a theme outside the free set does, as the last build read the entitlement.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Access {
+pub(super) enum Access {
     Unlocked,
     Locked,
     Deciding,
+}
+
+impl Access {
+    pub(super) fn of(pro: &ProController) -> Access {
+        if pro.can_use(ProFeature::Themes) {
+            Access::Unlocked
+        } else if pro.is_deciding(ProFeature::Themes) {
+            Access::Deciding
+        } else {
+            Access::Locked
+        }
+    }
+}
+
+/// A free theme, or any with Pro, installs; a locked one raises the paywall, and while the
+/// entitlement is undecided the store is asked again.
+pub(super) fn pick_theme(
+    overlays: &NavigatorController<AppState>,
+    controller: &Arc<AppSettingsController>,
+    pro: &Arc<ProController>,
+    access: Access,
+    id: &'static str,
+) {
+    match (themes::is_free(id), access) {
+        (true, _) | (false, Access::Unlocked) => {
+            let controller = Arc::clone(controller);
+            spawn_local(async move { controller.set_theme(id.to_string()).await });
+        }
+        (false, Access::Locked) => show_upgrade_sheet_for(
+            overlays,
+            Arc::clone(pro),
+            ProFeature::Themes,
+            UpgradeContext {
+                on_unlocked: Rc::new(|| {}),
+                server_limit: None,
+            },
+        ),
+        (false, Access::Deciding) => {
+            let pro = Arc::clone(pro);
+            spawn_local(async move { pro.resolve().await });
+            app_toasts().show(CHECKING_PRO_TOAST);
+        }
+    }
 }
 
 pub struct ThemeState {
@@ -88,13 +159,7 @@ impl Component for ThemeScreen {
     fn build(&self, state: &mut ThemeState) -> impl View<ThemeState> {
         // Tracked, with the entitlement below: a pick or a purchase rebuilds the rows.
         let _picked = state.controller.appearance.get();
-        state.access = if state.pro.can_use(ProFeature::Themes) {
-            Access::Unlocked
-        } else if state.pro.is_deciding(ProFeature::Themes) {
-            Access::Deciding
-        } else {
-            Access::Locked
-        };
+        state.access = Access::of(&state.pro);
         let responsive = Responsive::of(use_context::<WindowMetrics>());
         let colors = Palette::from_theme(&active_theme());
         let current = installed_info(&state.catalogue, &state.controller.effective_theme_id()).id;
@@ -129,33 +194,12 @@ impl Component for ThemeScreen {
 
 impl ThemeState {
     fn pick(&mut self, id: &'static str) {
-        match (themes::is_free(id), self.access) {
-            (true, _) | (false, Access::Unlocked) => self.install(id),
-            (false, Access::Locked) => show_upgrade_sheet_for(
-                &self.overlays,
-                Arc::clone(&self.pro),
-                ProFeature::Themes,
-                UpgradeContext {
-                    on_unlocked: Rc::new(|| {}),
-                    server_limit: None,
-                },
-            ),
-            (false, Access::Deciding) => {
-                let pro = Arc::clone(&self.pro);
-                spawn_local(async move { pro.resolve().await });
-                app_toasts().show(CHECKING_PRO_TOAST);
-            }
-        }
-    }
-
-    fn install(&self, id: &'static str) {
-        let controller = Arc::clone(&self.controller);
-        spawn_local(async move { controller.set_theme(id.to_string()).await });
+        pick_theme(&self.overlays, &self.controller, &self.pro, self.access, id);
     }
 }
 
 /// An id the catalogue does not hold installs as Muxr Dark, so it is marked as Muxr Dark.
-fn installed_info(catalogue: &[ThemeInfo], id: &str) -> ThemeInfo {
+pub(super) fn installed_info(catalogue: &[ThemeInfo], id: &str) -> ThemeInfo {
     let find = |wanted: &str| catalogue.iter().find(|info| info.id == wanted).copied();
     find(id)
         .or_else(|| find(MUXR_DARK_ID))
@@ -163,7 +207,10 @@ fn installed_info(catalogue: &[ThemeInfo], id: &str) -> ThemeInfo {
 }
 
 /// Families in catalogue order, which puts Muxr first; each lists its themes of `mode`.
-fn families(catalogue: &[ThemeInfo], mode: ThemeMode) -> Vec<(&'static str, Vec<ThemeInfo>)> {
+pub(super) fn families(
+    catalogue: &[ThemeInfo],
+    mode: ThemeMode,
+) -> Vec<(&'static str, Vec<ThemeInfo>)> {
     let mut groups: Vec<(&'static str, Vec<ThemeInfo>)> = Vec::new();
     for info in catalogue.iter().filter(|info| info.mode == mode) {
         match groups.iter_mut().find(|(family, _)| *family == info.family) {

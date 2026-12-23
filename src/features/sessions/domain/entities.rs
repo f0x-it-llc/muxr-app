@@ -177,6 +177,17 @@ pub struct SessionAgent {
     pub change_seq: u64,
 }
 
+/// One terminal attach on a session, as `ListSessionClients` reports it. The wire carries no token name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionClient {
+    pub cols: u32,
+    pub rows: u32,
+    pub read_only: bool,
+    /// The attach was made with the same login as the asking call.
+    pub is_caller: bool,
+    pub attached_unix_s: u64,
+}
+
 impl SessionAgent {
     pub fn display_name(&self) -> &str {
         self.name

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench — focus, rail hidden</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#ffb627}a:hover{color:#ffd27a}
+
+</style>
+</helmet>
+<div style="width:1194px;height:834px;display:flex;position:relative;background:#10131a;color:#f2ead9;font-family:'JetBrains Mono',ui-monospace,monospace;overflow:hidden"><main style="flex:1;min-width:0;display:flex;flex-direction:column"><div style="height:40px;flex-shrink:0;position:relative"><dc-import name="TabBar" rail="hidden" read-only="{{ false }}" inspector="{{ false }}" hint-size="100%,40px"></dc-import></div><div style="flex:1;min-height:0;position:relative"><dc-import name="SessionView" dim="{{ false }}" hint-size="100%,100%"></dc-import></div><div style="height:28px;flex-shrink:0;position:relative"><dc-import name="StatusLine" read-only="{{ false }}" keys="{{ false }}" state="live" hint-size="100%,28px"></dc-import></div></main>
+<div aria-hidden="true" style="position:absolute;left:3px;top:50%;margin-top:-36px;width:5px;height:72px;border-radius:3px;background:rgba(255,182,39,.45)"></div>
+<div role="status" aria-label="Agent needs you" style="position:absolute;right:16px;top:52px;width:400px;border-radius:12px;background:#1e2330;border:1px solid rgba(245,200,96,.55);box-shadow:0 20px 50px rgba(0,0,0,.55);padding:12px 14px;display:flex;flex-direction:column;gap:10px">
+  <div style="display:flex;align-items:center;gap:8px;font-size:12.5px"><span style="color:#f5c860">◆</span><span style="font-weight:700">codex needs you</span><span style="color:#948d78;font-size:11px">herdr › api</span><span style="flex:1"></span><button aria-label="Dismiss" style="width:28px;height:28px;border:0;background:transparent;color:#a39c88;font-size:14px">×</button></div>
+  <div style="font-size:12px;color:#c9c2ae;padding:8px 10px;border-radius:8px;background:#0c0f15">Allow command?  cargo publish --dry-run</div>
+  <div style="display:flex;gap:6px">
+    <button style="height:36px;padding:0 14px;border-radius:8px;border:0;background:#ffb627;color:#10131a;font-family:inherit;font-weight:700;font-size:12px">open pane</button>
+    <button style="height:36px;padding:0 14px;border-radius:8px;border:1px solid rgba(242,234,217,.18);background:transparent;color:#f2ead9;font-family:inherit;font-size:12px">send 1 · yes</button>
+    <button style="height:36px;padding:0 14px;border-radius:8px;border:1px solid rgba(242,234,217,.18);background:transparent;color:#f2ead9;font-family:inherit;font-size:12px">esc</button>
+  </div>
+</div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1194,"height":834}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

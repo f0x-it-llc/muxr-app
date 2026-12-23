@@ -509,6 +509,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_extended_signals_are_accepted_and_recorded() {
+        let mock = MockMonitorRepository::seeded();
+        let all = [
+            ProcessSignal::Stop,
+            ProcessSignal::Cont,
+            ProcessSignal::Quit,
+            ProcessSignal::Usr1,
+            ProcessSignal::Usr2,
+        ];
+        for signal in all {
+            assert!(mock.signal_process(4211, 7, signal).await.is_ok());
+        }
+        let sent: Vec<ProcessSignal> = mock.signals().into_iter().map(|(_, _, s)| s).collect();
+        assert_eq!(sent, all);
+    }
+
+    #[tokio::test]
     async fn a_scripted_signal_failure_is_returned() {
         let mock = MockMonitorRepository::seeded();
         mock.fail_signal(Some(AppFailure::Network("not signalled".to_string())));

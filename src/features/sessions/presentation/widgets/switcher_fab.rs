@@ -24,5 +24,10 @@ pub fn switcher_fab<S: 'static>(switcher: &Arc<ServersSwitcherController>) -> Fa
 /// The window's responsive rule for the shell page, read once per `shell_page` build. The lookup
 /// lives in a presentation file because the layering tripwire sanctions context reads only there.
 pub fn shell_responsive() -> Responsive {
-    Responsive::of(use_context::<WindowMetrics>())
+    Responsive::of(shell_window_metrics())
+}
+
+/// The window's metrics as the shell page sees them, for the frame that derives the stage's own.
+pub fn shell_window_metrics() -> Option<WindowMetrics> {
+    use_context::<WindowMetrics>()
 }

@@ -6,20 +6,25 @@ use std::any::Any;
 
 use frust::authoring::text::{TextContext, TextStyle};
 use frust::authoring::{Point, View, any};
-use frust::{AnyView, Component, Get, RwSignal, Theme};
+use frust::{
+    AnyView, Component, Get, NavigatorController, RwSignal, SizedBox, Stack, Theme, navigator,
+    provide_context,
+};
 use frust_core::{FrameTime, PaintScene, RenderRoot};
 use frust_scene::GlyphRun;
 use kurbo::{Rect, Size};
 use peniko::Color;
 
+use muxr::connection::expect_connection_controller;
 use muxr::features::connect::domain::entities::SavedServer;
-use muxr::features::connect::presentation::pages::connect_layout;
+use muxr::features::connect::presentation::pages::{connect_layout, connect_page, splash_assembly};
 use muxr::features::connect::presentation::widgets::connect_pieces;
 use muxr::features::connect::presentation::widgets::getting_started::GETTING_STARTED_BODY;
 use muxr::features::connect::presentation::widgets::saved::splash_saved_servers;
 use muxr::features::connect::presentation::widgets::tablet::{
     tablet_splash_layout, tablet_splash_pieces,
 };
+use muxr::routes::install_app_router;
 use muxr::ui::backdrop::page_backdrop;
 use muxr::ui::splash::icon_phase::{IconArt, splash_icon_art};
 use muxr::ui::splash::sequence::{
@@ -730,4 +735,102 @@ fn a_second_launch_decision_in_the_same_process_never_replays_the_splash() {
         1,
         "it goes straight to the Connect screen"
     );
+}
+
+const WORKBENCH_BANDS: [Size; 2] = [Size::new(1194.0, 834.0), Size::new(834.0, 1194.0)];
+const PARITY_LABELS: [&str; 5] = [
+    "Add server",
+    "Settings",
+    "Connect \u{2192}",
+    "Getting started",
+    "Pair by QR code",
+];
+const PARITY_VALUES: [&str; 3] = ["SAVED SERVERS", "SERVER URL", "Connect to server"];
+
+fn parity_boxes<S: 'static, V: View<S>>(root: &RenderRoot<S, V>) -> Vec<(String, [f64; 4])> {
+    let semantics = root.semantics();
+    let find = |what: &str, by_label: bool| {
+        semantics
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                if by_label {
+                    node.label() == Some(what)
+                } else {
+                    node.value() == Some(what)
+                }
+            })
+            .and_then(|(_, node)| node.bounds())
+            .map(|b| (what.to_string(), [b.x0, b.y0, b.x1, b.y1]))
+            .unwrap_or_else(|| panic!("{what:?} is painted"))
+    };
+    PARITY_LABELS
+        .iter()
+        .map(|what| find(what, true))
+        .chain(PARITY_VALUES.iter().map(|what| find(what, false)))
+        .collect()
+}
+
+#[test]
+fn the_workbench_splash_assembly_lands_on_the_routes_first_frame() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut state = MuxrApp.init();
+    support::set_workbench(true);
+    let saved = splash_saved_servers();
+    let theme = frust_glyph::baseline();
+
+    for size in WORKBENCH_BANDS {
+        provide_context(support::metrics_at(size.width, size.height));
+
+        let mut splash_logic = |_: &mut ()| {
+            let (pieces, assemble) = splash_assembly::<()>(&theme, &saved);
+            assert_eq!(
+                pieces.len(),
+                5,
+                "{size:?}: strip, headline, saved, guide, card"
+            );
+            AnyView::new(Stack(vec![assemble(pieces)]))
+        };
+        let mut splash_root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
+        let mut splash_tcx = TextContext::new();
+        support::frame_sized(
+            &mut splash_root,
+            &mut splash_logic,
+            &mut (),
+            &mut splash_tcx,
+            size,
+        );
+
+        let nav: NavigatorController<AppState> = NavigatorController::new();
+        let _router = install_app_router(&nav, &nav, expect_connection_controller());
+        let (page_nav, host_nav) = (nav.clone(), nav.clone());
+        let mut route_logic = move |_: &mut AppState| {
+            AnyView::new(Stack(vec![
+                AnyView::new(connect_page(page_nav.clone())),
+                AnyView::new(navigator(&host_nav, || {
+                    AnyView::new(SizedBox::<AppState>(Some(0.0), Some(0.0)))
+                })),
+            ]))
+        };
+        let mut route_root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
+        let mut route_tcx = TextContext::new();
+        support::settle_sized(
+            &mut route_root,
+            &mut route_logic,
+            &mut state,
+            &mut route_tcx,
+            size,
+        );
+
+        let (splash, route) = (parity_boxes(&splash_root), parity_boxes(&route_root));
+        for ((what, a), (_, b)) in splash.iter().zip(&route) {
+            assert!(
+                a.iter()
+                    .zip(b)
+                    .all(|(x, y)| (x - y).abs() < support::EPSILON),
+                "{size:?}: {what:?} is where the route paints it: {a:?} vs {b:?}"
+            );
+        }
+    }
 }

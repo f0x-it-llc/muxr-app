@@ -5,15 +5,17 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use frust::{
-    Component, Get, NavigatorController, View, WindowMetrics, component, on_cleanup, use_context,
+    Component, Either, Get, NavigatorController, View, WindowMetrics, component, on_cleanup,
+    use_context,
 };
 
 use crate::AppState;
-use crate::responsive::Responsive;
+use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::ui::palette::{Palette, active_theme};
 
 use super::pages::{Actions, SettingsState, connected_row};
-use super::widgets;
+use super::widgets::{self, Section};
+use super::workbench_prefs::workbench_prefs;
 
 pub fn tokens_page(overlays: NavigatorController<AppState>) -> impl View<AppState> {
     component(TokensScreen { overlays })
@@ -65,6 +67,12 @@ impl Component for TokensScreen {
         let theme = active_theme();
         let colors = Palette::from_theme(&theme);
         let responsive = Responsive::of(use_context::<WindowMetrics>());
+        let stage = OnWorkbenchStage::of(use_context())
+            || (responsive.is_tablet() && workbench_prefs().enabled);
+        state.actions.docked.set(stage);
+        if stage {
+            return Either::Left(state.stage(Section::Tokens, true, responsive, &colors));
+        }
 
         let saved = state.actions.servers.controller.saved.get();
         let connected = state.actions.servers.connected_endpoint();
@@ -73,9 +81,9 @@ impl Component for TokensScreen {
             connected_row(&saved, connected.as_deref()).and_then(|row| row.token_name.clone());
         let tokens = state.token_frame(device_token.as_deref(), theme.motion.reduce_motion);
 
-        widgets::page_tone(
+        Either::Right(widgets::page_tone(
             widgets::tokens_phone_page(&tokens, responsive.wide_clamp, &colors),
             &colors,
-        )
+        ))
     }
 }

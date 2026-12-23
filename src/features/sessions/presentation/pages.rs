@@ -2,7 +2,7 @@
 //! Every push goes through [`Actions`], which pauses the controller's mock poll first; both cadence
 //! loops re-resolve `layout_refresh_secs` before every sleep.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -11,9 +11,9 @@ use std::time::Duration;
 use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::{
     Align, Alignment, AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf4,
-    FlexView, Get, GetUntracked, NavigatorController, Padding, RwSignal, Set, SizedBox, Stack,
-    View, WindowMetrics, any, component, flexible, inflexible, on_cleanup, safe_area, scroll_view,
-    spawn_local, use_context,
+    FlexView, Get, GetUntracked, NavigatorController, Owner, Padding, RwSignal, Set, SizedBox,
+    Stack, View, WindowMetrics, any, component, flexible, inflexible, on_cleanup, safe_area,
+    scroll_view, spawn_local, use_context,
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::{Notify, broadcast};
@@ -34,7 +34,9 @@ use crate::features::servers::di::{stage_settled, use_servers_controller};
 use crate::features::servers::domain::entities::PageSnapshot;
 use crate::features::servers::presentation::controller::ServersSwitcherController;
 use crate::features::sessions::di::{
-    SharedGroupCollapseRepository, expect_group_collapse_repository, expect_sessions_repository,
+    SharedGroupCollapseRepository, ShellSessions, expect_group_collapse_repository,
+    expect_sessions_repository, join_shell_sessions, leave_page_sessions, offer_page_sessions,
+    take_info_sheet_reopen,
 };
 use crate::features::sessions::domain::entities::{Session, SessionAgent, SessionBackend};
 use crate::features::sessions::domain::groups::{BackendGroup, group_by_backend};
@@ -43,7 +45,8 @@ use crate::net::wake::WakeReason;
 use crate::responsive::Responsive;
 use crate::routes::{
     MONITOR_ROUTE, Nav, TERMINAL_PANE_QUERY_KEY, TERMINAL_SESSION_QUERY_KEY,
-    TERMINAL_SPACE_QUERY_KEY, TERMINAL_TAB_QUERY_KEY, app_nav, sessions_back_signal,
+    TERMINAL_SPACE_QUERY_KEY, TERMINAL_TAB_QUERY_KEY, TERMINAL_VIEW_ONLY, TERMINAL_VIEW_QUERY_KEY,
+    app_nav, sessions_back_signal,
 };
 use crate::ui::dialogs::{confirm_dialog, name_input_dialog};
 use crate::ui::palette::Palette;
@@ -97,6 +100,30 @@ pub fn rain_overlay_builds_for_tests() -> usize {
 /// Opts the process out of the loading rain: page-level suites tap under a pinned frame clock an overlay never advances.
 pub fn set_loading_rain_for_tests(enabled: bool) {
     LOADING_RAIN.store(enabled, Ordering::Relaxed);
+}
+
+/// What a body slot is handed: the page's own handles, none of them workbench types.
+#[derive(Clone)]
+pub struct BodyInput {
+    pub actions: Actions,
+    pub connection: Arc<ConnectionController>,
+    pub rule: Responsive,
+}
+
+/// Answers the view to show in place of the Tablet master-detail body, or `None` to keep it.
+pub type BodySlot = Rc<dyn Fn(&BodyInput) -> Option<AnyView<SessionsState>>>;
+
+thread_local! {
+    static BODY_SLOT: RefCell<Option<BodySlot>> = const { RefCell::new(None) };
+}
+
+pub fn install_body_slot(slot: BodySlot) {
+    BODY_SLOT.with(|cell| *cell.borrow_mut() = Some(slot));
+}
+
+fn body_from_slot(input: &BodyInput) -> Option<AnyView<SessionsState>> {
+    let slot = BODY_SLOT.with(|cell| cell.borrow().clone())?;
+    slot(input)
 }
 
 pub fn sessions_page(
@@ -200,6 +227,18 @@ fn toggled(collapsed: &[SessionBackend], backend: SessionBackend) -> Vec<Session
     } else {
         collapsed.iter().copied().chain([backend]).collect()
     }
+}
+
+/// The served backends a create can land on, in display order; zellij when the server advertises none.
+fn creatable_backends(available: &[SessionBackend]) -> Vec<SessionBackend> {
+    if available.is_empty() {
+        return vec![SessionBackend::Zellij];
+    }
+    group_by_backend(&[], available)
+        .into_iter()
+        .filter(BackendGroup::can_create)
+        .map(|group| group.backend)
+        .collect()
 }
 
 /// The backend a create without a group behind it lands on: the first available one that offers a
@@ -505,6 +544,24 @@ fn spawn_wake_loop(
     connection: Arc<ConnectionController>,
     heartbeat: HeartbeatState,
 ) {
+    spawn_wake_duty(wakes, controller, connection, WakeDuty::Full(heartbeat));
+}
+
+/// What a wake asks of its loop: the page's whole reaction, or its two halves when the workbench
+/// owns the list and the page keeps only its heartbeat.
+#[derive(Clone, Copy)]
+enum WakeDuty {
+    Full(HeartbeatState),
+    List,
+    Beat(HeartbeatState),
+}
+
+fn spawn_wake_duty(
+    wakes: broadcast::Receiver<WakeReason>,
+    controller: Arc<SessionsController>,
+    connection: Arc<ConnectionController>,
+    duty: WakeDuty,
+) {
     let servers = use_servers_controller();
     let cancel = Arc::new(Notify::new());
     let stop = Arc::clone(&cancel);
@@ -512,13 +569,23 @@ fn spawn_wake_loop(
 
     spawn_local(async move {
         each_wake(wakes, &cancel, move |_reason| {
+            let heartbeat = match duty {
+                WakeDuty::Beat(heartbeat) => {
+                    if controller.is_polling() {
+                        beat(&controller, &connection, heartbeat);
+                    }
+                    return;
+                }
+                WakeDuty::Full(heartbeat) => Some(heartbeat),
+                WakeDuty::List => None,
+            };
             if !connection.connected.get_untracked()
                 && let Some(servers) = &servers
             {
                 servers.end_trouble();
                 servers.retry_pending();
             }
-            if !controller.is_polling() {
+            if !controller.list_may_poll() {
                 return;
             }
             let controller = Arc::clone(&controller);
@@ -534,69 +601,143 @@ fn spawn_wake_loop(
                     refresh.refresh_on_wake().await;
                     report_streak(&refresh, &reporting, servers.as_ref());
                 });
-                beat(&controller, &connection, heartbeat);
+                if let Some(heartbeat) = heartbeat {
+                    beat(&controller, &connection, heartbeat);
+                }
             });
         })
         .await;
     });
 }
 
+/// The list poll: one refresh per cadence tick through the poll's gate, reporting the failure
+/// streak; with nothing connected a tick ends the servers' trouble report instead.
+fn spawn_list_poll(
+    preferences: SharedPreferencesRepository,
+    controller: Arc<SessionsController>,
+    connection: Arc<ConnectionController>,
+    servers: Option<Arc<ServersSwitcherController>>,
+) {
+    spawn_cadence_loop(preferences, move || {
+        if controller.take_poll_tick() {
+            let handle = Arc::clone(&controller);
+            let connection = Arc::clone(&connection);
+            let servers = servers.clone();
+            spawn_local(async move {
+                handle.refresh_from_poll().await;
+                report_streak(&handle, &connection, servers.as_ref());
+            });
+        } else if !connection.connected.get_untracked()
+            && let Some(servers) = &servers
+        {
+            servers.end_trouble();
+        }
+    });
+}
+
+/// A workbench frame's sessions poller under a new owner, a child of the ambient one: one
+/// controller with its first load, list poll and wake refresh, which `/sessions` mounts join. The
+/// owner is the caller's to clean up once the frame and every page have left. Taking over from
+/// `previous`, the poller starts on its list and skips the first load it already made.
+pub fn start_shell_sessions(previous: Option<&SessionsController>) -> (ShellSessions, Owner) {
+    let owner = Owner::new();
+    let sessions = owner.with(|| shell_sessions_poller(previous));
+    (sessions, owner)
+}
+
+fn shell_sessions_poller(previous: Option<&SessionsController>) -> ShellSessions {
+    let controller = use_controller::<SessionsController, AppFailure>(|| {
+        SessionsController::new(expect_sessions_repository())
+    });
+    use_failure_listener(controller.core().failures(), |failure: AppFailure| {
+        app_toasts().raise(&failure);
+    });
+    let connection = expect_connection_controller();
+    let servers = use_servers_controller();
+    if let Some(servers) = servers.clone() {
+        on_cleanup(move || servers.sessions_left());
+    }
+    if !previous.is_some_and(|previous| controller.carry_over_from(previous)) {
+        let first_load = Arc::clone(&controller);
+        spawn_local(async move { first_load.refresh_background().await });
+    }
+    spawn_list_poll(
+        expect_preferences_repository(),
+        Arc::clone(&controller),
+        Arc::clone(&connection),
+        servers,
+    );
+    spawn_wake_duty(
+        crate::net::wake::subscribe(),
+        Arc::clone(&controller),
+        Arc::clone(&connection),
+        WakeDuty::List,
+    );
+    ShellSessions {
+        controller,
+        connection,
+    }
+}
+
 impl Component for SessionsScreen {
     type State = SessionsState;
 
     fn init(&self) -> SessionsState {
-        let controller = use_controller::<SessionsController, AppFailure>(|| {
-            SessionsController::new(expect_sessions_repository())
-        });
-
-        use_failure_listener(controller.core().failures(), |failure: AppFailure| {
-            app_toasts().raise(&failure);
-        });
-
-        let first_load = Arc::clone(&controller);
-        spawn_local(async move { first_load.refresh_background().await });
-
         // Resolved synchronously in `init`: a future's first poll has no ambient owner, so a
         // `use_context` lookup there would panic.
         let preferences = expect_preferences_repository();
-
-        let servers = use_servers_controller();
         let connection = expect_connection_controller();
-        if let Some(servers) = servers.clone() {
-            on_cleanup(move || servers.sessions_left());
-        }
-
-        let polling = Arc::clone(&controller);
-        let polled = Arc::clone(&connection);
-        spawn_cadence_loop(Arc::clone(&preferences), move || {
-            if polling.take_poll_tick() {
-                let handle = Arc::clone(&polling);
-                let connection = Arc::clone(&polled);
-                let servers = servers.clone();
-                spawn_local(async move {
-                    handle.refresh_from_poll().await;
-                    report_streak(&handle, &connection, servers.as_ref());
-                });
-            } else if !polled.connected.get_untracked()
-                && let Some(servers) = &servers
-            {
-                servers.end_trouble();
-            }
-        });
-
         let heartbeat = HeartbeatState::new();
+
+        // A mounted workbench frame already polls the list; this mount joins its controller.
+        let controller = if let Some(shared) = join_shell_sessions() {
+            spawn_wake_duty(
+                crate::net::wake::subscribe(),
+                Arc::clone(&shared),
+                Arc::clone(&connection),
+                WakeDuty::Beat(heartbeat),
+            );
+            shared
+        } else {
+            let controller = use_controller::<SessionsController, AppFailure>(|| {
+                SessionsController::new(expect_sessions_repository())
+            });
+            use_failure_listener(controller.core().failures(), |failure: AppFailure| {
+                app_toasts().raise(&failure);
+            });
+            let first_load = Arc::clone(&controller);
+            spawn_local(async move { first_load.refresh_background().await });
+
+            let servers = use_servers_controller();
+            if let Some(servers) = servers.clone() {
+                on_cleanup(move || servers.sessions_left());
+            }
+            spawn_list_poll(
+                Arc::clone(&preferences),
+                Arc::clone(&controller),
+                Arc::clone(&connection),
+                servers,
+            );
+            spawn_wake_loop(
+                crate::net::wake::subscribe(),
+                Arc::clone(&controller),
+                Arc::clone(&connection),
+                heartbeat,
+            );
+            offer_page_sessions(ShellSessions {
+                controller: Arc::clone(&controller),
+                connection: Arc::clone(&connection),
+            });
+            controller
+        };
+        let held = Arc::clone(&controller);
+        on_cleanup(move || leave_page_sessions(&held));
+
         let beating = Arc::clone(&controller);
         let pinged = Arc::clone(&connection);
         spawn_cadence_loop(preferences, move || {
             beat(&beating, &pinged, heartbeat);
         });
-
-        spawn_wake_loop(
-            crate::net::wake::subscribe(),
-            Arc::clone(&controller),
-            Arc::clone(&connection),
-            heartbeat,
-        );
 
         // Read once per mount: a process-wide test opt-out, never from `build` or a spawned block.
         let rain = LOADING_RAIN.load(Ordering::Relaxed);
@@ -681,6 +822,8 @@ impl Component for SessionsScreen {
                 None => state.actions.open_disconnect_confirm(&state.connection),
             }
         }
+
+        open_carried_info_sheet(state);
 
         // A cached switch committed: show its snapshot from this build on (one write, never an empty
         // list) and stay plain, no rain.
@@ -792,13 +935,33 @@ impl Component for SessionsScreen {
             colors.base
         };
 
-        let live_scroller = list_view(
-            list_pieces(&sessions, loaded, settled, &rows, &colors, &layout),
-            &layout,
-            true,
-        );
+        let slot_body = rule
+            .is_tablet()
+            .then(|| {
+                body_from_slot(&BodyInput {
+                    actions: state.actions.clone(),
+                    connection: Arc::clone(&state.connection),
+                    rule,
+                })
+            })
+            .flatten();
+        let has_slot_body = slot_body.is_some();
+        // The rain resolves into the list, which a slot body replaces: it would land on the wrong page.
+        let loading_done = if has_slot_body && !loading_done {
+            state.loading_done.set(true);
+            true
+        } else {
+            loading_done
+        };
         // Always a `Stack`: an erased child type flipping Some to None tears the pod under it down.
-        let mut children = vec![any(live_scroller)]; // erasure: keep accumulator into Vec<AnyView>
+        let mut children = vec![match slot_body {
+            Some(body) => body,
+            None => any(list_view(
+                list_pieces(&sessions, loaded, settled, &rows, &colors, &layout),
+                &layout,
+                true,
+            )),
+        }]; // erasure: keep accumulator into Vec<AnyView>
         if !loading_done {
             RAIN_BUILDS.fetch_add(1, Ordering::SeqCst);
             let (overlay_pieces, stale) = if settled {
@@ -837,6 +1000,7 @@ impl Component for SessionsScreen {
         );
         let list = Stack(children);
         let mut bands = match layout {
+            _ if has_slot_body => vec![flexible(1, list)],
             ListLayout::Compact { .. } => vec![inflexible(strip), flexible(1, list)],
             ListLayout::Tablet { full, .. } => {
                 let detail = widgets::detail_pane(
@@ -1068,7 +1232,16 @@ impl Actions {
             return;
         }
         self.pause_for_push();
-        self.app_nav.push(&terminal_location(id, None));
+        self.app_nav.open_terminal(&terminal_location(id, None));
+    }
+
+    /// Attach to `id` with `tab` (0-based position) in front.
+    pub fn attach_tab(&self, id: &str, tab: u32) {
+        if self.controller.is_offline() {
+            return;
+        }
+        self.pause_for_push();
+        self.app_nav.open_terminal(&terminal_tab_location(id, tab));
     }
 
     /// Attach to `id` carrying a Tablet pane pill's `(tab, pane id)` target; until attach-into-pane
@@ -1078,7 +1251,8 @@ impl Actions {
             return;
         }
         self.pause_for_push();
-        self.app_nav.push(&terminal_location(id, Some((tab, pane))));
+        self.app_nav
+            .open_terminal(&terminal_location(id, Some((tab, pane))));
     }
 
     /// Attach to `id` aimed at an agent row's pane; an agent the layout could not place has no target,
@@ -1091,7 +1265,52 @@ impl Actions {
             return;
         }
         self.pause_for_push();
-        self.app_nav.push(&location);
+        self.app_nav.open_terminal(&location);
+    }
+
+    /// Attach to `id` as a watcher for this attach alone.
+    pub fn attach_view_only(&self, id: &str) {
+        if self.controller.is_offline() {
+            return;
+        }
+        self.pause_for_push();
+        self.app_nav.open_terminal(&terminal_view_only_location(id));
+    }
+
+    /// The create dialog for a place no group fixes a backend for: it offers the served backends
+    /// that can create, and `Create & attach` lands on the new session's terminal. Nothing opens
+    /// for a read-only credential.
+    pub fn open_new_session_dialog(&self) {
+        let connection = expect_connection_controller();
+        let info = connection.server_info.get_untracked();
+        let read_only = connection.is_read_only.get_untracked()
+            || info.as_ref().is_some_and(|info| info.is_read_only);
+        if self.controller.is_offline() || read_only {
+            return;
+        }
+        let served = widgets::available_backends(info.as_ref());
+        let backends = creatable_backends(&served);
+        self.pause_for_push();
+        let actions = self.clone();
+        widgets::open_new_session_dialog_for(
+            &self.overlays,
+            widgets::BackendChoice::Pick(backends),
+            move |_app: &mut AppState, name: String, backend: SessionBackend| {
+                let actions = actions.clone();
+                spawn_local(async move {
+                    actions.controller.create(name.clone(), backend).await;
+                    let made = actions
+                        .controller
+                        .sessions
+                        .get_untracked()
+                        .into_iter()
+                        .find(|session| session.name == name && session.backend == backend);
+                    if let Some(made) = made {
+                        actions.attach(&made.id);
+                    }
+                });
+            },
+        );
     }
 
     pub fn open_create_dialog(&self, backend: SessionBackend) {
@@ -1197,6 +1416,125 @@ impl Actions {
     }
 }
 
+/// The session actions the workbench navigator calls: [`Actions`] over the frame's shared
+/// controller, assembled where an owner is ambient and completed with the overlays of the
+/// `AppState` a press handler holds.
+#[derive(Clone)]
+pub struct NavigatorActions {
+    nav: NavigatorController<AppState>,
+    app_nav: Nav,
+    controller: Arc<SessionsController>,
+    keyring: KeyringHandle,
+    vitals: Arc<VitalsHold>,
+}
+
+impl NavigatorActions {
+    /// `nav` is the stage's own navigator, whose depth the poll pause measures.
+    pub fn new(nav: &NavigatorController<AppState>, controller: Arc<SessionsController>) -> Self {
+        NavigatorActions {
+            nav: nav.clone(),
+            app_nav: app_nav(),
+            controller,
+            keyring: expect_keyring(),
+            vitals: Arc::new(VitalsHold::new(expect_vitals_summary())),
+        }
+    }
+
+    fn actions(&self, state: &AppState) -> Actions {
+        Actions {
+            nav: self.nav.clone(),
+            overlays: state.overlays.clone(),
+            app_nav: self.app_nav.clone(),
+            controller: Arc::clone(&self.controller),
+            keyring: self.keyring.clone(),
+            vitals: Arc::clone(&self.vitals),
+        }
+    }
+
+    pub fn attach(&self, state: &AppState, id: &str) {
+        self.actions(state).attach(id);
+    }
+
+    /// Attach to `id` with `tab` (0-based position) in front.
+    pub fn attach_tab(&self, state: &AppState, id: &str, tab: u32) {
+        let actions = self.actions(state);
+        if actions.controller.is_offline() {
+            return;
+        }
+        actions.pause_for_push();
+        actions
+            .app_nav
+            .open_terminal(&terminal_tab_location(id, tab));
+    }
+
+    /// Attach to `id` aimed at the pane of the agent `pane_id` the poll lists for it.
+    pub fn attach_agent(&self, state: &AppState, id: &str, pane_id: u32) {
+        if self.controller.agents_of.get_untracked().as_deref() != Some(id) {
+            return;
+        }
+        let agent = self
+            .controller
+            .agents
+            .get_untracked()
+            .into_iter()
+            .find(|agent| agent.pane_id == pane_id);
+        match agent {
+            Some(agent) => self.actions(state).attach_agent(id, &agent),
+            None => self.attach(state, id),
+        }
+    }
+
+    pub fn open_create_dialog(&self, state: &AppState, backend: SessionBackend) {
+        self.actions(state).open_create_dialog(backend);
+    }
+
+    /// The create dialog with a multiplexer choice, for places no backend group fixes.
+    pub fn open_new_session_dialog(&self, state: &AppState) {
+        self.actions(state).open_new_session_dialog();
+    }
+
+    /// Attach to `id` as a watcher; the terminal sends no input for it.
+    pub fn attach_view_only(&self, state: &AppState, id: &str) {
+        self.actions(state).attach_view_only(id);
+    }
+
+    pub fn open_rename_dialog(&self, state: &AppState, id: &str) {
+        self.actions(state).open_rename_dialog(id);
+    }
+
+    pub fn open_kill_dialog(&self, state: &AppState, id: &str) {
+        self.actions(state).open_kill_dialog(id);
+    }
+
+    pub fn open_info_sheet(&self, state: &AppState, id: &str, read_only: bool) {
+        self.actions(state).open_info_sheet(id, read_only);
+    }
+
+    /// Attach to `id` aimed at `pane` of the tab at 0-based position `tab`.
+    pub fn attach_pane(&self, state: &AppState, id: &str, tab: u32, pane: u32) {
+        self.actions(state).attach_pane(id, tab, pane);
+    }
+
+    /// Whether rename and kill apply: not read-only, and not herdr, which the server refuses.
+    pub fn can_change(session: &Session, read_only: bool) -> bool {
+        widgets::mutable(session, read_only)
+    }
+}
+
+/// The inspector a Tablet window had open when it shrank to Compact, as the info sheet of the
+/// selected session. Taken once, so the next build finds nothing; a no-op while it is unset.
+fn open_carried_info_sheet(state: &SessionsState) {
+    if widgets::shell_responsive().is_tablet() || !take_info_sheet_reopen() {
+        return;
+    }
+    let Some(id) = state.actions.controller.selected.get_untracked() else {
+        return;
+    };
+    let actions = state.actions.clone();
+    let read_only = state.connection.is_read_only.get_untracked();
+    spawn_local(async move { actions.open_info_sheet(&id, read_only) });
+}
+
 pub(super) fn attach(state: &mut SessionsState, id: &str) {
     state.actions.attach(id);
 }
@@ -1281,6 +1619,22 @@ fn terminal_location(id: &str, pane: Option<(u32, u32)>) -> String {
         ));
     }
     location
+}
+
+/// The `/terminal` location for `id` that attaches view only.
+fn terminal_view_only_location(id: &str) -> String {
+    format!(
+        "{}&{TERMINAL_VIEW_QUERY_KEY}={TERMINAL_VIEW_ONLY}",
+        terminal_location(id, None)
+    )
+}
+
+/// The `/terminal` location for `id` aimed at one tab, with no pane.
+fn terminal_tab_location(id: &str, tab: u32) -> String {
+    format!(
+        "{}&{TERMINAL_TAB_QUERY_KEY}={tab}",
+        terminal_location(id, None)
+    )
 }
 
 /// [`terminal_location`] for an agent row: its tab position and pane id, and `space`

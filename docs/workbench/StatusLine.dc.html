@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Status line</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<footer style="position:absolute;inset:0;height:28px;display:flex;align-items:stretch;background:#0a0c11;border-top:1px solid rgba(242,234,217,.07);font-family:'JetBrains Mono',ui-monospace,monospace;font-size:11px;color:#a39c88;white-space:nowrap">
+  <div style="{{ modeStyle }}">{{ modeText }}</div>
+  <div style="display:flex;align-items:center;gap:6px;padding:0 10px;border-right:1px solid rgba(242,234,217,.07)"><span style="width:6px;height:6px;border-radius:50%;background:{{ dot }}"></span>precision</div>
+  <div style="display:flex;align-items:center;padding:0 10px;border-right:1px solid rgba(242,234,217,.07);overflow:hidden">{{ path }}</div>
+  <div style="flex:1"></div>
+  <div style="display:flex;align-items:center;padding:0 10px;border-left:1px solid rgba(242,234,217,.07)">hold ⌘ for shortcuts</div>
+  <div style="display:flex;align-items:center;padding:0 10px;border-left:1px solid rgba(242,234,217,.07)">{{ size }}</div>
+  <div style="display:flex;align-items:center;padding:0 10px;border-left:1px solid rgba(242,234,217,.07)">{{ latency }}</div>
+  <button aria-label="{{ keysLabel }}" style="{{ keysStyle }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></button>
+</footer>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"readOnly":{"editor":"boolean","default":false},"keys":{"editor":"boolean","default":false},"state":{"editor":"enum","options":["live","reconnecting"],"default":"live"},"$preview":{"width":866,"height":28}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const ro = this.props.readOnly ?? false;
+    const keys = this.props.keys ?? false;
+    const rec = (this.props.state ?? 'live') === 'reconnecting';
+    const seg = 'display:flex;align-items:center;padding:0 10px;font-weight:700;';
+    return {
+      modeText: ro ? 'VIEW ONLY' : 'RW',
+      modeStyle: seg + (ro ? 'background:#5ec8d8;color:#10131a' : 'background:#ffb627;color:#10131a'),
+      dot: rec ? '#f5c860' : '#5fd88f',
+      path: 'zellij › dev › agent › pane 1',
+      size: '118×40',
+      latency: rec ? 'reconnecting…' : '32ms',
+      keysLabel: keys ? 'Hide key bar' : 'Show key bar',
+      keysStyle: 'width:40px;border:0;border-left:1px solid rgba(242,234,217,.07);display:flex;align-items:center;justify-content:center;' + (keys ? 'background:rgba(255,182,39,.14);color:#ffb627' : 'background:transparent;color:#a39c88'),
+    };
+  }
+}
+</script>
+</body>
+</html>

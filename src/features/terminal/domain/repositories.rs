@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::failure::AppFailure;
 use crate::features::terminal::domain::entities::{
-    AgentEntry, AgentEventEntry, ScrollStep, Space, SplitDirection, TabEntry, TermLine,
+    AgentEntry, AgentEventEntry, PaneText, ScrollStep, Space, SplitDirection, TabEntry, TermLine,
 };
 
 /// What a create verb's ack says happened to the object it asked for.
@@ -221,6 +221,39 @@ pub trait TerminalRepository {
     ) -> Result<(), AppFailure> {
         Err(unsupported("scroll_pane"))
     }
+
+    /// Read-only; `max_lines` 0 asks for the server's default. Gate on `pane-text`.
+    async fn pane_text(
+        &self,
+        _pane_id: u32,
+        _is_plugin: bool,
+        _max_lines: u32,
+    ) -> Result<PaneText, AppFailure> {
+        Err(unsupported("pane_text"))
+    }
+
+    /// Writes raw bytes to a pane of the named session, not the bound one: the switcher replies
+    /// to panes of sessions it is not attached to. A refused ack fails like the other pane verbs.
+    async fn write_to_pane(
+        &self,
+        _session: String,
+        _pane_id: u32,
+        _is_plugin: bool,
+        _data: Vec<u8>,
+    ) -> Result<(), AppFailure> {
+        Err(unsupported("write_to_pane"))
+    }
+
+    /// [`Self::pane_text`] for the named session rather than the bound one. Gate on `pane-text`.
+    async fn pane_text_in(
+        &self,
+        _session: String,
+        _pane_id: u32,
+        _is_plugin: bool,
+        _max_lines: u32,
+    ) -> Result<PaneText, AppFailure> {
+        Err(unsupported("pane_text_in"))
+    }
 }
 
 #[cfg(test)]
@@ -314,6 +347,14 @@ mod tests {
         ));
         assert!(matches!(
             block_on(repo.scroll_pane(1, false, ScrollStep::Up)),
+            Err(AppFailure::Internal(_))
+        ));
+    }
+
+    #[test]
+    fn pane_text_defaults_to_an_internal_unsupported_failure() {
+        assert!(matches!(
+            block_on(BareRepository.pane_text(1, false, 0)),
             Err(AppFailure::Internal(_))
         ));
     }

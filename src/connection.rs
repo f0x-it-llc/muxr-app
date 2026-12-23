@@ -32,6 +32,24 @@ pub const CAP_HOST_VITALS: &str = "host-vitals";
 /// `NewPaneReq.direction` places a tiled pane right of or below the focused one.
 pub const CAP_SPLIT_DIRECTION: &str = "split-direction";
 
+/// Gates `GetPaneText`, a bounded plain-text read of one pane without attaching.
+pub const CAP_PANE_TEXT: &str = "pane-text";
+
+/// `AgentMsg` and `AgentEvent` carry `state_since_unix_s`.
+pub const CAP_AGENT_STATE_SINCE: &str = "agent-state-since";
+
+/// Gates `ListSessionClients`.
+pub const CAP_SESSION_CLIENTS: &str = "session-clients";
+
+/// `SignalProcess` accepts STOP, CONT, QUIT, USR1 and USR2.
+pub const CAP_SIGNALS_EXTENDED: &str = "signals-extended";
+
+/// `AttachReq.view_only` is honoured.
+pub const CAP_ATTACH_VIEW_ONLY: &str = "attach-view-only";
+
+/// Gates `WatchPanes`, the read-only mirrors of a tab's panes.
+pub const CAP_PANE_STREAMS: &str = "pane-streams";
+
 const UNKNOWN_VERSION: &str = "unknown";
 
 const MISSING_PIN: &str = "a pinned connection needs a certificate fingerprint";
@@ -592,6 +610,11 @@ impl ConnectionController {
         controller
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_server_info_for_tests(&self, info: ServerInfo) {
+        self.server_info.set(Some(info));
+    }
+
     /// Named rather than the [`AsRef`] impl: `Arc<ConnectionController>` has its own `as_ref`.
     pub fn core(&self) -> &ControllerCore<AppFailure> {
         &self.core
@@ -1020,6 +1043,18 @@ pub fn provide_connection_controller() -> Arc<ConnectionController> {
 /// Panics if called before `MuxrApp::init`.
 pub fn expect_connection_controller() -> Arc<ConnectionController> {
     expect_controller::<Arc<ConnectionController>>()
+}
+
+/// Untracked: the endpoint of the server this app is connected to; `None` while nothing is.
+pub fn connected_endpoint() -> Option<String> {
+    let connection = frust::use_context::<Arc<ConnectionController>>()?;
+    if !connection.connected.get_untracked() {
+        return None;
+    }
+    connection
+        .server_info
+        .get_untracked()
+        .map(|info| info.endpoint)
 }
 
 #[cfg(test)]

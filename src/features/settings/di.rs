@@ -8,14 +8,22 @@ use frust::{provide_context, use_context};
 
 use crate::connection::expect_connection_controller;
 use crate::features::pro::presentation::controller::ProController;
+/// A store that holds nothing between runs, for the workbench's own unit tests.
+pub use crate::features::settings::data::repositories::MockPreferencesRepository;
 use crate::features::settings::data::repositories::{
-    GrpcAuthTokensRepository, MockAuthTokensRepository, MockPreferencesRepository, PrefsRepository,
+    GrpcAuthTokensRepository, MockAuthTokensRepository, PrefsRepository,
 };
 use crate::features::settings::domain::entities::Preferences;
 use crate::features::settings::domain::repositories::{
     AuthTokensRepository, PreferencesRepository,
 };
 use crate::features::settings::presentation::controller::ThemeSelection;
+pub use crate::features::settings::presentation::widgets::{
+    BACK_ROW_HEIGHT as SETTINGS_BACK_ROW_HEIGHT, HEADER_HEIGHT as SETTINGS_HEADER_HEIGHT,
+};
+pub use crate::features::settings::presentation::workbench_prefs::{
+    WorkbenchPrefsHandle, workbench_prefs, workbench_prefs_handle,
+};
 
 static USE_MOCK_AUTH_TOKENS_FOR_TESTS: AtomicBool = AtomicBool::new(false);
 
@@ -37,6 +45,9 @@ pub type SharedPreferencesRepository = Arc<dyn PreferencesRepository + Send + Sy
 pub fn provide() {
     provide_context(platform_auth_tokens_repository());
     provide_context(platform_preferences_repository());
+    // A phone window never reads the preference, so its load starts here, not on the first
+    // tablet-class build: an unfold then finds the stored value already published.
+    workbench_prefs_handle();
 }
 
 /// Runs where the Pro controller is resolved and its cached entitlement not yet refreshed, so the

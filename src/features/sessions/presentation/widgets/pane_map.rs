@@ -17,6 +17,8 @@ use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
+use super::super::pages::NavigatorActions;
+
 /// Design constants (Penpot 12 · Cockpit `paneMap`, `tabChips`).
 const MAP_RADIUS: f64 = 10.0;
 const MAP_PAD: f64 = spacing::XS;
@@ -185,7 +187,7 @@ pub(super) fn hidden_caption(panes: &[PaneSummary]) -> Option<String> {
 }
 
 /// A `width` x `height` map whose tiles take no tap.
-pub(super) fn pane_map<S: 'static>(
+pub(in crate::features::sessions::presentation) fn pane_map<S: 'static>(
     panes: &[PaneSummary],
     width: f64,
     height: f64,
@@ -202,6 +204,19 @@ pub(super) fn tappable_pane_map<S: 'static>(
     colors: &Palette,
 ) -> impl View<S> + use<S> {
     map_view(panes, None, height, Some(on_tap), colors)
+}
+
+impl NavigatorActions {
+    /// [`Self::pane_map`] with each tile a button, handed the pane's wire id.
+    pub fn tappable_pane_map<S: 'static, F: Fn(&mut S, u32) + 'static>(
+        panes: &[PaneSummary],
+        width: f64,
+        height: f64,
+        on_tap: F,
+        colors: &Palette,
+    ) -> impl View<S> + use<S, F> {
+        map_view(panes, Some(width), height, Some(Rc::new(on_tap)), colors)
+    }
 }
 
 fn map_view<S: 'static>(

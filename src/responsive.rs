@@ -11,6 +11,18 @@ pub const TABLET_MIN_SHORT_SIDE_PX: f64 = 600.0;
 /// `docs/tablet.html`'s 840 band.
 pub const FULL_BAND_MIN_WIDTH_PX: f64 = 840.0;
 
+/// Context the workbench shell provides to the page on its stage; the stage metrics alone cannot
+/// say so, because a narrow stage reads as a phone.
+#[derive(Clone, Copy, Debug)]
+pub struct OnWorkbenchStage;
+
+impl OnWorkbenchStage {
+    /// Read the marker with `use_context` at the call site, as for [`Responsive::of`].
+    pub fn of(marker: Option<OnWorkbenchStage>) -> bool {
+        marker.is_some()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SizeClass {
     Compact,

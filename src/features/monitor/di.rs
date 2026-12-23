@@ -1,7 +1,8 @@
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use frust::{provide_context, use_context};
+use frust::{Get, GetUntracked, RwSignal, Set, provide_context, use_context};
 
 use crate::connection::expect_connection_controller;
 use crate::features::monitor::data::repositories::{GrpcMonitorRepository, MockMonitorRepository};
@@ -13,9 +14,12 @@ use crate::features::monitor::presentation::controllers::{
 pub use crate::features::monitor::presentation::controllers::{
     SUMMARY_CPU, SUMMARY_DISK, SUMMARY_MEMORY, VitalsSummary, VitalsSummaryController,
 };
+pub use crate::features::monitor::presentation::widgets::HEADER_HEIGHT as STAGE_HEADER_HEIGHT;
 use crate::features::monitor::presentation::widgets::OVERVIEW_ROWS;
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
+pub use crate::stage_host::{StageHost, StageHostGuard, register_stage_host, stage_host};
+use crate::ui::sheet::SheetHandle;
 
 pub type SharedMonitorRepository = Arc<dyn MonitorRepository + Send + Sync>;
 
@@ -98,6 +102,10 @@ pub fn expect_monitor_controller() -> Arc<MonitorController> {
 pub struct ProcessLists {
     pub shared: Arc<ProcessesController>,
     pub top: Arc<ProcessesController>,
+    /// The pid the workbench's docked inspector shows.
+    pub docked: RwSignal<Option<u32>>,
+    /// The mounts drawing the workbench stage: the docked inspector goes with the last of them.
+    pub stages: Arc<AtomicUsize>,
 }
 
 pub fn provide_process_lists() -> ProcessLists {
@@ -109,6 +117,8 @@ pub fn provide_process_lists() -> ProcessLists {
     let lists = ProcessLists {
         shared: Arc::new(ProcessesController::new(monitor_env())),
         top: Arc::new(ProcessesController::with_query(monitor_env(), top)),
+        docked: RwSignal::new(None),
+        stages: Arc::default(),
     };
     provide_context(lists.clone());
     lists
@@ -119,4 +129,66 @@ pub fn expect_process_lists() -> ProcessLists {
         "expect_process_lists: features::monitor::di::provide_process_lists() must run first \
          (MuxrApp::init calls it)",
     )
+}
+
+thread_local! {
+    /// The process sheet a Compact monitor page last opened, with its pid.
+    static PROCESS_SHEET: RefCell<Option<(u32, SheetHandle)>> = const { RefCell::new(None) };
+    static PROCESS_SHEET_REOPEN: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// The pid docked beside the dashboard, read tracked; `None` outside a mounted app.
+pub fn docked_process() -> Option<u32> {
+    use_context::<ProcessLists>()?.docked.try_get()?
+}
+
+/// Docks `pid`, pinning its row in the shared list when that lists it.
+pub fn dock_process(pid: u32) {
+    let Some(lists) = use_context::<ProcessLists>() else {
+        return;
+    };
+    lists.docked.set(Some(pid));
+    let start = lists
+        .shared
+        .snapshot
+        .try_get_untracked()
+        .flatten()
+        .and_then(|snapshot| {
+            snapshot
+                .rows
+                .iter()
+                .find(|row| row.pid == pid)
+                .map(|row| row.start_unix_s)
+        });
+    if let Some(start) = start {
+        lists.shared.select(Some((pid, start)));
+    }
+}
+
+/// Closes the docked inspector and releases its pin; the pid it showed, when one was docked.
+pub fn close_docked_process() -> Option<u32> {
+    let lists = use_context::<ProcessLists>()?;
+    let pid = lists.docked.try_get_untracked().flatten()?;
+    lists.docked.set(None);
+    lists.shared.select(None);
+    Some(pid)
+}
+
+pub(in crate::features::monitor) fn track_process_sheet(pid: u32, sheet: SheetHandle) {
+    PROCESS_SHEET.with(|cell| *cell.borrow_mut() = Some((pid, sheet)));
+}
+
+/// Closes the process sheet when one is still open; the pid it showed, when it was.
+pub fn close_process_sheet() -> Option<u32> {
+    let (pid, sheet) = PROCESS_SHEET.with(|cell| cell.borrow().clone())?;
+    sheet.close().then_some(pid)
+}
+
+pub fn request_process_sheet_reopen(pid: u32) {
+    PROCESS_SHEET_REOPEN.with(|slot| slot.set(Some(pid)));
+}
+
+/// Taken once: the next Compact monitor build gets the pid, the one after nothing.
+pub fn take_process_sheet_reopen() -> Option<u32> {
+    PROCESS_SHEET_REOPEN.with(Cell::take)
 }

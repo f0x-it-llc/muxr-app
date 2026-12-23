@@ -5,23 +5,25 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use frust::{
-    BackPolicy, Either, Get, GetUntracked, Location, NavigatorController, PushOptions, Resolution,
-    ResolvedPage, Route, RouteObserver, RouteParams, Router, RwSignal, Set, SizedBox,
-    TransitionSpec, View, shell_route,
+    BackPolicy, Curve, Either, Get, GetUntracked, Location, NavigatorController, PageTransition,
+    PushOptions, Resolution, ResolvedPage, Route, RouteObserver, RouteParams, Router, RwSignal,
+    Set, SizedBox, Timing, TransitionSpec, View, shell_route,
 };
 
 use crate::AppState;
 use crate::connection::ConnectionController;
 use crate::features::connect::presentation::pages::{add_server_page, connect_page};
 use crate::features::monitor::presentation::pages::monitor_page;
-use crate::features::sessions::presentation::pages::sessions_page;
+use crate::features::sessions::presentation::pages::{BodyInput, install_body_slot, sessions_page};
 use crate::features::sessions::presentation::widgets::host_of;
-use crate::features::settings::presentation::app_pages::app_settings_page;
-use crate::features::settings::presentation::pages::settings_page;
+use crate::features::settings::di::workbench_prefs;
+use crate::features::settings::presentation::app_pages::app_settings_page_at;
+use crate::features::settings::presentation::pages::settings_page_at;
 use crate::features::settings::presentation::theme_credits_page::theme_credits_page;
 use crate::features::settings::presentation::theme_page::theme_page;
 use crate::features::settings::presentation::token_pages::tokens_page;
@@ -29,12 +31,15 @@ use crate::features::terminal::presentation::pages::terminal_page;
 
 pub(crate) const CONNECT_LOCATION: &str = "/";
 pub const SESSIONS_ROUTE: &str = "/sessions";
-const TERMINAL_ROUTE: &str = "/terminal";
+pub const TERMINAL_ROUTE: &str = "/terminal";
 pub const SETTINGS_ROUTE: &str = "/settings";
 pub const APP_SETTINGS_ROUTE: &str = "/settings/app";
 pub const TOKENS_ROUTE: &str = "/settings/tokens";
 pub const THEME_ROUTE: &str = "/settings/app/theme";
 pub const THEME_CREDITS_ROUTE: &str = "/settings/app/theme-credits";
+/// The workbench's settings sections: `/settings/app` and `/settings` carry the one the stage
+/// shows, and a bare route opens that route's first section.
+pub const SETTINGS_SECTION_QUERY_KEY: &str = "section";
 pub const MONITOR_ROUTE: &str = "/monitor";
 pub const MONITOR_CPU_ROUTE: &str = "/monitor/cpu";
 pub const MONITOR_PROCESSES_ROUTE: &str = "/monitor/processes";
@@ -54,17 +59,31 @@ pub const fn monitor_location(view: MonitorView) -> &'static str {
     }
 }
 
+/// `route` with the settings section `section` named; the keys are plain ASCII, so nothing is
+/// encoded.
+pub fn settings_section_location(route: &str, section: &str) -> String {
+    format!("{route}?{SETTINGS_SECTION_QUERY_KEY}={section}")
+}
+
 /// The `/terminal` query keys, shared by the screens that push it and the one that reads it.
 pub const TERMINAL_SESSION_QUERY_KEY: &str = "session";
 /// The zero-based tab index a pane pill targets.
 pub const TERMINAL_TAB_QUERY_KEY: &str = "tab";
 pub const TERMINAL_PANE_QUERY_KEY: &str = "pane";
 pub const TERMINAL_SPACE_QUERY_KEY: &str = "space";
+/// `view=only` attaches as a watcher for that attach alone.
+pub const TERMINAL_VIEW_QUERY_KEY: &str = "view";
+pub const TERMINAL_VIEW_ONLY: &str = "only";
 
 pub const CONNECT_MODE_QUERY_KEY: &str = "mode";
 pub const CONNECT_MODE_ADD: &str = "add";
 pub const CONNECT_SERVER_QUERY_KEY: &str = "server";
 pub const ADD_SERVER_LOCATION: &str = "/?mode=add";
+
+/// The terminal route with no session named: the workbench's stage before a tab is picked.
+pub fn is_empty_stage(location: &Location) -> bool {
+    location.path == TERMINAL_ROUTE && !location.query.contains_key(TERMINAL_SESSION_QUERY_KEY)
+}
 
 /// The endpoint is percent-encoded whole, so no character in it can end its value.
 pub fn add_server_location(endpoint: Option<&str>) -> String {
@@ -222,6 +241,16 @@ pub const fn route_transition() -> TransitionSpec {
     TransitionSpec::glyph()
 }
 
+const STAGE_FADE: Duration = Duration::from_millis(120);
+
+/// The workbench stage swaps in place, so a route change fades rather than slides.
+pub const fn stage_transition() -> TransitionSpec {
+    TransitionSpec::new(
+        PageTransition::ReducedCrossfade,
+        Timing::Duration(STAGE_FADE, Curve::Linear),
+    )
+}
+
 #[derive(Clone, Copy)]
 enum Verb {
     Push,
@@ -247,6 +276,26 @@ pub struct Nav {
     /// Read first by [`Self::shell_is_placed`], so re-entering the shell that frame places a fresh scaffold.
     pending_unwind: Rc<Cell<Option<u64>>>,
     queued_pop: Rc<Cell<Option<(bool, u64)>>>,
+    /// What [`Self::switch_leaf`] queued on the inner navigator in the stack generation it saw, so a
+    /// second switch in the same frame reads the stack the first one will leave.
+    inner_shape: Rc<RefCell<Option<InnerShape>>>,
+    /// Moves on every placement and every unwind, so two builds of the shell page agree on it
+    /// only while the same shell stays placed.
+    placements: Rc<Cell<u64>>,
+    /// A connect placed the shell and its first build has yet to say whether it is the workbench,
+    /// which nothing knows while Connect is still up.
+    home_landing: Rc<Cell<bool>>,
+}
+
+/// The inner navigator's stack as far as [`Nav::switch_leaf`] needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InnerShape {
+    generation: u64,
+    depth: usize,
+    /// The root page's path.
+    root: Option<String>,
+    /// The top page's location.
+    top: Option<String>,
 }
 
 /// The only page a settle-time [`Nav::pop_marked`] may take off; plain `Send + Sync` data.
@@ -268,6 +317,11 @@ impl BarFullscreen {
 }
 
 impl Nav {
+    /// The shell's inner navigator, whose depth the sessions poll pause measures.
+    pub(crate) fn inner_navigator(&self) -> NavigatorController<AppState> {
+        self.inner.clone()
+    }
+
     /// Guarded; an in-shell push lands on the inner navigator and issues no outer op.
     pub fn push(&self, location: &str) {
         self.navigate(location, Verb::Push);
@@ -276,6 +330,148 @@ impl Nav {
     /// Replace semantics with no transition: no `go` may animate a page already on screen.
     pub fn go(&self, location: &str) {
         self.navigate(location, Verb::Go);
+    }
+
+    /// The workbench's mode switch: with a shell placed, the inner stack becomes `/sessions` plus
+    /// exactly the page `location` names (nothing for `/sessions` itself), never a push over
+    /// another leaf. Only the inner navigator is touched, so the workbench frame stays mounted.
+    /// With no shell placed, or a location the shell does not host, this is [`Self::go`].
+    pub fn switch_leaf(&self, location: &str) {
+        if !self.shell_is_placed() || self.shell_is_covered() {
+            self.go(location);
+            return;
+        }
+        let Resolution::Matched {
+            location: resolved,
+            pages,
+            ..
+        } = self.router.resolve(location)
+        else {
+            self.go(location);
+            return;
+        };
+        if pages.len() < 2 || resolved.path != Location::parse(location).path {
+            self.go(location);
+            return;
+        }
+        let shape = self.current_inner_shape();
+        let wanted = resolved.location_string();
+        let to_root = resolved.path == SESSIONS_ROUTE;
+        let root_is_sessions = shape.root.as_deref() == Some(SESSIONS_ROUTE);
+        let already_there = if to_root {
+            shape.depth == 1
+        } else {
+            shape.depth == 2 && shape.top.as_deref() == Some(wanted.as_str())
+        };
+        if root_is_sessions && already_there {
+            return;
+        }
+        let mut depth = shape.depth;
+        *self.last_location.borrow_mut() = Some(resolved);
+        if !root_is_sessions {
+            // The shell was placed straight onto a leaf: the root becomes Sessions in place.
+            for _ in 1..depth {
+                self.pop_on(false);
+            }
+            depth = 1;
+            self.replace_inner_root();
+        }
+        if to_root {
+            for _ in 1..depth {
+                self.pop_on(false);
+            }
+        } else if depth == 1 {
+            self.router.push(location);
+        } else {
+            for _ in 2..depth {
+                self.pop_on(false);
+            }
+            self.router.replace(location);
+        }
+        *self.inner_shape.borrow_mut() = Some(InnerShape {
+            generation: self.inner.route_stack().generation(),
+            depth: if to_root { 1 } else { 2 },
+            root: Some(SESSIONS_ROUTE.to_string()),
+            top: Some(if to_root {
+                SESSIONS_ROUTE.to_string()
+            } else {
+                wanted
+            }),
+        });
+    }
+
+    /// A pick of a terminal target. In the workbench (frame mounted, shell not covered) it replaces the
+    /// stage leaf whatever the top was, so the inner stack stays `/sessions` plus one terminal and
+    /// a fold never exposes hidden terminal pages; anywhere else, the phone included, it is a
+    /// [`Self::push`].
+    pub fn open_terminal(&self, location: &str) {
+        if self.shell_is_placed()
+            && !self.shell_is_covered()
+            && crate::workbench::shell::WorkbenchUi::ensure().workbench_mounted()
+        {
+            self.switch_leaf(location);
+        } else {
+            self.push(location);
+        }
+    }
+
+    /// Replaces the inner root page with Sessions and keeps the landing record in step, so a
+    /// mount of the navigator that re-reads it builds the same root.
+    fn replace_inner_root(&self) {
+        if let Resolution::Matched { pages, .. } = self.router.resolve(SESSIONS_ROUTE)
+            && let Some(sessions) = pages.into_iter().next_back()
+        {
+            *self.landing.borrow_mut() = Some(sessions);
+        }
+        self.router.replace(SESSIONS_ROUTE);
+    }
+
+    fn current_inner_shape(&self) -> InnerShape {
+        let stack = self.inner.route_stack();
+        if let Some(shape) = self.inner_shape.borrow().as_ref()
+            && shape.generation == stack.generation()
+        {
+            return shape.clone();
+        }
+        let path_of = |entry: Option<&Option<Location>>| {
+            entry.and_then(Option::as_ref).map(|l| l.path.clone())
+        };
+        InnerShape {
+            generation: stack.generation(),
+            depth: stack.depth(),
+            root: path_of(stack.entries().first()),
+            top: stack
+                .entries()
+                .last()
+                .and_then(Option::as_ref)
+                .map(Location::location_string),
+        }
+    }
+
+    /// What sits above the inner root, bottom to top, as locations a push re-resolves: the
+    /// pages a new mount of the inner navigator must be given back after the shell page swaps
+    /// its arrangement, since a fresh navigator starts on its root alone.
+    pub(crate) fn inner_pages_above_root(&self) -> Vec<String> {
+        let shape_stack = self.inner.route_stack();
+        shape_stack
+            .entries()
+            .iter()
+            .skip(1)
+            .map_while(|entry| entry.as_ref().map(Location::location_string))
+            .collect()
+    }
+
+    /// Queues `pages` (from [`Self::inner_pages_above_root`]) onto the inner navigator, which a
+    /// mount drains in order. Inner pushes only: the outer stack is not touched. The empty stage
+    /// is the workbench's alone, so a fold to the phone leaves it out.
+    pub(crate) fn restore_inner_pages(&self, pages: &[String]) {
+        let on_stage = crate::workbench::shell::WorkbenchUi::ensure().workbench_mounted();
+        for location in pages {
+            if !on_stage && is_empty_stage(&Location::parse(location)) {
+                continue;
+            }
+            self.push(location);
+        }
     }
 
     /// A chain's page count says whether it crosses the shell boundary; a bounce never pushes.
@@ -348,6 +544,12 @@ impl Nav {
         controller.push_with_options(move || shell.build(), options.route(route));
         self.pending_shell.set(Some(controller.route_generation()));
         self.pending_unwind.set(None);
+        self.placements.set(self.placements.get() + 1);
+    }
+
+    /// Identifies the shell placement now mounted; a new one follows each unwind and placement.
+    pub(crate) fn placement(&self) -> u64 {
+        self.placements.get()
     }
 
     /// Over a placed shell it must not unwind; carries the slide a router push has no seam for.
@@ -387,6 +589,7 @@ impl Nav {
         self.pending_shell.set(None);
         self.pending_unwind.set(Some(generation));
         self.queued_pop.set(Some((true, generation)));
+        self.placements.set(self.placements.get() + 1);
     }
 
     pub(crate) fn landing_route(&self) -> Option<Location> {
@@ -443,14 +646,17 @@ impl Nav {
                 .is_some_and(|route| route.path == SESSIONS_ROUTE)
     }
 
-    /// A settled connect or switch: a Sessions shell returns to its root, whatever lies above it;
-    /// any other shell is replaced by a Sessions shell placed as a connect places it, so Back
-    /// there asks to disconnect. Only the Sessions-shell return honours a dead `mark`: anywhere
-    /// else the user backed away from a connection that is live regardless, so it lands anyway.
+    /// A settled connect or switch: a Sessions shell returns to its root, whatever lies above it,
+    /// or to the empty stage while the workbench is up; any other shell is replaced by one placed
+    /// as a connect places it, so Back on Sessions asks to disconnect. Only the Sessions-shell
+    /// return honours a dead `mark`: anywhere else the user backed away from a connection that is
+    /// live regardless, so it lands anyway.
     pub fn land_on_sessions(&self, mark: &PageMark) {
         let live = self.mark_is_live(mark);
         if self.in_sessions_shell() && !self.shell_is_covered() {
-            if live {
+            if live && crate::workbench::shell::WorkbenchUi::ensure().workbench_mounted() {
+                self.switch_leaf(TERMINAL_ROUTE);
+            } else if live {
                 for _ in 1..self.inner.depth() {
                     self.pop_on(false);
                 }
@@ -458,23 +664,58 @@ impl Nav {
         } else if self.shell_is_placed() {
             self.place_sessions();
         } else if !live {
-            self.push(SESSIONS_ROUTE);
+            self.push_home();
         }
     }
 
-    /// A Home-mode connect settled from Connect: Sessions over no shell, and a replacement Sessions
-    /// shell over one Connect's gear placed while the dial was in flight.
+    /// A Home-mode connect settled from Connect, by a token or an unlock: Sessions over no shell,
+    /// and a replacement Sessions shell over one Connect's gear placed while the dial was in
+    /// flight. The workbench opens its empty stage over it.
     pub fn land_home(&self) {
         if self.shell_is_placed() && !self.in_sessions_shell() {
             self.place_sessions();
         } else {
-            self.push(SESSIONS_ROUTE);
+            self.push_home();
         }
     }
 
     fn place_sessions(&self) {
         self.go(CONNECT_LOCATION);
+        self.push_home();
+    }
+
+    fn push_home(&self) {
         self.push(SESSIONS_ROUTE);
+        self.home_landing.set(self.shell_is_placed());
+    }
+
+    /// Asked by every shell build: the first after a connect opens the empty stage over Sessions on
+    /// the workbench and leaves Sessions showing elsewhere. The page goes to the inner navigator
+    /// directly, since the router does not see the shell until its placement is published.
+    pub(crate) fn settle_home_landing(&self, workbench: bool) {
+        if !self.home_landing.replace(false) || !workbench {
+            return;
+        }
+        let Resolution::Matched {
+            location, pages, ..
+        } = self.router.resolve(TERMINAL_ROUTE)
+        else {
+            return;
+        };
+        let Some(leaf) = pages.into_iter().next_back() else {
+            return;
+        };
+        if location.path != TERMINAL_ROUTE {
+            return;
+        }
+        *self.last_location.borrow_mut() = Some(location.clone());
+        // No transition: the map underneath never shows.
+        self.inner.push_with_options(
+            move || leaf.build(),
+            PushOptions::opaque()
+                .transition(TransitionSpec::NONE)
+                .route(location),
+        );
     }
 
     /// An add page's settled connect takes only itself off over a Sessions shell (or none) and
@@ -557,6 +798,28 @@ impl Nav {
     pub fn resolve(&self, location: &str) -> Resolution<AppState> {
         self.router.resolve(location)
     }
+
+    /// The outer navigator's publish counter: it moves with every op that changes its stack.
+    #[doc(hidden)]
+    pub fn outer_generation_for_tests(&self) -> u64 {
+        self.router.controller().route_generation()
+    }
+
+    /// The inner navigator's published stack as location strings, bottom to top.
+    #[doc(hidden)]
+    pub fn inner_stack_for_tests(&self) -> Vec<String> {
+        self.inner
+            .route_stack()
+            .entries()
+            .iter()
+            .map(|entry| {
+                entry
+                    .as_ref()
+                    .map(Location::location_string)
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
 }
 
 thread_local! {
@@ -603,6 +866,9 @@ pub fn install_app_router(
             pending_shell: Rc::new(Cell::new(None)),
             pending_unwind: Rc::new(Cell::new(None)),
             queued_pop: Rc::new(Cell::new(None)),
+            inner_shape: Rc::new(RefCell::new(None)),
+            placements: Rc::new(Cell::new(0)),
+            home_landing: Rc::new(Cell::new(false)),
         });
     });
     router
@@ -632,6 +898,44 @@ pub(crate) fn session_guard_with(
     }
 }
 
+/// Goes to the map: the stage's own switch to the sessions page, as the Map mode does.
+pub fn open_map() {
+    app_nav().switch_leaf(SESSIONS_ROUTE);
+}
+
+/// With the workbench on, the sessions page shows the map in place of its master-detail.
+fn install_map_body() {
+    install_body_slot(Rc::new(|input: &BodyInput| {
+        if !(input.rule.is_tablet() && workbench_prefs().enabled) {
+            return None;
+        }
+        let actions = input.actions.clone();
+        let env = crate::workbench::map::view::MapEnv {
+            sessions: Arc::clone(&actions.controller),
+            connection: Arc::clone(&input.connection),
+            overlays: actions.overlays.clone(),
+            open_tab: {
+                let actions = actions.clone();
+                Rc::new(move |id: &str, tab| actions.attach_tab(id, tab))
+            },
+            attach: {
+                let actions = actions.clone();
+                Rc::new(move |id: &str| actions.attach(id))
+            },
+            rename: {
+                let actions = actions.clone();
+                Rc::new(move |id: &str| actions.open_rename_dialog(id))
+            },
+            kill: {
+                let actions = actions.clone();
+                Rc::new(move |id: &str| actions.open_kill_dialog(id))
+            },
+            new_session: Rc::new(move || actions.open_new_session_dialog()),
+        };
+        Some(crate::workbench::map::view::map_body(env))
+    }));
+}
+
 /// `/` is declared first: the pathless shell matches the empty segment list too, and the first
 /// match wins.
 pub(crate) fn build_routes(
@@ -639,6 +943,7 @@ pub(crate) fn build_routes(
     overlays: &NavigatorController<AppState>,
     connection: Arc<ConnectionController>,
 ) -> Vec<Route<AppState>> {
+    install_map_body();
     vec![
         Route::new(CONNECT_LOCATION, {
             let overlays = overlays.clone();
@@ -675,11 +980,21 @@ pub(crate) fn build_routes(
                 }),
                 Route::new(SETTINGS_ROUTE, {
                     let overlays = overlays.clone();
-                    move |_params: &RouteParams| settings_page(overlays.clone())
+                    move |params: &RouteParams| {
+                        settings_page_at(
+                            overlays.clone(),
+                            params.get(SETTINGS_SECTION_QUERY_KEY).cloned(),
+                        )
+                    }
                 }),
                 Route::new(APP_SETTINGS_ROUTE, {
                     let overlays = overlays.clone();
-                    move |_params: &RouteParams| app_settings_page(overlays.clone())
+                    move |params: &RouteParams| {
+                        app_settings_page_at(
+                            overlays.clone(),
+                            params.get(SETTINGS_SECTION_QUERY_KEY).cloned(),
+                        )
+                    }
                 }),
                 Route::new(TOKENS_ROUTE, {
                     let overlays = overlays.clone();
@@ -987,6 +1302,14 @@ mod tests {
         assert_eq!(spec.timing, frust::Timing::ThemeDefault);
         assert!(spec.is_animated());
         assert_eq!(spec, TransitionSpec::glyph());
+    }
+
+    #[test]
+    fn the_workbench_stage_cross_fades_on_a_short_linear_clock() {
+        let spec = stage_transition();
+        assert_eq!(spec.preset, PageTransition::ReducedCrossfade);
+        assert_eq!(spec.timing, Timing::Duration(STAGE_FADE, Curve::Linear));
+        assert!(spec.is_animated());
     }
 
     #[test]

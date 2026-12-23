@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use frust::provide_context;
+use frust::{GetUntracked, Set, provide_context};
 use frust_core::accesskit::{Node, Role};
 use frust_core::{
     FrameTime, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PaintScene, PointerButton,
@@ -376,6 +376,7 @@ pub fn setup() -> Owner {
     muxr::features::terminal::di::use_mock_terminal_for_tests();
     muxr::features::connect::di::use_mock_saved_servers_for_tests();
     muxr::features::connect::di::use_mock_credentials_for_tests();
+    muxr::features::servers::di::use_mock_last_seen_for_tests();
     // Biometric probe off: a Touch ID Mac would otherwise hand saved rows to the dock.
     muxr::features::connect::presentation::controller::set_biometrics_available_for_tests(Some(
         false,
@@ -391,6 +392,23 @@ pub fn setup() -> Owner {
     let ambient = Owner::new();
     ambient.set();
     ambient
+}
+
+/// Switches the tablet workbench preference for the app the last `MuxrApp::init` built; call it with
+/// that init's owner ambient. Settled at once, so the store's own load never overwrites it.
+pub fn set_workbench(enabled: bool) {
+    let live = muxr::workbench::presentation::workbench_prefs_handle();
+    live.publish(muxr::features::settings::domain::entities::WorkbenchPrefs {
+        enabled,
+        ..live.get_untracked()
+    });
+}
+
+/// Asks the workbench for its navigator the way a user does outside a session: the reveal request,
+/// which the next frame build acts on. Settle frames after it.
+pub fn reveal_navigator() {
+    let requests = muxr::workbench::shell::WorkbenchUi::ensure().reveal_navigator_requests;
+    requests.set(requests.get_untracked() + 1);
 }
 
 /// Pumps the task queue and rebuilds until `done()` is true; a 5s deadline fails the test instead of hanging.

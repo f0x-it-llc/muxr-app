@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tab bar</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position:absolute;inset:0;height:40px;display:flex;align-items:stretch;background:#0d1016;border-bottom:1px solid rgba(242,234,217,.07);font-family:'JetBrains Mono',ui-monospace,monospace;color:#a39c88;font-size:12.5px">
+  <button aria-label="{{ railLabel }}" style="{{ railStyle }}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="{{ chevron }}"/></svg></button>
+  <sc-if value="{{ crumb }}" hint-placeholder-val="{{ false }}">
+    <div style="display:flex;align-items:center;gap:6px;padding:0 12px;border-right:1px solid rgba(242,234,217,.07);font-size:12px;white-space:nowrap"><span style="width:6px;height:6px;border-radius:50%;background:#5fd88f"></span><span style="color:#f2ead9">precision</span><span>›</span><span style="color:#5fd88f">D</span><span style="color:#f2ead9">dev</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></div>
+  </sc-if>
+  <div role="tablist" aria-label="Tabs in dev" style="display:flex;align-items:stretch;min-width:0">
+    <button role="tab" style="display:flex;align-items:center;gap:8px;padding:0 14px;border:0;border-right:1px solid rgba(242,234,217,.07);background:transparent;color:#a39c88;font-family:inherit;font-size:12.5px;white-space:nowrap"><span style="color:#948d78">1</span>editor</button>
+    <button role="tab" aria-selected="true" style="display:flex;align-items:center;gap:8px;padding:0 14px;border:0;border-right:1px solid rgba(242,234,217,.07);background:#10131a;color:#f2ead9;box-shadow:inset 0 2px 0 #ffb627;font-family:inherit;font-size:12.5px;white-space:nowrap"><span style="color:#ffb627">2</span>agent<span style="color:#f5c860;font-size:11px">◆</span></button>
+    <button role="tab" style="display:flex;align-items:center;gap:8px;padding:0 14px;border:0;border-right:1px solid rgba(242,234,217,.07);background:transparent;color:#a39c88;font-family:inherit;font-size:12.5px;white-space:nowrap"><span style="color:#948d78">3</span>tests<span style="color:#5ec8d8;font-size:11px">●</span></button>
+    <button role="tab" style="display:flex;align-items:center;gap:8px;padding:0 14px;border:0;border-right:1px solid rgba(242,234,217,.07);background:transparent;color:#a39c88;font-family:inherit;font-size:12.5px;white-space:nowrap"><span style="color:#948d78">4</span>logs<span style="width:6px;height:6px;border-radius:50%;background:#ffb627"></span></button>
+  </div>
+  <button aria-label="New tab" style="{{ addStyle }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+  <div style="flex:1"></div>
+  <div style="display:flex;align-items:center;gap:2px;padding-right:8px">
+    <sc-if value="{{ readOnly }}" hint-placeholder-val="{{ false }}">
+      <span style="font-size:11px;padding:3px 8px;margin-right:6px;border-radius:999px;background:rgba(94,200,216,.13);color:#5ec8d8">view only</span>
+    </sc-if>
+    <sc-if value="{{ wide }}" hint-placeholder-val="{{ true }}">
+    <button aria-label="Split right" style="{{ toolStyle }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg></button>
+    <button aria-label="Split down" style="{{ toolStyle }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/></svg></button>
+    <button aria-label="Zoom pane" style="{{ toolStyle }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    </sc-if>
+    <button aria-label="More pane actions" style="width:36px;height:36px;border:0;border-radius:8px;background:transparent;color:#a39c88;display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
+    <button aria-label="Session inspector" style="{{ infoStyle }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
+    <a href="Wb-Switcher.dc.html" aria-label="Go to anything" style="display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;margin-left:6px;border-radius:7px;border:1px solid rgba(242,234,217,.12);color:#a39c88;font-size:11px;text-decoration:none"><sc-if value="{{ wide }}" hint-placeholder-val="{{ true }}">go to…</sc-if> <span style="font-size:10px;padding:1px 5px;border-radius:4px;border:1px solid rgba(242,234,217,.18)">⌘K</span></a>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"rail":{"editor":"enum","options":["expanded","strip","hidden"],"default":"expanded"},"readOnly":{"editor":"boolean","default":false},"inspector":{"editor":"boolean","default":false},"compact":{"editor":"boolean","default":false},"$preview":{"width":866,"height":40}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const rail = this.props.rail ?? 'expanded';
+    const ro = this.props.readOnly ?? false;
+    const insp = this.props.inspector ?? false;
+    const btn = 'width:36px;height:36px;border:0;border-radius:8px;display:flex;align-items:center;justify-content:center;';
+    return {
+      wide: !(this.props.compact ?? false),
+      chevron: rail === 'hidden' ? 'M13 10l2 2-2 2' : 'M16 10l-2 2 2 2',
+      crumb: rail !== 'expanded',
+      railLabel: rail === 'hidden' ? 'Show rail' : 'Collapse navigator',
+      railStyle: 'width:44px;border:0;border-right:1px solid rgba(242,234,217,.07);display:flex;align-items:center;justify-content:center;' + (rail === 'hidden' ? 'background:rgba(255,182,39,.12);color:#ffb627;' : 'background:transparent;color:#a39c88;'),
+      readOnly: ro,
+      addStyle: 'width:40px;border:0;background:transparent;display:flex;align-items:center;justify-content:center;color:' + (ro ? '#4a4f5c' : '#a39c88'),
+      toolStyle: btn + 'background:transparent;color:' + (ro ? '#4a4f5c' : '#a39c88'),
+      infoStyle: btn + (insp ? 'background:rgba(255,182,39,.14);color:#ffb627' : 'background:transparent;color:#a39c88'),
+    };
+  }
+}
+</script>
+</body>
+</html>

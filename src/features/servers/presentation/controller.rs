@@ -219,6 +219,8 @@ pub struct ServersSwitcherController {
     /// Bumped by every retry and cancel: a backoff timer fires only if it still holds.
     retry_generation: AtomicU64,
     trouble: AtomicBool,
+    /// The workbench strip is mounted: a paywall raised from it is retried although no stage is open.
+    strip_mounted: AtomicBool,
     update_notice: Mutex<UpdateNotice>,
     /// Bumped when a notice's time is up, so the bar that read it rebuilds.
     pub update_notice_tick: RwSignal<u64>,
@@ -263,6 +265,7 @@ impl ServersSwitcherController {
             pending: Mutex::new(None),
             retry_generation: AtomicU64::new(0),
             trouble: AtomicBool::new(false),
+            strip_mounted: AtomicBool::new(false),
             update_notice: Mutex::new(UpdateNotice::default()),
             update_notice_tick: RwSignal::new(0),
         }
@@ -316,11 +319,50 @@ impl ServersSwitcherController {
 
     /// A saved list that cannot be read leaves the previous strip in place.
     pub fn refresh_faces(&self) {
+        if let Some(faces) = self.compute_faces() {
+            self.faces.set(faces);
+        }
+    }
+
+    /// The faces as of now, for the workbench strip, which has no stage to open and refresh them.
+    /// Tracked on the connection, the strip's own signals and the last refresh; writes none of them.
+    pub fn strip_faces(&self) -> Vec<ServerFace> {
+        self.connection.connected.get();
+        self.connection.server_info.get();
+        self.busy.get();
+        self.failures.get();
+        let published = self.faces.get();
+        self.compute_faces().unwrap_or(published)
+    }
+
+    /// Whether the strip is mounted: set by the workbench frame for its lifetime.
+    pub fn set_strip_mounted(&self, mounted: bool) {
+        self.strip_mounted.store(mounted, Ordering::SeqCst);
+    }
+
+    fn stage_live(&self) -> bool {
+        self.open.get_untracked() || self.strip_mounted.load(Ordering::SeqCst)
+    }
+
+    /// Ends the live connection but keeps the keyring unlocked, then lands on Connect.
+    pub fn disconnect_live(&self, nav: &Nav) {
+        self.stage_epoch.fetch_add(1, Ordering::SeqCst);
+        *self.bg() = None;
+        self.cancel_pending();
+        self.trouble.store(false, Ordering::SeqCst);
+        self.set_banner(None);
+        self.seed.set(None);
+        self.connection.disconnect();
+        self.release_claim();
+        self.close_stage();
+        self.refresh_faces();
+        nav.go(LOCKED_LOCATION);
+    }
+
+    fn compute_faces(&self) -> Option<Vec<ServerFace>> {
         self.release_if_stale();
         self.release_bg_if_stale();
-        let Ok(saved) = self.saved_servers.list() else {
-            return;
-        };
+        let saved = self.saved_servers.list().ok()?;
         self.drop_pending_if_forgotten(&saved);
         let active = self.active_endpoint();
         self.reconcile_memory(active.as_deref());
@@ -335,15 +377,14 @@ impl ServersSwitcherController {
             }
             order.clone()
         };
-        let faces = faces_for(
+        Some(faces_for(
             &saved,
             &order,
             active.as_deref(),
             self.keyring_unlock.keyring().is_unlocked(),
             &self.last_seen.snapshot(),
             &self.failures.get_untracked(),
-        );
-        self.faces.set(faces);
+        ))
     }
 
     /// A forgotten server's pending reconnect is cancelled and its `Failed` banner closed.
@@ -570,7 +611,7 @@ impl ServersSwitcherController {
             // The retry belongs to the stage that raised the paywall.
             (gate.paywall)(Rc::new(move || {
                 if controller.stage_epoch.load(Ordering::SeqCst) != epoch
-                    || !controller.open.get_untracked()
+                    || !controller.stage_live()
                 {
                     return;
                 }
@@ -1108,7 +1149,7 @@ impl ServersSwitcherController {
             // The retry belongs to the stage that raised the paywall.
             paywall(Rc::new(move || {
                 if controller.stage_epoch.load(Ordering::SeqCst) != epoch
-                    || !controller.open.get_untracked()
+                    || !controller.stage_live()
                 {
                     return;
                 }

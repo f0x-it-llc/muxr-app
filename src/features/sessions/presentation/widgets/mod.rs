@@ -24,7 +24,7 @@ use super::pages::SessionsState;
 
 pub(crate) use server_strip::host_of;
 pub(crate) use snapshot::{built as snapshots_built, sessions_snapshot};
-pub(crate) use switcher_fab::{shell_responsive, switcher_fab};
+pub(crate) use switcher_fab::{shell_responsive, shell_window_metrics, switcher_fab};
 pub use vitals_strip::{
     DISMISS_LABEL, LiveVitals, STALE_SUFFIX, TEASER_TEXT, TEASER_VALUE, VITALS_LABEL,
     live_vitals_strip, vitals_teaser,
@@ -34,11 +34,13 @@ pub(in crate::features::sessions::presentation) use crate::ui::palette::active_t
 pub(in crate::features::sessions::presentation) use agents_dialog::open_agents_dialog;
 pub(in crate::features::sessions::presentation) use backend_group::available_backends;
 pub(in crate::features::sessions::presentation) use detail::detail_pane;
-pub(in crate::features::sessions::presentation) use info_sheet::open_info_sheet;
+pub(in crate::features::sessions::presentation) use info_sheet::{mutable, open_info_sheet};
 pub(in crate::features::sessions::presentation) use list::{
     compact_list_pieces, header_band, master_detail, tablet_list, tablet_list_pieces,
 };
-pub(in crate::features::sessions::presentation) use new_session_dialog::open_new_session_dialog;
+pub(in crate::features::sessions::presentation) use new_session_dialog::{
+    BackendChoice, open_new_session_dialog, open_new_session_dialog_for,
+};
 pub(in crate::features::sessions::presentation) use server_strip::{DOT, server_strip};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

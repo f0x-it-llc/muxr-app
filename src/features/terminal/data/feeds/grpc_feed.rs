@@ -6,14 +6,14 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{Notify, broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Code;
 
-use crate::features::terminal::domain::feed::{LinkStatus, TerminalFeed, WheelKind};
+use crate::features::terminal::domain::feed::{LinkStatus, Reconnect, TerminalFeed, WheelKind};
 use crate::net::MuxrClient;
 use crate::net::control::{CONTROL_CONNECTION_ID, CONTROL_EXIT};
 use crate::net::proto::{
@@ -115,6 +115,7 @@ impl GrpcTerminalFeed {
         rows: u16,
         on_auth_expired: Box<dyn Fn() + Send + Sync>,
         resume: Arc<ResumeSlot>,
+        view_only: bool,
     ) -> Self {
         let (feed, pump) = Self::build(Pump {
             client,
@@ -123,7 +124,10 @@ impl GrpcTerminalFeed {
             waiter: Waiter::Frust,
             wakes: Wakes::new(wake::subscribe(), WAKE_DEBOUNCE, Waiter::Frust),
             on_auth_expired,
-            shared: Arc::new(Shared::new(cols, rows, resume)),
+            shared: Arc::new(Shared {
+                view_only,
+                ..Shared::new(cols, rows, resume)
+            }),
         });
         frust::spawn(pump);
         feed
@@ -149,6 +153,18 @@ impl GrpcTerminalFeed {
         self.shared.shutdown.store(true, Ordering::Release);
         self.shared.set_outbound(None);
         self.shared.wake.notify_one();
+    }
+
+    /// The schedule as the screen's link band reads it; the attempt counts the failed ones.
+    pub fn reconnect(&self) -> Reconnect {
+        let state = self.shared.state();
+        Reconnect {
+            attempt: u32::try_from(state.backoff_step.max(1)).unwrap_or(u32::MAX),
+            next_in: state
+                .nap
+                .map(|(began, length)| length.saturating_sub(began.elapsed())),
+            last_frame_unix_s: state.last_frame_unix_s,
+        }
     }
 
     pub fn backoff_step(&self) -> usize {
@@ -402,6 +418,8 @@ struct Shared {
     resume: Arc<ResumeSlot>,
     /// Minted once per feed and reused by every re-attach; never logged in full.
     client_instance_id: String,
+    /// Sent on every attach only when true, so an older daemon sees an unchanged request.
+    view_only: bool,
 }
 
 struct State {
@@ -414,6 +432,9 @@ struct State {
     outbound: Option<mpsc::Sender<ClientFrame>>,
     finished: bool,
     backoff_step: usize,
+    /// When the running backoff nap began and how long it lasts.
+    nap: Option<(Instant, Duration)>,
+    last_frame_unix_s: Option<u64>,
     dropped_frames: u64,
     read_pauses: u64,
 }
@@ -491,6 +512,8 @@ impl Shared {
                 outbound: None,
                 finished: false,
                 backoff_step: 0,
+                nap: None,
+                last_frame_unix_s: None,
                 dropped_frames: 0,
                 read_pauses: 0,
             }),
@@ -501,6 +524,7 @@ impl Shared {
             opened: AtomicBool::new(false),
             resume,
             client_instance_id: mint_client_instance_id(),
+            view_only: false,
         }
     }
 
@@ -536,6 +560,7 @@ impl Shared {
     /// Always accepts; the bound is enforced by not reading the next frame.
     fn push_render(&self, bytes: Vec<u8>) {
         let mut state = self.state();
+        state.last_frame_unix_s = unix_now();
         state.inbound_bytes += bytes.len();
         state.inbound.push_back(bytes);
     }
@@ -586,6 +611,13 @@ impl Shared {
         state.outbound = None;
         state.finished = true;
     }
+}
+
+fn unix_now() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|since| since.as_secs())
 }
 
 async fn run_pump(pump: Pump) {
@@ -648,8 +680,14 @@ async fn run_pump(pump: Pump) {
         let step = shared.state().backoff_step;
         let wake = match backoff.get(step) {
             Some(delay) => {
-                shared.state().backoff_step = step + 1;
-                wait_backoff(&shared, &mut wakes, &waiter, *delay).await
+                {
+                    let mut state = shared.state();
+                    state.backoff_step = step + 1;
+                    state.nap = Some((Instant::now(), *delay));
+                }
+                let woke = wait_backoff(&shared, &mut wakes, &waiter, *delay).await;
+                shared.state().nap = None;
+                woke
             }
             None => {
                 // Out of schedule: wait for the screen's retry or a wake.
@@ -685,6 +723,7 @@ fn attach_request(
     rows: u16,
     resume: ResumeTarget,
     client_instance_id: &str,
+    view_only: bool,
 ) -> AttachReq {
     AttachReq {
         session: session.to_string(),
@@ -695,6 +734,7 @@ fn attach_request(
         resume_tab_id: resume.tab_id.unwrap_or_default(),
         resume_pane_id: resume.pane_id.unwrap_or_default(),
         client_instance_id: client_instance_id.to_string(),
+        view_only,
     }
 }
 
@@ -714,6 +754,7 @@ async fn attach(client: &MuxrClient, session: &str, shared: &Shared, wakes: &mut
         rows,
         shared.resume.target(),
         &shared.client_instance_id,
+        shared.view_only,
     );
     if outbound
         .try_send(ClientFrame {
@@ -1172,7 +1213,14 @@ mod tests {
             tab_id: Some(3),
             pane_id: Some(31),
         };
-        let req = attach_request(SESSION, 80, 24, resume, "0123456789abcdef0123456789abcdef");
+        let req = attach_request(
+            SESSION,
+            80,
+            24,
+            resume,
+            "0123456789abcdef0123456789abcdef",
+            false,
+        );
         assert_eq!(req.client_instance_id, "0123456789abcdef0123456789abcdef");
         assert_eq!(
             (req.session.as_str(), req.cols, req.rows),
@@ -1185,6 +1233,20 @@ mod tests {
                 req.resume_pane_id
             ),
             ("ws-1", 3, 31)
+        );
+    }
+
+    #[test]
+    fn attach_request_carries_view_only_only_when_set() {
+        use prost::Message;
+        let id = "0123456789abcdef0123456789abcdef";
+        let plain = attach_request(SESSION, 80, 24, ResumeTarget::default(), id, false);
+        let watching = attach_request(SESSION, 80, 24, ResumeTarget::default(), id, true);
+        assert!(!plain.view_only && watching.view_only);
+        assert_eq!(
+            plain.encode_to_vec().len() + 2,
+            watching.encode_to_vec().len(),
+            "false is the proto3 default and stays off the wire"
         );
     }
 

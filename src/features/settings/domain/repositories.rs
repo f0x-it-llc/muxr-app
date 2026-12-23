@@ -3,6 +3,7 @@
 use crate::failure::AppFailure;
 use crate::features::settings::domain::entities::{
     AppearancePrefs, AuthToken, CreateTokenRequest, MintedToken, PollPrefs, Preferences,
+    WorkbenchPrefs,
 };
 
 #[cfg_attr(not(target_arch = "wasm32"), clean_signals::async_trait)]
@@ -29,4 +30,12 @@ pub trait PreferencesRepository {
     async fn save_theme_id(&self, id: String) -> Result<String, AppFailure>;
 
     async fn save_poll_prefs(&self, prefs: PollPrefs) -> Result<PollPrefs, AppFailure>;
+
+    /// Defaulted so a repository written before the workbench keeps compiling; it stores nothing.
+    async fn save_workbench_prefs(
+        &self,
+        prefs: WorkbenchPrefs,
+    ) -> Result<WorkbenchPrefs, AppFailure> {
+        Ok(prefs)
+    }
 }

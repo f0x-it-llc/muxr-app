@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Session view</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.t{margin:0;font-size:12px;line-height:18px;white-space:pre;color:#c9c2ae;overflow:hidden}
+.fr{position:relative;border:1px solid #394050;border-radius:5px;padding:12px 12px 8px;overflow:visible;min-width:0;min-height:0}
+.ft{position:absolute;top:-9px;left:10px;padding:0 6px;background:#0c0f15;font-size:11.5px;line-height:16px;color:#a39c88;white-space:nowrap}
+.mx{position:absolute;top:-10px;right:10px;height:18px;padding:0 8px;border-radius:9px;font-size:10.5px;display:flex;align-items:center;gap:5px;white-space:nowrap}
+</style>
+</helmet>
+<div style="position:absolute;inset:0;background:#0c0f15;font-family:'JetBrains Mono',ui-monospace,monospace;color:#c9c2ae;padding:14px 8px 6px;box-sizing:border-box;display:flex;gap:4px;opacity:{{ opacity }}">
+  <section aria-label="Pane 1, claude, needs you" class="fr" style="flex:1.45;border-color:#5fd88f">
+    <span class="ft" style="color:#5fd88f">claude · T0.3 phone plugin finish</span>
+    <span class="mx" style="background:#f5c860;color:#10131a;font-weight:700">◆ needs you · 2m</span>
+<p class="t"><span style="color:#5fd88f">⏺</span> Update(src/net/tls.rs)</p>
+<p class="t" style="color:#948d78">  ⎿  Updated src/net/tls.rs with 2 additions and 1 removal</p>
+<p class="t" style="color:#948d78">      41    let cfg = ClientConfig::builder()</p>
+<p class="t" style="color:#ff8a8a;background:rgba(255,107,107,.08)">      42 -      .with_root_certificates(roots)</p>
+<p class="t" style="color:#5fd88f;background:rgba(95,216,143,.08)">      42 +      .with_root_certificates(roots.clone())</p>
+<p class="t" style="color:#5fd88f;background:rgba(95,216,143,.08)">      43 +      .with_alpn(&amp;[b"h2"]);</p>
+<p class="t"> </p>
+<p class="t"><span style="color:#5fd88f">⏺</span> Bash(cargo test --test net_channel)</p>
+<p class="t" style="color:#948d78">  ⎿  test result: <span style="color:#5fd88f">ok</span>. 14 passed; 0 failed</p>
+<p class="t"> </p>
+<p class="t"><span style="color:#5fd88f">⏺</span> Now the key bar needs the same ALPN guard on reconnect.</p>
+<p class="t"> </p>
+<div style="border:1px solid rgba(245,200,96,.45);border-radius:6px;padding:8px 10px">
+<p class="t" style="color:#f5c860">Edit file  src/features/terminal/presentation/keybar.rs</p>
+<p class="t" style="color:#948d78">  117        self.latch.reset();</p>
+<p class="t" style="color:#ff8a8a">  118 -      reconnect(&amp;self.channel)</p>
+<p class="t" style="color:#5fd88f">  118 +      reconnect_with_alpn(&amp;self.channel, ALPN_H2)</p>
+<p class="t"> </p>
+<p class="t">Do you want to make this edit to keybar.rs?</p>
+<p class="t" style="color:#ffb627">❯ 1. Yes</p>
+<p class="t">  2. Yes, and don't ask again this session</p>
+<p class="t">  3. No, and tell Claude what to do differently (esc)</p>
+</div>
+  </section>
+  <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:14px">
+    <section aria-label="Pane 2, cargo test, working" class="fr" style="flex:1.25">
+      <span class="ft">cargo test</span>
+      <span class="mx" style="background:rgba(94,200,216,.16);color:#5ec8d8">● 38s</span>
+<p class="t"><span style="color:#5fd88f">❯</span> cargo test --test term_widget</p>
+<p class="t" style="color:#5fd88f">   Compiling <span style="color:#c9c2ae">muxr v1.0.4</span></p>
+<p class="t" style="color:#5fd88f">    Finished <span style="color:#c9c2ae">test in 18.4s</span></p>
+<p class="t">running 23 tests</p>
+<p class="t">test selection_by_word ... <span style="color:#5fd88f">ok</span></p>
+<p class="t">test pinch_snaps_to_cell ... <span style="color:#5fd88f">ok</span></p>
+<p class="t">test paste_strips_ctl ... <span style="color:#5fd88f">ok</span></p>
+<p class="t">test wide_glyph_wraps ... <span style="color:#5ec8d8">…</span></p>
+<p class="t" style="color:#948d78">[17/23] ▕██████████████▏</p>
+    </section>
+    <section aria-label="Pane 3, muxrd log" class="fr" style="flex:1">
+      <span class="ft">journalctl -fu muxrd</span>
+<p class="t"><span style="color:#948d78">12:41:07</span> <span style="color:#5ec8d8">INFO</span> attach dev ipad</p>
+<p class="t"><span style="color:#948d78">12:41:07</span> <span style="color:#5ec8d8">INFO</span> stream 118x40</p>
+<p class="t"><span style="color:#948d78">12:41:09</span> <span style="color:#f5c860">WARN</span> slow consumer</p>
+<p class="t"><span style="color:#948d78">12:41:12</span> <span style="color:#5ec8d8">INFO</span> agent → blocked</p>
+<p class="t"><span style="color:#5fd88f">❯</span> <span style="display:inline-block;width:7px;height:14px;background:#c9c2ae;vertical-align:-2px"></span></p>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dim":{"editor":"boolean","default":false},"$preview":{"width":866,"height":766}}'>
+class Component extends DCLogic {
+  renderVals() { return { opacity: (this.props.dim ?? false) ? '0.5' : '1' }; }
+}
+</script>
+</body>
+</html>

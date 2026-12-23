@@ -2,3 +2,4 @@
 //! imports `frust::` or a `data`/`presentation` path segment.
 
 pub mod entities;
+pub mod repositories;

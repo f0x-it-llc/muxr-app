@@ -1,17 +1,22 @@
 //! The monitor's process actions: the sort choice, the process sheet, and the one confirmed signal
 //! path the sheet and the dashboard's action bar share.
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use frust::{
-    Component, Get, GetUntracked, NavigatorController, RwSignal, Set, View, component, on_cleanup,
-    spawn_local,
+    Component, Get, GetUntracked, NavigatorController, RwSignal, Set, SizedBox, View, any,
+    component, on_cleanup, spawn_local,
 };
+use frust_glyph::{GlyphSideSheetHandle, glyph_side_sheet, show_glyph_side_sheet};
 
 use crate::AppState;
-use crate::connection::{ConnectionController, host_of};
+use crate::connection::{CAP_SIGNALS_EXTENDED, ConnectionController, host_of};
+use crate::features::monitor::di::{
+    close_docked_process, docked_process, expect_process_lists, track_process_sheet,
+};
 use crate::features::monitor::domain::entities::{ProcessRow, ProcessSignal, ProcessSort};
 use crate::features::monitor::presentation::controllers::ProcessesController;
 use crate::ui::dialogs::confirm_dialog;
@@ -20,7 +25,8 @@ use crate::ui::sheet::{SheetHandle, show_sheet};
 use crate::ui::toasts::app_toasts;
 
 use super::widgets::{
-    ProcessSheet, SheetTaps, confirm_body, confirm_title, process_sheet, sent_toast, signal_label,
+    PANEL_LABEL, PanelTaps, ProcessPanel, ProcessSheet, SheetTaps, confirm_body, confirm_title,
+    process_panel, process_sheet, sent_toast, signal_label,
 };
 
 /// No local time zone reaches the app, so a process's start clock reads in UTC.
@@ -72,7 +78,9 @@ impl SheetOpener {
     pub fn open(&self, row: &ProcessRow) {
         self.controller.select(Some((row.pid, row.start_unix_s)));
         let (opener, opened) = (self.clone(), row.clone());
+        let pid = row.pid;
         show_sheet(&self.overlays, move |sheet| {
+            track_process_sheet(pid, sheet.clone());
             component(ProcessSheetScreen {
                 opener: opener.clone(),
                 opened: opened.clone(),
@@ -191,8 +199,12 @@ impl Component for ProcessSheetScreen {
     fn init(&self) -> ProcessSheetState {
         let (controller, pick) = (Arc::clone(&self.opener.controller), self.pick());
         let keeps = self.opener.keeps_pick;
+        let docked = expect_process_lists().docked;
         on_cleanup(move || {
-            if !keeps && controller.selected.try_get_untracked() == Some(Some(pick)) {
+            // A sheet that became the docked inspector hands its pin over.
+            let handed_over = docked.try_get_untracked().flatten() == Some(pick.0);
+            if !keeps && !handed_over && controller.selected.try_get_untracked() == Some(Some(pick))
+            {
                 controller.select(None);
             }
         });
@@ -251,5 +263,178 @@ impl Component for ProcessSheetScreen {
             },
             &colors,
         )
+    }
+}
+
+/// The docked process inspector: reads the docked pid and the shared list itself, so the dock and
+/// the Collapsed band's side sheet host one body. `header` is false inside a sheet, which has its own.
+pub struct ProcessPanelScreen {
+    pub opener: SheetOpener,
+    pub header: bool,
+}
+
+pub struct ProcessPanelState {
+    pending: RwSignal<bool>,
+    others: RwSignal<bool>,
+}
+
+impl Component for ProcessPanelScreen {
+    type State = ProcessPanelState;
+
+    fn init(&self) -> ProcessPanelState {
+        ProcessPanelState {
+            pending: RwSignal::new(false),
+            others: RwSignal::new(false),
+        }
+    }
+
+    fn build(&self, state: &mut ProcessPanelState) -> impl View<ProcessPanelState> {
+        let Some(pid) = docked_process() else {
+            return any(SizedBox::<ProcessPanelState>(Some(0.0), Some(0.0)));
+        };
+        let colors = Palette::from_theme(&active_theme());
+        let (controller, connection) = (&self.opener.controller, &self.opener.connection);
+        let snapshot = controller.snapshot.try_get().flatten();
+        let pick = controller.selected.try_get().flatten();
+        let rows = snapshot.as_ref().map(|s| s.rows.as_slice()).unwrap_or(&[]);
+        let listed = rows
+            .iter()
+            .find(|row| Some((row.pid, row.start_unix_s)) == pick)
+            .or_else(|| rows.iter().find(|row| row.pid == pid));
+        let gone = ProcessRow {
+            pid,
+            name: format!("pid {pid}"),
+            ..ProcessRow::default()
+        };
+        let row = listed.unwrap_or(&gone);
+        let parent = row.parent_pid.and_then(|ppid| {
+            rows.iter()
+                .find(|candidate| candidate.pid == ppid)
+                .map(|candidate| candidate.name.as_str())
+        });
+        let info = connection.server_info.get();
+        let sent = Sent {
+            pending: state.pending,
+            epoch: connection.connection_epoch.get_untracked(),
+            sheet: None,
+        };
+        let (opener, target, others) = (self.opener.clone(), row.clone(), state.others);
+        let signal_sent = sent.clone();
+        any(process_panel(
+            &ProcessPanel {
+                row,
+                parent,
+                exited: listed.is_none(),
+                now_ms: now_ms(),
+                utc_offset_s: CLOCK_OFFSET_S,
+                read_only: connection.is_read_only.get(),
+                extended: info
+                    .as_ref()
+                    .is_some_and(|info| info.supports(CAP_SIGNALS_EXTENDED)),
+                busy: controller.signalling.try_get().unwrap_or(true) || state.pending.get(),
+                others: state.others.get(),
+                header: self.header,
+            },
+            &PanelTaps {
+                on_close: Rc::new(|| {
+                    close_docked_process();
+                }),
+                on_signal: Rc::new(move |signal| {
+                    opener.confirm(signal, &target, signal_sent.clone());
+                }),
+                on_others: Rc::new(move || {
+                    let _ = others.try_set(true);
+                }),
+            },
+            &colors,
+        ))
+    }
+}
+
+/// The Collapsed band's form of the docked inspector: a trailing side sheet opened while a pid is
+/// docked, closed when it is not, and undocking the pid when the user dismisses it.
+#[derive(Clone, Default)]
+pub struct PanelSheet {
+    open: Rc<RefCell<Option<GlyphSideSheetHandle>>>,
+    generation: Rc<Cell<u64>>,
+}
+
+impl PanelSheet {
+    /// Runs as a task: a push must not happen inside a build.
+    pub fn sync(
+        &self,
+        overlays: &NavigatorController<AppState>,
+        opener: &SheetOpener,
+        wanted: bool,
+    ) {
+        let (this, overlays, opener) = (self.clone(), overlays.clone(), opener.clone());
+        spawn_local(async move { this.apply(&overlays, &opener, wanted) });
+    }
+
+    fn apply(&self, overlays: &NavigatorController<AppState>, opener: &SheetOpener, wanted: bool) {
+        let shown = self.open.borrow().is_some();
+        if wanted && !shown {
+            if !overlays.is_mounted() {
+                return;
+            }
+            let generation = self.generation.get() + 1;
+            self.generation.set(generation);
+            let (opener, closed, slot) = (
+                opener.clone(),
+                Rc::clone(&self.generation),
+                Rc::clone(&self.open),
+            );
+            let handle = show_glyph_side_sheet(
+                overlays,
+                move || {
+                    glyph_side_sheet(
+                        PANEL_LABEL,
+                        component(ProcessPanelScreen {
+                            opener: opener.clone(),
+                            header: false,
+                        }),
+                    )
+                },
+                move |_state: &mut AppState, _result| {
+                    if closed.get() == generation {
+                        slot.borrow_mut().take();
+                        close_docked_process();
+                    }
+                },
+            );
+            *self.open.borrow_mut() = Some(handle);
+        } else if !wanted && shown {
+            // Bumped first: the exit's result belongs to a sheet the app has already let go of.
+            self.generation.set(self.generation.get() + 1);
+            if let Some(handle) = self.open.borrow_mut().take() {
+                handle.close();
+            }
+        }
+    }
+
+    /// Closes a sheet left open once the stage is gone, as a task.
+    pub fn release_if_open(&self) {
+        if self.open.borrow().is_some() {
+            let this = self.clone();
+            spawn_local(async move { this.release() });
+        }
+    }
+
+    /// Lets the sheet go with its page.
+    pub fn release(&self) {
+        self.generation.set(self.generation.get() + 1);
+        if let Some(handle) = self.open.borrow_mut().take() {
+            handle.close();
+        }
+    }
+}
+
+/// Held by the mount that may open the sheet: the sheet goes when the mount does.
+#[derive(Default)]
+pub struct PanelSheetGuard(pub PanelSheet);
+
+impl Drop for PanelSheetGuard {
+    fn drop(&mut self) {
+        self.0.release();
     }
 }

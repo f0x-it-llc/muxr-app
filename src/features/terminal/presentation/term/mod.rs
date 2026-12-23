@@ -6,6 +6,7 @@ pub mod batch;
 pub mod chip;
 pub mod geometry;
 pub mod input;
+pub mod mirror_stage;
 pub mod pinch;
 pub mod selection;
 pub mod style;
@@ -18,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use frust::authoring::{
-    EditCommand, EditingState, ImeContentType, ImeEvent, ImeState, InputEvent, Point, Rect,
+    EditCommand, EditingState, ImeEvent, ImeHints, ImeState, InputEvent, Point, Rect,
 };
 use frust::{
     AnyView, GestureDetector, GetUntracked, RwSignal, ScaleEvent, ScalePhase, Set, StackView, any,
@@ -39,7 +40,7 @@ pub use input::{
 };
 pub use pinch::{PinchIntent, PinchIntentTracker, PinchSink};
 pub use style::{TerminalPalette, terminal_palette};
-pub use widget::{TerminalGridView, TerminalGridWidget, terminal_grid};
+pub use widget::{GridPin, TerminalGridView, TerminalGridWidget, terminal_grid};
 
 pub const REPAINT_HZ: f64 = 30.0;
 
@@ -216,14 +217,14 @@ impl InputSeam {
         self.source.borrow().published()
     }
 
-    /// `ImeContentType::Terminal` disables autocorrect and smart quotes so a typed `"` arrives as
-    /// `0x22`; spelled once here so no two widgets disagree.
+    /// `ImeHints::EXACT` disables autocorrect and smart quotes so a typed `"` arrives as `0x22`;
+    /// spelled once here so no two widgets disagree.
     pub fn ime_state(&self, caret: Option<Rect>) -> ImeState {
         ImeState {
             active: true,
             editing: self.published(),
             caret,
-            content_type: ImeContentType::Terminal,
+            hints: ImeHints::EXACT,
             suppress_soft_keyboard: self.read_only(),
             keyboard_type: frust::KeyboardType::Text,
         }
@@ -290,6 +291,10 @@ pub struct SelectionSeam {
     pinching: Rc<Cell<bool>>,
     /// Written from the grid's `build`; `None` on a read-only or input-less mount.
     paste_target: Rc<RefCell<Option<InputSeam>>>,
+    /// Set by a host that wants the pane menu; `None` leaves the long press and click as they were.
+    pane_menu: Rc<RefCell<Option<PaneMenuSink>>>,
+    /// The grid's window-space origin, recorded by its paint: the base of a menu's anchor.
+    window_origin: Rc<Cell<Point>>,
 }
 
 impl SelectionSeam {
@@ -300,7 +305,25 @@ impl SelectionSeam {
             pinch: Rc::new(RefCell::new(PinchIntentTracker::new())),
             pinching: Rc::new(Cell::new(false)),
             paste_target: Rc::new(RefCell::new(None)),
+            pane_menu: Rc::new(RefCell::new(None)),
+            window_origin: Rc::new(Cell::new(Point::ZERO)),
         }
+    }
+
+    pub fn set_pane_menu(&self, sink: Option<PaneMenuSink>) {
+        *self.pane_menu.borrow_mut() = sink;
+    }
+
+    pub fn pane_menu(&self) -> Option<PaneMenuSink> {
+        self.pane_menu.borrow().clone()
+    }
+
+    pub(crate) fn set_window_origin(&self, origin: Point) {
+        self.window_origin.set(origin);
+    }
+
+    pub fn window_origin(&self) -> Point {
+        self.window_origin.get()
     }
 
     pub fn set_paste_target(&self, input: Option<InputSeam>) {
@@ -474,6 +497,10 @@ impl SelectionSeam {
 /// surface publishes in the same event pass. `false` leaves the keyboard as-is.
 pub type ContentTapSink = Rc<dyn Fn(u32, u32) -> bool>;
 
+/// Opens the pane menu at a window-space point: where a long press that selected nothing ended,
+/// or a secondary click landed. The seam is the one the point was read on.
+pub type PaneMenuSink = Rc<dyn Fn(&SelectionSeam, Point)>;
+
 /// `(up, col, row)`, one call per line step: the vocabulary `muxrd`'s scroll RPC speaks.
 pub type WheelSink = Rc<dyn Fn(bool, u32, u32)>;
 
@@ -485,12 +512,28 @@ pub fn terminal_surface<State: 'static>(
     chip: CopyChipView,
 ) -> StackView<State> {
     let armed = seam.clone();
-    stack()
-        .child(
-            GestureDetector::<State, _>(grid.selection(seam))
-                .on_long_press(move |_state: &mut State| armed.begin()),
-        )
-        .child(chip)
+    let held_seam = seam.clone();
+    let menu = seam.pane_menu();
+    let mut detector = GestureDetector::<State, _>(grid.selection(seam))
+        .on_long_press(move |_state: &mut State| armed.begin());
+    if let Some(sink) = menu {
+        // A long press that found no word is the pane menu's; the chip it would leave is dropped.
+        let (held, open) = (held_seam.clone(), Rc::clone(&sink));
+        detector = detector.on_long_press_end(move |_state: &mut State, end| {
+            if held.range().is_none() {
+                held.clear();
+                open(&held, end.global_position);
+            }
+        });
+        let clicked = held_seam;
+        detector = detector.on_secondary_tap(move |_state: &mut State, tap| {
+            sink(
+                &clicked,
+                clicked.window_origin() + tap.local_position.to_vec2(),
+            );
+        });
+    }
+    stack().child(detector).child(chip)
 }
 
 /// A recognised pinch's `Begin` steals the grid's gesture with a synthesized `Cancel`.
@@ -522,6 +565,8 @@ pub fn terminal_surface_with_pinch<State: 'static>(
 /// The only place naming `vt100`'s `(rows, cols)` order; everything above speaks `(cols, rows)`.
 pub struct TerminalEmulator {
     parser: vt100::Parser,
+    /// Rows of scrollback kept; [`adopt`](Self::adopt) keeps the capacity, not the rows.
+    scrollback: usize,
     /// Drained by whoever owns the feed, which turns it into `SIGWINCH`.
     pending_resize: Option<(u16, u16)>,
     fed_bytes: usize,
@@ -532,6 +577,7 @@ impl TerminalEmulator {
     pub fn new(cols: u16, rows: u16, scrollback: usize) -> Self {
         Self {
             parser: vt100::Parser::new(rows.max(1), cols.max(1), scrollback),
+            scrollback,
             pending_resize: None,
             fed_bytes: 0,
             fed_writes: 0,
@@ -570,6 +616,35 @@ impl TerminalEmulator {
         self.parser.screen_mut().set_size(rows, cols);
         self.pending_resize = Some((cols, rows));
         true
+    }
+
+    /// Shows `from`'s visible screen, at `from`'s size, in place of what this one held.
+    pub fn adopt(&mut self, from: &Self) {
+        let size = from.size();
+        if self.size() != size {
+            self.pending_resize = Some(size);
+        }
+        self.parser = from.redrawn(self.scrollback);
+    }
+
+    /// A copy of the visible screen, with no scrollback and nothing pending.
+    pub fn pictured(&self) -> Self {
+        let (cols, rows) = self.size();
+        Self {
+            parser: self.redrawn(0),
+            ..Self::new(cols, rows, 0)
+        }
+    }
+
+    fn redrawn(&self, scrollback: usize) -> vt100::Parser {
+        let (rows, cols) = self.screen().size();
+        let mut parser = vt100::Parser::new(rows, cols, scrollback);
+        if self.alternate_screen() {
+            // `state_formatted` leaves this mode out.
+            parser.process(b"\x1b[?1049h");
+        }
+        parser.process(&self.screen().state_formatted());
+        parser
     }
 
     pub fn take_pending_resize(&mut self) -> Option<(u16, u16)> {
@@ -754,6 +829,61 @@ mod tests {
         let mut emulator = TerminalEmulator::new(20, 4, 0);
         emulator.resize(0, 0);
         assert_eq!(emulator.size(), (1, 1), "never a zero-cell screen");
+    }
+
+    /// (contents, foreground, bold) of a cell.
+    fn inked(emulator: &TerminalEmulator, row: u16, col: u16) -> (String, vt100::Color, bool) {
+        let cell = emulator.screen().cell(row, col).expect("a cell");
+        (cell.contents().to_string(), cell.fgcolor(), cell.bold())
+    }
+
+    #[test]
+    fn a_copied_screen_keeps_text_attributes_cursor_and_modes_at_the_sources_size() {
+        let mut source = TerminalEmulator::new(20, 4, 0);
+        source.feed(b"plain\r\n\x1b[1;31mred\x1b[0m\x1b[?2004h\x1b[3;7H");
+        for copy in [source.pictured(), {
+            let mut other = TerminalEmulator::new(20, 4, 10);
+            other.feed(b"old text\x1b[?1049hmore");
+            other.adopt(&source);
+            assert_eq!(other.take_pending_resize(), None, "the size stood");
+            other
+        }] {
+            assert_eq!(copy.size(), (20, 4));
+            assert_eq!(copy.screen().contents(), source.screen().contents());
+            assert_eq!(
+                inked(&copy, 1, 0),
+                ("r".to_string(), vt100::Color::Idx(1), true)
+            );
+            assert_eq!(copy.screen().cursor_position(), (2, 6));
+            assert!(copy.screen().bracketed_paste());
+            assert!(!copy.alternate_screen());
+        }
+    }
+
+    #[test]
+    fn a_copy_of_an_alternate_screen_is_on_the_alternate_screen() {
+        let mut source = TerminalEmulator::new(20, 4, 0);
+        source.feed(b"shell\x1b[?1049h\x1b[Heditor");
+        let copy = source.pictured();
+        assert!(copy.alternate_screen());
+        assert_eq!(copy.screen().contents(), source.screen().contents());
+    }
+
+    #[test]
+    fn adopting_a_screen_of_another_size_takes_that_size_and_queues_the_resize() {
+        let mut source = TerminalEmulator::new(30, 6, 0);
+        source.feed(b"b's prompt");
+        let mut attach = TerminalEmulator::new(20, 4, 3);
+        attach.feed(b"a's prompt");
+        attach.adopt(&source);
+
+        assert_eq!(attach.size(), (30, 6));
+        assert_eq!(attach.screen().contents(), "b's prompt");
+        assert_eq!(attach.take_pending_resize(), Some((30, 6)));
+
+        attach.feed(&b"\r\n".repeat(20));
+        attach.parser.screen_mut().set_scrollback(usize::MAX);
+        assert_eq!(attach.screen().scrollback(), 3, "its own capacity");
     }
 
     #[test]

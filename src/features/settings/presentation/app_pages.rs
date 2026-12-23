@@ -5,11 +5,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use clean_signals_frust::{use_controller, use_failure_listener};
+use frust::icons::PANE_MARK;
 use frust::{
-    AnyView, Component, Either, Get, GetUntracked, NavigatorController, Set, View, WindowMetrics,
-    any, component, spawn_local, use_context,
+    AnyView, Component, Either, Get, GetUntracked, NavigatorController, ScrollController, Set,
+    View, WindowMetrics, any, component, spawn_local, use_context,
 };
 
+use super::workbench_prefs::{WorkbenchPrefsHandle, workbench_prefs, workbench_prefs_handle};
 use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller};
 use crate::failure::AppFailure;
@@ -18,7 +20,7 @@ use crate::features::connect::di::{
 };
 use crate::features::connect::domain::entities::SavedServer;
 use crate::features::connect::presentation::open_getting_started;
-use crate::features::pro::di::expect_pro_controller;
+use crate::features::pro::di::{expect_pro_controller, is_develop_build};
 use crate::features::pro::domain::entities::ServerLimitVerdict;
 use crate::features::pro::presentation::controller::{ProController, RestoreOutcome};
 use crate::features::pro::presentation::{
@@ -28,27 +30,34 @@ use crate::features::settings::di::{
     expect_auth_tokens_repository, expect_preferences_repository, expect_theme_selection,
 };
 use crate::features::settings::domain::entities::{
-    AppearancePrefs, CursorStyle, PollPrefs, font_size_label, refresh_label,
+    AppearancePrefs, CursorStyle, PollPrefs, WorkbenchPrefs, font_size_label, refresh_label,
 };
-use crate::responsive::Responsive;
+use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{
     Nav, PageMark, SETTINGS_ROUTE, THEME_CREDITS_ROUTE, THEME_ROUTE, add_server_location, app_nav,
 };
+use crate::stage_host::navigator_toggle;
 use crate::ui::dialogs::confirm_dialog;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::{SheetHandle, show_sheet};
-use crate::ui::themes;
+use crate::ui::themes::{self, ThemeMode};
 use crate::ui::toasts::app_toasts;
 
 use super::controller::{
     AppSettingsController, EpochFence, SavedServersController, saved_server_rows,
 };
+use super::pages::{connected_row, host_of};
+use super::theme_page::{Access, families, installed_info, pick_theme};
 use super::widgets::{
-    self, CardColumn, FontPicker, FontRow, Picker, PickerKind, RowAction, RowHost,
-    ServerSheetActions,
+    self, CardColumn, FontPicker, FontRow, Pane, Picker, PickerKind, RowAction, RowHost, Section,
+    ServerSheetActions, TerminalDetail,
 };
 
 const STORE_BUSY_TOAST: &str = "A store operation is already running";
+const WORKBENCH_PREVIEW_LABEL: &str = "Workbench layout (preview)";
+const WORKBENCH_PREVIEW_VALUE: &str = "develop builds, tablet windows";
+pub const SHOW_ALL_PANES_LABEL: &str = "Show all panes";
+pub const SHOW_ALL_PANES_VALUE: &str = "herdr and rex tabs, on the tablet layout";
 
 /// An estimate of everything outside the scroll band, not imported from `ui::sheet`'s private
 /// geometry; overestimating only shortens the band.
@@ -57,6 +66,8 @@ const SHEET_SCROLL_FLOOR_PX: f64 = 240.0;
 /// The Glyph list-row estimate. The band is a snapshot of `WindowMetrics` when the sheet opens,
 /// so a resize while it is open does not re-size it.
 const PICK_ROW_ESTIMATE_PX: f64 = 48.0;
+/// Where the theme picker starts in the terminal section, which a deep link to it scrolls to.
+const THEMES_SCROLL_PX: f64 = 740.0;
 
 fn sheet_band_height(metrics: &WindowMetrics, rows_height: f64) -> f64 {
     (metrics.size.height - SHEET_SCROLL_RESERVE_PX)
@@ -67,11 +78,36 @@ fn sheet_band_height(metrics: &WindowMetrics, rows_height: f64) -> f64 {
 type Group = (CardColumn, &'static str, Vec<AnyView<AppSettingsState>>);
 
 pub fn app_settings_page(overlays: NavigatorController<AppState>) -> impl View<AppState> {
-    component(AppSettingsScreen { overlays })
+    app_settings_page_at(overlays, None)
+}
+
+/// `section` is the route's `section` query value, which the workbench's two-pane layout reads.
+pub fn app_settings_page_at(
+    overlays: NavigatorController<AppState>,
+    section: Option<String>,
+) -> impl View<AppState> {
+    component(AppSettingsScreen {
+        overlays,
+        section,
+        themes: false,
+    })
 }
 
 pub struct AppSettingsScreen {
     overlays: NavigatorController<AppState>,
+    section: Option<String>,
+    /// The theme route: the terminal section, scrolled to the picker.
+    themes: bool,
+}
+
+impl AppSettingsScreen {
+    pub(super) fn at_themes(overlays: NavigatorController<AppState>) -> Self {
+        Self {
+            overlays,
+            section: None,
+            themes: true,
+        }
+    }
 }
 
 /// The navigation and connection the saved list was last read under; a change re-reads it.
@@ -80,6 +116,11 @@ type ServersSeen = (PageMark, Option<String>);
 pub struct AppSettingsState {
     pub actions: AppActions,
     servers_seen: Option<ServersSeen>,
+    scroll: ScrollController,
+    scrolled: bool,
+    catalog_requested: bool,
+    pub(super) theme_tab: ThemeMode,
+    theme_access: Access,
 }
 
 #[derive(Clone)]
@@ -88,6 +129,7 @@ pub struct AppActions {
     pub controller: Arc<AppSettingsController>,
     pub pro: Arc<ProController>,
     pub servers: ServerActions,
+    pub workbench: WorkbenchPrefsHandle,
 }
 
 /// Saved-server actions, needing the device's store and keyring but no connection.
@@ -121,6 +163,7 @@ impl Component for AppSettingsScreen {
         spawn_local(async move { pro_refresh.refresh().await });
 
         let servers = ServerActions::init(&self.overlays);
+        let controller_theme_id = controller.effective_theme_id();
 
         AppSettingsState {
             actions: AppActions {
@@ -128,15 +171,31 @@ impl Component for AppSettingsScreen {
                 controller,
                 pro,
                 servers,
+                workbench: workbench_prefs_handle(),
             },
             servers_seen: None,
+            scroll: ScrollController::new(),
+            scrolled: false,
+            catalog_requested: false,
+            theme_tab: themes::find(&controller_theme_id)
+                .or_else(|| themes::find(themes::MUXR_DARK_ID))
+                .map_or(ThemeMode::Dark, |info| info.mode),
+            theme_access: Access::Deciding,
         }
     }
 
     fn build(&self, state: &mut AppSettingsState) -> impl View<AppSettingsState> {
+        let responsive = Responsive::of(use_context::<WindowMetrics>());
+        if OnWorkbenchStage::of(use_context())
+            || (responsive.is_tablet() && workbench_prefs().enabled)
+        {
+            let colors = Palette::from_theme(&active_theme());
+            return Either::Left(self.stage(state, responsive, &colors));
+        }
         let appearance = state.actions.controller.appearance.get();
         let poll = state.actions.controller.poll.get();
         let restoring = state.actions.controller.restoring.get();
+        let workbench = state.actions.workbench.get();
         let entitlement = state.actions.pro.entitlement.get();
         let saved = state.actions.servers.controller.saved.get();
         let connected = state.actions.servers.connected_endpoint();
@@ -148,19 +207,28 @@ impl Component for AppSettingsScreen {
             .unwrap_or_default();
         let theme = active_theme();
         let colors = Palette::from_theme(&theme);
-        let responsive = Responsive::of(use_context::<WindowMetrics>());
 
+        let mut behaviour = widgets::poll_rows(&poll, &colors);
+        if responsive.is_tablet() {
+            behaviour.push(AppSettingsState::show_all_panes_row(workbench, &colors));
+        }
+        if is_develop_build() && responsive.is_tablet() {
+            behaviour.push(AppSettingsState::switch_row(
+                PANE_MARK,
+                WORKBENCH_PREVIEW_LABEL,
+                WORKBENCH_PREVIEW_VALUE,
+                workbench.enabled,
+                &colors,
+                |state: &mut AppSettingsState| state.actions.toggle_workbench(),
+            ));
+        }
         let mut groups: Vec<Group> = vec![
             (
                 CardColumn::Left,
                 "terminal",
                 widgets::appearance_rows(&appearance, theme_name, &colors),
             ),
-            (
-                CardColumn::Left,
-                "behaviour",
-                widgets::poll_rows(&poll, &colors),
-            ),
+            (CardColumn::Left, "behaviour", behaviour),
             (
                 CardColumn::Right,
                 widgets::PRO_GROUP_LABEL,
@@ -171,7 +239,7 @@ impl Component for AppSettingsScreen {
         groups.push((CardColumn::Left, "about", widgets::about_rows(&colors)));
 
         if responsive.is_tablet() {
-            return widgets::page_tone(
+            return Either::Right(widgets::page_tone(
                 Either::Left(widgets::card_grid(
                     groups,
                     responsive.is_full(),
@@ -179,7 +247,7 @@ impl Component for AppSettingsScreen {
                     &colors,
                 )),
                 &colors,
-            );
+            ));
         }
 
         let mut body = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
@@ -187,10 +255,128 @@ impl Component for AppSettingsScreen {
             body.push(any(widgets::group_label(label, &colors)));
             body.extend(rows);
         }
-        widgets::page_tone(
+        Either::Right(widgets::page_tone(
             Either::Right(widgets::phone_scroller(body, responsive.wide_clamp)),
             &colors,
-        )
+        ))
+    }
+}
+
+impl AppSettingsScreen {
+    /// The workbench stage's two-pane arrangement for one app section.
+    fn stage(
+        &self,
+        state: &mut AppSettingsState,
+        responsive: Responsive,
+        colors: &Palette,
+    ) -> AnyView<AppSettingsState> {
+        let (section, open) = if self.themes {
+            (Section::Terminal, true)
+        } else {
+            Section::of_app(self.section.as_deref())
+        };
+        let appearance = state.actions.controller.appearance.get();
+        let poll = state.actions.controller.poll.get();
+        let restoring = state.actions.controller.restoring.get();
+        let workbench = state.actions.workbench.get();
+        let entitlement = state.actions.pro.entitlement.get();
+        let saved = state.actions.servers.controller.saved.get();
+        let connected = state.actions.servers.connected_endpoint();
+        state.reread_servers_on_change(connected.clone());
+        state.theme_access = Access::of(&state.actions.pro);
+        let label = connected.as_deref().map(|endpoint| {
+            connected_row(&saved, Some(endpoint))
+                .map_or_else(|| host_of(endpoint), |server| server.label.clone())
+        });
+
+        let detail = match section {
+            Section::Terminal => {
+                if !state.catalog_requested {
+                    state.catalog_requested = true;
+                    let catalog = crate::fonts::catalog::font_catalog();
+                    spawn_local(async move { catalog.load().await });
+                }
+                let window_width = use_context::<WindowMetrics>().map_or(0.0, |m| m.size.width);
+                let layout = widgets::TerminalLayout::of(window_width, responsive.is_full());
+                if self.themes && !state.scrolled {
+                    state.scrolled = true;
+                    if !layout.side_by_side {
+                        state.scroll.jump_to(THEMES_SCROLL_PX);
+                    }
+                }
+                let fonts = state.actions.font_picker();
+                let catalogue = themes::all();
+                let current =
+                    installed_info(&catalogue, &state.actions.controller.effective_theme_id()).id;
+                let rows = widgets::terminal_rows(
+                    &TerminalDetail {
+                        prefs: &appearance,
+                        fonts: &fonts,
+                        tab: state.theme_tab,
+                        current_theme: current,
+                        themes: families(&catalogue, state.theme_tab)
+                            .into_iter()
+                            .flat_map(|(_, members)| members)
+                            .collect(),
+                        locked: state.theme_access != Access::Unlocked,
+                        pro: entitlement.is_pro(),
+                        layout,
+                    },
+                    colors,
+                );
+                widgets::scrolled(rows, Some(state.scroll.clone()))
+            }
+            Section::Behaviour => {
+                // The stage only exists on a Tablet-class window, however narrow its own column.
+                let mut extra = vec![AppSettingsState::show_all_panes_row(workbench, colors)];
+                if is_develop_build() {
+                    extra.push(AppSettingsState::switch_row(
+                        PANE_MARK,
+                        WORKBENCH_PREVIEW_LABEL,
+                        WORKBENCH_PREVIEW_VALUE,
+                        workbench.enabled,
+                        colors,
+                        |state: &mut AppSettingsState| state.actions.toggle_workbench(),
+                    ));
+                }
+                widgets::scrolled(widgets::behaviour_rows(&poll, extra, colors), None)
+            }
+            Section::Pro => {
+                widgets::scrolled(widgets::pro_rows(entitlement, restoring, colors), None)
+            }
+            Section::SavedServers => {
+                let (_, _, rows) = servers_group(&saved, connected.as_deref(), colors);
+                widgets::scrolled(rows, None)
+            }
+            Section::About => widgets::scrolled(widgets::about_rows(colors), None),
+            Section::Connection | Section::Tokens | Section::Lock => {
+                widgets::scrolled(Vec::new(), None)
+            }
+        };
+        let header = widgets::header_row(
+            section.title(),
+            section.subtitle(),
+            widgets::DETAIL_PAD_X,
+            colors,
+        );
+        let pane = Pane {
+            server_label: label.as_deref(),
+            selected: section,
+            detail_open: open,
+            full: responsive.is_full(),
+            navigator: navigator_toggle(),
+        };
+        let foot = label.is_some().then(|| {
+            widgets::lock_button(|state: &mut AppSettingsState| state.open_disconnect_dialog())
+        });
+        any(widgets::two_pane(
+            &pane,
+            &state.actions.servers.app_nav,
+            header,
+            detail,
+            foot,
+            colors,
+        ))
     }
 }
 
@@ -209,6 +395,37 @@ fn servers_group(saved: &[SavedServer], connected: Option<&str>, colors: &Palett
 }
 
 impl AppSettingsState {
+    fn show_all_panes_row(prefs: WorkbenchPrefs, colors: &Palette) -> AnyView<Self> {
+        Self::switch_row(
+            PANE_MARK,
+            SHOW_ALL_PANES_LABEL,
+            SHOW_ALL_PANES_VALUE,
+            prefs.show_all_panes,
+            colors,
+            |state: &mut AppSettingsState| state.actions.toggle_show_all_panes(),
+        )
+    }
+
+    fn open_disconnect_dialog(&self) {
+        let servers = &self.actions.servers;
+        super::pages::confirm_disconnect(
+            &servers.overlays,
+            Arc::clone(&servers.connection),
+            expect_keyring(),
+            servers.app_nav.clone(),
+        );
+    }
+
+    pub(super) fn pick_theme(&self, id: &'static str) {
+        pick_theme(
+            &self.actions.overlays,
+            &self.actions.controller,
+            &self.actions.pro,
+            self.theme_access,
+            id,
+        );
+    }
+
     /// A return to this page (a pop above it, a pushed add page closing) or a server switch
     /// re-reads the store, which another screen may have written; read off this build.
     fn reread_servers_on_change(&mut self, connected: Option<String>) {
@@ -304,7 +521,7 @@ impl AppActions {
     }
 
     /// An index outside the current list is dropped, never clamped, since a guess is unchosen.
-    fn pick(&self, kind: PickerKind, index: usize) {
+    pub(super) fn pick(&self, kind: PickerKind, index: usize) {
         let controller = Arc::clone(&self.controller);
         match kind {
             // Unreachable: the font family persists through `pick_font_family`.
@@ -368,7 +585,7 @@ impl AppActions {
     }
 
     /// Every read is tracked: a catalog landing or a download state change re-renders the rows.
-    fn font_picker(&self) -> FontPicker {
+    pub(super) fn font_picker(&self) -> FontPicker {
         let catalog = crate::fonts::catalog::font_catalog();
         let status = catalog.status();
         let stale = catalog.is_stale();
@@ -433,7 +650,7 @@ impl AppActions {
         }
     }
 
-    fn pick_font_family(&self, family: String) {
+    pub(super) fn pick_font_family(&self, family: String) {
         let controller = Arc::clone(&self.controller);
         let next = AppearancePrefs {
             font_family: family,
@@ -442,7 +659,7 @@ impl AppActions {
         spawn_local(async move { controller.set_appearance(next).await });
     }
 
-    fn download_font(&self, family: &str) {
+    pub(super) fn download_font(&self, family: &str) {
         let catalog = crate::fonts::catalog::font_catalog();
         let Some(entry) = catalog
             .entries_untracked()
@@ -459,6 +676,41 @@ impl AppActions {
         });
     }
 
+    /// Persists a size the stepper asked for; a value off the supported list is dropped.
+    pub(super) fn set_font_size(&self, px: u32) {
+        let Some(index) = AppearancePrefs::FONT_SIZES_PX
+            .iter()
+            .position(|supported| *supported == px)
+        else {
+            return;
+        };
+        self.pick(PickerKind::FontSize, index);
+    }
+
+    /// Persists a gap the stepper asked for; the store clamps it to the stepper's range.
+    pub(super) fn set_pane_gap(&self, px: u32) {
+        let controller = Arc::clone(&self.controller);
+        let next = AppearancePrefs {
+            pane_gap_px: px,
+            ..controller.appearance_untracked()
+        };
+        spawn_local(async move { controller.set_appearance(next).await });
+    }
+
+    /// Persists a padding the stepper asked for, clamped as the gap is.
+    pub(super) fn set_pane_inset(&self, px: u32) {
+        let controller = Arc::clone(&self.controller);
+        let next = AppearancePrefs {
+            pane_inset_px: px,
+            ..controller.appearance_untracked()
+        };
+        spawn_local(async move { controller.set_appearance(next).await });
+    }
+
+    pub(super) fn set_refresh(&self, index: usize) {
+        self.pick(PickerKind::LayoutRefresh, index);
+    }
+
     pub fn toggle_bell(&self) {
         let controller = Arc::clone(&self.controller);
         let current = controller.poll_untracked();
@@ -467,6 +719,34 @@ impl AppActions {
             ..current
         };
         spawn_local(async move { controller.set_poll_prefs(next).await });
+    }
+
+    /// Flips only the switch, keeping the live rail memory; the shell follows once it is stored.
+    pub fn toggle_workbench(&self) {
+        let current = self.workbench.get_untracked();
+        self.store_workbench(WorkbenchPrefs {
+            enabled: !current.enabled,
+            ..current
+        });
+    }
+
+    /// The stage's mirrors follow once it is stored.
+    pub fn toggle_show_all_panes(&self) {
+        let current = self.workbench.get_untracked();
+        self.store_workbench(WorkbenchPrefs {
+            show_all_panes: !current.show_all_panes,
+            ..current
+        });
+    }
+
+    fn store_workbench(&self, next: WorkbenchPrefs) {
+        let controller = Arc::clone(&self.controller);
+        let live = self.workbench;
+        spawn_local(async move {
+            if let Some(stored) = controller.set_workbench_prefs(next).await {
+                live.publish(stored);
+            }
+        });
     }
 
     pub fn restore_purchases(&self) {

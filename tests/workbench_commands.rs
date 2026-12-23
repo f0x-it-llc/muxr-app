@@ -1,0 +1,480 @@
+//! The workbench's hardware-keyboard commands, through the whole app at a tablet window with the
+//! workbench on: each chord is dispatched as a key event and the mock terminal's verb log (or the
+//! route, or the rail) says what it did.
+
+use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
+use frust::{AnyView, Component, GetUntracked, Set};
+use frust_core::RenderRoot;
+use frust_text::TextContext;
+use kurbo::{Point, Size};
+
+use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::settings::domain::entities::{
+    Orientation, RailMemory, RailState, WorkbenchPrefs,
+};
+use muxr::features::terminal::data::repositories::mock_terminal_repository::{
+    clear_verb_log_for_tests, verb_log_for_tests,
+};
+use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
+use muxr::routes::{BarTitle, MONITOR_ROUTE, SETTINGS_ROUTE, app_nav};
+use muxr::workbench::navigator::source::NavigatorSource;
+use muxr::workbench::presentation::workbench_prefs_handle;
+use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
+use muxr::{AppState, MuxrApp};
+
+mod support;
+use support::{
+    RecScene, frame_sized, metrics_at, node_centers_by_label, node_labels, node_values,
+    pump_frames, reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
+};
+
+const TABLET: Size = Size::new(1194.0, 834.0);
+const PHONE: Size = Size::new(390.0, 844.0);
+/// Portrait and still the Full band, so the rail is the remembered portrait state.
+const LARGE_PORTRAIT: Size = Size::new(1032.0, 1376.0);
+const DEADLINE: Duration = Duration::from_secs(5);
+/// Longer than the mock's own latency, so a verb that was going to land has.
+const QUIET: Duration = Duration::from_millis(400);
+/// A create's own settle delay (350 ms) and reload, past which the next verb is accepted.
+const SETTLE: Duration = Duration::from_millis(1_200);
+const SESSION: &str = "zellij:dev";
+const DEVBOX_TITLE: &str = "ed@devbox: ~";
+const NEW_TAB_SUBMIT_LABEL: &str = "Create";
+const INTERNAL_FAILURE_TOAST: &str = "Something went wrong";
+
+fn mock_target() -> ConnectTarget {
+    ConnectTarget {
+        host: "mock.example".to_string(),
+        port: 7777,
+        trust_mode: TrustMode::System,
+        label: "Mock rig".to_string(),
+        offer_credential: false,
+        token: zeroize::Zeroizing::new(String::new()),
+        remember: false,
+        fingerprint: None,
+    }
+}
+
+fn spend_cold_start() {
+    static SPENT: OnceLock<()> = OnceLock::new();
+    SPENT.get_or_init(|| {
+        let mut throwaway = MuxrApp.init();
+        let _ = MuxrApp.build(&mut throwaway);
+    });
+}
+
+type Logic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
+
+/// `Mod` as the framework resolves it: Command on Apple, Ctrl elsewhere.
+fn modifiers(shift: bool, alt: bool) -> Modifiers {
+    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+    Modifiers {
+        shift,
+        alt,
+        ctrl: !apple,
+        meta: apple,
+    }
+}
+
+fn chord(key: Key, shift: bool, alt: bool) -> InputEvent {
+    InputEvent::Key(KeyEvent {
+        key,
+        modifiers: modifiers(shift, alt),
+        repeat: false,
+    })
+}
+
+fn character(text: &str) -> Key {
+    Key::Character(text.to_string())
+}
+
+struct Harness {
+    root: RenderRoot<AppState, AnyView<AppState>>,
+    logic: Logic,
+    state: AppState,
+    tcx: TextContext,
+    size: Size,
+}
+
+impl Harness {
+    /// The workbench on at `size`, the seeded session attached on `/terminal`.
+    fn attached(size: Size) -> Self {
+        spend_cold_start();
+        reprovide_metrics(metrics_at(size.width, size.height));
+        let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
+        root.set_theme(Box::new(frust_glyph::baseline()));
+        let state = MuxrApp.init();
+        reprovide_metrics(metrics_at(size.width, size.height));
+        let mut h = Harness {
+            root,
+            logic: Box::new(|state: &mut AppState| AnyView::new(MuxrApp.build(state))),
+            state,
+            tcx: TextContext::new(),
+            size,
+        };
+        set_workbench(true);
+        h.frame();
+        expect_connection_controller().connect(mock_target());
+        app_nav().push(&format!("/terminal?session={SESSION}"));
+        h.settle();
+        h.pump_until("the seeded workspace", |h| {
+            node_values(&h.root).iter().any(|v| v == DEVBOX_TITLE)
+        });
+        clear_verb_log_for_tests();
+        h
+    }
+
+    fn frame(&mut self) -> RecScene {
+        frame_sized(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            self.size,
+        )
+    }
+
+    fn settle(&mut self) -> RecScene {
+        settle_sized(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            self.size,
+        )
+    }
+
+    fn pump(&mut self) {
+        pump_frames(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            1,
+        );
+    }
+
+    fn pump_until(&mut self, what: &str, done: impl Fn(&Harness) -> bool) {
+        let deadline = Instant::now() + DEADLINE;
+        while !done(self) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            self.pump();
+        }
+    }
+
+    fn pump_for(&mut self, span: Duration) {
+        let until = Instant::now() + span;
+        while Instant::now() < until {
+            self.pump();
+        }
+    }
+
+    /// Dispatches the chord with nothing focused, then lets whatever it started run.
+    fn press(&mut self, key: Key, shift: bool, alt: bool) {
+        self.root.event(&mut self.state, &chord(key, shift, alt));
+        self.settle();
+    }
+
+    fn logged(&self, verb: &str) -> bool {
+        verb_log_for_tests()
+            .iter()
+            .any(|entry| entry.starts_with(verb))
+    }
+
+    fn press_and_expect_verb(&mut self, key: Key, shift: bool, verb: &str) {
+        clear_verb_log_for_tests();
+        self.press(key, shift, false);
+        self.pump_until(verb, |h| h.logged(verb));
+        // The verb's own follow-up reload holds the controller's single flight a little longer.
+        self.pump_for(SETTLE);
+    }
+
+    fn shown(&self, label: &str) -> bool {
+        node_labels(&self.root).iter().any(|l| l == label)
+    }
+}
+
+fn title_of_route() -> Option<BarTitle> {
+    app_nav().bar().meta.map(|meta| meta.title)
+}
+
+#[test]
+fn split_right_and_down_record_their_verbs() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    h.press_and_expect_verb(character("d"), false, "split_pane:right");
+    h.press_and_expect_verb(character("d"), true, "split_pane:down");
+}
+
+#[test]
+fn close_pane_next_pane_and_a_tab_number_record_their_verbs() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+
+    h.press_and_expect_verb(character("]"), false, "focus_pane:");
+    h.press_and_expect_verb(character("["), false, "focus_pane:");
+
+    let third = debug_controller()
+        .expect("a terminal is mounted")
+        .tabs
+        .get_untracked()[2]
+        .tab_id;
+    h.press_and_expect_verb(character("3"), false, &format!("go_to_tab:{third}"));
+
+    h.press_and_expect_verb(character("w"), false, "close_pane:");
+}
+
+#[test]
+fn new_tab_opens_the_create_dialog_and_creating_reaches_the_controller() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    h.press(character("t"), false, false);
+    h.pump_until("the dialog", |h| h.shown(NEW_TAB_SUBMIT_LABEL));
+
+    let create = node_centers_by_label(&h.root, NEW_TAB_SUBMIT_LABEL)[0];
+    tap(&mut h.root, &mut h.state, create);
+    // The mock answers a tab create as unsupported: its toast proves the verb was sent.
+    h.pump_until("the create to be answered", |h| {
+        node_values(&h.root)
+            .iter()
+            .chain(node_labels(&h.root).iter())
+            .any(|text| text.contains(INTERNAL_FAILURE_TOAST))
+    });
+}
+
+#[test]
+fn the_navigator_and_focus_chords_change_the_laid_out_columns() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    assert!(h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL), "expanded");
+
+    h.press(character("\\"), false, false);
+    assert!(h.shown(STRIP_LABEL), "the strip stays");
+    assert!(!h.shown(NAVIGATOR_LABEL), "the navigator column closed");
+
+    h.press(character("\\"), false, false);
+    assert!(h.shown(NAVIGATOR_LABEL), "and opens again");
+
+    h.press(character("|"), true, false);
+    assert!(
+        !h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL),
+        "focus hides the rail"
+    );
+    h.press(character("|"), true, false);
+    assert!(h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL));
+}
+
+#[test]
+fn only_a_session_shows_the_navigator_column_and_the_memory_stays() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    let remembered = || workbench_prefs_handle().get_untracked().rail;
+    let before = remembered();
+    assert!(h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL));
+
+    h.press(character("m"), true, false);
+    assert!(app_nav().on_sessions());
+    assert!(h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL), "map");
+
+    app_nav().push(MONITOR_ROUTE);
+    h.settle();
+    assert!(h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL), "monitor");
+
+    app_nav().push(SETTINGS_ROUTE);
+    h.settle();
+    assert!(
+        h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL),
+        "settings"
+    );
+    assert_eq!(remembered(), before, "a mode change writes no memory");
+
+    app_nav().push(&format!("/terminal?session={SESSION}"));
+    h.settle();
+    assert!(h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL), "session");
+    assert_eq!(remembered(), before);
+}
+
+#[test]
+fn the_focus_chord_acts_on_the_portrait_rail_in_a_portrait_window() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(LARGE_PORTRAIT);
+    workbench_prefs_handle().publish(WorkbenchPrefs {
+        enabled: true,
+        rail: RailMemory::new(RailState::Strip, RailState::Expanded),
+        ..WorkbenchPrefs::default()
+    });
+    h.settle();
+    let rail = |o| workbench_prefs_handle().get_untracked().rail.get(o);
+
+    h.press(character("|"), true, false);
+    assert_eq!(
+        rail(Orientation::Portrait),
+        RailState::Hidden,
+        "focus hides the portrait rail"
+    );
+    assert_eq!(
+        rail(Orientation::Landscape),
+        RailState::Strip,
+        "landscape untouched"
+    );
+
+    h.press(character("|"), true, false);
+    assert_eq!(
+        rail(Orientation::Portrait),
+        RailState::Expanded,
+        "and brings it back"
+    );
+    assert_eq!(rail(Orientation::Landscape), RailState::Strip);
+}
+
+#[test]
+fn the_map_chord_lands_on_sessions_and_the_settings_chord_on_settings() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+
+    let frame_source = NavigatorSource::current().expect("the frame owns a source");
+    h.press(character("m"), true, false);
+    assert!(app_nav().on_sessions(), "the map is /sessions");
+    assert!(
+        NavigatorSource::current().is_some_and(|now| Rc::ptr_eq(&now, &frame_source)),
+        "the frame stayed mounted"
+    );
+
+    h.press(character(","), false, false);
+    assert_eq!(
+        title_of_route(),
+        Some(BarTitle::Fixed("server settings")),
+        "settings"
+    );
+}
+
+#[test]
+fn the_later_surfaces_only_raise_their_signals() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    let ui = WorkbenchUi::ensure();
+
+    h.press(character("k"), false, false);
+    assert!(ui.palette_open.get_untracked());
+    h.press(character("p"), false, false);
+    assert_eq!(ui.filter_focus_requests.get_untracked(), 1);
+    h.press(character("i"), false, false);
+    assert!(ui.inspector_open.get_untracked());
+}
+
+#[test]
+fn a_read_only_credential_splits_and_closes_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    expect_connection_controller().is_read_only.set(true);
+    h.settle();
+
+    h.press(character("d"), false, false);
+    h.press(character("d"), true, false);
+    h.press(character("w"), false, false);
+    h.pump_for(QUIET);
+
+    assert_eq!(verb_log_for_tests(), Vec::<String>::new());
+}
+
+#[test]
+fn a_focused_terminal_keeps_ctrl_c() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    debug_controller()
+        .expect("a terminal is mounted")
+        .enter_live();
+    h.settle();
+    h.settle();
+    let scene = h.frame();
+    assert!(debug_live_probe().is_some(), "a live pane is mounted");
+
+    let ink = frust_glyph::baseline()
+        .extension::<frust_glyph::GlyphInk>()
+        .copied()
+        .expect("the Glyph baseline carries GlyphInk");
+    let (origin, size) = scene
+        .fills
+        .iter()
+        .copied()
+        .find(|(_, _, color)| *color == ink.terminal_bg)
+        .map(|(origin, size, _)| (origin, size))
+        .expect("the live grid paints its own background");
+    // Left half of the grid: the pane the mock focuses already.
+    tap(
+        &mut h.root,
+        &mut h.state,
+        Point::new(origin.x + size.width * 0.1, origin.y + size.height * 0.2),
+    );
+    h.settle();
+    assert!(h.root.is_focus_active(), "the grid holds focus");
+    clear_verb_log_for_tests();
+
+    let ctrl_c = InputEvent::Key(KeyEvent {
+        key: character("c"),
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+        repeat: false,
+    });
+    // The pump drains the demo echo on its own, so the bytes themselves are asserted in
+    // `term_input`; here the focused grid must answer the key and no workbench verb may follow.
+    assert!(
+        h.root.event(&mut h.state, &ctrl_c).handled,
+        "the focused terminal handles Ctrl+C"
+    );
+    h.pump_for(QUIET);
+    assert_eq!(verb_log_for_tests(), Vec::<String>::new());
+
+    // `Mod+D` is Command+D on Apple, which a terminal leaves alone, and Ctrl+D elsewhere, which
+    // the focused terminal takes as the end-of-input byte before the shortcut table is asked.
+    h.root
+        .event(&mut h.state, &chord(character("d"), false, false));
+    h.settle();
+    h.pump_for(QUIET);
+    let split = h.logged("split_pane:right");
+    assert_eq!(
+        split,
+        cfg!(any(target_os = "macos", target_os = "ios")),
+        "verbs: {:?}",
+        verb_log_for_tests()
+    );
+}
+
+#[test]
+fn a_compact_mount_registers_none_of_the_shortcuts() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(PHONE);
+
+    for (key, shift, alt) in [
+        (character("d"), false, false),
+        (character("w"), false, false),
+        (character("3"), false, false),
+        (character("m"), true, false),
+        (character(","), false, false),
+        (Key::Named(NamedKey::Enter), true, false),
+    ] {
+        h.press(key, shift, alt);
+    }
+    h.pump_for(QUIET);
+
+    assert_eq!(verb_log_for_tests(), Vec::<String>::new());
+    assert!(!app_nav().on_sessions());
+    assert_eq!(title_of_route(), Some(BarTitle::Fixed("terminal")));
+}

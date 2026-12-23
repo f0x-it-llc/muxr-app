@@ -527,6 +527,8 @@ fn a_settings_change_reaches_the_live_panes_widget_inputs() {
                 font_size_px: 14,
                 cursor_style: SettingsCursorStyle::Underline,
                 theme_id: "muxr-dark".to_string(),
+                pane_gap_px: 12,
+                pane_inset_px: 6,
             })
             .await;
     }));
@@ -583,6 +585,8 @@ fn an_idle_poll_with_unchanged_prefs_writes_nothing() {
                 font_size_px: 14,
                 cursor_style: SettingsCursorStyle::Underline,
                 theme_id: "muxr-dark".to_string(),
+                pane_gap_px: 12,
+                pane_inset_px: 6,
             })
             .await;
     }));
@@ -2279,6 +2283,7 @@ fn streamed_agent(pane_id: u32, status: AgentStatus, change_seq: u64) -> AgentEn
         cwd: None,
         focused: false,
         change_seq,
+        state_since_unix_s: None,
     }
 }
 

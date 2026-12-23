@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Go to anything switcher</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#ffb627}a:hover{color:#ffd27a}
+.t{margin:0;font-size:12px;line-height:18px;white-space:pre;color:#c9c2ae;overflow:hidden}
+.r{display:flex;align-items:center;gap:10px;height:36px;padding:0 12px;border-radius:8px;font-size:13px;color:#f2ead9;text-decoration:none}
+.lbl{font-size:10px;letter-spacing:.12em;color:#948d78;text-transform:uppercase;padding:9px 12px 3px}
+.k{font-size:10px;padding:2px 6px;border-radius:4px;border:1px solid rgba(242,234,217,.18);color:#a39c88}
+.m{font-size:11px;color:#948d78}
+b{font-weight:500;color:#ffb627}
+</style>
+</helmet>
+<div style="width:1194px;height:834px;display:flex;position:relative;background:#10131a;color:#f2ead9;font-family:'JetBrains Mono',ui-monospace,monospace;overflow:hidden"><div style="width:56px;flex-shrink:0;position:relative"><dc-import name="Strip" mode="sessions" connect="{{ false }}" hint-size="56px,100%"></dc-import></div><div style="width:272px;flex-shrink:0;position:relative"><dc-import name="Nav" hint-size="272px,100%"></dc-import></div><main style="flex:1;min-width:0;display:flex;flex-direction:column"><div style="height:40px;flex-shrink:0;position:relative"><dc-import name="TabBar" rail="expanded" read-only="{{ false }}" inspector="{{ false }}" hint-size="100%,40px"></dc-import></div><div style="flex:1;min-height:0;position:relative"><dc-import name="SessionView" dim="{{ false }}" hint-size="100%,100%"></dc-import></div><div style="height:28px;flex-shrink:0;position:relative"><dc-import name="StatusLine" read-only="{{ false }}" keys="{{ false }}" state="live" hint-size="100%,28px"></dc-import></div></main>
+<div aria-hidden="true" style="position:absolute;inset:0;background:rgba(5,6,8,.62)"></div>
+<div role="dialog" aria-label="Go to anything" style="position:absolute;left:107px;top:64px;width:980px;height:660px;display:flex;flex-direction:column;background:#161a23;border:1px solid rgba(242,234,217,.18);border-radius:16px;box-shadow:0 30px 80px rgba(0,0,0,.6);overflow:hidden">
+  <div style="display:flex;align-items:center;gap:12px;height:56px;padding:0 18px;border-bottom:1px solid rgba(242,234,217,.09)">
+    <span style="color:#ffb627;font-size:16px">›</span>
+    <input aria-label="Go to" value="ag" style="flex:1;background:transparent;border:0;outline:0;color:#f2ead9;font-family:inherit;font-size:17px">
+    <span class="m">tabs, panes, agents, servers, actions</span>
+    <span class="k">esc</span>
+  </div>
+  <div style="flex:1;min-height:0;display:flex">
+    <div style="width:520px;flex-shrink:0;padding:4px 8px;display:flex;flex-direction:column;border-right:1px solid rgba(242,234,217,.09);overflow:hidden">
+      <div class="lbl">agents on precision</div>
+      <a href="Wb-Expanded.dc.html" class="r" style="background:rgba(255,182,39,.12)"><span style="color:#f5c860;width:14px">◆</span><span style="flex:1">claude · dev › <b>ag</b>ent</span><span class="m">pane 1</span><span style="font-size:11px;color:#f5c860;width:44px;text-align:right">2m</span></a>
+      <a href="#" class="r"><span style="color:#5ec8d8;width:14px">●</span><span style="flex:1">codex · herdr › api</span><span class="m">space work</span><span style="font-size:11px;color:#5ec8d8;width:44px;text-align:right">14m</span></a>
+      <a href="#" class="r"><span style="color:#5ec8d8;width:14px">●</span><span style="flex:1">claude · dev › tests</span><span class="m">pane 1</span><span style="font-size:11px;color:#5ec8d8;width:44px;text-align:right">1m</span></a>
+      <a href="#" class="r"><span style="color:#5fd88f;width:14px">✓</span><span style="flex:1">claude · session-1 › docs</span><span class="m">rex</span><span style="font-size:11px;color:#5fd88f;width:44px;text-align:right">6m</span></a>
+      <div class="lbl">tabs &amp; panes</div>
+      <a href="#" class="r"><span style="color:#948d78;width:14px;font-size:11px">⊟</span><span style="flex:1">dev › <b>ag</b>ent</span><span class="m">3 panes</span><span class="k">⌘2</span></a>
+      <a href="#" class="r"><span style="color:#948d78;width:14px;font-size:11px">⊟</span><span style="flex:1">ci-runner › st<b>ag</b>ing</span><span class="m">backend · switches server</span></a>
+      <div class="lbl">actions</div>
+      <a href="#" class="r"><span style="color:#948d78;width:14px">⇥</span><span style="flex:1">split right</span><span class="k">⌘D</span></a>
+      <a href="#" class="r"><span style="color:#948d78;width:14px">⇣</span><span style="flex:1">split down</span><span class="k">⇧⌘D</span></a>
+      <a href="#" class="r"><span style="color:#948d78;width:14px">◳</span><span style="flex:1">float pane</span><span class="k">⇧⌘F</span></a>
+      <a href="#" class="r"><span style="color:#948d78;width:14px">⊞</span><span style="flex:1">open map</span><span class="k">⇧⌘M</span></a>
+      <a href="#" class="r"><span style="color:#948d78;width:14px">⏏</span><span style="flex:1">detach session</span><span class="k">⇧⌘E</span></a>
+    </div>
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;padding:14px 16px;gap:12px;background:#10131a">
+      <div style="display:flex;align-items:center;gap:8px;font-size:11px;color:#a39c88"><span style="color:#f5c860">◆ needs you · 2m</span><span>·</span><span>dev › agent › pane 1</span></div>
+      <div aria-hidden="true" style="display:flex;gap:4px;height:64px">
+        <div style="flex:1.45;border-radius:4px;border:1.5px solid #ffb627;background:rgba(255,182,39,.12)"></div>
+        <div style="flex:1;display:flex;flex-direction:column;gap:4px"><div style="flex:1.25;border-radius:4px;background:#1e2330"></div><div style="flex:1;border-radius:4px;background:#1e2330"></div></div>
+      </div>
+      <div style="flex:1;min-height:0;border-radius:8px;background:#0c0f15;border:1px solid rgba(242,234,217,.09);padding:10px 12px;overflow:hidden">
+<p class="t"><span style="color:#5fd88f">⏺</span> Now the key bar needs the same</p>
+<p class="t">  ALPN guard on reconnect.</p>
+<p class="t"> </p>
+<p class="t" style="color:#f5c860">Edit file  …/presentation/keybar.rs</p>
+<p class="t" style="color:#ff8a8a">  118 -  reconnect(&amp;self.channel)</p>
+<p class="t" style="color:#5fd88f">  118 +  reconnect_with_alpn(…)</p>
+<p class="t"> </p>
+<p class="t">Do you want to make this edit?</p>
+<p class="t" style="color:#ffb627">❯ 1. Yes</p>
+<p class="t">  2. Yes, and don't ask again</p>
+<p class="t">  3. No (esc)</p>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button style="flex:1;height:42px;border-radius:8px;border:0;background:#ffb627;color:#10131a;font-family:inherit;font-size:12px;font-weight:700">send 1</button>
+        <button style="flex:1;height:42px;border-radius:8px;border:1px solid rgba(242,234,217,.18);background:#1e2330;color:#f2ead9;font-family:inherit;font-size:12px">send 2</button>
+        <button style="flex:1;height:42px;border-radius:8px;border:1px solid rgba(242,234,217,.18);background:transparent;color:#f2ead9;font-family:inherit;font-size:12px">send esc</button>
+      </div>
+      <div class="m">keys go straight to that pane; you stay where you are</div>
+    </div>
+  </div>
+  <div style="height:38px;display:flex;align-items:center;gap:18px;padding:0 18px;border-top:1px solid rgba(242,234,217,.09);font-size:11px;color:#948d78">
+    <span><span class="k">↑↓</span> move</span><span><span class="k">↵</span> open</span><span><span class="k">⌥↵</span> peek without opening</span><span><span class="k">⇥</span> section</span>
+  </div>
+</div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1194,"height":834}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

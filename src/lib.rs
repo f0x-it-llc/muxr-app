@@ -7,7 +7,9 @@ pub mod links;
 pub mod net;
 pub mod responsive;
 pub mod routes;
+pub mod stage_host;
 pub mod ui;
+pub mod workbench;
 
 mod shell;
 

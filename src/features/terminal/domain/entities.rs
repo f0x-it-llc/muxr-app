@@ -40,6 +40,8 @@ pub struct AgentMark {
     pub kind: String,
     pub name: Option<String>,
     pub status: AgentStatus,
+    /// Unix second the agent entered its status; `None` when unknown.
+    pub state_since_unix_s: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +63,8 @@ pub struct AgentEntry {
     pub focused: bool,
     /// Advances whenever the agent's state changes; larger is more recent.
     pub change_seq: u64,
+    /// Unix second the agent entered its status; `None` when unknown.
+    pub state_since_unix_s: Option<u64>,
 }
 
 impl AgentEntry {
@@ -77,6 +81,18 @@ impl AgentEntry {
             .or(self.title.as_deref())
             .or(self.cwd.as_deref())
     }
+}
+
+/// A bounded plain-text snapshot of one pane, read without attaching.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaneText {
+    /// The pane's last visible lines, top to bottom, without escape sequences.
+    pub lines: Vec<String>,
+    /// The pane's size in cells; 0 when the backend did not report it.
+    pub cols: u32,
+    pub rows: u32,
+    /// Text the pane shows was left out: lines past the cap, or bytes past a line's limit.
+    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -319,4 +335,108 @@ mod tests {
         assert_eq!(SplitDirection::Right.label(), "right");
         assert_eq!(SplitDirection::Down.label(), "down");
     }
+}
+
+/// One tab of the attached session as the mounted terminal reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachedTab {
+    pub index: u32,
+    pub name: String,
+    pub pane_titles: Vec<String>,
+    pub has_bell: bool,
+    pub is_active: bool,
+}
+
+/// The attached session as the mounted terminal sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachedView {
+    pub session_id: String,
+    pub tabs: Vec<AttachedTab>,
+}
+
+impl AttachedView {
+    pub fn from_terminal_tabs(session_id: &str, tabs: &[TabEntry]) -> AttachedView {
+        AttachedView {
+            session_id: session_id.to_string(),
+            tabs: tabs
+                .iter()
+                .map(|tab| AttachedTab {
+                    index: tab.index,
+                    name: tab.label.clone(),
+                    pane_titles: tab.panes.iter().map(|pane| pane.title.clone()).collect(),
+                    has_bell: tab.has_bell,
+                    is_active: tab.active,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What the workbench commands need to know about the mounted terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TerminalFacts {
+    pub read_only: bool,
+    pub pane_attached: bool,
+    pub has_pane: bool,
+}
+
+/// A command the workbench sends the mounted terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalCommand {
+    SplitRight,
+    SplitDown,
+    ZoomPane,
+    FloatPane,
+    ClosePane,
+    NextPane,
+    PreviousPane,
+    NewTab,
+    GoToTab(usize),
+    /// The tab whose `TabEntry::index` is this number. herdr numbers its tabs across spaces, so
+    /// a tab's number is not its position among the tabs shown.
+    GoToTabIndex(u32),
+    /// Moves to the tab at 0-based position `tab` and puts focus on its pane `pane`, as an agent
+    /// row's commit does.
+    FocusPane {
+        tab: u32,
+        pane: u32,
+    },
+    /// Opens the rename dialog of the tab at the 1-based position.
+    RenameTab(usize),
+    /// Opens the rename dialog of whichever tab is in front.
+    RenameActiveTab,
+    RenameSession,
+    Detach,
+    ToggleKeyBar,
+    /// The existing fullscreen request, which hides the surrounding chrome.
+    ToggleImmersive,
+}
+
+/// A tab as the tab bar shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabChip {
+    pub index: u32,
+    pub name: String,
+    /// The highest [`AgentStatus::priority`] among the tab's agents; `None` with no agent.
+    pub worst_agent_status: Option<AgentStatus>,
+    pub has_bell: bool,
+    pub active: bool,
+}
+
+/// What the stage's bars read of the mounted terminal. Reading it inside a build tracks the
+/// terminal's signals.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalChrome {
+    pub read_only: bool,
+    pub tabs: Vec<TabChip>,
+    /// Session, space and tab names, the ones that exist.
+    pub crumbs: Vec<String>,
+    /// One-based, among the active tab's panes.
+    pub pane_ordinal: Option<usize>,
+    /// Columns and rows of the live emulator, once the terminal page has published them.
+    pub grid: Option<(u16, u16)>,
+    pub key_bar_visible: bool,
+    pub immersive: bool,
+    /// `None` while no live feed reports one.
+    pub link: Option<crate::features::terminal::domain::feed::LinkStatus>,
 }

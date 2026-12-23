@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::authoring::text::FontStyle;
-use frust::authoring::{Rect, Size, WindowInsets};
+use frust::authoring::{Point, Rect, Size, WindowInsets};
 use frust::{
-    Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3, FlexView, Get,
-    GetUntracked, IconData, NavigatorController, PopResult, RwSignal, Set, SystemUiMode, View,
-    WindowMetrics, column, component, container, flexible, icons, inflexible, on_cleanup, row,
-    set_system_ui_mode, spawn_local, text, use_context,
+    AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3, FlexView,
+    GestureDetector, Get, GetUntracked, IconData, NavigatorController, Owner, PopResult, RwSignal,
+    Set, SystemUiMode, View, WindowMetrics, any, column, component, container, flexible, icons,
+    inflexible, on_cleanup, row, set_system_ui_mode, spawn_local, text, use_context,
 };
 use frust_glyph::{show_glyph_dialog, show_glyph_menu};
 
@@ -22,12 +22,18 @@ use crate::AppState;
 use crate::connection::{CAP_MOUSE_INPUT, ConnectionController, expect_connection_controller};
 use crate::failure::AppFailure;
 use crate::features::sessions::di::expect_sessions_repository;
-use crate::features::settings::di::expect_preferences_repository;
+use crate::features::settings::di::{expect_preferences_repository, workbench_prefs};
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
-use crate::features::terminal::di::expect_terminal_repository;
-use crate::features::terminal::domain::entities::{AgentEntry, PaneEntry, ScrollStep, TabEntry};
+use crate::features::terminal::di::{
+    self, Holding, adopt_terminal, arrangement_swap_announced, expect_terminal_repository,
+    park_terminal, register_mounted, stop_parked,
+};
+use crate::features::terminal::domain::entities::{
+    AgentEntry, AttachedView, PaneEntry, ScrollStep, SplitDirection, TabEntry, TerminalChrome,
+    TerminalCommand, TerminalFacts,
+};
 use crate::features::terminal::domain::feed::{LinkStatus, WheelKind};
-use crate::responsive::Responsive;
+use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{Nav, app_nav};
 use crate::ui::dialogs::name_input_dialog;
 use crate::ui::palette::{Palette, active_theme};
@@ -39,16 +45,27 @@ use crate::ui::topbar::{BAR_HEIGHT, icon_button};
 
 use super::actions::{AfterCommit, rail_view};
 use super::chrome::WRAP_PAD;
-use super::controller::{LiveSession, TerminalController, tab_shows_fullscreen};
+use super::controller::{LiveSession, TerminalController, pinch_opens_map, tab_shows_fullscreen};
 use super::keybar;
 use super::keyrail::{KeyRail, key_rail};
+use super::mirrors::{HandOver, PaneMirrorSnapshot, PaneMirrors};
+use super::pane_marks::{AreaCells, PaneGap};
 use super::term;
+use super::term::mirror_stage::{
+    MirrorStageView, PaneTileView, StagePane, StageSeam, StageSpec, TileBody,
+};
 use super::widgets::agents_section::{
     AgentsData, FocusedPane, PressAgent, agents_section, tree_split,
 };
 use super::widgets::card::{CardInk, card_body};
-use super::widgets::link_strip::{link_strip, no_pane_body};
+use super::widgets::link_strip::{
+    empty_stage_body, link_strip, no_pane_body, read_only_band, workbench_link_band,
+};
 use super::widgets::new_tab_dialog::new_tab_dialog;
+use super::widgets::pane_marks_view::{MarksInk, MarksSpec, PaneMarksView, now_unix_s};
+use super::widgets::pane_menu::{
+    PaneMenuChoice, PaneMenuFacts, pane_header, pane_menu, pane_menu_choice,
+};
 use super::widgets::rail::MiniActions;
 use super::widgets::side_sheet_tree::{
     PressMenu, RowTarget, TabPath, TreeActions, TreeData, TreeMode, TreeMutations,
@@ -59,6 +76,7 @@ use super::widgets::status::{
     terminal_menu_choice,
 };
 use super::widgets::util::{centered_row, h_gap, sized, stretch_column, v_gap};
+use super::workbench_keybar::{BarSpec, ExitPress, STAGE_FOOT, workbench_key_bar};
 
 /// `setTimeout(closeSheet, 260)` in the mock: the selection visibly moves before the sheet closes.
 pub(super) const SHEET_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(260);
@@ -76,6 +94,21 @@ const RENAME_PANE_TITLE: &str = "Rename pane";
 const DETACHED_TOAST: &str = "detached";
 /// The sheet has no disabled row state, so a row a read-only credential may not use says this.
 const READ_ONLY_TOAST: &str = "read-only session";
+
+/// The stage's padding around the pane frames, as the design's `padding:14px 8px 6px`.
+const STAGE_PAD_SIDE_PX: f64 = 8.0;
+const STAGE_PAD_TOP_PX: f64 = 14.0;
+const STAGE_PAD_BOTTOM_PX: f64 = 6.0;
+
+/// The grid's inset from the page: the stage padding, then `inset` inside the frame.
+pub(super) fn workbench_grid_insets(inset: PaneGap) -> EdgeInsets {
+    EdgeInsets {
+        left: STAGE_PAD_SIDE_PX + inset.side,
+        top: STAGE_PAD_TOP_PX + inset.top,
+        right: STAGE_PAD_SIDE_PX + inset.side,
+        bottom: STAGE_PAD_BOTTOM_PX + inset.bottom,
+    }
+}
 
 /// A gutter the stage animates to zero with `WRAP_PAD`, not a wider `WRAP_PAD`.
 const WIDE_WRAP_PAD_PX: f64 = 22.0;
@@ -101,9 +134,43 @@ pub struct TerminalScreen {
 pub struct TerminalState {
     pub actions: Actions,
     /// `Some` from the first `build` that observes `TerminalController::live`, never `None` again.
-    pub(super) live: Option<LiveSession>,
+    pub(super) live: Option<Rc<LiveSession>>,
     /// The phone's key rail; its `mux_open` outlives the rail's own mounts.
     pub rail: KeyRail,
+    holding: Rc<Holding>,
+    /// A session adopted from another page, taken by the first `build`.
+    adopted: Option<Rc<LiveSession>>,
+    /// What the mirror stage's last layout decided.
+    stage: StageSeam,
+    /// Bumped after a layout moved the grid's cells, so the next build forwards the resize.
+    stage_sized: RwSignal<u64>,
+    /// Whether the last build drew the mirror stage.
+    mirrored: bool,
+}
+
+impl Drop for TerminalState {
+    /// An arrangement swap parks the live state for the remounted page; any other unmount stops it.
+    fn drop(&mut self) {
+        if self.holding.owner.borrow().is_none() {
+            return;
+        }
+        if arrangement_swap_announced() {
+            park_terminal(Rc::clone(&self.holding));
+        } else {
+            stop_parked(&self.holding);
+        }
+    }
+}
+
+/// A child of the root owner, so it outlives the page that created it until stopped.
+fn detached_owner() -> Owner {
+    let Some(mut owner) = Owner::current() else {
+        return Owner::new();
+    };
+    while let Some(parent) = owner.parent() {
+        owner = parent;
+    }
+    owner.child()
 }
 
 /// One cloneable bundle: overlay pages get `&mut AppState` and cannot see [`TerminalState`].
@@ -122,6 +189,10 @@ pub struct Actions {
     grid_hooks: Rc<RefCell<Option<GridHooks>>>,
     tablet: Rc<Cell<bool>>,
     menu_anchor: Rc<Cell<Rect>>,
+    /// The window metrics the last build read: what the stage handed this page.
+    seen_metrics: Rc<Cell<Option<WindowMetrics>>>,
+    /// The tab whose focused pane is zoomed over its mirrors.
+    zoomed: RwSignal<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -129,6 +200,11 @@ pub struct LiveProbe {
     pub emulator: term::SharedEmulator,
     /// `None` on a real `muxrd` session.
     pub feed: Option<Rc<RefCell<DemoFeed>>>,
+    pub selection: term::SelectionSeam,
+    /// How many times the link band's Retry reached the session.
+    pub retries: Rc<Cell<u32>>,
+    /// The session's pane mirrors, for a suite to tick: a demo replay has no pump that would.
+    pub mirrors: Rc<RefCell<PaneMirrors>>,
 }
 
 pub fn debug_live_probe() -> Option<LiveProbe> {
@@ -136,6 +212,15 @@ pub fn debug_live_probe() -> Option<LiveProbe> {
         cell.borrow()
             .as_ref()
             .and_then(|actions| actions.live_probe.borrow().clone())
+    })
+}
+
+/// The metrics the mounted page last built under.
+pub fn debug_page_metrics() -> Option<WindowMetrics> {
+    TERMINAL_CHROME.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|actions| actions.seen_metrics.get())
     })
 }
 
@@ -185,6 +270,162 @@ pub fn debug_controller() -> Option<Arc<TerminalController>> {
     })
 }
 
+thread_local! {
+    /// The mounted terminal pages by [`Actions::id`], newest last. A page stacked under another
+    /// stays mounted and keeps rebuilding, but only the newest owns the navigator's attached view.
+    static MOUNT_ORDER: RefCell<Vec<(u64, Arc<TerminalController>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Every mounted terminal page's controller, oldest first; for the integration suites.
+#[doc(hidden)]
+pub fn mounted_controllers_for_tests() -> Vec<Arc<TerminalController>> {
+    MOUNT_ORDER.with(|order| {
+        order
+            .borrow()
+            .iter()
+            .map(|(_, controller)| Arc::clone(controller))
+            .collect()
+    })
+}
+
+fn is_top_mount(id: u64) -> bool {
+    MOUNT_ORDER.with(|order| order.borrow().last().is_some_and(|(top, _)| *top == id))
+}
+
+/// Publishes the attached session's tabs through [`crate::features::terminal::di`]; nothing
+/// happens while no workbench frame listens, nor while a newer terminal covers this mount.
+fn publish_attached_view(mount: u64, controller: &TerminalController, tabs: &[TabEntry]) {
+    if !is_top_mount(mount) {
+        return;
+    }
+    let Some(session_id) = controller.session_id() else {
+        return;
+    };
+    di::publish_attached_view(AttachedView::from_terminal_tabs(&session_id, tabs));
+}
+
+/// Takes `mount` off the order; the terminal it uncovered publishes again.
+fn leave_mount_order(mount: u64) {
+    let was_top = is_top_mount(mount);
+    let below = MOUNT_ORDER.with(|order| {
+        let mut order = order.borrow_mut();
+        order.retain(|(id, _)| *id != mount);
+        order.last().cloned()
+    });
+    if let (true, Some((id, controller))) = (was_top, below) {
+        let tabs = controller.tabs.get_untracked();
+        publish_attached_view(id, &controller, &tabs);
+    }
+}
+
+/// Only this mount's own publication: a successor terminal may already have published.
+fn withdraw_attached_view(session_id: &Option<String>) {
+    di::withdraw_attached_view(session_id.as_deref());
+}
+
+/// `None` unless a terminal is mounted on a session.
+pub fn terminal_facts() -> Option<TerminalFacts> {
+    let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone())?;
+    let controller = &actions.controller;
+    controller.session_id()?;
+    Some(TerminalFacts {
+        read_only: actions.read_only_untracked(),
+        pane_attached: controller.is_pane_attached(),
+        has_pane: controller.pane_in_front().is_some(),
+    })
+}
+
+/// `None` unless a terminal is mounted on a session. Tracked: read in a build, it wakes that build
+/// when the terminal's tabs, agents, link or key bar move.
+pub fn terminal_chrome() -> Option<TerminalChrome> {
+    let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone())?;
+    let controller = &actions.controller;
+    controller.session_id()?;
+    let pane_ordinal = controller.stage_pane_ordinal();
+    Some(TerminalChrome {
+        read_only: actions.read_only(),
+        tabs: controller.tab_chips(),
+        crumbs: controller.stage_crumb_labels(),
+        pane_ordinal,
+        grid: controller.grid_size(),
+        key_bar_visible: controller.key_bar_visible.get(),
+        immersive: controller.fullscreen.get(),
+        link: controller.link.get(),
+    })
+}
+
+/// `false` when no terminal is mounted. Verbs run detached; their outcome is the controller's own.
+pub fn run_terminal_command(command: TerminalCommand) -> bool {
+    let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) else {
+        return false;
+    };
+    let controller = Arc::clone(&actions.controller);
+    match command {
+        TerminalCommand::NewTab => actions.open_new_tab_dialog(),
+        TerminalCommand::RenameSession => actions.open_rename_dialog(),
+        TerminalCommand::Detach => actions.detach(),
+        TerminalCommand::SplitRight => spawn_local(async move {
+            controller.split(SplitDirection::Right).await;
+        }),
+        TerminalCommand::SplitDown => spawn_local(async move {
+            controller.split(SplitDirection::Down).await;
+        }),
+        // herdr and rex have no server zoom: with mirrors up it is this screen's own view.
+        TerminalCommand::ZoomPane if actions.can_zoom_locally() => actions.toggle_local_zoom(),
+        TerminalCommand::ZoomPane => spawn_local(async move {
+            controller.zoom_focused_pane().await;
+        }),
+        TerminalCommand::FloatPane => spawn_local(async move {
+            controller.toggle_focused_pane_floating().await;
+        }),
+        TerminalCommand::ClosePane => spawn_local(async move {
+            controller.close_focused_pane().await;
+        }),
+        TerminalCommand::NextPane => spawn_local(async move {
+            controller.focus_next_pane().await;
+        }),
+        TerminalCommand::PreviousPane => spawn_local(async move {
+            controller.focus_previous_pane().await;
+        }),
+        TerminalCommand::GoToTab(n) => spawn_local(async move {
+            controller.go_to_tab_index(n).await;
+        }),
+        TerminalCommand::GoToTabIndex(index) => spawn_local(async move {
+            controller.go_to_tab_numbered(index).await;
+        }),
+        TerminalCommand::FocusPane { tab, pane } => spawn_local(async move {
+            // `TabEntry::index` is the 1-based position; a `tab` is the 0-based one.
+            let key = controller
+                .tabs
+                .get_untracked()
+                .into_iter()
+                .find(|entry| entry.index == tab.saturating_add(1))
+                .map(|entry| entry.key);
+            if let Some(key) = key {
+                controller.commit_pane(key, pane, false).await;
+            }
+        }),
+        TerminalCommand::RenameTab(index) => {
+            let tabs = controller.tabs.get_untracked();
+            if let Some(tab) = tabs.iter().find(|tab| tab.index as usize == index) {
+                actions.open_rename_tab_dialog(tab.tab_id, &tab.label);
+            }
+        }
+        TerminalCommand::RenameActiveTab => {
+            if let Some(tab) = controller.active_tab_entry() {
+                actions.open_rename_tab_dialog(tab.tab_id, &tab.label);
+            }
+        }
+        TerminalCommand::ToggleKeyBar => {
+            let visible = &controller.key_bar_visible;
+            visible.set(!visible.get_untracked());
+        }
+        TerminalCommand::ToggleImmersive => actions.toggle_fullscreen(),
+    }
+    true
+}
+
 /// A press with no terminal screen mounted is ignored.
 pub fn open_terminal_menu(_state: &mut AppState) {
     let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone());
@@ -215,16 +456,35 @@ impl Component for TerminalScreen {
         let space = app_nav
             .param(crate::routes::TERMINAL_SPACE_QUERY_KEY)
             .filter(|value| !value.is_empty());
-        let controller = use_controller::<TerminalController, AppFailure>(move || {
-            TerminalController::new(
-                expect_terminal_repository(),
-                expect_sessions_repository(),
-                expect_preferences_repository(),
-                session.clone(),
-            )
-        });
-
-        controller.set_attach_target_in_space(space, tab, pane);
+        let view_only = app_nav
+            .param(crate::routes::TERMINAL_VIEW_QUERY_KEY)
+            .is_some_and(|value| value == crate::routes::TERMINAL_VIEW_ONLY);
+        let placement = app_nav.placement();
+        let adopted = adopt_terminal(&session, placement);
+        let swapped_in = adopted.is_some();
+        let (owner, controller, adopted_live) = match adopted {
+            Some((owner, held)) => (
+                owner,
+                Arc::clone(&held.controller),
+                held.live.borrow_mut().take(),
+            ),
+            None => {
+                let owner = detached_owner();
+                let controller = owner.with(|| {
+                    use_controller::<TerminalController, AppFailure>(move || {
+                        TerminalController::new(
+                            expect_terminal_repository(),
+                            expect_sessions_repository(),
+                            expect_preferences_repository(),
+                            session.clone(),
+                        )
+                    })
+                });
+                controller.set_attach_target_in_space(space, tab, pane);
+                controller.set_view_only(view_only);
+                (owner, controller, None)
+            }
+        };
 
         use_failure_listener(controller.core().failures(), |failure: AppFailure| {
             app_toasts().raise(&failure);
@@ -232,15 +492,21 @@ impl Component for TerminalScreen {
 
         // The one mock-vs-live decision: a session id with a live client mounts the grid from the start.
         let connection = expect_connection_controller();
-        if controller.session_id().is_some() && connection.client().is_some() {
+        if !swapped_in && controller.session_id().is_some() && connection.client().is_some() {
             controller.attach_live();
         }
 
-        let tablet = Responsive::of(use_context::<WindowMetrics>()).is_tablet();
+        // A narrow stage reads as a phone by its size, so the stage marker counts beside the class.
+        let on_stage = OnWorkbenchStage::of(use_context());
+        let tablet = on_stage || Responsive::of(use_context::<WindowMetrics>()).is_tablet();
         controller.set_docked(tablet);
 
-        let first_load = Arc::clone(&controller);
-        spawn_local(async move { first_load.load().await });
+        // The empty stage has no session whose workspace could load; asking would only fail.
+        let empty_stage = on_stage && controller.session_id().is_none();
+        if !swapped_in && !empty_stage {
+            let first_load = Arc::clone(&controller);
+            spawn_local(async move { first_load.load().await });
+        }
 
         let actions = Actions {
             id: NEXT_CHROME_ID.fetch_add(1, Ordering::Relaxed),
@@ -253,12 +519,20 @@ impl Component for TerminalScreen {
             grid_hooks: Rc::new(RefCell::new(None)),
             tablet: Rc::new(Cell::new(tablet)),
             menu_anchor: Rc::new(Cell::new(Rect::ZERO)),
+            seen_metrics: Rc::new(Cell::new(None)),
+            zoomed: RwSignal::new(None),
         };
         TERMINAL_CHROME.with(|cell| *cell.borrow_mut() = Some(actions.clone()));
+        MOUNT_ORDER.with(|order| {
+            order
+                .borrow_mut()
+                .push((actions.id, Arc::clone(&actions.controller)));
+        });
 
         // `on_cleanup` needs `Send + Sync`, which the `Rc`-backed `Nav` cannot satisfy.
         let bar_fullscreen = actions.app_nav.fullscreen();
         let id = actions.id;
+        let session_id = actions.controller.session_id();
         on_cleanup(move || {
             // Leaving fullscreen set would strand a hidden bar on the route below.
             bar_fullscreen.set(false);
@@ -270,13 +544,29 @@ impl Component for TerminalScreen {
                     *published = None;
                 }
             });
+            withdraw_attached_view(&session_id);
+            leave_mount_order(id);
         });
 
+        let holding = Rc::new(Holding {
+            session: actions.controller.session_id(),
+            placement,
+            owner: RefCell::new(Some(owner)),
+            controller: Arc::clone(&actions.controller),
+            live: RefCell::new(adopted_live.clone()),
+            born: Cell::new(0),
+        });
+        register_mounted(&holding);
         let rail = KeyRail::new().with_mux(actions.clone());
         TerminalState {
             actions,
             live: None,
             rail,
+            holding,
+            adopted: adopted_live,
+            stage: StageSeam::default(),
+            stage_sized: RwSignal::new(0),
+            mirrored: false,
         }
     }
 
@@ -286,11 +576,27 @@ impl Component for TerminalScreen {
         let controller = Arc::clone(&state.actions.controller);
 
         // Tracked, so whichever entry flipped `live` wakes this rebuild.
-        if controller.live.get() && state.live.is_none() {
-            let session = LiveSession::enter(&controller, &state.actions.connection);
+        let entering = controller.live.get() && state.live.is_none();
+        if entering {
+            let session = match state.adopted.take() {
+                Some(session) => session,
+                None => {
+                    let owner = state.holding.owner.borrow().clone();
+                    let entered = match owner {
+                        Some(owner) => owner
+                            .with(|| LiveSession::enter(&controller, &state.actions.connection)),
+                        None => LiveSession::enter(&controller, &state.actions.connection),
+                    };
+                    Rc::new(entered)
+                }
+            };
+            *state.holding.live.borrow_mut() = Some(Rc::clone(&session));
             *state.actions.live_probe.borrow_mut() = Some(LiveProbe {
                 emulator: Rc::clone(&session.emulator),
                 feed: session.feed.demo().map(Rc::clone),
+                selection: session.selection.clone(),
+                retries: Rc::clone(&session.retries),
+                mirrors: Rc::clone(&session.mirrors),
             });
 
             let on_content_tap: Option<term::ContentTapSink> = if controller.is_pane_attached() {
@@ -355,19 +661,34 @@ impl Component for TerminalScreen {
                 })
             };
             // Read-only is fixed for the mount, so this untracked read is the whole gate.
-            let on_pinch: Option<term::PinchSink> = if controller.is_pane_attached()
-                || state.actions.connection.is_read_only.get_untracked()
-            {
+            let fullscreen_blocked =
+                controller.is_pane_attached() || state.actions.read_only_untracked();
+            let map_pinch = OnWorkbenchStage::of(use_context())
+                || (Responsive::of(use_context::<WindowMetrics>()).is_tablet()
+                    && workbench_prefs().enabled);
+            let on_pinch: Option<term::PinchSink> = if fullscreen_blocked && !map_pinch {
                 None
             } else {
                 let controller = Arc::clone(&controller);
                 let selection = session.selection.clone();
                 Some(Rc::new(
                     move |intent: term::PinchIntent, focal: frust::authoring::Point| {
+                        let tab = controller.effective_tab_entry();
+                        if map_pinch
+                            && intent == term::PinchIntent::ExitFullscreen
+                            && pinch_opens_map(tab.as_ref())
+                        {
+                            frust::perform_haptic(frust::HapticFeedback::Selection);
+                            crate::routes::open_map();
+                            return;
+                        }
+                        if fullscreen_blocked {
+                            return;
+                        }
                         let Some(cell) = selection.cell_at(focal) else {
                             return;
                         };
-                        let Some(tab) = controller.effective_tab_entry() else {
+                        let Some(tab) = tab else {
                             return;
                         };
                         let Some((pane_id, is_plugin)) =
@@ -410,11 +731,18 @@ impl Component for TerminalScreen {
         let fullscreen = controller.fullscreen.get();
         let tabs = controller.tabs.get();
         let active = controller.active_tab.get();
+        // Tracked, so an agent change republishes with the tabs.
+        let _ = controller.agents.get();
+        publish_attached_view(state.actions.id, &controller, &tabs);
         let title = active_title(&tabs, &active);
         let link = controller.link.get();
         let pane_gone = link == Some(LinkStatus::PaneGone);
+        publish_grid(
+            &controller,
+            state.live.as_ref().map(|live| live.grid_size()),
+        );
         // Gates every control read-only refuses and puts the grid in its no-byte read-only mode.
-        let read_only = state.actions.connection.is_read_only.get();
+        let read_only = state.actions.read_only();
 
         let theme = active_theme();
         let colors = Palette::from_theme(&theme);
@@ -422,10 +750,28 @@ impl Component for TerminalScreen {
 
         // The gutters go to the stage, which animates them to zero itself.
         let responsive = Responsive::of(use_context::<WindowMetrics>());
-        let tablet = responsive.is_tablet();
+        // The workbench frame mounts only for the preference on a tablet-class window, but its
+        // stage can be narrow enough to read as a phone.
+        let on_stage = OnWorkbenchStage::of(use_context());
+        let tablet = on_stage || responsive.is_tablet();
+        let workbench = on_stage || (tablet && workbench_prefs().enabled);
+        let empty_stage = on_stage && controller.session_id().is_none();
         state.actions.tablet.set(tablet);
+        // With the attach's pane nowhere in the layout, the single grid stays.
+        let mirrors = (workbench && !pane_gone && state.live.is_some())
+            .then(|| controller.pane_mirrors.get())
+            .filter(|snapshot| snapshot.panes.iter().any(|pane| pane.attached));
+        let mirrored = mirrors.is_some();
+        // Read so a layout that moved the cells wakes the build that forwards the new size.
+        let _ = state.stage_sized.get();
+        if state.mirrored && !mirrored {
+            // Runs after this frame's layout, which gives the single grid its size back.
+            bump(state.stage_sized);
+        }
+        state.mirrored = mirrored;
         if let Some(metrics) = use_context::<WindowMetrics>() {
             state.actions.menu_anchor.set(bar_trailing_slot(&metrics));
+            state.actions.seen_metrics.set(Some(metrics));
         }
         if controller.set_docked(tablet) {
             let controller = Arc::clone(&controller);
@@ -448,8 +794,13 @@ impl Component for TerminalScreen {
             }
         };
 
+        let inset = if workbench {
+            PaneGap::of(controller.pane_inset_px.get())
+        } else {
+            PaneGap::NONE
+        };
         let body = match state.live.as_ref() {
-            Some(_) if pane_gone => EitherOf3::C(no_pane_body(!tablet)),
+            Some(_) if pane_gone => EitherOf3::C(Either::Left(no_pane_body(!tablet))),
             Some(session) => {
                 // Tracked: the pump's one write per wake repaints the live pane.
                 let generation = session.generation.get();
@@ -465,6 +816,9 @@ impl Component for TerminalScreen {
                 .input(session.input.clone())
                 .read_only(read_only)
                 .selection(session.selection.clone());
+                if mirrored {
+                    grid = grid.pinned(state.stage.interactive_pin());
+                }
                 let mut pinch = None;
                 if let Some(hooks) = state.actions.grid_hooks.borrow().clone() {
                     if let Some(sink) = hooks.on_content_tap {
@@ -479,69 +833,141 @@ impl Component for TerminalScreen {
                 if let Some(sink) = demo_copy_sink() {
                     chip = chip.copy_sink(sink);
                 }
-                EitherOf3::A(term::terminal_surface_with_pinch(
-                    session.selection.clone(),
-                    grid,
-                    chip,
-                    pinch,
-                ))
+                // Only the workbench stage has the menu; elsewhere the seam keeps its old gestures.
+                session.selection.set_pane_menu(workbench.then(|| {
+                    let actions = state.actions.clone();
+                    Rc::new(move |selection: &term::SelectionSeam, at: Point| {
+                        actions.open_pane_menu(at, selection);
+                    }) as term::PaneMenuSink
+                }));
+                let surface =
+                    term::terminal_surface_with_pinch(session.selection.clone(), grid, chip, pinch);
+                if workbench {
+                    let tab = controller.effective_tab_entry();
+                    let spec = MarksSpec {
+                        tab_fullscreen: tab.as_ref().is_some_and(tab_shows_fullscreen),
+                        floating_visible: tab
+                            .as_ref()
+                            .is_some_and(|tab| tab.floating_panes_visible),
+                        panes: tab.map(|tab| tab.panes).unwrap_or_default(),
+                        pane_attached: controller.is_pane_attached(),
+                        inset,
+                        dim: link == Some(LinkStatus::Reconnecting),
+                        now_unix_s: now_unix_s(),
+                        ink: MarksInk::from_palette(&colors),
+                    };
+                    if let Some(snapshot) = mirrors.as_ref() {
+                        let stage = mirror_stage(state, session, snapshot, surface, spec);
+                        EitherOf3::A(any(stage))
+                    } else {
+                        let marks = PaneMarksView {
+                            seam: session.selection.clone(),
+                            spec,
+                            placed: None,
+                        };
+                        EitherOf3::A(any(frust::stack().child(surface).child(marks)))
+                    }
+                } else {
+                    EitherOf3::A(surface)
+                }
             }
+            None if empty_stage => EitherOf3::C(Either::Right(empty_stage_body())),
             None => EitherOf3::B(card_body(lines, epoch, &ink)),
         };
 
-        let crumbs = if tablet && responsive.is_full() {
-            controller.crumb_labels()
-        } else {
-            Vec::new()
-        };
-        let panes = (fullscreen && !tablet).then(|| {
-            PanesControl::new(|state: &mut TerminalState| state.actions.open_sheet())
-                .with_attention(controller.has_blocked_agent())
-        });
-        let mut card_children = vec![inflexible(status_row(
-            &title,
-            &crumbs,
-            StatusOptions {
-                fullscreen,
-                read_only,
-                panes,
-            },
-            &colors,
-            &ink,
-            toggle_fullscreen,
-        ))];
-        if let Some(strip) = link_strip(link, &colors, &ink) {
-            card_children.push(inflexible(strip));
-        }
-        card_children.push(flexible(1, body));
-
-        let card =
-            FlexView::new(Axis::Vertical, card_children).cross_axis(CrossAxisAlignment::Stretch);
-
-        let stage =
-            super::chrome::terminal_stage(card, fullscreen, gutters, ink.card, ink.card_border);
-
-        // Outside the stage, so the bar band never flashes the shell's clear colour.
-        let page = container(stage).fill(colors.void);
-        let page = if tablet {
-            let mini = fullscreen || !responsive.is_full();
-            let rail = rail_view(&state.actions, mini, fullscreen, read_only, link);
-            Either::Left(
-                row()
-                    .child(rail)
-                    .flex(1, page)
+        let page: AnyView<TerminalState> = if workbench {
+            let schedule = controller.reconnect.get();
+            let mut column_children = Vec::new();
+            if read_only && !empty_stage {
+                column_children.push(inflexible(read_only_band()));
+            }
+            if let Some(band) = workbench_link_band(link, schedule) {
+                column_children.push(inflexible(band));
+            }
+            column_children.push(flexible(
+                1,
+                // The pane's title stays readable to assistive tech though no row draws it.
+                frust::Padding(
+                    // Each mirrored frame insets its own content.
+                    workbench_grid_insets(if mirrored { PaneGap::NONE } else { inset }),
+                    frust::semantics(body).value(title.clone()),
+                ),
+            ));
+            any(container(
+                FlexView::new(Axis::Vertical, column_children)
                     .cross_axis(CrossAxisAlignment::Stretch),
             )
+            .fill(colors.void))
         } else {
-            Either::Right(page)
+            let crumbs = if tablet && responsive.is_full() {
+                controller.crumb_labels()
+            } else {
+                Vec::new()
+            };
+            let panes = (fullscreen && !tablet).then(|| {
+                PanesControl::new(|state: &mut TerminalState| state.actions.open_sheet())
+                    .with_attention(controller.has_blocked_agent())
+            });
+            let mut card_children = vec![inflexible(status_row(
+                &title,
+                &crumbs,
+                StatusOptions {
+                    fullscreen,
+                    read_only,
+                    panes,
+                },
+                &colors,
+                &ink,
+                toggle_fullscreen,
+            ))];
+            if let Some(strip) = link_strip(link, &colors, &ink) {
+                card_children.push(inflexible(strip));
+            }
+            card_children.push(flexible(1, body));
+
+            let card = FlexView::new(Axis::Vertical, card_children)
+                .cross_axis(CrossAxisAlignment::Stretch);
+
+            let stage =
+                super::chrome::terminal_stage(card, fullscreen, gutters, ink.card, ink.card_border);
+
+            // Outside the stage, so the bar band never flashes the shell's clear colour.
+            let page = container(stage).fill(colors.void);
+            let page: AnyView<TerminalState> = if tablet {
+                let mini = fullscreen || !responsive.is_full();
+                let rail = rail_view(&state.actions, mini, fullscreen, read_only, link);
+                any(row()
+                    .child(rail)
+                    .flex(1, page)
+                    .cross_axis(CrossAxisAlignment::Stretch))
+            } else {
+                any(page)
+            };
+            page
         };
 
         match state.live.as_ref() {
             Some(session) => {
-                let bar = if tablet {
+                let bar = if workbench {
+                    let home = use_context::<WindowInsets>()
+                        .map(|insets| insets.view_padding.bottom)
+                        .unwrap_or(0.0);
+                    let spec = BarSpec {
+                        toggled_on: controller.key_bar_visible.get(),
+                        available: !pane_gone,
+                        lap: STAGE_FOOT + home,
+                    };
+                    EitherOf3::A(workbench_key_bar::<TerminalState>(
+                        spec,
+                        controller.fn_row_visible,
+                        &session.input,
+                        &state.rail,
+                        fullscreen.then(|| Rc::new(toggle_fullscreen) as ExitPress<TerminalState>),
+                    ))
+                } else if tablet {
                     let shown = controller.key_bar_visible.get() && !read_only && !pane_gone;
                     let fn_row = controller.fn_row_visible;
-                    Either::Left(keybar::tablet_key_bar(
+                    EitherOf3::B(keybar::tablet_key_bar(
                         shown,
                         responsive.band,
                         fn_row,
@@ -555,7 +981,7 @@ impl Component for TerminalScreen {
                         && !pane_gone;
                     // Tracked here too: the context key reads the alternate screen in this build.
                     let _generation = session.generation.get();
-                    Either::Right(key_rail(keyboard_up, &session.input, &state.rail))
+                    EitherOf3::C(key_rail(keyboard_up, &session.input, &state.rail))
                 };
                 Either::Left(
                     column()
@@ -567,6 +993,197 @@ impl Component for TerminalScreen {
             None => Either::Right(page),
         }
     }
+}
+
+/// Deferred a tick, out of the build or layout that asked.
+fn bump(signal: RwSignal<u64>) {
+    spawn_local(async move {
+        if let Some(count) = signal.try_get_untracked() {
+            let _ = signal.try_set(count.wrapping_add(1));
+        }
+    });
+}
+
+/// What a tap on a mirror tile exchanges with the interactive grid while its focus verb is out.
+#[derive(Clone)]
+struct StageExchange {
+    controller: Arc<TerminalController>,
+    mirrors: Rc<RefCell<PaneMirrors>>,
+    emulator: term::SharedEmulator,
+    generation: RwSignal<u64>,
+    selection: term::SelectionSeam,
+}
+
+impl StageExchange {
+    fn new(controller: &Arc<TerminalController>, session: &LiveSession) -> Self {
+        Self {
+            controller: Arc::clone(controller),
+            mirrors: Rc::clone(&session.mirrors),
+            emulator: Rc::clone(&session.emulator),
+            generation: session.generation,
+            selection: session.selection.clone(),
+        }
+    }
+
+    fn hand_over(&self, pane_id: u32) -> Option<HandOver> {
+        let handed = self
+            .mirrors
+            .borrow_mut()
+            .hand_over(pane_id, &self.emulator)?;
+        self.repaint();
+        Some(handed)
+    }
+
+    fn give_back(&self, handed: HandOver) {
+        if self.mirrors.borrow_mut().give_back(handed, &self.emulator) {
+            self.repaint();
+        }
+    }
+
+    fn repaint(&self) {
+        self.selection.clear();
+        if let Some(generation) = self.generation.try_get_untracked() {
+            let _ = self.generation.try_set(generation + 1);
+        }
+        self.controller
+            .publish_mirrors(&mut self.mirrors.borrow_mut());
+    }
+}
+
+/// The stage for a tab with mirrors: `surface` in the attached pane's frame, a tile in each other
+/// one, and the marks over them all.
+fn mirror_stage(
+    state: &TerminalState,
+    session: &LiveSession,
+    snapshot: &PaneMirrorSnapshot,
+    surface: AnyView<TerminalState>,
+    mut marks: MarksSpec,
+) -> MirrorStageView<TerminalState> {
+    let actions = &state.actions;
+    let controller = &actions.controller;
+    let theme = active_theme();
+    // Tracked: mirror output wakes this build; each tile reshapes on its own pane's generation.
+    let _wake = controller.mirror_frames.get();
+    let font_size = controller.font_size.get();
+    let family = controller.font_family.get();
+    marks.panes.retain(|pane| !pane.is_plugin);
+
+    let panes: Vec<StagePane> = snapshot
+        .panes
+        .iter()
+        .map(|pane| StagePane {
+            pane_id: pane.pane_id,
+            at: AreaCells {
+                x: pane.rect.x,
+                y: pane.rect.y,
+                cols: pane.rect.cols,
+                rows: pane.rect.rows,
+            },
+            attached: pane.attached,
+            title: pane.title.clone(),
+            agent: marks
+                .panes
+                .iter()
+                .find(|entry| entry.id == pane.pane_id)
+                .and_then(|entry| entry.agent.clone()),
+        })
+        .collect();
+
+    let mut children = vec![surface];
+    for pane in snapshot.panes.iter().filter(|pane| !pane.attached) {
+        let pane_id = pane.pane_id;
+        let body = match (pane.seed, session.mirror_emulator(pane_id)) {
+            _ if pane.unmirrored => TileBody::NotShown,
+            (Some(_), Some(emulator)) => TileBody::Mirror(Box::new(
+                term::terminal_grid(
+                    emulator,
+                    session.mirror_generation(pane_id),
+                    term::terminal_palette(&theme),
+                    font_size,
+                )
+                .cursor(controller.cursor_style.get())
+                .font_family(family.clone())
+                .label(pane.title.clone())
+                .read_only(true)
+                .pinned(state.stage.mirror_pin()),
+            )),
+            _ => TileBody::Waiting,
+        };
+        let origin = state.stage.tile_origin(pane_id);
+        let tile = PaneTileView {
+            body,
+            inset: marks.inset,
+            fill: marks.ink.notch,
+            ink: marks.ink.title,
+            origin: Rc::clone(&origin),
+        };
+        let exchange = StageExchange::new(controller, session);
+        let (held, held_seam) = (actions.clone(), session.selection.clone());
+        let (clicked, clicked_seam) = (actions.clone(), session.selection.clone());
+        children.push(any(GestureDetector::<TerminalState, _>(tile)
+            .on_tap(move |_state: &mut TerminalState| {
+                let exchange = exchange.clone();
+                spawn_local(async move {
+                    // The commit, not the grid's tap: a reconnect has to resume at this pane.
+                    let controller = &exchange.controller;
+                    let tab_key = controller.active_tab.get_untracked();
+                    controller
+                        .commit_pane_handing_over(
+                            tab_key,
+                            pane_id,
+                            || exchange.hand_over(pane_id),
+                            |handed| exchange.give_back(handed),
+                        )
+                        .await;
+                });
+            })
+            // Wired so a held press is not also a tap; the menu opens where it lifts.
+            .on_long_press(|_state: &mut TerminalState| {
+                frust::perform_haptic(frust::HapticFeedback::Selection);
+            })
+            .on_long_press_end(move |_state: &mut TerminalState, end| {
+                held.open_pane_menu_for(end.global_position, &held_seam, pane_id);
+            })
+            .on_secondary_tap(move |_state: &mut TerminalState, tap| {
+                let at = origin.get() + tap.local_position.to_vec2();
+                clicked.open_pane_menu_for(at, &clicked_seam, pane_id);
+            })));
+    }
+    let zoomed = actions
+        .zoomed
+        .get()
+        .is_some_and(|tab| tab == controller.active_tab.get());
+    let spec = StageSpec {
+        area: (snapshot.area.cols, snapshot.area.rows),
+        panes,
+        separation: f64::from(controller.pane_gap_px.get()),
+        inset: marks.inset,
+        family,
+        font_size: controller.font_size.get(),
+        solo: zoomed || marks.tab_fullscreen,
+    };
+    children.push(any(PaneMarksView {
+        seam: session.selection.clone(),
+        spec: marks,
+        placed: Some(Rc::clone(&state.stage.marks)),
+    }));
+    let sized = state.stage_sized;
+    MirrorStageView {
+        children,
+        spec,
+        seam: state.stage.clone(),
+        on_sized: Rc::new(move || bump(sized)),
+    }
+}
+
+/// Deferred a tick: the stage's bars read the size, and a write inside this build would wake them
+/// into a rebuild of the page that is still building.
+fn publish_grid(controller: &Arc<TerminalController>, grid: Option<(u16, u16)>) {
+    if controller.grid_size() == grid {
+        return;
+    }
+    let controller = Arc::clone(controller);
+    spawn_local(async move { controller.publish_grid_size(grid) });
 }
 
 fn active_title(tabs: &[TabEntry], active: &str) -> String {
@@ -704,6 +1321,32 @@ fn restore_system_ui() {
 }
 
 impl Actions {
+    /// The credential is read-only, or this attach was asked to watch only.
+    pub fn read_only(&self) -> bool {
+        self.connection.is_read_only.get() || self.controller.is_view_only()
+    }
+
+    /// [`Self::read_only`] without subscribing, for press handlers.
+    pub fn read_only_untracked(&self) -> bool {
+        self.connection.is_read_only.get_untracked() || self.controller.is_view_only()
+    }
+
+    fn can_zoom_locally(&self) -> bool {
+        self.controller.is_pane_attached()
+            && !self
+                .controller
+                .pane_mirrors
+                .get_untracked()
+                .panes
+                .is_empty()
+    }
+
+    fn toggle_local_zoom(&self) {
+        let tab = self.controller.active_tab.get_untracked();
+        let zoomed = self.zoomed.get_untracked().as_ref() == Some(&tab);
+        self.zoomed.set((!zoomed).then_some(tab));
+    }
+
     /// The flag outlives this screen, so `init`'s [`on_cleanup`] clears it on unmount.
     pub fn toggle_fullscreen(&self) {
         let on = self.controller.toggle_fullscreen();
@@ -741,7 +1384,7 @@ impl Actions {
         }
         let controller = Arc::clone(&self.controller);
         let id = id.to_string();
-        let can_create = !self.connection.is_read_only.get_untracked();
+        let can_create = !self.read_only_untracked();
         spawn_local(async move {
             controller.expand_space(id.clone()).await;
             // Every read is `try_*`: the screen can unmount across either await, and a plain read of a
@@ -894,7 +1537,7 @@ impl Actions {
     /// credential is refused here: the row stays and says why.
     pub fn open_rename_dialog(&self) {
         // Untracked throughout: a press handler has no reactive owner on desktop.
-        if self.connection.is_read_only.get_untracked() {
+        if self.read_only_untracked() {
             app_toasts().show(READ_ONLY_TOAST);
             return;
         }
@@ -1026,6 +1669,169 @@ impl Actions {
         );
     }
 
+    /// The workbench's pane menu at a window point. It targets the pane under the point, or the
+    /// one in front when the point maps to none, and focuses it before a verb that acts on the
+    /// focused pane. Read-only and pane-attached backends drop the rows they refuse.
+    pub(super) fn open_pane_menu(&self, at: Point, selection: &term::SelectionSeam) {
+        let controller = &self.controller;
+        let Some(tab) = controller.effective_tab_entry() else {
+            return;
+        };
+        let pane_attached = controller.is_pane_attached();
+        let origin = selection.window_origin();
+        let hit = (!pane_attached && !tab_shows_fullscreen(&tab))
+            .then(|| selection.cell_at(Point::new(at.x - origin.x, at.y - origin.y)))
+            .flatten()
+            .and_then(|cell| resolve_tapped_pane(&tab, u32::from(cell.col), u32::from(cell.row)));
+        // With mirrors up this grid is the attach's pane, wherever the multiplexer's focus is.
+        let own = controller
+            .pane_mirrors
+            .get_untracked()
+            .panes
+            .iter()
+            .find(|pane| pane.attached)
+            .map(|pane| pane.pane_id);
+        let front = || {
+            own.and_then(|id| {
+                tab.panes
+                    .iter()
+                    .find(|pane| pane.id == id && !pane.is_plugin)
+            })
+            .or_else(|| tab.panes.iter().find(|pane| pane.focused))
+        };
+        let Some(target) = hit.or_else(front).or(tab.panes.first()) else {
+            return;
+        };
+        self.show_pane_menu(at, selection, &tab, target, pane_attached, true);
+    }
+
+    /// The menu for a mirrored pane: it has no selection of its own, and a paste would land in the
+    /// attached pane, so it offers neither.
+    fn open_pane_menu_for(&self, at: Point, selection: &term::SelectionSeam, pane_id: u32) {
+        let controller = &self.controller;
+        let Some(tab) = controller.effective_tab_entry() else {
+            return;
+        };
+        let Some(target) = tab
+            .panes
+            .iter()
+            .find(|pane| pane.id == pane_id && !pane.is_plugin)
+        else {
+            return;
+        };
+        let pane_attached = controller.is_pane_attached();
+        self.show_pane_menu(at, selection, &tab, target, pane_attached, false);
+    }
+
+    /// `own_grid` is whether `selection` belongs to the target's grid.
+    fn show_pane_menu(
+        &self,
+        at: Point,
+        selection: &term::SelectionSeam,
+        tab: &TabEntry,
+        target: &PaneEntry,
+        pane_attached: bool,
+        own_grid: bool,
+    ) {
+        let ordinal = tab
+            .panes
+            .iter()
+            .position(|pane| pane.id == target.id && pane.is_plugin == target.is_plugin)
+            .map_or(1, |at| at + 1);
+        let read_only = self.read_only_untracked();
+        let facts = PaneMenuFacts {
+            header: pane_header(ordinal, &target.title),
+            has_selection: own_grid && selection.range().is_some(),
+            can_paste: own_grid && !read_only && selection.can_paste(),
+            read_only,
+            pane_attached,
+        };
+        // With mirrors up the attach can sit off the multiplexer's focus, so it follows the
+        // menu's pane even where that pane already has the focus.
+        let off_attach = self
+            .controller
+            .pane_mirrors
+            .get_untracked()
+            .panes
+            .iter()
+            .any(|pane| pane.attached && pane.pane_id != target.id);
+        let focus =
+            (!target.focused || off_attach).then(|| (tab.key.clone(), target.id, target.is_plugin));
+        let renaming = (target.id, target.is_plugin, target.title.clone());
+        let (entries, decode) = (facts.clone(), facts);
+        let (actions, selection) = (self.clone(), selection.clone());
+        let anchor = Rect::new(at.x, at.y, at.x + 1.0, at.y + 1.0);
+        show_glyph_menu(
+            &self.overlays,
+            anchor,
+            move || pane_menu(&entries),
+            move |_app: &mut AppState, result: PopResult| {
+                if let Some(choice) = result
+                    .take::<usize>()
+                    .and_then(|index| pane_menu_choice(&decode, index))
+                {
+                    actions.run_pane_choice(choice, &selection, focus.clone(), &renaming);
+                }
+            },
+        );
+    }
+
+    fn run_pane_choice(
+        &self,
+        choice: PaneMenuChoice,
+        selection: &term::SelectionSeam,
+        focus: Option<(String, u32, bool)>,
+        renaming: &(u32, bool, String),
+    ) {
+        let command = match choice {
+            PaneMenuChoice::Copy => {
+                let sink = demo_copy_sink().unwrap_or_else(term::chip::system_clipboard_sink);
+                let copied = sink(&selection.text());
+                selection.clear();
+                app_toasts().show(if copied {
+                    term::chip::COPIED_TOAST
+                } else {
+                    term::chip::COPY_FAILED_TOAST
+                });
+                return;
+            }
+            PaneMenuChoice::Paste => {
+                if let Some(text) =
+                    (term::chip::system_clipboard_source())().map(zeroize::Zeroizing::new)
+                {
+                    let _ = selection.paste(&text);
+                }
+                return;
+            }
+            PaneMenuChoice::Rename => {
+                let (id, is_plugin, title) = renaming;
+                self.open_rename_pane_dialog(*id, *is_plugin, title);
+                return;
+            }
+            PaneMenuChoice::SplitRight => TerminalCommand::SplitRight,
+            PaneMenuChoice::SplitDown => TerminalCommand::SplitDown,
+            PaneMenuChoice::Zoom => TerminalCommand::ZoomPane,
+            PaneMenuChoice::Float => TerminalCommand::FloatPane,
+            PaneMenuChoice::NextPane => TerminalCommand::NextPane,
+            PaneMenuChoice::Close => TerminalCommand::ClosePane,
+            // The wire's new tab carries no working directory, so there is no "here" to give it.
+            PaneMenuChoice::NewTab => {
+                run_terminal_command(TerminalCommand::NewTab);
+                return;
+            }
+        };
+        let Some((key, pane_id, is_plugin)) = focus else {
+            run_terminal_command(command);
+            return;
+        };
+        let controller = Arc::clone(&self.controller);
+        spawn_local(async move {
+            if controller.commit_pane(key, pane_id, is_plugin).await {
+                run_terminal_command(command);
+            }
+        });
+    }
+
     pub fn open_rename_pane_dialog(&self, pane_id: u32, is_plugin: bool, title: &str) {
         let controller = Arc::clone(&self.controller);
         name_input_dialog(
@@ -1128,7 +1934,7 @@ pub(super) fn tree_view<S: 'static>(
 }
 
 fn tree_actions<S: 'static>(actions: &Actions, after: AfterCommit, docked: bool) -> TreeActions<S> {
-    let read_only = actions.connection.is_read_only.get();
+    let read_only = actions.read_only();
 
     let toggle_space_actions = actions.clone();
     let toggle_tab_actions = actions.clone();

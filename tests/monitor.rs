@@ -10,14 +10,16 @@ use std::time::{Duration, Instant};
 use clean_signals::Failure;
 use frust::{AnyView, Component, GetUntracked, Set, any, button, scroll_view, spawn_local};
 use frust_charts::Samples;
-use frust_core::RenderRoot;
 use frust_core::accesskit::{Action, Role};
+use frust_core::{InputEvent, RenderRoot, ScrollDelta};
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
 use kurbo::{Point, Size};
 
+use muxr::connection::CAP_SIGNALS_EXTENDED;
 use muxr::connection::{CAP_HOST_VITALS, ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::failure::AppFailure;
+use muxr::features::monitor::di::{docked_process, stage_host};
 use muxr::features::monitor::di::{expect_mock_monitor_repository, expect_monitor_controller};
 use muxr::features::monitor::domain::entities::{
     DiskVolume, HistoryRange, HostInfo, LoadAverage, Memory, NetInterface, ProcessQuery,
@@ -42,9 +44,14 @@ use muxr::features::monitor::presentation::widgets::{
     sent_toast, signal_label, sort_chip,
 };
 use muxr::features::monitor::presentation::widgets::{
+    COMMAND_HIDDEN, HIDE_NAVIGATOR, MORE_SIGNALS, OTHER_SIGNALS_LINK, PANEL_CLOSE, PANEL_LABEL,
+    PAUSE_BUTTON, RESUME_BUTTON, SEND_A_SIGNAL, SHOW_NAVIGATOR, STAGE_TITLE,
+};
+use muxr::features::monitor::presentation::widgets::{
     CPU_HEADING, DETAILS, MEM_HEADING, PID_HEADING, PROCESS_HEADING, SELECTED, USER_HEADING,
     action_meta,
 };
+use muxr::features::monitor::presentation::widgets::{HEADER_HEIGHT, STAGE_CPU_TITLE};
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::servers::di::expect_servers_controller;
@@ -55,13 +62,16 @@ use muxr::routes::{
     monitor_location,
 };
 use muxr::ui::palette::Palette;
+use muxr::ui::spacing;
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
 
 mod support;
+use support::set_workbench;
 use support::{
-    char_key, metrics_at, node_center_by_label, node_center_by_role, node_centers_by_label,
-    node_centers_by_value, node_labels, node_roles, node_values, serial, settle_sized, setup, tap,
+    char_key, metrics_at, node_by_label, node_center_by_label, node_center_by_role,
+    node_centers_by_label, node_centers_by_value, node_labels, node_roles, node_values, serial,
+    settle_sized, setup, tap,
 };
 
 const HOST: &str = "mock.example";
@@ -85,6 +95,13 @@ enum Layout {
     Tablet,
     TallCompact,
     TabletPortrait,
+    /// A tablet window whose stage, beside the open rail, is still on the Full band.
+    WorkbenchFull,
+    /// A tablet window narrow enough that the stage is on the Collapsed band.
+    WorkbenchNarrow,
+    /// The unfolded iPhone Duo in landscape, less its status-bar inset: the open navigator leaves
+    /// the stage under 600 pt.
+    WorkbenchDuo,
 }
 
 macro_rules! both_layouts {
@@ -110,6 +127,9 @@ impl Layout {
             Layout::Tablet => Size::new(1024.0, 768.0),
             Layout::TallCompact => Size::new(390.0, 1_600.0),
             Layout::TabletPortrait => Size::new(768.0, 1_024.0),
+            Layout::WorkbenchFull => Size::new(1_194.0, 834.0),
+            Layout::WorkbenchNarrow => Size::new(700.0, 900.0),
+            Layout::WorkbenchDuo => Size::new(867.0, 669.0),
         }
     }
 }
@@ -2336,3 +2356,673 @@ fn leaving_every_monitor_route_closes_every_monitor_stream(layout: Layout) {
 }
 
 both_layouts!(leaving_every_monitor_route_closes_every_monitor_stream);
+
+// The workbench stage: the same monitor on a tablet with the workbench frame mounted.
+
+const SEEDED_STAGE_IDENTITY: &str = "Arch Linux rolling \u{b7} x86_64 \u{b7} up ";
+const USER_HEADING_LABEL: &str = "USER";
+const DISMISS_BANNER: &str = "Dismiss";
+
+/// What the stage table's row reads as: its cells, joined.
+fn stage_row_label(row: &ProcessRow) -> String {
+    let user = if row.user.is_empty() {
+        "\u{2014}"
+    } else {
+        &row.user
+    };
+    format!(
+        "{}, {}, {user}, {:.1}, {}",
+        row.pid,
+        row.name,
+        row.cpu_percent,
+        muxr::features::monitor::presentation::widgets::process_memory(row)
+    )
+}
+
+impl Harness {
+    /// The workbench on, a Pro mount on the monitor route, the live header showing.
+    fn stage(layout: Layout) -> Self {
+        app_toasts().clear();
+        let mut h = Harness::mount(layout);
+        set_workbench(true);
+        h.settle();
+        expect_connection_controller().connect(target(HOST));
+        give_host_vitals();
+        h.settle();
+        h.push("/sessions");
+        grant_pro();
+        h.settle();
+        h.push(MONITOR_ROUTE);
+        h.until("the stage header", |h| {
+            h.shows(STAGE_TITLE) && h.shows(LIVE_3S)
+        });
+        h
+    }
+
+    /// Dismisses the needs-you card, which lies over the table's top rows and the docked inspector.
+    fn dismiss_card(&mut self) {
+        for _ in 0..30 {
+            if self.shows(DISMISS_BANNER) {
+                self.tap(DISMISS_BANNER);
+                return;
+            }
+            self.pump();
+        }
+    }
+
+    fn stage_with_table(layout: Layout) -> Self {
+        let mut h = Harness::stage(layout);
+        let mock = expect_mock_monitor_repository();
+        mock.push_sample(overview_sample(8));
+        h.until("the readings", |h| h.shows("63"));
+        h.show_stage_table(process_table());
+        h.dismiss_card();
+        h
+    }
+
+    fn show_stage_table(&mut self, snapshot: ProcessSnapshot) {
+        let first = stage_row_label(&snapshot.rows[0]);
+        expect_mock_monitor_repository().push_snapshot(snapshot);
+        self.until("the table", |h| h.shows(&first));
+    }
+
+    /// The range control's segment, not a session age that reads the same. The tabs share the
+    /// list's bounds, so the point is the segment's own share of them.
+    fn tap_tab(&mut self, label: &str) {
+        let update = self.root.semantics();
+        let named = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Tab && node.label() == Some(label))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("no tab {label:?}: {:?}", self.texts()));
+        let tabs: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Tab && node.bounds() == Some(named))
+            .collect();
+        let at = tabs
+            .iter()
+            .position(|(_, node)| node.label() == Some(label))
+            .unwrap_or_else(|| panic!("no tab {label:?}: {:?}", self.texts()));
+        let bounds = tabs[at].1.bounds().expect("the tab has bounds");
+        let share = (at as f64 * 2.0 + 1.0) / (tabs.len() as f64 * 2.0);
+        let centre = Point::new(
+            bounds.x0 + (bounds.x1 - bounds.x0) * share,
+            (bounds.y0 + bounds.y1) / 2.0,
+        );
+        tap(&mut self.root, &mut self.state, centre);
+        self.settle();
+        self.pump();
+    }
+
+    /// Wheels the stage's scrolling column down by `lines` at its middle.
+    fn wheel_down(&mut self, lines: f64) {
+        let position = Point::new(self.size.width / 2.0, self.size.height / 2.0);
+        let delta = ScrollDelta::Lines(0.0, lines);
+        self.root
+            .event(&mut self.state, &InputEvent::Scroll { position, delta });
+        self.settle();
+        self.pump();
+    }
+
+    fn dock(&mut self, name: &str) {
+        let row = process_table()
+            .rows
+            .into_iter()
+            .find(|row| row.name == name)
+            .expect("a listed process");
+        self.tap(&stage_row_label(&row));
+        self.until("the docked inspector", |h| h.shows(PANEL_CLOSE));
+    }
+}
+
+#[test]
+fn the_stage_header_names_the_server_host_range_link_and_pause() {
+    let _g = serial();
+    let _ambient = setup();
+    for layout in [Layout::WorkbenchFull, Layout::WorkbenchNarrow] {
+        let h = Harness::stage(layout);
+
+        for text in [HOST, STAGE_TITLE, "60s", "5m", LIVE_3S, PAUSE_BUTTON] {
+            assert!(h.shows(text), "{layout:?} {text}: {:?}", h.texts());
+        }
+        assert!(
+            h.shows_prefix(SEEDED_STAGE_IDENTITY),
+            "{layout:?}: {:?}",
+            h.texts()
+        );
+        assert!(
+            !h.has_bar(),
+            "{layout:?}: the stage's own header is the top"
+        );
+        assert!(!h.shows(MENU_BUTTON), "{layout:?}");
+    }
+}
+
+#[test]
+fn a_needs_you_card_seats_below_the_stage_header_and_pause_still_reaches_its_action() {
+    let _g = serial();
+    let _ambient = setup();
+    for layout in [Layout::WorkbenchFull, Layout::WorkbenchNarrow] {
+        let mut h = Harness::stage(layout);
+        for _ in 0..30 {
+            if h.shows(DISMISS_BANNER) {
+                break;
+            }
+            h.pump();
+        }
+        assert!(h.shows(DISMISS_BANNER), "{layout:?}: {:?}", h.texts());
+        let bounds = |h: &Harness, label: &str| {
+            node_by_label(&h.root, label)
+                .and_then(|node| node.bounds())
+                .unwrap_or_else(|| panic!("no bounds for {label:?}: {:?}", h.texts()))
+        };
+        let header = bounds(&h, PAUSE_BUTTON).y1;
+        let card = bounds(&h, DISMISS_BANNER).y0;
+        assert!(
+            card >= header,
+            "{layout:?}: card top {card} over header {header}"
+        );
+        h.tap(PAUSE_BUTTON);
+        assert!(h.shows(RESUME_BUTTON), "{layout:?}: {:?}", h.texts());
+        assert!(h.shows(DISMISS_BANNER), "{layout:?}: the card stayed");
+    }
+}
+
+#[test]
+fn every_route_shows_one_arrangement_and_the_cards_and_table_arrive_on_both_bands() {
+    let _g = serial();
+    let _ambient = setup();
+    for layout in [Layout::WorkbenchFull, Layout::WorkbenchNarrow] {
+        let mut h = Harness::stage_with_table(layout);
+        for title in [
+            CPU_TITLE,
+            MEMORY_TITLE,
+            DISKS_TITLE,
+            NETWORK_TITLE,
+            PROCESSES_TITLE,
+        ] {
+            assert!(
+                h.shows(&title.to_uppercase()),
+                "{layout:?} {title}: {:?}",
+                h.texts()
+            );
+        }
+        for heading in [
+            PID_HEADING,
+            PROCESS_HEADING,
+            USER_HEADING,
+            CPU_HEADING,
+            MEM_HEADING,
+        ] {
+            assert!(h.shows(heading), "{layout:?} {heading}: {:?}", h.texts());
+        }
+        assert!(
+            h.shows("312") || h.shows("214 \u{b7} 3 running"),
+            "{layout:?}: tasks"
+        );
+        let screens = full_opens();
+        let lists = expect_mock_monitor_repository().process_opens().len();
+        h.push(monitor_location(MonitorView::Cpu));
+        h.until("the cpu route", |h| h.shows(STAGE_CPU_TITLE));
+        assert!(
+            !h.shows(PID_HEADING),
+            "{layout:?}: no table on the cpu view"
+        );
+        assert_eq!(full_opens(), screens, "{layout:?}: one vitals stream");
+        assert_eq!(
+            expect_mock_monitor_repository().process_opens().len(),
+            lists,
+            "{layout:?}: the cpu view opens no list of its own"
+        );
+    }
+}
+
+/// The range tabs' and the pause button's bounds.
+fn header_controls(h: &Harness) -> Vec<frust_core::accesskit::Rect> {
+    let update = h.root.semantics();
+    let tab = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Tab && node.label() == Some("60s"))
+        .and_then(|(_, node)| node.bounds())
+        .unwrap_or_else(|| panic!("no range tabs: {:?}", h.texts()));
+    let pause = node_by_label(&h.root, PAUSE_BUTTON)
+        .and_then(|node| node.bounds())
+        .expect("the pause button");
+    vec![tab, pause]
+}
+
+#[test]
+fn the_header_controls_keep_breathing_room_above_and_below() {
+    let _g = serial();
+    let _ambient = setup();
+    for layout in [Layout::WorkbenchDuo, Layout::WorkbenchFull] {
+        let h = Harness::stage(layout);
+        for bounds in header_controls(&h) {
+            assert!(
+                bounds.y0 >= spacing::SM && bounds.y1 <= HEADER_HEIGHT - spacing::SM,
+                "{layout:?}: {bounds:?} in a {HEADER_HEIGHT} header"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_cpu_card_opens_the_cpu_detail_on_the_stage_and_back_returns() {
+    let _g = serial();
+    let _ambient = setup();
+    for layout in [Layout::WorkbenchFull, Layout::WorkbenchDuo] {
+        let mut h = Harness::stage_with_table(layout);
+        let screens = full_opens();
+        assert!(h.shows(PID_HEADING), "{layout:?}");
+
+        h.tap(CPU_CARD_LABEL);
+        h.until("the cpu detail", |h| h.shows(STAGE_CPU_TITLE));
+        assert_eq!(
+            app_nav().inner_stack_for_tests(),
+            ["/sessions", MONITOR_ROUTE, MONITOR_CPU_ROUTE],
+            "{layout:?}"
+        );
+        assert!(h.shows(BACK), "{layout:?}: {:?}", h.texts());
+        assert!(
+            h.shows(&CORES_TITLE.to_uppercase()) || h.shows(CORE_GRID_LABEL),
+            "{layout:?}: {:?}",
+            h.texts()
+        );
+        assert!(h.shows(&SYSTEM_TITLE.to_uppercase()), "{layout:?}");
+        assert!(!h.shows(PID_HEADING), "{layout:?}: no process table");
+        assert_eq!(full_opens(), screens, "{layout:?}: one vitals stream");
+
+        h.tap(BACK);
+        h.until("the overview stage", |h| h.shows(PID_HEADING));
+        assert_eq!(
+            app_nav().inner_stack_for_tests(),
+            ["/sessions", MONITOR_ROUTE],
+            "{layout:?}"
+        );
+        assert!(!h.shows(STAGE_CPU_TITLE), "{layout:?}");
+        assert_eq!(full_opens(), screens, "{layout:?}: still one stream");
+    }
+}
+
+#[test]
+fn folding_from_the_stage_cpu_detail_lands_on_the_phone_cpu_page() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_table(Layout::WorkbenchFull);
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu detail", |h| h.shows(STAGE_CPU_TITLE));
+
+    h.resize(Layout::Compact);
+    h.until("the phone cpu page", |h| {
+        h.shows(&USAGE_TITLE.to_uppercase()) && !h.shows(STAGE_CPU_TITLE)
+    });
+    h.back_to_the_overview();
+    assert!(h.shows(CPU_CARD_LABEL), "{:?}", h.texts());
+}
+
+#[test]
+fn the_navigator_button_shows_whenever_the_column_is_not_shown_and_reveals_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage(Layout::WorkbenchFull);
+    assert!(
+        stage_host().is_some(),
+        "the frame lends the monitor its host"
+    );
+    assert!(
+        h.shows(SHOW_NAVIGATOR),
+        "an expanded rail still lays out the strip alone on the monitor: {:?}",
+        h.texts()
+    );
+    assert!(
+        stage_host().is_some_and(|host| !host.rail_expanded()),
+        "no navigator column yet"
+    );
+
+    h.tap(SHOW_NAVIGATOR);
+    h.until("the navigator out", |h| !h.shows(SHOW_NAVIGATOR));
+    assert!(
+        stage_host().is_some_and(|host| host.rail_expanded()),
+        "the frame shows the navigator column"
+    );
+
+    h.until("the hide button", |h| h.shows(HIDE_NAVIGATOR));
+    h.tap(HIDE_NAVIGATOR);
+    h.until("the navigator back in", |h| h.shows(SHOW_NAVIGATOR));
+    assert!(
+        stage_host().is_some_and(|host| !host.rail_expanded()),
+        "the strip alone again"
+    );
+}
+
+#[test]
+fn pause_and_resume_toggle_the_stream_hold_once_each() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_table(Layout::WorkbenchFull);
+    let mock = expect_mock_monitor_repository();
+    let screens = full_opens();
+    assert_eq!(mock.open_watches(), 2, "the vitals and the process list");
+
+    h.tap(PAUSE_BUTTON);
+    h.until("the pause", |h| h.shows("paused") && h.shows(RESUME_BUTTON));
+    assert_eq!(mock.open_watches(), 0);
+
+    h.tap(RESUME_BUTTON);
+    h.until("the resume", |h| h.shows(LIVE_3S) && h.shows(PAUSE_BUTTON));
+    assert_eq!(mock.open_watches(), 2);
+    assert_eq!(full_opens(), screens + 1, "one reopen, not two");
+}
+
+#[test]
+fn the_range_control_requests_the_five_minute_window_and_the_live_minute() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage(Layout::WorkbenchFull);
+    let controller = expect_monitor_controller();
+    assert_eq!(history_calls(HistoryRange::FiveMinutes), 0);
+    let live = history_calls(HistoryRange::OneMinute);
+
+    h.tap_tab("5m");
+    h.until("the 5m window", |_| {
+        history_calls(HistoryRange::FiveMinutes) == 1
+    });
+    assert_eq!(
+        controller.range.get_untracked(),
+        Some(HistoryRange::FiveMinutes)
+    );
+
+    h.tap_tab("60s");
+    h.until("the live minute", |_| {
+        controller.range.get_untracked() == Some(HistoryRange::OneMinute)
+    });
+    assert_eq!(
+        history_calls(HistoryRange::FiveMinutes),
+        1,
+        "no second fetch"
+    );
+    assert_eq!(
+        history_calls(HistoryRange::OneMinute),
+        live,
+        "the live minute is not fetched again"
+    );
+}
+
+#[test]
+fn the_user_column_sorts_locally_and_the_cpu_column_requeries() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_table(Layout::WorkbenchFull);
+    let mock = expect_mock_monitor_repository();
+    let opens = mock.process_opens().len();
+    let order = |h: &Harness| -> Vec<String> {
+        let rows: Vec<String> = process_table().rows.iter().map(stage_row_label).collect();
+        h.texts().into_iter().filter(|t| rows.contains(t)).collect()
+    };
+    let before = order(&h);
+
+    h.tap(CPU_HEADING);
+    assert_eq!(
+        mock.process_opens().len(),
+        opens + 1,
+        "the server sorts cpu"
+    );
+    assert_eq!(
+        (last_open().sort, last_open().reverse),
+        (ProcessSort::Cpu, true)
+    );
+
+    h.tap(USER_HEADING_LABEL);
+    h.tap(USER_HEADING_LABEL);
+    assert_eq!(
+        mock.process_opens().len(),
+        opens + 1,
+        "the user order is the client's: no new subscription"
+    );
+    let after = order(&h);
+    assert_ne!(before, after, "{before:?} then {after:?}");
+    assert!(after[0].contains("kworker"), "root sorts first: {after:?}");
+
+    h.tap(MEM_HEADING);
+    assert_eq!(mock.process_opens().len(), opens + 2);
+    assert_eq!(last_open().sort, ProcessSort::Memory);
+    assert_eq!(order(&h), before, "the server's order is back");
+}
+
+#[test]
+fn selecting_a_row_docks_the_inspector_over_the_dashboard_and_pins_the_process() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_table(Layout::WorkbenchFull);
+    set_server_version(SERVER_VERSION);
+    let screens = full_opens();
+
+    h.dock("cargo");
+
+    assert_eq!(docked_process(), Some(CARGO_PID));
+    assert_eq!(last_open().pinned, Some((CARGO_PID, CARGO_START)));
+    for text in [
+        "pid 48213 \u{b7} 17 threads",
+        "zsh (47120)",
+        "ed",
+        SEND_A_SIGNAL,
+        "Terminate",
+        "Kill",
+        "Interrupt",
+        "Hang up",
+        CARGO_COMMAND,
+    ] {
+        assert!(h.shows(text), "{text}: {:?}", h.texts());
+    }
+    assert!(h.shows(PID_HEADING), "the dashboard stays under the panel");
+    assert!(h.shows(PANEL_LABEL) || h.texts().iter().any(|t| t.contains("inspector")));
+    assert!(!h.shows(DETAILS), "no action bar, no sheet");
+    assert_eq!(full_opens(), screens, "one vitals stream still");
+
+    h.tap(PANEL_CLOSE);
+    h.until("the panel gone", |h| !h.shows(SEND_A_SIGNAL));
+    assert_eq!(docked_process(), None);
+    assert_eq!(last_open().pinned, None);
+}
+
+#[test]
+fn a_parent_outside_the_rows_reads_as_its_pid_alone_and_a_hidden_command_shows_the_notice() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_table(Layout::WorkbenchFull);
+
+    h.dock("zellij");
+    assert!(h.shows("1"), "{:?}", h.texts());
+    assert!(!h.shows("init (1)"));
+    h.tap(PANEL_CLOSE);
+
+    h.dock("kworker");
+    h.until("the notice", |h| h.shows(COMMAND_HIDDEN));
+}
+
+#[test]
+fn the_extended_signals_appear_only_with_the_capability_and_send_the_right_enum() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_table(Layout::WorkbenchFull);
+    set_server_version(SERVER_VERSION);
+    let mock = expect_mock_monitor_repository();
+    h.dock("cargo");
+    assert!(!h.shows("Pause"), "no capability: {:?}", h.texts());
+    assert!(!h.shows(&format!("{OTHER_SIGNALS_LINK} \u{203a}")));
+    h.tap(PANEL_CLOSE);
+    h.until("closed", |h| !h.shows(SEND_A_SIGNAL));
+
+    let connection = expect_connection_controller();
+    let mut info = connection.server_info.get_untracked().expect("connected");
+    info.capabilities.insert(CAP_SIGNALS_EXTENDED.to_string());
+    connection.server_info.set(Some(info));
+    h.settle();
+    h.dock("cargo");
+    assert!(h.shows("Pause"), "{:?}", h.texts());
+    for hidden in MORE_SIGNALS {
+        assert!(
+            !h.shows(signal_label(hidden)),
+            "{hidden:?} waits behind the link"
+        );
+    }
+    h.tap(&format!("{OTHER_SIGNALS_LINK} \u{203a}"));
+    for shown in MORE_SIGNALS {
+        assert!(h.shows(signal_label(shown)), "{shown:?}: {:?}", h.texts());
+    }
+
+    let title = confirm_title(ProcessSignal::Stop, "cargo");
+    h.tap("Pause");
+    h.until("the confirmation", |h| h.shows(&title));
+    h.confirm("Pause");
+    h.until("the sent toast", |h| {
+        h.toasted(&sent_toast(ProcessSignal::Stop, "cargo"))
+    });
+    h.tap("User signal 2");
+    h.until("the confirmation", |h| {
+        h.shows(&confirm_title(ProcessSignal::Usr2, "cargo"))
+    });
+    h.confirm("User signal 2");
+    h.until("the second toast", |h| {
+        h.toasted(&sent_toast(ProcessSignal::Usr2, "cargo"))
+    });
+
+    assert_eq!(
+        mock.signals(),
+        [
+            (CARGO_PID, CARGO_START, ProcessSignal::Stop),
+            (CARGO_PID, CARGO_START, ProcessSignal::Usr2),
+        ]
+    );
+}
+
+#[test]
+fn terminate_confirms_in_the_designs_words_and_sends_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_table(Layout::WorkbenchFull);
+    let mock = expect_mock_monitor_repository();
+    h.dock("cargo");
+
+    h.tap("Terminate");
+    h.until("the confirmation", |h| h.shows("Terminate cargo?"));
+    let body = h
+        .texts()
+        .into_iter()
+        .find(|t| t.starts_with("SIGTERM asks pid 48213 on"))
+        .unwrap_or_else(|| panic!("no body: {:?}", h.texts()));
+    assert!(
+        body.ends_with("to exit. The process can save its work first."),
+        "{body}"
+    );
+    h.confirm("Terminate");
+    h.until("the sent toast", |h| {
+        h.toasted(&sent_toast(ProcessSignal::Term, "cargo"))
+    });
+    assert_eq!(
+        mock.signals(),
+        [(CARGO_PID, CARGO_START, ProcessSignal::Term)]
+    );
+}
+
+#[test]
+fn a_read_only_token_docks_the_inspector_without_signals() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_table(Layout::WorkbenchFull);
+    let connection = expect_connection_controller();
+    connection.is_read_only.set(true);
+    h.settle();
+
+    h.dock("cargo");
+
+    assert!(h.shows(READ_ONLY_BADGE), "{:?}", h.texts());
+    assert!(h.shows(READ_ONLY_NOTE));
+    for absent in [SEND_A_SIGNAL, "Terminate", "Kill"] {
+        assert!(!h.shows(absent), "{absent}");
+    }
+}
+
+#[test]
+fn the_cpu_legend_stays_inside_its_card_on_a_narrow_stage() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::stage_with_table(Layout::WorkbenchDuo);
+    let update = h.root.semantics();
+    let bounds_of = |wanted: &dyn Fn(&str) -> bool| {
+        update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label().or(node.value()).is_some_and(wanted))
+            .and_then(|(_, node)| node.bounds())
+    };
+    let chart = bounds_of(&|text| text == USAGE_CHART_LABEL).expect("the usage chart");
+    for entry in ["user ", "system ", "idle "] {
+        let legend = bounds_of(&|text| text.starts_with(entry))
+            .unwrap_or_else(|| panic!("no {entry:?} legend: {:?}", h.texts()));
+        assert!(
+            legend.x1 <= chart.x1 + 0.5,
+            "{entry:?} ends at {} past the card's {}",
+            legend.x1,
+            chart.x1
+        );
+    }
+}
+
+#[test]
+fn the_collapsed_band_opens_the_inspector_as_a_trailing_side_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_table(Layout::WorkbenchNarrow);
+
+    h.wheel_down(60.0);
+    h.tap(&stage_row_label(&cargo_row()));
+    h.pump();
+    assert_eq!(docked_process(), Some(CARGO_PID), "{:?}", h.texts());
+    h.until("the side sheet", |h| h.shows(SEND_A_SIGNAL));
+
+    assert_eq!(docked_process(), Some(CARGO_PID));
+    assert_eq!(last_open().pinned, Some((CARGO_PID, CARGO_START)));
+    assert!(h.shows("Kill"));
+}
+
+#[test]
+fn losing_pro_on_the_stage_lands_on_the_map_with_the_upgrade_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage(Layout::WorkbenchFull);
+
+    mock_entitlement()
+        .expect("the test seam publishes the scriptable store")
+        .set_entitlement(Entitlement::Free);
+    expect_pro_controller().entitlement.set(Entitlement::Free);
+    h.until("the upgrade sheet", |h| h.shows(SHEET_TITLE));
+    h.tap("Not now");
+
+    assert!(!h.shows(STAGE_TITLE), "{:?}", h.texts());
+    assert!(!h.shows(PAUSE_BUTTON));
+}
+
+#[test]
+fn a_docked_process_becomes_the_sheet_on_the_phone_and_docks_again_on_the_way_back() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_table(Layout::WorkbenchFull);
+    h.dock("cargo");
+
+    h.resize(Layout::Compact);
+    h.until("the process sheet", |h| h.shows_prefix("pid 48213"));
+    assert_eq!(docked_process(), None, "the dock gave way to the sheet");
+    assert!(!h.shows(STAGE_TITLE));
+
+    h.resize(Layout::WorkbenchFull);
+    h.until("the docked inspector", |h| h.shows(PANEL_CLOSE));
+    assert_eq!(docked_process(), Some(CARGO_PID));
+    assert!(
+        !h.shows_prefix("pid 48213 \u{b7} parent"),
+        "the sheet is gone"
+    );
+}

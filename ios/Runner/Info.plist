@@ -94,5 +94,8 @@
 	     font downloads), which is exempt, so uploads skip the encryption questionnaire. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<!-- iPadOS delivers trackpad and mouse clicks (the pane menu's secondary click) only with this. -->
+	<key>UIApplicationSupportsIndirectInputEvents</key>
+	<true/>
 </dict>
 </plist>

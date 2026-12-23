@@ -1,6 +1,7 @@
 //! The `/settings` route: the connected server's own settings. Its own gestures take
 //! `&mut SettingsState`; a dialog or sheet it pushes is a page on the app's overlay host and sees
 //! `&mut AppState`, so [`Actions`] is a clonable bundle serving both sides.
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use frust::{
 };
 use frust_glyph::show_glyph_menu;
 
+use super::workbench_prefs::workbench_prefs;
 use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller};
 use crate::failure::AppFailure;
@@ -19,8 +21,9 @@ use crate::features::connect::di::{KeyringHandle, expect_keyring};
 use crate::features::connect::domain::entities::SavedServer;
 use crate::features::settings::di::expect_auth_tokens_repository;
 use crate::features::settings::domain::entities::TokenScope;
-use crate::responsive::Responsive;
+use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{APP_SETTINGS_ROUTE, Nav, PageMark, TOKENS_ROUTE, app_nav};
+use crate::stage_host::navigator_toggle;
 use crate::ui::dialogs::confirm_dialog;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::show_sheet;
@@ -33,6 +36,7 @@ use super::controller::{
 };
 use super::scramble::{RevokeAnimations, RevokeScramble, ScramblePose};
 use super::widgets::{self, DISCONNECT_COPY, DISCONNECT_LABEL, RowAction, RowHost, TokenMenu};
+use super::widgets::{Pane, Section};
 
 const CONNECT_ROUTE: &str = "/";
 
@@ -40,11 +44,20 @@ const READ_ONLY_TOKEN_TOAST: &str =
     "Read-only session \u{2014} reconnect with a read-write token to change this";
 
 pub fn settings_page(overlays: NavigatorController<AppState>) -> impl View<AppState> {
-    component(SettingsScreen { overlays })
+    settings_page_at(overlays, None)
+}
+
+/// `section` is the route's `section` query value, which the workbench's two-pane layout reads.
+pub fn settings_page_at(
+    overlays: NavigatorController<AppState>,
+    section: Option<String>,
+) -> impl View<AppState> {
+    component(SettingsScreen { overlays, section })
 }
 
 pub struct SettingsScreen {
     overlays: NavigatorController<AppState>,
+    section: Option<String>,
 }
 
 /// Shared by `/settings` and `/settings/tokens`, both screens of the connected server.
@@ -111,6 +124,8 @@ pub struct Actions {
     pub servers: ServerActions,
     pub filter: TokenFilter,
     pub(super) scrambles: RevokeAnimations,
+    /// Set by each build: the workbench stage shows a minted secret in the page, not a sheet.
+    pub(super) docked: Rc<Cell<bool>>,
 }
 
 /// One build's view of the token list, shared by the tokens page and the Tablet card.
@@ -132,12 +147,18 @@ impl Component for SettingsScreen {
     }
 
     fn build(&self, state: &mut SettingsState) -> impl View<SettingsState> {
-        let info = state.actions.connection.server_info.get();
-
         let theme = active_theme();
         let colors = Palette::from_theme(&theme);
 
         let responsive = Responsive::of(use_context::<WindowMetrics>());
+        let stage = OnWorkbenchStage::of(use_context())
+            || (responsive.is_tablet() && workbench_prefs().enabled);
+        state.actions.docked.set(stage);
+        if stage {
+            let (section, open) = Section::of_server(self.section.as_deref());
+            return Either::Left(state.stage(section, open, responsive, &colors));
+        }
+        let info = state.actions.connection.server_info.get();
 
         let saved = state.actions.servers.controller.saved.get();
         let connected = state.actions.servers.connected_endpoint();
@@ -168,7 +189,7 @@ impl Component for SettingsScreen {
             this_server.extend(forget);
             this_server.push(any(widgets::disconnect_button()));
             let read_only = state.actions.connection.is_read_only.get();
-            return widgets::page_tone(
+            return Either::Right(widgets::page_tone(
                 Either::Left(widgets::server_tablet_scroller(
                     widgets::ServerCards {
                         identity: any(identity),
@@ -180,7 +201,7 @@ impl Component for SettingsScreen {
                     &colors,
                 )),
                 &colors,
-            );
+            ));
         }
 
         let mut body = vec![any(Padding(
@@ -198,15 +219,35 @@ impl Component for SettingsScreen {
         body.push(any(widgets::group_label("app", &colors)));
         body.extend(widgets::app_settings_rows(&colors));
 
-        widgets::page_tone(
+        Either::Right(widgets::page_tone(
             Either::Right(widgets::phone_scroller(body, responsive.wide_clamp)),
             &colors,
-        )
+        ))
     }
 }
 
+/// Both settings screens' lock action: the confirmation, then the keyring locks and the app
+/// leaves for the connect page.
+pub(super) fn confirm_disconnect(
+    overlays: &NavigatorController<AppState>,
+    connection: Arc<ConnectionController>,
+    keyring: KeyringHandle,
+    app_nav: Nav,
+) {
+    confirm_dialog(
+        overlays,
+        DISCONNECT_LABEL,
+        DISCONNECT_COPY,
+        DISCONNECT_LABEL,
+        move |_app: &mut AppState| {
+            connection.lock_and_disconnect(&keyring);
+            app_nav.go(CONNECT_ROUTE);
+        },
+    );
+}
+
 /// The endpoint without its port: the label a row saved nowhere falls back to.
-fn host_of(endpoint: &str) -> String {
+pub(super) fn host_of(endpoint: &str) -> String {
     endpoint
         .rsplit_once(':')
         .map_or(endpoint, |(host, _)| host)
@@ -249,12 +290,98 @@ impl SettingsState {
                 servers,
                 filter: TokenFilter::new(),
                 scrambles: RevokeAnimations::new(),
+                docked: Rc::new(Cell::new(false)),
             },
             servers_seen: None,
             tokens_epoch,
             tokens_mark: None,
             stale_scrambles: Vec::new(),
         }
+    }
+
+    /// The workbench stage's two-pane arrangement for one server section. Shared by `/settings`
+    /// and `/settings/tokens`, the two routes holding those sections.
+    pub(super) fn stage(
+        &mut self,
+        section: Section,
+        open: bool,
+        responsive: Responsive,
+        colors: &Palette,
+    ) -> AnyView<SettingsState> {
+        let info = self.actions.connection.server_info.get();
+        let saved = self.actions.servers.controller.saved.get();
+        let connected = self.actions.servers.connected_endpoint();
+        self.reread_servers_on_change(connected.clone());
+        self.reread_tokens_on_return();
+        let saved_row = connected_row(&saved, connected.as_deref());
+        let label = info.as_ref().map(|info| {
+            saved_row.map_or_else(|| host_of(&info.endpoint), |server| server.label.clone())
+        });
+        let has_credential = saved_row.is_some_and(|server| server.has_credential);
+        let device_token = saved_row.and_then(|server| server.token_name.clone());
+        let reduce = active_theme().motion.reduce_motion;
+        let tokens = self.token_frame(device_token.as_deref(), reduce);
+        let read_only = self.actions.connection.is_read_only.get();
+        let minted = self.actions.controller.pending_token_secret.get();
+
+        // A Full window keeps the lock action at the list's foot, so its detail is the connection.
+        let full = responsive.is_full();
+        let section = if full && section == Section::Lock {
+            Section::Connection
+        } else {
+            section
+        };
+        let detail = match section {
+            Section::Connection => {
+                let mut rows = vec![any(Padding(
+                    EdgeInsets::symmetric(widgets::ROW_PAD_X, 0.0),
+                    widgets::identity_card(info.as_ref(), label.as_deref(), colors),
+                ))]; // erasure: keep accumulator into Vec<AnyView>
+                if has_credential {
+                    rows.push(widgets::saved_credential_row(colors));
+                }
+                if full && saved_row.is_some() {
+                    rows.push(any(Padding(
+                        EdgeInsets::symmetric(widgets::ROW_PAD_X, 0.0),
+                        widgets::forget_server_row(colors),
+                    )));
+                }
+                widgets::scrolled(rows, None)
+            }
+            Section::Lock => {
+                let mut rows = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
+                if saved_row.is_some() {
+                    rows.push(widgets::forget_server_row(colors));
+                }
+                rows.push(any(widgets::disconnect_button()));
+                widgets::scrolled(rows, None)
+            }
+            _ => widgets::tokens_detail(&tokens, minted.as_ref(), read_only, colors),
+        };
+        let pad_x = if section == Section::Tokens {
+            widgets::TOKENS_PAD_X
+        } else {
+            widgets::DETAIL_PAD_X
+        };
+        let header = widgets::header_row(section.title(), section.subtitle(), pad_x, colors);
+        let pane = Pane {
+            server_label: label.as_deref(),
+            selected: section,
+            detail_open: open,
+            full,
+            navigator: navigator_toggle(),
+        };
+        let foot = label.is_some().then(|| {
+            widgets::lock_button(|state: &mut SettingsState| open_disconnect_dialog(state))
+        });
+        any(widgets::two_pane(
+            &pane,
+            &self.actions.app_nav,
+            header,
+            detail,
+            foot,
+            colors,
+        ))
     }
 
     /// A connect, switch or teardown re-reads the store, which `connect` may have written;
@@ -359,11 +486,13 @@ impl Actions {
         let overlays = self.overlays.clone();
         let filter = self.filter;
         let fence = EpochFence::capture(self.connection.connection_epoch);
+        let docked = Rc::clone(&self.docked);
         widgets::open_create_token_dialog(
             &self.overlays,
             move |_app: &mut AppState, name: String, read_only: bool| {
                 let handle = Arc::clone(&controller);
                 let overlays = overlays.clone();
+                let docked = Rc::clone(&docked);
                 let confirmation = format!("Created {name}");
                 spawn_local(async move {
                     let scope = if read_only {
@@ -376,7 +505,9 @@ impl Actions {
                             filter.clear();
                         }
                         app_toasts().show(confirmation);
-                        open_secret_reveal(&overlays, &handle);
+                        if !docked.get() {
+                            open_secret_reveal(&overlays, &handle);
+                        }
                     }
                 });
             },
@@ -430,11 +561,12 @@ impl Actions {
             self.filter.segment.get_untracked(),
             self.device_token_untracked().as_deref(),
         );
-        if let Some((index, row)) = view
-            .rows
-            .iter()
-            .enumerate()
-            .find(|(_, row)| row.token.name == name)
+        if !self.docked.get()
+            && let Some((index, row)) = view
+                .rows
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.token.name == name)
         {
             scrambles.begin(&row.token, index);
         }
@@ -458,18 +590,11 @@ impl Actions {
     /// The router's session guard runs only at navigation time, so confirming both clears the
     /// connection and navigates; `go`, since a disconnected session is a new stack.
     pub fn open_disconnect_dialog(&self) {
-        let connection = Arc::clone(&self.connection);
-        let keyring = self.keyring.clone();
-        let app_nav = self.app_nav.clone();
-        confirm_dialog(
+        confirm_disconnect(
             &self.overlays,
-            DISCONNECT_LABEL,
-            DISCONNECT_COPY,
-            DISCONNECT_LABEL,
-            move |_app: &mut AppState| {
-                connection.lock_and_disconnect(&keyring);
-                app_nav.go(CONNECT_ROUTE);
-            },
+            Arc::clone(&self.connection),
+            self.keyring.clone(),
+            self.app_nav.clone(),
         );
     }
 
@@ -547,6 +672,14 @@ pub(super) fn set_token_query(state: &mut SettingsState, query: String) {
 
 pub(super) fn set_token_segment(state: &mut SettingsState, segment: ScopeFilter) {
     state.actions.filter.segment.set(segment);
+}
+
+pub(super) fn open_revoke_dialog(state: &mut SettingsState, name: &str) {
+    state.actions.open_revoke_dialog(name);
+}
+
+pub(super) fn dismiss_secret(state: &mut SettingsState) {
+    state.actions.controller.clear_pending_secret();
 }
 
 pub(super) fn open_disconnect_dialog(state: &mut SettingsState) {

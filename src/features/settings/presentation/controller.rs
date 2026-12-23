@@ -19,14 +19,15 @@ use crate::features::connect::presentation::{
 use crate::features::pro::domain::entities::{Entitlement, effective_theme_id};
 use crate::features::pro::presentation::controller::ProController;
 use crate::features::settings::domain::entities::{
-    AppearancePrefs, AuthToken, CreateTokenRequest, MintedToken, PollPrefs, Preferences, TokenScope,
+    AppearancePrefs, AuthToken, CreateTokenRequest, MintedToken, PollPrefs, Preferences,
+    TokenScope, WorkbenchPrefs,
 };
 use crate::features::settings::domain::repositories::{
     AuthTokensRepository, PreferencesRepository,
 };
 use crate::features::settings::domain::use_cases::{
     CreateToken, ListTokens, LoadPreferences, RevokeToken, UpdateAppearance, UpdatePollPrefs,
-    UpdateTheme,
+    UpdateTheme, UpdateWorkbenchPrefs,
 };
 use crate::ui::themes;
 use crate::ui::toasts::app_toasts;
@@ -668,6 +669,7 @@ pub struct AppSettingsController {
     update_appearance: UpdateAppearance,
     update_theme: UpdateTheme,
     update_poll_prefs: UpdatePollPrefs,
+    update_workbench_prefs: UpdateWorkbenchPrefs,
     theme: Arc<ThemeSelection>,
     pub appearance: RwSignal<AppearancePrefs>,
     pub poll: RwSignal<PollPrefs>,
@@ -692,7 +694,8 @@ impl AppSettingsController {
             load_preferences: LoadPreferences::new(Arc::clone(&preferences)),
             update_appearance: UpdateAppearance::new(Arc::clone(&preferences)),
             update_theme: UpdateTheme::new(Arc::clone(&preferences)),
-            update_poll_prefs: UpdatePollPrefs::new(preferences),
+            update_poll_prefs: UpdatePollPrefs::new(Arc::clone(&preferences)),
+            update_workbench_prefs: UpdateWorkbenchPrefs::new(preferences),
             theme,
             appearance: RwSignal::new(appearance),
             poll: RwSignal::new(defaults.poll),
@@ -753,6 +756,15 @@ impl AppSettingsController {
         {
             self.poll.set(stored);
         }
+    }
+
+    /// The stored value on success, which the caller publishes to the live workbench: the screen
+    /// keeps no copy of its own.
+    pub async fn set_workbench_prefs(&self, prefs: WorkbenchPrefs) -> Option<WorkbenchPrefs> {
+        self.core
+            .run(&self.update_workbench_prefs, prefs, RunOptions::default())
+            .await
+            .ok()
     }
 
     /// Untracked: a press handler's ambient owner is arbitrary, and none on desktop.
@@ -1560,5 +1572,24 @@ mod tests {
 
         assert_eq!(c.poll_untracked().layout_refresh_secs, 5);
         assert!(!c.poll_untracked().bell_notifications);
+    }
+
+    #[test]
+    fn the_workbench_switch_persists_and_answers_what_was_stored() {
+        let store = Arc::new(MockPreferencesRepository::seeded());
+        let pro = Arc::new(ProController::new(Arc::new(
+            MockEntitlementRepository::free(),
+        )));
+        let c = AppSettingsController::new(
+            Arc::clone(&store) as _,
+            ThemeSelection::install(Preferences::defaults().appearance.theme_id, pro),
+        );
+        let on = WorkbenchPrefs {
+            enabled: true,
+            ..Preferences::defaults().workbench
+        };
+
+        assert_eq!(block_on(c.set_workbench_prefs(on)), Some(on));
+        assert_eq!(store.snapshot().workbench, on, "…and the store holds it");
     }
 }

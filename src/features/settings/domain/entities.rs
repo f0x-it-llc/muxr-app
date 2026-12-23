@@ -68,6 +68,7 @@ impl std::fmt::Debug for MintedToken {
 pub struct Preferences {
     pub appearance: AppearancePrefs,
     pub poll: PollPrefs,
+    pub workbench: WorkbenchPrefs,
 }
 
 impl Preferences {
@@ -78,11 +79,14 @@ impl Preferences {
                 font_size_px: DEFAULT_FONT_SIZE_PX,
                 cursor_style: CursorStyle::Block,
                 theme_id: DEFAULT_THEME_ID.to_string(),
+                pane_gap_px: PANE_GAP_DEFAULT_PX,
+                pane_inset_px: PANE_INSET_DEFAULT_PX,
             },
             poll: PollPrefs {
                 layout_refresh_secs: DEFAULT_REFRESH_SECS,
                 bell_notifications: true,
             },
+            workbench: WorkbenchPrefs::default(),
         }
     }
 }
@@ -100,7 +104,20 @@ pub struct AppearancePrefs {
     pub cursor_style: CursorStyle,
     /// Kept as stored even when no catalogue entry or entitlement covers it.
     pub theme_id: String,
+    /// Space between neighbouring pane frames on the tablet workbench.
+    pub pane_gap_px: u32,
+    /// Space between a pane's frame and its terminal content there.
+    pub pane_inset_px: u32,
 }
+
+/// Each stepper walks 0 to its cap in steps of two.
+pub const PANE_GAP_DEFAULT_PX: u32 = 12;
+pub const PANE_GAP_MAX_PX: u32 = 32;
+pub const PANE_GAP_STEP_PX: u32 = 2;
+
+pub const PANE_INSET_DEFAULT_PX: u32 = 6;
+pub const PANE_INSET_MAX_PX: u32 = 32;
+pub const PANE_INSET_STEP_PX: u32 = 2;
 
 pub const FONT_SIZE_MIN_PX: u32 = 10;
 pub const FONT_SIZE_MAX_PX: u32 = 24;
@@ -172,9 +189,36 @@ pub fn refresh_label(secs: u32) -> String {
     format!("every {secs}s")
 }
 
+/// The tablet workbench switch and the rail state it remembers per orientation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkbenchPrefs {
+    pub enabled: bool,
+    pub rail: RailMemory,
+    /// Mirror the tab's other panes beside the attached one.
+    pub show_all_panes: bool,
+}
+
+impl Default for WorkbenchPrefs {
+    fn default() -> Self {
+        WorkbenchPrefs {
+            enabled: false,
+            rail: RailMemory::default(),
+            show_all_panes: true,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_workbench_is_off_by_default_with_the_default_rails() {
+        let defaults = Preferences::defaults().workbench;
+        assert!(!defaults.enabled);
+        assert_eq!(defaults.rail, RailMemory::default());
+        assert!(defaults.show_all_panes);
+    }
 
     #[test]
     fn a_tokens_meta_line_is_the_redesigns() {
@@ -222,6 +266,8 @@ mod tests {
         assert_eq!(prefs.appearance.font_family, "JetBrains Mono");
         assert_eq!(prefs.appearance.font_size_label(), "12px");
         assert_eq!(prefs.appearance.cursor_style.label(), "block");
+        assert_eq!(prefs.appearance.pane_gap_px, 12);
+        assert_eq!(prefs.appearance.pane_inset_px, 6);
         assert_eq!(prefs.appearance.theme_id, "muxr-dark");
         assert_eq!(prefs.poll.layout_refresh_label(), "every 3s");
         assert!(prefs.poll.bell_notifications);
@@ -263,5 +309,105 @@ mod tests {
     fn the_value_labels_are_the_ones_the_rows_print() {
         assert_eq!(font_size_label(14), "14px");
         assert_eq!(refresh_label(10), "every 10s");
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailState {
+    Expanded,
+    Strip,
+    Hidden,
+}
+
+impl RailState {
+    /// What leaving focus brings back when nothing visible is remembered.
+    fn visible_or_expanded(self) -> RailState {
+        match self {
+            RailState::Hidden => RailState::Expanded,
+            visible => visible,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Orientation {
+    Landscape,
+    Portrait,
+}
+
+impl Orientation {
+    /// A square window counts as landscape.
+    pub fn of(width: f64, height: f64) -> Orientation {
+        if width >= height {
+            Orientation::Landscape
+        } else {
+            Orientation::Portrait
+        }
+    }
+}
+
+/// The rail state each orientation last had; rotating leaves the other orientation's untouched.
+/// Each orientation also remembers its last non-hidden state, which leaving focus restores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RailMemory {
+    pub landscape: RailState,
+    pub portrait: RailState,
+    landscape_visible: RailState,
+    portrait_visible: RailState,
+}
+
+impl Default for RailMemory {
+    fn default() -> Self {
+        RailMemory::new(RailState::Expanded, RailState::Hidden)
+    }
+}
+
+impl RailMemory {
+    /// The last-visible states are derived: a hidden one reads back as Expanded.
+    pub fn new(landscape: RailState, portrait: RailState) -> Self {
+        RailMemory {
+            landscape,
+            portrait,
+            landscape_visible: landscape.visible_or_expanded(),
+            portrait_visible: portrait.visible_or_expanded(),
+        }
+    }
+
+    pub fn get(self, orientation: Orientation) -> RailState {
+        match orientation {
+            Orientation::Landscape => self.landscape,
+            Orientation::Portrait => self.portrait,
+        }
+    }
+
+    pub(crate) fn last_visible(self, orientation: Orientation) -> RailState {
+        match orientation {
+            Orientation::Landscape => self.landscape_visible,
+            Orientation::Portrait => self.portrait_visible,
+        }
+    }
+
+    pub(crate) fn with(self, orientation: Orientation, state: RailState) -> RailMemory {
+        let visible = state != RailState::Hidden;
+        match orientation {
+            Orientation::Landscape => RailMemory {
+                landscape: state,
+                landscape_visible: if visible {
+                    state
+                } else {
+                    self.landscape_visible
+                },
+                ..self
+            },
+            Orientation::Portrait => RailMemory {
+                portrait: state,
+                portrait_visible: if visible {
+                    state
+                } else {
+                    self.portrait_visible
+                },
+                ..self
+            },
+        }
     }
 }

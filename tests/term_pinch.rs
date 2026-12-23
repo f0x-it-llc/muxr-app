@@ -122,6 +122,7 @@ fn scale(phase: ScalePhase, delta: f64) -> InputEvent {
         scale_delta: delta,
         focal: p(100.0, 100.0),
         velocity: 0.0,
+        rotation_delta: 0.0,
     })
 }
 

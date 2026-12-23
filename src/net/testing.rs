@@ -2,6 +2,7 @@
 //! because its server deps are dev-only. Auth is checked per method via [`require_bearer`];
 //! unanswered RPCs return `UNIMPLEMENTED`, never a plausible canned value.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -24,11 +25,12 @@ use crate::net::proto::{
     ActionAck, AgentEvent, AgentList, AttachReq, Backend, BackendVersion, ClientFrame,
     CloseSpaceReq, ControlEvent, CreateSessionReq, CreateSpaceReq, CreateTokenReq, Empty, Layout,
     ListPushTargetsReq, ListPushTargetsResp, LoginRequest, LoginResponse, MouseInput, MouseKind,
-    NewPaneReq, NewTabReq, PaneTarget, RegisterPushTargetReq, RemovePushTargetReq, RenamePaneReq,
-    RenameSessionReq, RenameSpaceReq, RenameTabReq, ResizePaneReq, RevokeTokenReq, ScrollDirection,
-    ScrollReq, ServerFrame, SessionInfo, SessionList, SessionRef, SpaceList, SplitDirection,
-    SwitchSpaceReq, TabTarget, ToggleFullscreenReq, TokenInfo, TokenList, VersionInfo,
-    WriteToPaneReq, client_frame, server_frame,
+    NewPaneReq, NewTabReq, PaneStreamFrame, PaneTarget, PaneText, PaneTextReq,
+    RegisterPushTargetReq, RemovePushTargetReq, RenamePaneReq, RenameSessionReq, RenameSpaceReq,
+    RenameTabReq, ResizePaneReq, RevokeTokenReq, ScrollDirection, ScrollReq, ServerFrame,
+    SessionClientList, SessionClientsReq, SessionInfo, SessionList, SessionRef, SpaceList,
+    SplitDirection, SwitchSpaceReq, TabTarget, ToggleFullscreenReq, TokenInfo, TokenList,
+    VersionInfo, WatchPanesReq, WriteToPaneReq, client_frame, server_frame,
 };
 use crate::net::tls::{TrustConfig, leaf_fingerprint_hex};
 
@@ -73,6 +75,7 @@ pub struct MuxrdFixture {
     terminal: Arc<TerminalScript>,
     actions: Arc<ActionLog>,
     agents: Arc<AgentScript>,
+    panes: Arc<PaneScript>,
     connections: Arc<AtomicUsize>,
     latest_version: Arc<Mutex<String>>,
     backends: Arc<Mutex<Vec<BackendVersion>>>,
@@ -111,6 +114,7 @@ impl MuxrdFixture {
         let terminal = Arc::new(TerminalScript::default());
         let actions = Arc::new(ActionLog::default());
         let agents = Arc::new(AgentScript::default());
+        let panes = Arc::new(PaneScript::default());
         let latest_version = Arc::new(Mutex::new(String::new()));
         let backends = Arc::new(Mutex::new(Vec::new()));
         let capabilities = Arc::new(Mutex::new(Vec::new()));
@@ -121,6 +125,7 @@ impl MuxrdFixture {
                 terminal: Arc::clone(&terminal),
                 actions: Arc::clone(&actions),
                 agents: Arc::clone(&agents),
+                panes: Arc::clone(&panes),
                 latest_version: Arc::clone(&latest_version),
                 backends: Arc::clone(&backends),
                 capabilities: Arc::clone(&capabilities),
@@ -137,6 +142,7 @@ impl MuxrdFixture {
             terminal,
             actions,
             agents,
+            panes,
             connections,
             latest_version,
             backends,
@@ -188,6 +194,10 @@ impl MuxrdFixture {
 
     pub fn agents(&self) -> Arc<AgentScript> {
         Arc::clone(&self.agents)
+    }
+
+    pub fn panes(&self) -> Arc<PaneScript> {
+        Arc::clone(&self.panes)
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -500,6 +510,86 @@ impl AgentScript {
     }
 }
 
+type PaneItem = Result<PaneStreamFrame, Status>;
+
+/// `WatchPanes` streams by session; what is queued before an open is delivered by it.
+#[derive(Default)]
+pub struct PaneScript {
+    state: Mutex<PaneState>,
+}
+
+#[derive(Default)]
+struct PaneState {
+    requests: Vec<WatchPanesReq>,
+    refusals: HashMap<String, Status>,
+    queued: HashMap<String, Vec<PaneItem>>,
+    /// Dropping a sender ends that stream cleanly.
+    streams: HashMap<String, mpsc::Sender<PaneItem>>,
+}
+
+impl PaneScript {
+    fn state(&self) -> MutexGuard<'_, PaneState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn requests(&self) -> Vec<WatchPanesReq> {
+        self.state().requests.clone()
+    }
+
+    /// Every later open for `session` answers `status` before any frame.
+    pub fn refuse(&self, session: &str, status: Status) {
+        self.state().refusals.insert(session.to_string(), status);
+    }
+
+    pub fn push(&self, session: &str, frame: PaneStreamFrame) {
+        self.send(session, Ok(frame));
+    }
+
+    pub fn fail(&self, session: &str, status: Status) {
+        self.send(session, Err(status));
+    }
+
+    pub fn end(&self, session: &str) {
+        self.state().streams.remove(session);
+    }
+
+    pub fn client_gone(&self, session: &str) -> bool {
+        self.state()
+            .streams
+            .get(session)
+            .is_none_or(mpsc::Sender::is_closed)
+    }
+
+    fn send(&self, session: &str, item: PaneItem) {
+        let mut state = self.state();
+        match state.streams.get(session) {
+            Some(stream) => {
+                let _ = stream.try_send(item);
+            }
+            None => state
+                .queued
+                .entry(session.to_string())
+                .or_default()
+                .push(item),
+        }
+    }
+
+    fn open(&self, request: WatchPanesReq) -> Result<mpsc::Receiver<PaneItem>, Status> {
+        let mut state = self.state();
+        let session = request.session.clone();
+        state.requests.push(request);
+        if let Some(refusal) = state.refusals.get(&session) {
+            return Err(refusal.clone());
+        }
+        let (stream, frames) = mpsc::channel(ATTACH_CAPACITY);
+        for item in state.queued.remove(&session).unwrap_or_default() {
+            let _ = stream.try_send(item);
+        }
+        state.streams.insert(session, stream);
+        Ok(frames)
+    }
+}
+
 enum ServerCommand {
     Render(Vec<u8>),
     Exit(String),
@@ -719,6 +809,7 @@ struct FixtureService {
     terminal: Arc<TerminalScript>,
     actions: Arc<ActionLog>,
     agents: Arc<AgentScript>,
+    panes: Arc<PaneScript>,
     latest_version: Arc<Mutex<String>>,
     backends: Arc<Mutex<Vec<BackendVersion>>>,
     capabilities: Arc<Mutex<Vec<String>>>,
@@ -847,6 +938,17 @@ impl Muxr for FixtureService {
         Ok(Response::new(ReceiverStream::new(events_rx)))
     }
 
+    type WatchPanesStream = ReceiverStream<PaneItem>;
+
+    async fn watch_panes(
+        &self,
+        request: Request<WatchPanesReq>,
+    ) -> Result<Response<Self::WatchPanesStream>, Status> {
+        require_bearer(&request)?;
+        let frames = self.panes.open(request.into_inner())?;
+        Ok(Response::new(ReceiverStream::new(frames)))
+    }
+
     async fn get_layout(&self, _request: Request<SessionRef>) -> Result<Response<Layout>, Status> {
         Err(unsupported("GetLayout"))
     }
@@ -950,6 +1052,20 @@ impl Muxr for FixtureService {
         require_bearer(&request)?;
         self.actions.record_scroll_pane(request.into_inner());
         Ok(Response::new(ack_ok()))
+    }
+
+    async fn get_pane_text(
+        &self,
+        _request: Request<PaneTextReq>,
+    ) -> Result<Response<PaneText>, Status> {
+        Err(unsupported("GetPaneText"))
+    }
+
+    async fn list_session_clients(
+        &self,
+        _request: Request<SessionClientsReq>,
+    ) -> Result<Response<SessionClientList>, Status> {
+        Err(unsupported("ListSessionClients"))
     }
 
     async fn rename_session(

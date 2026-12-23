@@ -15,7 +15,7 @@ use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::servers::di::{LastSeenHandle, use_last_seen};
 use crate::features::servers::domain::entities::{PageSnapshot, SeenServer, SessionGlimpse};
 use crate::features::sessions::domain::entities::{
-    CreateSessionParams, RenameRequest, Session, SessionAgent, SessionBackend,
+    CreateSessionParams, RenameRequest, Session, SessionAgent, SessionBackend, SessionClient,
 };
 use crate::features::sessions::domain::repositories::SessionsRepository;
 use crate::features::sessions::domain::use_cases::{
@@ -44,20 +44,6 @@ pub enum ConnectionTrouble {
     Started,
     Persistent,
     Recovered,
-}
-
-fn glimpse_of(session: &Session) -> SessionGlimpse {
-    SessionGlimpse {
-        name: session.name.clone(),
-        backend: session.backend.label().to_string(),
-        running: session.status.is_live(),
-        meta_line: format!(
-            "{} · {} tabs · {} panes",
-            session.age_label(),
-            session.layout.tabs,
-            session.layout.panes
-        ),
-    }
 }
 
 /// Inert Sessions snapshots built in this process; a suite reads it to prove a closed stage builds none.
@@ -103,6 +89,8 @@ pub struct SessionsController {
     /// A cached snapshot with no live connection behind it: no poll, wake refresh or retry runs.
     offline: AtomicBool,
     resume_at: AtomicUsize,
+    /// Set by the workbench's shell-scoped owner: the list polls whatever covers the page.
+    polls_while_covered: AtomicBool,
     polls: AtomicU32,
     poll_in_flight: AtomicBool,
     generation: AtomicU64,
@@ -141,6 +129,7 @@ impl SessionsController {
             agents_in_flight: AtomicBool::new(false),
             offline: AtomicBool::new(false),
             resume_at: AtomicUsize::new(NOT_PAUSED),
+            polls_while_covered: AtomicBool::new(false),
             polls: AtomicU32::new(0),
             poll_in_flight: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -178,7 +167,9 @@ impl SessionsController {
                 },
             )
             .await;
-        if self.generation.load(Ordering::SeqCst) != my_generation {
+        // A page that mounted first leaves for the frame with its first load still out; its
+        // owner has freed the signals by the time the reply lands.
+        if !self.alive() || self.generation.load(Ordering::SeqCst) != my_generation {
             return None;
         }
         if let Err(failure) = &result
@@ -216,7 +207,7 @@ impl SessionsController {
         handle.record_seen(
             &endpoint,
             SeenServer {
-                glimpses: sessions.iter().map(glimpse_of).collect(),
+                glimpses: sessions.iter().map(SessionGlimpse::of).collect(),
                 seen_at_ms: epoch_millis(),
                 page: Some(Arc::new(page)),
             },
@@ -242,6 +233,26 @@ impl SessionsController {
         self.loaded.set(true);
         self.first_load_settled.set(true);
         self.retarget_agents();
+    }
+
+    /// Starts where `previous`, a controller on the same connection that is going away, left off:
+    /// its list, selection and offline state, so taking a poll over neither empties the list nor
+    /// spends a list call. `false`, carrying nothing, when it had no list loaded or is gone.
+    pub fn carry_over_from(&self, previous: &SessionsController) -> bool {
+        if previous.loaded.try_get_untracked() != Some(true) {
+            return false;
+        }
+        let Some(sessions) = previous.sessions.try_get_untracked() else {
+            return false;
+        };
+        self.set_offline(previous.is_offline());
+        self.selected
+            .set(previous.selected.try_get_untracked().flatten());
+        self.sessions.set(sessions);
+        self.loaded.set(true);
+        self.first_load_settled.set(true);
+        self.retarget_agents();
+        true
     }
 
     pub fn set_offline(&self, offline: bool) {
@@ -440,6 +451,25 @@ impl SessionsController {
         }
     }
 
+    /// The agents of any one session, most urgent first, without touching the published list;
+    /// `None` when the call failed or the controller is gone.
+    pub async fn list_agents_of(&self, id: &str) -> Option<Vec<SessionAgent>> {
+        let answer = self.repository.list_agents(id.to_string()).await;
+        if !self.alive() {
+            return None;
+        }
+        match answer {
+            Ok(mut agents) => {
+                agents.sort_by_key(|agent| agent_sort_key(agent.status, agent.change_seq));
+                Some(agents)
+            }
+            Err(failure) => {
+                log::debug!("sessions: list_agents_of failed: {failure}");
+                None
+            }
+        }
+    }
+
     fn alive(&self) -> bool {
         !self.core.is_disposed() && self.agents.try_with_untracked(|_| ()).is_some()
     }
@@ -468,7 +498,7 @@ impl SessionsController {
     }
 
     fn take_retry(&self) -> bool {
-        self.is_polling()
+        self.list_may_poll()
             && !self.is_offline()
             && self.is_connected()
             && self.first_load_settled.get_untracked()
@@ -551,6 +581,22 @@ impl SessionsController {
         }
     }
 
+    /// The attaches the server lists for session `id`; `None` when the call failed or the
+    /// controller is gone, so the caller keeps what it showed.
+    pub async fn list_clients(&self, id: &str) -> Option<Vec<SessionClient>> {
+        let answer = self.repository.list_clients(id.to_string()).await;
+        if !self.alive() {
+            return None;
+        }
+        match answer {
+            Ok(clients) => Some(clients),
+            Err(failure) => {
+                log::debug!("sessions: list_clients failed, keeping the rows: {failure}");
+                None
+            }
+        }
+    }
+
     pub fn session(&self, id: &str) -> Option<Session> {
         self.sessions
             .get_untracked()
@@ -559,7 +605,7 @@ impl SessionsController {
     }
 
     pub fn take_poll_tick(&self) -> bool {
-        let poll = self.is_polling()
+        let poll = self.list_may_poll()
             && !self.is_offline()
             && self.is_connected()
             && self.loaded.get_untracked()
@@ -572,6 +618,16 @@ impl SessionsController {
 
     pub fn is_polling(&self) -> bool {
         self.resume_at.load(Ordering::Relaxed) == NOT_PAUSED
+    }
+
+    pub fn set_poll_while_covered(&self, covered: bool) {
+        self.polls_while_covered.store(covered, Ordering::Relaxed);
+    }
+
+    /// The list poll's gate: uncovered, or owned by the workbench, which shows the list beside
+    /// every stage.
+    pub fn list_may_poll(&self) -> bool {
+        self.is_polling() || self.polls_while_covered.load(Ordering::Relaxed)
     }
 
     pub fn polls_taken(&self) -> u32 {
@@ -834,6 +890,24 @@ mod tests {
         c.observe_depth(1);
         assert!(c.is_polling());
         assert!(c.take_poll_tick());
+    }
+
+    #[test]
+    fn a_shell_owned_list_keeps_polling_under_a_push() {
+        let c = controller();
+        c.set_poll_while_covered(true);
+        block_on(c.refresh());
+
+        c.pause_until_depth(1);
+        assert!(!c.is_polling(), "the page still reads as covered");
+        assert!(c.take_poll_tick(), "the list poll runs on");
+
+        c.set_poll_while_covered(false);
+        c.observe_depth(5);
+        assert!(
+            !c.list_may_poll(),
+            "handed back, the page's pause holds again"
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use clean_signals_frust::use_controller;
 use frust::authoring::text::TextAlign;
 use frust::{
-    Align, Alignment, AnyView, Component, CrossAxisAlignment, EitherOf3, Get, GetUntracked,
+    Align, Alignment, AnyView, Component, CrossAxisAlignment, Either, EitherOf3, Get, GetUntracked,
     SizedBox, Theme, View, WindowMetrics, any, column, component, icons, row, scroll_view, stack,
     text, use_context,
 };
@@ -23,9 +23,12 @@ use super::widgets::getting_started::{app_settings_affordance, info_affordance};
 use super::widgets::layout::clamped_layout;
 pub use super::widgets::layout::connect_layout;
 use super::widgets::pro_gate::{gated_keyring_unlock, gated_saved_row_tap, server_limit_prompt};
-use super::widgets::qr_affordance::{qr_button, qr_scan_action};
+use super::widgets::qr_affordance::{qr_button, qr_scan_action, splash_qr_button};
 use super::widgets::tablet::{tablet_screen, tablet_splash_layout, tablet_splash_pieces};
 use super::widgets::trust::remember_row;
+use super::widgets::workbench::{
+    Wiring, workbench_connect_on, workbench_layout, workbench_pieces, workbench_screen,
+};
 use super::widgets::{Live, connect_pieces, connect_pieces_with};
 use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller};
@@ -81,6 +84,20 @@ pub fn splash_assembly<S: 'static>(
     saved: &[SavedServer],
 ) -> (Vec<AnyView<S>>, SplashLayout<S>) {
     let rule = Responsive::of(use_context::<WindowMetrics>());
+    if workbench_connect_on(rule.is_tablet()) {
+        let full = rule.is_full();
+        let assemble_theme = theme.clone();
+        return (
+            workbench_pieces(
+                theme,
+                &Wiring::default(),
+                saved,
+                ConnectMode::Home,
+                splash_qr_button(),
+            ),
+            Box::new(move |pieces| workbench_layout(&assemble_theme, full, pieces)),
+        );
+    }
     if rule.is_tablet() {
         let full = rule.is_full();
         let assemble_theme = theme.clone();
@@ -298,7 +315,8 @@ impl Component for ConnectScreen {
 
         // The one tracked read of the list, so the splash can hand the builder its own snapshot.
         let saved = state.controller.saved.get();
-        if mode == ConnectMode::Add {
+        let workbench = workbench_connect_on(rule.is_tablet());
+        if mode == ConnectMode::Add && !workbench {
             let content = clamped_layout(
                 add_server_pieces(&theme, &live),
                 rule.wide_clamp || rule.is_tablet(),
@@ -316,8 +334,23 @@ impl Component for ConnectScreen {
                 &state.qr_permission_pending,
                 &state.pro,
             );
+            if workbench {
+                let wiring = Wiring {
+                    live: Some(&live),
+                    nav: Some(&state.app_nav),
+                    overlays: Some(&state.overlays),
+                };
+                return EitherOf3::B(Either::Left(workbench_screen(
+                    &theme,
+                    &wiring,
+                    &saved,
+                    mode,
+                    rule.is_full(),
+                    qr,
+                )));
+            }
             // Collapsed, the tablet screen mounts the info mark itself, so the gear steps beside it.
-            return EitherOf3::B(
+            return EitherOf3::B(Either::Right(
                 stack()
                     .child(tablet_screen(
                         &theme,
@@ -328,7 +361,7 @@ impl Component for ConnectScreen {
                         &state.overlays,
                     ))
                     .child(app_settings_affordance(&state.app_nav, !rule.is_full())),
-            );
+            ));
         }
         let content = clamped_layout(
             connect_pieces_with(&theme, Some(&live), &saved),

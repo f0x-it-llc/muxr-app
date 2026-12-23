@@ -1,0 +1,483 @@
+//! The switcher (go to anything), through the whole app at a tablet window with the workbench on
+//! and the mock repositories: Cmd+K opens the palette, and the keys, the preview and the quick
+//! replies are driven as a user would.
+
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
+use frust::{AnyView, Component, GetUntracked, Update};
+use frust_core::RenderRoot;
+use frust_text::TextContext;
+use kurbo::Size;
+
+use muxr::connection::{CAP_PANE_TEXT, ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::terminal::data::repositories::mock_terminal_repository::{
+    clear_pane_text_for_tests, clear_pane_text_in_calls_for_tests, clear_verb_log_for_tests,
+    pane_text_in_calls_for_tests, refuse_pane_writes_for_tests, seed_pane_text_for_tests,
+    verb_log_for_tests,
+};
+use muxr::features::terminal::domain::entities::PaneText;
+use muxr::routes::{BarTitle, app_nav};
+use muxr::workbench::navigator::source::NavigatorSource;
+use muxr::workbench::shell::WorkbenchUi;
+use muxr::workbench::switcher::view::{
+    PEEK_HINT, PIN_LABEL, PLACEHOLDER, REPLY_CAPTION, UNPIN_LABEL,
+};
+use muxr::{AppState, MuxrApp};
+
+mod support;
+use support::{
+    RecScene, char_key, frame_sized, metrics_at, node_center_by_label, node_labels, node_values,
+    pump_frames, reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
+};
+
+const TABLET: Size = Size::new(1194.0, 834.0);
+const DEADLINE: Duration = Duration::from_secs(5);
+const DEVBOX_TITLE: &str = "ed@devbox: ~";
+const HERDR: &str = "herdr:herdr";
+const BLOCKED_AGENT: &str = "claude \u{b7} herdr \u{203a} work";
+const SUMMARY: &str = "Waiting for approval to run the migration";
+const SETTLE: Duration = Duration::from_millis(400);
+
+fn mock_target() -> ConnectTarget {
+    ConnectTarget {
+        host: "mock.example".to_string(),
+        port: 7777,
+        trust_mode: TrustMode::System,
+        label: "Mock rig".to_string(),
+        offer_credential: false,
+        token: zeroize::Zeroizing::new(String::new()),
+        remember: false,
+        fingerprint: None,
+    }
+}
+
+fn spend_cold_start() {
+    static SPENT: OnceLock<()> = OnceLock::new();
+    SPENT.get_or_init(|| {
+        let mut throwaway = MuxrApp.init();
+        let _ = MuxrApp.build(&mut throwaway);
+    });
+}
+
+type Logic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
+
+struct Harness {
+    root: RenderRoot<AppState, AnyView<AppState>>,
+    logic: Logic,
+    state: AppState,
+    tcx: TextContext,
+}
+
+impl Harness {
+    fn attached() -> Self {
+        spend_cold_start();
+        reprovide_metrics(metrics_at(TABLET.width, TABLET.height));
+        let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
+        root.set_theme(Box::new(frust_glyph::baseline()));
+        let state = MuxrApp.init();
+        reprovide_metrics(metrics_at(TABLET.width, TABLET.height));
+        let mut h = Harness {
+            root,
+            logic: Box::new(|state: &mut AppState| AnyView::new(MuxrApp.build(state))),
+            state,
+            tcx: TextContext::new(),
+        };
+        set_workbench(true);
+        h.frame();
+        expect_connection_controller().connect(mock_target());
+        app_nav().push(&format!("/terminal?session={HERDR}"));
+        h.settle();
+        h.pump_until("the seeded workspace", |h| {
+            node_values(&h.root).iter().any(|v| v == DEVBOX_TITLE)
+        });
+        h
+    }
+
+    fn frame(&mut self) -> RecScene {
+        frame_sized(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            TABLET,
+        )
+    }
+
+    fn settle(&mut self) -> RecScene {
+        settle_sized(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            TABLET,
+        )
+    }
+
+    fn pump(&mut self) {
+        pump_frames(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            1,
+        );
+    }
+
+    fn pump_until(&mut self, what: &str, done: impl Fn(&Harness) -> bool) {
+        let deadline = Instant::now() + DEADLINE;
+        while !done(self) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            self.pump();
+        }
+    }
+
+    fn pump_for(&mut self, span: Duration) {
+        let until = Instant::now() + span;
+        while Instant::now() < until {
+            self.pump();
+        }
+    }
+
+    fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.root.event(
+            &mut self.state,
+            &InputEvent::Key(KeyEvent {
+                key,
+                modifiers,
+                repeat: false,
+            }),
+        );
+        self.settle();
+    }
+}
+
+fn labels(h: &Harness) -> Vec<String> {
+    let mut all = node_labels(&h.root);
+    all.extend(node_values(&h.root));
+    all
+}
+
+fn plain() -> Modifiers {
+    Modifiers::default()
+}
+
+fn modded() -> Modifiers {
+    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+    Modifiers {
+        shift: false,
+        alt: false,
+        ctrl: !apple,
+        meta: apple,
+    }
+}
+
+impl Harness {
+    fn shown(&self, label: &str) -> bool {
+        labels(self).iter().any(|l| l == label)
+    }
+
+    fn open(&mut self) {
+        self.key(Key::Character("k".to_string()), modded());
+        self.pump_until("the palette", |h| h.shown(PLACEHOLDER));
+        // The field takes focus on its first paint; keys sent before that miss it.
+        self.settle();
+    }
+
+    fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            self.root.event(&mut self.state, &char_key(&c.to_string()));
+            self.settle();
+        }
+    }
+
+    fn tap_label(&mut self, label: &str) {
+        let at = node_center_by_label(&self.root, label)
+            .unwrap_or_else(|| panic!("no {label:?} in {:?}", labels(self)));
+        tap(&mut self.root, &mut self.state, at);
+        self.settle();
+    }
+
+    fn palette_open(&self) -> bool {
+        WorkbenchUi::ensure().palette_open.get_untracked()
+    }
+
+    /// The attached session's agents are the switcher's agents; the blocked one leads.
+    fn load_agents(&mut self) {
+        let source = NavigatorSource::current().expect("the frame owns a source");
+        self.pump_until("the agents", |_| {
+            source.sessions().controller.agents.get_untracked().len() == 4
+        });
+    }
+}
+
+fn with_pane_text() {
+    expect_connection_controller().server_info.update(|info| {
+        if let Some(info) = info {
+            info.capabilities.insert(CAP_PANE_TEXT.to_string());
+        }
+    });
+    for (pane, line) in [(0, "migrating"), (1, "refactor plan ready")] {
+        seed_pane_text_for_tests(
+            pane,
+            PaneText {
+                lines: vec!["$ run".to_string(), line.to_string()],
+                cols: 80,
+                rows: 24,
+                truncated: false,
+            },
+        );
+    }
+}
+
+fn fresh() -> Harness {
+    refuse_pane_writes_for_tests(false);
+    clear_pane_text_in_calls_for_tests();
+    clear_pane_text_for_tests();
+    let mut h = Harness::attached();
+    with_pane_text();
+    h.load_agents();
+    clear_verb_log_for_tests();
+    h
+}
+
+fn verbs(prefix: &str) -> Vec<String> {
+    verb_log_for_tests()
+        .into_iter()
+        .filter(|entry| entry.starts_with(prefix))
+        .collect()
+}
+
+#[test]
+fn cmd_k_opens_the_palette_with_its_preview_and_escape_closes_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    assert!(!h.palette_open());
+    h.open();
+    assert!(h.palette_open());
+    for wanted in [
+        "agents on mock.example:7777",
+        "tabs & panes",
+        "actions",
+        BLOCKED_AGENT,
+    ] {
+        assert!(h.shown(wanted), "no {wanted:?} in {:?}", labels(&h));
+    }
+    for cap in [
+        "\u{2191}\u{2193}",
+        "\u{21e5}",
+        "\u{21b5}",
+        "\u{2325}\u{21b5}",
+        "esc",
+    ] {
+        assert!(h.shown(cap), "no key cap {cap:?}");
+    }
+    assert!(h.shown(PIN_LABEL), "the preview pane is up at 1194x834");
+
+    h.key(Key::Named(NamedKey::Escape), plain());
+    h.pump_until("the palette closed", |h| !h.shown(PLACEHOLDER));
+    assert!(!h.palette_open());
+}
+
+#[test]
+fn typing_narrows_the_rows_and_a_tab_moves_the_highlight_between_sections() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    h.open();
+    assert!(h.shown("herdr \u{203a} work"));
+    h.type_text("sett");
+    assert!(h.shown("Settings"), "{:?}", labels(&h));
+    assert!(!h.shown("herdr \u{203a} work") && !h.shown(BLOCKED_AGENT));
+    for _ in 0..4 {
+        h.key(Key::Named(NamedKey::Backspace), plain());
+    }
+    assert!(h.shown(BLOCKED_AGENT));
+
+    assert!(
+        h.shown("send 1"),
+        "the blocked agent leads and takes replies"
+    );
+    h.key(Key::Named(NamedKey::Tab), plain());
+    assert!(
+        !h.shown("send 1") && h.shown(PEEK_HINT),
+        "a tab row has no peek"
+    );
+    let back = Modifiers {
+        shift: true,
+        ..plain()
+    };
+    h.key(Key::Named(NamedKey::Tab), back);
+    assert!(h.shown("send 1"), "Shift+Tab is back on the agents");
+}
+
+#[test]
+fn enter_on_a_tab_goes_there_and_closes_and_enter_on_an_action_runs_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    h.open();
+    h.key(Key::Named(NamedKey::Tab), plain());
+    h.key(Key::Named(NamedKey::ArrowDown), plain());
+    h.key(Key::Named(NamedKey::Enter), plain());
+    h.pump_until("the palette closed", |h| !h.shown(PLACEHOLDER));
+    assert!(!h.palette_open());
+    h.pump_until("the tab change", |_| !verbs("go_to_tab").is_empty());
+
+    h.open();
+    h.type_text("settings");
+    h.key(Key::Named(NamedKey::Enter), plain());
+    h.pump_until("settings", |_| {
+        app_nav().bar().meta.map(|meta| meta.title) == Some(BarTitle::Fixed("server settings"))
+    });
+    assert!(!h.palette_open());
+}
+
+#[test]
+fn the_preview_reads_the_pane_once_per_settled_highlight_and_shows_its_lines() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    h.open();
+    h.pump_for(SETTLE);
+    assert_eq!(pane_text_in_calls_for_tests(), 1);
+    assert!(h.shown("migrating"), "{:?}", labels(&h));
+    assert_eq!(
+        verbs("pane_text_in:herdr:herdr:0"),
+        ["pane_text_in:herdr:herdr:0:false"]
+    );
+
+    h.key(Key::Named(NamedKey::ArrowDown), plain());
+    h.key(Key::Named(NamedKey::ArrowDown), plain());
+    h.pump_for(SETTLE);
+    assert_eq!(
+        pane_text_in_calls_for_tests(),
+        2,
+        "two quick moves read the pane they settled on, not the one passed over"
+    );
+}
+
+#[test]
+fn alt_enter_pins_the_preview_and_a_later_move_keeps_the_pane() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    h.open();
+    h.pump_for(SETTLE);
+    let alt = Modifiers {
+        alt: true,
+        ..plain()
+    };
+    h.key(Key::Named(NamedKey::Enter), alt);
+    assert!(h.shown(UNPIN_LABEL), "pinned");
+    assert!(h.palette_open(), "pinning does not close");
+
+    h.key(Key::Named(NamedKey::ArrowDown), plain());
+    h.pump_for(SETTLE);
+    assert!(h.shown("migrating") && h.shown(UNPIN_LABEL));
+    assert_eq!(
+        pane_text_in_calls_for_tests(),
+        1,
+        "the pinned pane is not re-read"
+    );
+    h.tap_label(UNPIN_LABEL);
+    h.pump_for(SETTLE);
+    assert!(
+        h.shown("refactor plan ready"),
+        "unpinned: the highlight's pane"
+    );
+}
+
+#[test]
+fn send_one_writes_to_that_pane_and_stays_where_it_is() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    let before = app_nav().inner_stack_for_tests();
+    h.open();
+    h.pump_for(SETTLE);
+    h.tap_label("send 1");
+    h.pump_until("the write", |_| !verbs("write_to_pane").is_empty());
+    assert_eq!(
+        verbs("write_to_pane"),
+        ["write_to_pane:herdr:herdr:0:false:31"]
+    );
+    assert!(h.palette_open(), "the palette stays open");
+    assert_eq!(
+        app_nav().inner_stack_for_tests(),
+        before,
+        "nothing navigated"
+    );
+    h.tap_label("send esc");
+    h.pump_until("the escape", |_| verbs("write_to_pane").len() == 2);
+    assert_eq!(
+        verbs("write_to_pane")[1],
+        "write_to_pane:herdr:herdr:0:false:1b"
+    );
+}
+
+#[test]
+fn a_refused_write_hides_the_buttons_and_says_why_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    h.open();
+    h.pump_for(SETTLE);
+    refuse_pane_writes_for_tests(true);
+    h.tap_label("send 1");
+    h.pump_until("the buttons gone", |h| !h.shown("send 1"));
+    refuse_pane_writes_for_tests(false);
+    assert!(!h.shown("send 2") && !h.shown("send esc") && !h.shown(REPLY_CAPTION));
+    assert_eq!(
+        muxr::ui::toasts::app_toasts().pending_untracked().len(),
+        1,
+        "one toast"
+    );
+}
+
+#[test]
+fn a_read_only_credential_shows_no_reply_buttons() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    expect_connection_controller().server_info.update(|info| {
+        if let Some(info) = info {
+            info.is_read_only = true;
+        }
+    });
+    h.open();
+    h.pump_for(SETTLE);
+    assert!(h.shown(PIN_LABEL), "the preview still shows");
+    assert!(!h.shown("send 1") && !h.shown("send esc"));
+}
+
+#[test]
+fn without_the_pane_text_capability_nothing_is_read_and_the_agents_summary_shows() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    expect_connection_controller().server_info.update(|info| {
+        if let Some(info) = info {
+            info.capabilities.remove(CAP_PANE_TEXT);
+        }
+    });
+    h.open();
+    h.pump_for(SETTLE);
+    assert_eq!(pane_text_in_calls_for_tests(), 0);
+    assert!(h.shown(SUMMARY), "{:?}", labels(&h));
+    assert!(h.shown("send 1"), "the buttons stay");
+}
+
+#[test]
+fn a_tap_outside_the_panel_closes_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    h.open();
+    tap(&mut h.root, &mut h.state, kurbo::Point::new(1100.0, 780.0));
+    h.settle();
+    h.pump_until("the palette closed", |h| !h.shown(PLACEHOLDER));
+    assert!(!h.palette_open());
+}

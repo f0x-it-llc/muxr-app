@@ -5662,3 +5662,1222 @@ fn the_theme_credits_page_shows_the_notice_headings_as_headings() {
         );
     }
 }
+
+mod workbench_settings {
+    use super::*;
+
+    use std::sync::OnceLock;
+
+    use frust::authoring::WindowInsets;
+    use muxr::features::settings::di::workbench_prefs_handle;
+    use muxr::features::settings::presentation::app_pages::{
+        SHOW_ALL_PANES_LABEL, SHOW_ALL_PANES_VALUE,
+    };
+    use muxr::routes::{
+        APP_SETTINGS_ROUTE as APP_ROUTE, SETTINGS_ROUTE, THEME_ROUTE, settings_section_location,
+    };
+
+    const FULL: Size = Size::new(1_194.0, 834.0);
+    const PORTRAIT: Size = Size::new(834.0, 1_194.0);
+    const DEADLINE: Duration = Duration::from_secs(5);
+    const DISMISS: &str = "Dismiss";
+    const APP_SECTIONS: [&str; 5] = [
+        "terminal & appearance",
+        "behaviour",
+        "muxr pro",
+        "saved servers",
+        "about",
+    ];
+    const SERVER_SECTIONS: [&str; 2] = ["connection", "auth tokens"];
+    const LOCK_SECTION: &str = "lock & disconnect";
+
+    fn spend_cold_start() {
+        static SPENT: OnceLock<()> = OnceLock::new();
+        SPENT.get_or_init(|| {
+            let mut throwaway = MuxrApp.init();
+            let _ = MuxrApp.build(&mut throwaway);
+        });
+    }
+
+    fn app_at(key: &str) -> String {
+        settings_section_location(APP_ROUTE, key)
+    }
+
+    fn server_at(key: &str) -> String {
+        settings_section_location(SETTINGS_ROUTE, key)
+    }
+
+    struct Wb {
+        root: RenderRoot<AppState, AnyView<AppState>>,
+        logic: Logic,
+        state: AppState,
+        tcx: TextContext,
+        size: Size,
+    }
+
+    impl Wb {
+        fn mount(size: Size) -> Self {
+            spend_cold_start();
+            support::reprovide_metrics(WindowMetrics::new(size, 1.0, WindowInsets::default()));
+            let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
+            root.set_theme(Box::new(frust_glyph::baseline()));
+            let mut wb = Wb {
+                root,
+                logic: Box::new(|state: &mut AppState| AnyView::new(MuxrApp.build(state))),
+                state: MuxrApp.init(),
+                tcx: TextContext::new(),
+                size,
+            };
+            support::set_workbench(true);
+            wb.settle();
+            wb
+        }
+
+        fn on_cred(size: Size) -> Self {
+            let mut wb = Wb::mount(size);
+            let mut row = credential_row(true);
+            row.token_name = Some(SEEDED_TOKENS[1].to_string());
+            expect_saved_servers()
+                .save(row)
+                .expect("the mock store never fails");
+            expect_connection_controller().connect(connected_to_cred());
+            wb.settle();
+            wb.push("/sessions");
+            wb
+        }
+
+        fn connected(size: Size) -> Self {
+            let mut wb = Wb::mount(size);
+            expect_connection_controller().connect(mock_target(TrustMode::System));
+            wb.settle();
+            wb.push("/sessions");
+            wb
+        }
+
+        fn settle(&mut self) {
+            settle_sized(
+                &mut self.root,
+                &mut self.logic,
+                &mut self.state,
+                &mut self.tcx,
+                self.size,
+            );
+        }
+
+        fn pump(&mut self) {
+            let runtime = ReactiveRuntime::get().expect("the reactive runtime is installed");
+            for _ in 0..4 {
+                runtime.pump_local();
+                std::thread::sleep(Duration::from_millis(1));
+                self.settle();
+            }
+        }
+
+        fn push(&mut self, location: &str) {
+            app_nav().push(location);
+            self.settle();
+            self.pump();
+        }
+
+        fn switch(&mut self, location: &str) {
+            app_nav().switch_leaf(location);
+            self.settle();
+            self.pump();
+        }
+
+        fn until(&mut self, what: &str, done: impl Fn(&Wb) -> bool) {
+            let deadline = Instant::now() + DEADLINE;
+            while !done(self) {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {what}; on screen: {}",
+                    self.digest()
+                );
+                self.pump();
+            }
+        }
+
+        fn texts(&self) -> Vec<String> {
+            let mut texts = node_labels(&self.root);
+            texts.extend(node_values(&self.root));
+            texts
+        }
+
+        fn digest(&self) -> String {
+            let joined = self.texts().join(" | ");
+            joined.chars().take(1_200).collect()
+        }
+
+        fn shows(&self, text: &str) -> bool {
+            self.texts().iter().any(|t| t == text)
+        }
+
+        fn tap_label(&mut self, label: &str) {
+            let at = node_center_by_label(&self.root, label)
+                .or_else(|| node_centers_by_value(&self.root, label).first().copied())
+                .unwrap_or_else(|| panic!("nothing labelled {label:?}: {}", self.digest()));
+            tap(&mut self.root, &mut self.state, at);
+            self.settle();
+            self.pump();
+        }
+
+        fn scroll_button_into_view(&mut self, label: &str) {
+            let position = Point::new(self.size.width * 0.7, self.size.height / 2.0);
+            for _ in 0..80 {
+                let seen = self
+                    .root
+                    .semantics()
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+                    .and_then(|(_, node)| node.bounds());
+                if seen.is_some_and(|b| b.y0 > 120.0 && b.y1 < self.size.height - 40.0) {
+                    return;
+                }
+                let delta = ScrollDelta::Lines(0.0, 3.0);
+                self.root
+                    .event(&mut self.state, &InputEvent::Scroll { position, delta });
+                self.settle();
+            }
+            panic!("never scrolled {label:?} into view: {}", self.digest());
+        }
+
+        fn tap_button(&mut self, label: &str) {
+            self.scroll_button_into_view(label);
+            let at = self
+                .root
+                .semantics()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .map(|b| Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0))
+                .unwrap_or_else(|| panic!("no button {label:?}: {}", self.digest()));
+            self.tap_at(at);
+        }
+
+        fn tap_segment(&mut self, label: &str) {
+            let update = self.root.semantics();
+            let named = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Tab && node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("no segment {label:?}: {}", self.digest()));
+            let tabs: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::Tab && node.bounds() == Some(named))
+                .collect();
+            let at = tabs
+                .iter()
+                .position(|(_, node)| node.label() == Some(label))
+                .expect("the segment is among its siblings");
+            let share = (at as f64 * 2.0 + 1.0) / (tabs.len() as f64 * 2.0);
+            self.tap_at(Point::new(
+                named.x0 + (named.x1 - named.x0) * share,
+                (named.y0 + named.y1) / 2.0,
+            ));
+        }
+
+        fn tap_at(&mut self, at: Point) {
+            tap(&mut self.root, &mut self.state, at);
+            self.settle();
+            self.pump();
+        }
+
+        fn bounds(&self, label: &str) -> Rect {
+            self.root
+                .semantics()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("no bounds for {label:?}: {}", self.digest()))
+        }
+
+        fn selected_sections(&self) -> Vec<String> {
+            self.root
+                .semantics()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::Button && node.is_selected() == Some(true))
+                .filter_map(|(_, node)| node.label().map(str::to_string))
+                .collect()
+        }
+
+        fn listed(&self, title: &str) -> bool {
+            self.root
+                .semantics()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Button && node.label() == Some(title))
+        }
+    }
+
+    fn stored() -> Preferences {
+        let prefs = expect_preferences_repository();
+        block_on_theme(async move {
+            prefs
+                .load_preferences()
+                .await
+                .expect("the mock store never fails a load")
+        })
+    }
+
+    const PANE_SIDE_INSET: f64 = 28.0;
+    const PANE_HEADER_GAP: f64 = 12.0;
+
+    /// The card raised for the mock rig's blocked agent, when it shows (not every band shows it).
+    fn clear_needs_you(wb: &mut Wb) {
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until && !wb.listed(DISMISS) {
+            wb.pump();
+        }
+        if wb.listed(DISMISS) {
+            wb.tap_label(DISMISS);
+        }
+    }
+
+    fn area(b: &Rect) -> f64 {
+        (b.x1 - b.x0) * (b.y1 - b.y0)
+    }
+
+    fn detail_pane(wb: &Wb) -> Rect {
+        wb.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::ScrollView)
+            .filter_map(|(_, node)| node.bounds())
+            .filter(|b| b.y0 >= 56.0 && (b.x1 - wb.size.width).abs() < 0.5)
+            .max_by(|a, b| area(a).total_cmp(&area(b)))
+            .expect("the detail pane scrolls")
+    }
+
+    fn smallest_around(wb: &Wb, role: Role, inner: Rect) -> Rect {
+        wb.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == role)
+            .filter_map(|(_, node)| node.bounds())
+            .filter(|b| {
+                b.x0 <= inner.x0 && b.x1 >= inner.x1 && b.y0 <= inner.y0 && b.y1 >= inner.y1
+            })
+            .min_by(|a, b| area(a).total_cmp(&area(b)))
+            .expect("a container surrounds it")
+    }
+
+    fn assert_inset(inner: Rect, pane: Rect, what: &str) {
+        assert!(
+            inner.x0 >= pane.x0 + PANE_SIDE_INSET && inner.x1 <= pane.x1 - PANE_SIDE_INSET,
+            "{what} {inner:?} is not inset {PANE_SIDE_INSET} inside {pane:?}"
+        );
+    }
+
+    #[test]
+    fn the_connection_card_sits_inside_the_detail_pane_under_a_gap() {
+        let _g = serial();
+        let _ambient = setup();
+        for size in [FULL, PORTRAIT] {
+            let mut wb = Wb::connected(size);
+            wb.push(&server_at("connection"));
+            clear_needs_you(&mut wb);
+            let pane = detail_pane(&wb);
+            let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("TLS"));
+            assert_inset(card, pane, "the card");
+            assert!(
+                card.y0 - pane.y0 >= PANE_HEADER_GAP,
+                "{size:?}: the card {card:?} is too close under the header of {pane:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_font_row_aligns_with_its_caption_and_stays_inside_the_pane() {
+        let _g = serial();
+        let _ambient = setup();
+        for size in [FULL, PORTRAIT] {
+            let mut wb = Wb::connected(size);
+            wb.push(&app_at("terminal"));
+            clear_needs_you(&mut wb);
+            let pane = detail_pane(&wb);
+            let caption = wb.bounds("FONT FAMILY");
+            let row = button_bounds(&wb, "JetBrains Mono");
+            assert_eq!(row.x0, caption.x0, "{size:?}");
+            let list = smallest_around(&wb, Role::ScrollView, row);
+            assert!(
+                list.x0 >= pane.x0 && list.x1 <= pane.x1 && list.x0 < caption.x0,
+                "{size:?}: the font list {list:?} strays from {pane:?}"
+            );
+            assert_inset(row, pane, "the font row");
+            assert!(row.height() == 40.0, "{size:?}: {row:?}");
+        }
+    }
+
+    #[derive(Default)]
+    struct BaselineScene {
+        baselines: Vec<(f64, f64)>,
+    }
+
+    impl frust_core::PaintScene for BaselineScene {
+        fn fill_rect(&mut self, _: Point, _: Size, _: peniko::Color) {}
+        fn fill_rounded_rect(&mut self, _: Point, _: Size, _: f64, _: peniko::Color) {}
+        fn draw_text(&mut self, _: Point, _: &str) {}
+        fn draw_glyph_run(&mut self, run: frust_scene::GlyphRun) {
+            let shift = run.transform.translation();
+            self.baselines.extend(
+                run.glyphs
+                    .iter()
+                    .map(|g| (shift.x + f64::from(g.x), shift.y + f64::from(g.y))),
+            );
+        }
+        fn draw_image(&mut self, _: &peniko::ImageData, _: kurbo::Rect) {}
+        fn fill_path(&mut self, _: Point, _: &kurbo::BezPath, _: &peniko::Brush) {}
+        fn stroke_path(&mut self, _: Point, _: &kurbo::BezPath, _: f64, _: &peniko::Brush) {}
+        fn push_transform(&mut self, _: kurbo::Affine) {}
+    }
+
+    #[test]
+    fn a_font_buttons_label_is_centred_in_its_button() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.push(&app_at("terminal"));
+        clear_needs_you(&mut wb);
+        let button = button_bounds(&wb, "JetBrains Mono");
+        let mut scene = BaselineScene::default();
+        wb.root.paint(&mut scene, support::ms(support::SETTLE_MS));
+        let mid = (button.y0 + button.y1) / 2.0;
+        let inside: Vec<f64> = scene
+            .baselines
+            .iter()
+            .filter(|(x, y)| *x > button.x0 && *x < button.x1 && *y > button.y0 && *y < button.y1)
+            .map(|(_, y)| *y)
+            .collect();
+        assert!(!inside.is_empty(), "no text painted in {button:?}");
+        assert!(
+            inside.iter().all(|y| *y > mid && *y < mid + 10.0),
+            "baselines {inside:?} are off the centre {mid} of {button:?}"
+        );
+    }
+
+    #[test]
+    fn the_forget_row_is_inset_like_the_connection_card() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::on_cred(FULL);
+        wb.push(&server_at("connection"));
+        clear_needs_you(&mut wb);
+        let pane = detail_pane(&wb);
+        let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("TLS"));
+        let label = text_bounds(&wb, "forget server");
+        let value = text_bounds(&wb, "remove the profile and its credential");
+        assert_inset(label, pane, "the forget row's label");
+        let inset = 2.0 * 28.0;
+        assert!(
+            label.x0 >= card.x0 + inset && value.x1 <= card.x1 - 28.0,
+            "the forget row's text {label:?} {value:?} is not inset like the card {card:?}"
+        );
+    }
+
+    #[test]
+    fn the_section_list_names_every_section_and_the_selection_follows_navigation() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.push(APP_ROUTE);
+        for title in APP_SECTIONS.iter().chain(SERVER_SECTIONS.iter()) {
+            assert!(wb.listed(title), "{title}: {}", wb.digest());
+        }
+        assert!(
+            wb.shows("SETTINGS") || wb.shows("settings"),
+            "{}",
+            wb.digest()
+        );
+        assert_eq!(wb.selected_sections(), ["terminal & appearance"]);
+
+        wb.switch(&app_at("behaviour"));
+        assert_eq!(wb.selected_sections(), ["behaviour"]);
+        wb.switch(&server_at("lock"));
+        assert_eq!(wb.selected_sections(), ["connection"]);
+        assert!(!wb.listed(LOCK_SECTION), "{}", wb.digest());
+        wb.switch(TOKENS_ROUTE);
+        assert_eq!(wb.selected_sections(), ["auth tokens"]);
+        wb.switch(&server_at("connection"));
+        assert_eq!(wb.selected_sections(), ["connection"]);
+        wb.switch(THEME_ROUTE);
+        assert_eq!(wb.selected_sections(), ["terminal & appearance"]);
+    }
+
+    #[test]
+    fn a_tap_on_a_section_opens_its_route() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.push(APP_ROUTE);
+        wb.tap_label("auth tokens");
+        wb.until("the tokens section", |wb| {
+            wb.selected_sections() == ["auth tokens"]
+        });
+        let stack = app_nav().inner_stack_for_tests();
+        assert!(
+            stack
+                .last()
+                .is_some_and(|top| top.starts_with(TOKENS_ROUTE)),
+            "{stack:?}"
+        );
+    }
+
+    fn text_inputs(wb: &Wb) -> Vec<Point> {
+        wb.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::TextInput)
+            .filter_map(|(_, node)| node.bounds())
+            .map(|b| Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0))
+            .collect()
+    }
+
+    fn type_text(wb: &mut Wb, text: &str) {
+        for c in text.chars() {
+            wb.root.event(&mut wb.state, &char_key(&c.to_string()));
+        }
+        wb.settle();
+    }
+
+    #[test]
+    fn each_section_shows_its_key_rows() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        let cases: [(String, &[&str]); 8] = [
+            (
+                app_at("terminal"),
+                &[
+                    "FONT FAMILY",
+                    "JetBrains Mono",
+                    "FONT SIZE",
+                    "or pinch in a pane",
+                    "CURSOR",
+                    "block",
+                    "underline",
+                    "bar",
+                    "THEME",
+                    "dark",
+                    "light",
+                    "Muxr Dark",
+                    "Muxr Pro",
+                ],
+            ),
+            (
+                app_at("behaviour"),
+                &[
+                    "LAYOUT REFRESH",
+                    "1s",
+                    "3s",
+                    "5s",
+                    "10s",
+                    "bell notifications",
+                ],
+            ),
+            (app_at("pro"), &["plan", "Free", "Restore purchases"]),
+            (
+                app_at("servers"),
+                &["Home rig", "zelli", "herdr staging", "add server"],
+            ),
+            (
+                app_at("about"),
+                &["version", "getting started", "theme credits"],
+            ),
+            (
+                server_at("connection"),
+                &[
+                    "mock.example:7777",
+                    "TLS",
+                    "public CA",
+                    "LATENCY",
+                    "36ms",
+                    "MUXRD",
+                ],
+            ),
+            (
+                TOKENS_ROUTE.to_string(),
+                &["+ new token", "name", "scope", "created", "filter tokens"],
+            ),
+            (server_at("lock"), &["Lock & disconnect"]),
+        ];
+        for (location, wanted) in cases {
+            wb.switch(&location);
+            for text in wanted {
+                assert!(wb.shows(text), "{location} {text}: {}", wb.digest());
+            }
+        }
+    }
+
+    #[test]
+    fn the_font_size_stepper_stops_at_its_bounds_and_writes_each_step() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("terminal"));
+        let spin = |wb: &Wb| {
+            wb.root
+                .semantics()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::SpinButton)
+                .and_then(|(_, node)| node.bounds())
+                .expect("the stepper")
+        };
+        let plus = |wb: &Wb| {
+            let b = spin(wb);
+            Point::new(b.x1 - 14.0, (b.y0 + b.y1) / 2.0)
+        };
+        let minus = |wb: &Wb| {
+            let b = spin(wb);
+            Point::new(b.x0 + 14.0, (b.y0 + b.y1) / 2.0)
+        };
+        let size = || stored().appearance.font_size_px;
+        let start = size();
+        let at = plus(&wb);
+        wb.tap_at(at);
+        wb.until("the step up", |_| size() == start + 1);
+        let at = minus(&wb);
+        wb.tap_at(at);
+        wb.until("the step down", |_| size() == start);
+
+        for (edge, tap_minus) in [(10_u32, true), (24_u32, false)] {
+            let prefs = AppearancePrefs {
+                font_size_px: edge,
+                ..stored().appearance
+            };
+            let repository = expect_preferences_repository();
+            block_on_theme(async move { repository.save_appearance(prefs).await })
+                .expect("the mock store never fails");
+            wb.switch(&app_at("behaviour"));
+            wb.switch(&app_at("terminal"));
+            wb.until("the stored size", |wb| wb.shows(&format!("{edge}px")));
+            let at = if tap_minus { minus(&wb) } else { plus(&wb) };
+            wb.tap_at(at);
+            wb.pump();
+            assert_eq!(size(), edge, "the stepper holds at {edge}px");
+        }
+    }
+
+    #[test]
+    fn the_pane_spacing_stepper_walks_in_twos_persists_and_holds_at_zero() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("terminal"));
+        assert!(wb.shows("PANE SPACING"), "{}", wb.digest());
+        assert!(wb.shows("space between pane frames; applies to the tablet layout"));
+        let gap = || stored().appearance.pane_gap_px;
+        assert_eq!(gap(), 12, "the design's spacing until it is changed");
+        a_px_stepper_walks_in_twos_and_holds_at_zero(&mut wb, 1, &gap, |prefs| AppearancePrefs {
+            pane_gap_px: 0,
+            ..prefs
+        });
+        assert_eq!(stored().appearance.pane_inset_px, 6);
+    }
+
+    #[test]
+    fn the_pane_padding_stepper_walks_in_twos_and_leaves_the_spacing_alone() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("terminal"));
+        assert!(wb.shows("PANE PADDING"), "{}", wb.digest());
+        assert!(wb.shows("space inside each pane frame; applies to the tablet layout"));
+        let padding = || stored().appearance.pane_inset_px;
+        assert_eq!(padding(), 6);
+        a_px_stepper_walks_in_twos_and_holds_at_zero(&mut wb, 2, &padding, |prefs| {
+            AppearancePrefs {
+                pane_inset_px: 0,
+                ..prefs
+            }
+        });
+        assert_eq!(stored().appearance.pane_gap_px, 12);
+    }
+
+    /// Steps the `nth` stepper up, back down, and then below the zero that `zeroed` stores.
+    fn a_px_stepper_walks_in_twos_and_holds_at_zero(
+        wb: &mut Wb,
+        nth: usize,
+        value: &dyn Fn() -> u32,
+        zeroed: AppearanceEdit,
+    ) {
+        let ends = |wb: &Wb| {
+            let b = wb
+                .root
+                .semantics()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::SpinButton)
+                .filter_map(|(_, node)| node.bounds())
+                .nth(nth)
+                .expect("the stepper");
+            let middle = (b.y0 + b.y1) / 2.0;
+            (
+                Point::new(b.x0 + 14.0, middle),
+                Point::new(b.x1 - 14.0, middle),
+            )
+        };
+        let start = value();
+        let (_, plus) = ends(wb);
+        wb.tap_at(plus);
+        wb.until("the step up", |_| value() == start + 2);
+        let (minus, _) = ends(wb);
+        wb.tap_at(minus);
+        wb.until("the step down", |_| value() == start);
+
+        let repository = expect_preferences_repository();
+        let zero = zeroed(stored().appearance);
+        block_on_theme(async move { repository.save_appearance(zero).await })
+            .expect("the mock store never fails");
+        wb.switch(&app_at("behaviour"));
+        wb.switch(&app_at("terminal"));
+        wb.until("the stored zero", |wb| wb.shows("0px"));
+        let (minus, _) = ends(wb);
+        wb.tap_at(minus);
+        wb.pump();
+        assert_eq!(value(), 0, "the stepper holds at zero");
+    }
+
+    #[test]
+    fn the_cursor_control_writes_the_preference() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("terminal"));
+        wb.tap_segment("underline");
+        wb.until("the cursor write", |_| {
+            stored().appearance.cursor_style == CursorStyle::Underline
+        });
+        wb.tap_segment("bar");
+        wb.until("the cursor write", |_| {
+            stored().appearance.cursor_style == CursorStyle::Bar
+        });
+    }
+
+    #[test]
+    fn a_free_theme_installs_and_a_locked_one_opens_the_paywall() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("terminal"));
+        assert!(wb.shows(PRO_TAG_LABEL), "{}", wb.digest());
+        assert!(wb.shows("Upgrade"));
+
+        wb.tap_button("Dracula");
+        wb.pump();
+        assert!(wb.shows(ALL_THEMES_COPY), "{}", wb.digest());
+        assert_ne!(stored().appearance.theme_id, "dracula");
+        wb.tap_label("Not now");
+
+        wb.switch(&app_at("behaviour"));
+        wb.switch(&app_at("terminal"));
+        clear_needs_you(&mut wb);
+        wb.tap_segment("light");
+        wb.tap_button("Muxr Light");
+        wb.until("the free theme", |_| {
+            stored().appearance.theme_id == MUXR_LIGHT_ID
+        });
+    }
+
+    #[test]
+    fn a_font_download_installs_from_its_row() {
+        let _g = serial();
+        let _ambient = setup();
+        let _cache = fresh_font_cache("wb-settings");
+        let fetched = use_fixture_catalog();
+        let mut wb = Wb::connected(FULL);
+        app_toasts().clear();
+        wb.switch(&app_at("terminal"));
+        wb.until("the catalog row", |wb| wb.shows(FIXTURE_A_DISPLAY));
+        wb.tap_label(FIXTURE_A_DISPLAY);
+        wb.until("the install", |_| {
+            muxr::fonts::store::registered_family_for(FIXTURE_A_FAMILY).is_some()
+        });
+        assert!(
+            fetched
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .any(|url| url.ends_with("FixtureA-Regular.ttf"))
+        );
+        wb.pump();
+        assert!(app_toasts().pending_untracked().is_empty());
+    }
+
+    #[test]
+    fn the_tokens_table_lists_filters_and_marks_this_device() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::on_cred(FULL);
+        wb.switch(TOKENS_ROUTE);
+        wb.until("the rows", |wb| wb.shows(SEEDED_TOKENS[0]));
+        for text in [
+            SEEDED_TOKENS[1],
+            "read-write",
+            "read-only",
+            "copy name",
+            "revoke\u{2026}",
+            "this device",
+        ] {
+            assert!(wb.shows(text), "{text}: {}", wb.digest());
+        }
+        clear_needs_you(&mut wb);
+        wb.tap_segment("read-only 1");
+        wb.pump();
+        assert!(wb.shows(SEEDED_TOKENS[1]));
+        assert!(!wb.shows(SEEDED_TOKENS[0]), "{}", wb.digest());
+    }
+
+    #[test]
+    fn a_created_token_shows_its_secret_once_in_the_page() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(TOKENS_ROUTE);
+        wb.until("the rows", |wb| wb.shows(SEEDED_TOKENS[0]));
+        clear_needs_you(&mut wb);
+        wb.tap_label(NEW_TOKEN_ACTION);
+        let field = *text_inputs(&wb).last().expect("the dialog's field");
+        wb.tap_at(field);
+        type_text(&mut wb, "laptop");
+        wb.root.event(&mut wb.state, &named_key(NamedKey::Enter));
+        let secret = format!("{MOCK_MINTED_SECRET_PREFIX}laptop");
+        wb.until("the secret", |wb| wb.shows(&secret));
+        assert!(wb.shows("Created laptop"));
+        assert_eq!(
+            app_nav().inner_stack_for_tests().len(),
+            2,
+            "no sheet opened"
+        );
+
+        wb.tap_label("Done");
+        wb.pump();
+        assert!(
+            !wb.texts()
+                .iter()
+                .any(|t| t.contains(MOCK_MINTED_SECRET_PREFIX))
+        );
+        assert!(wb.shows("laptop"), "the new token is in the table");
+    }
+
+    #[test]
+    fn a_revoke_confirms_then_removes_the_row() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(TOKENS_ROUTE);
+        wb.until("the rows", |wb| wb.shows(SEEDED_TOKENS[1]));
+        let targets = node_centers_by_label(&wb.root, "revoke\u{2026}");
+        wb.tap_at(targets[1]);
+        assert!(
+            wb.texts()
+                .iter()
+                .any(|t| t.contains("disconnected immediately"))
+        );
+        wb.tap_label("Revoke");
+        wb.until("the revoke", |wb| !wb.shows(SEEDED_TOKENS[1]));
+        assert!(wb.shows(SEEDED_TOKENS[0]));
+    }
+
+    #[test]
+    fn the_server_group_is_absent_while_disconnected() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::mount(FULL);
+        wb.push(APP_ROUTE);
+        for title in APP_SECTIONS {
+            assert!(wb.listed(title), "{title}: {}", wb.digest());
+        }
+        for title in SERVER_SECTIONS {
+            assert!(!wb.listed(title), "{title}: {}", wb.digest());
+        }
+        assert!(!wb.texts().iter().any(|t| t.starts_with("server \u{b7}")));
+    }
+
+    #[test]
+    fn a_one_pane_window_shows_the_list_then_a_detail_and_back_returns() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(PORTRAIT);
+        wb.push(APP_ROUTE);
+        let subtitle = "how often the layout refreshes, and bell alerts";
+        assert!(wb.listed("behaviour"), "{}", wb.digest());
+        assert!(!wb.shows(subtitle));
+        assert!(!wb.shows("LAYOUT REFRESH"));
+
+        wb.tap_label("behaviour");
+        wb.until("the detail", |wb| wb.shows(subtitle));
+        assert!(!wb.listed("about"), "the list left: {}", wb.digest());
+
+        let back = wb
+            .texts()
+            .into_iter()
+            .find(|t| t.contains("Back"))
+            .expect("a back row");
+        wb.tap_label(&back);
+        wb.until("the list", |wb| wb.listed("about"));
+        assert!(!wb.shows(subtitle));
+    }
+
+    #[test]
+    fn a_needs_you_card_seats_below_the_header_and_new_token_stays_tappable() {
+        let _g = serial();
+        let _ambient = setup();
+        for size in [FULL, PORTRAIT] {
+            let mut wb = Wb::connected(size);
+            wb.push(TOKENS_ROUTE);
+            if size == FULL {
+                wb.until("the card", |wb| wb.shows(DISMISS));
+                let header = 56.0;
+                let card = wb.bounds(DISMISS).y0;
+                assert!(card >= header, "{size:?}: card {card} over header {header}");
+            }
+
+            clear_needs_you(&mut wb);
+            wb.tap_label(NEW_TOKEN_ACTION);
+            assert!(
+                wb.shows("Save"),
+                "{size:?}: the dialog opened: {}",
+                wb.digest()
+            );
+        }
+    }
+
+    #[test]
+    fn theme_credits_stays_a_pushed_detail_with_a_back_row() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("about"));
+        // The mock rig's blocked agent raises a needs-you card at the stage's top right, where the
+        // credits row sits: clear it first so the tap reaches the row.
+        wb.until("the needs-you card", |wb| wb.shows(DISMISS));
+        wb.tap_label(DISMISS);
+        wb.until("the card gone", |wb| !wb.shows(DISMISS));
+        wb.tap_label("theme credits");
+        wb.until("the credits", |wb| {
+            wb.shows("families") || wb.shows("FAMILIES")
+        });
+        let back = wb
+            .texts()
+            .into_iter()
+            .find(|t| t.contains("Back"))
+            .expect("a back row");
+        wb.tap_label(&back);
+        wb.until("the about section", |wb| wb.shows("getting started"));
+    }
+
+    fn text_bounds(wb: &Wb, text: &str) -> Rect {
+        wb.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() != Role::Button)
+            .filter(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+            .filter_map(|(_, node)| node.bounds())
+            .next()
+            .unwrap_or_else(|| panic!("no text {text:?}: {}", wb.digest()))
+    }
+
+    fn button_bounds(wb: &Wb, label: &str) -> Rect {
+        wb.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("no button {label:?}: {}", wb.digest()))
+    }
+
+    #[test]
+    fn the_terminal_page_has_two_columns_at_full_and_stacks_in_portrait() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("terminal"));
+        clear_needs_you(&mut wb);
+        let size = text_bounds(&wb, "FONT SIZE");
+        let font = text_bounds(&wb, "FONT FAMILY");
+        let theme = text_bounds(&wb, "THEME");
+        let upgrade = button_bounds(&wb, "Upgrade");
+        assert!(size.y0 < font.y0, "{size:?} {font:?}");
+        assert!(upgrade.y1 < theme.y0, "{upgrade:?} {theme:?}");
+        assert!(upgrade.x0 > font.x0 + 300.0, "{font:?} {upgrade:?}");
+        assert!(theme.x0 > font.x0 + 300.0, "{font:?} {theme:?}");
+        assert!(theme.y0 < size.y0 + 160.0, "{size:?} {theme:?}");
+
+        let mut wb = Wb::connected(PORTRAIT);
+        wb.switch(&app_at("terminal"));
+        clear_needs_you(&mut wb);
+        wb.tap_label("terminal & appearance");
+        wb.until("the detail", |wb| wb.shows("THEME"));
+        let font = text_bounds(&wb, "FONT FAMILY");
+        let theme = text_bounds(&wb, "THEME");
+        assert!(theme.y0 > font.y1, "{font:?} {theme:?}");
+        assert!((theme.x0 - font.x0).abs() < 1.0, "{font:?} {theme:?}");
+    }
+
+    /// The terminal section stacked in one column, as a portrait tablet shows it.
+    fn stacked_terminal_page() -> Wb {
+        let mut wb = Wb::connected(PORTRAIT);
+        wb.switch(&app_at("terminal"));
+        clear_needs_you(&mut wb);
+        wb.tap_label("terminal & appearance");
+        wb.until("the detail", |wb| wb.shows("THEME"));
+        wb
+    }
+
+    /// The tops of the size stepper, the cursor control, the pane spacing and the pane padding.
+    fn control_tops(wb: &Wb) -> [f64; 4] {
+        let tops = |role: Role| -> Vec<f64> {
+            wb.root
+                .semantics()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == role)
+                .filter_map(|(_, node)| node.bounds())
+                .map(|b| b.y0)
+                .collect()
+        };
+        let steppers = tops(Role::SpinButton);
+        assert_eq!(steppers.len(), 3, "{}", wb.digest());
+        let cursor = wb
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Tab && node.label() == Some("block"))
+            .and_then(|(_, node)| node.bounds())
+            .expect("the cursor control")
+            .y0;
+        [steppers[0], cursor, steppers[1], steppers[2]]
+    }
+
+    #[test]
+    fn a_free_account_stacks_the_controls_and_the_pro_card_above_the_font_and_theme_lists() {
+        let _g = serial();
+        let _ambient = setup();
+        let wb = stacked_terminal_page();
+        let [size, cursor, gap, padding] = control_tops(&wb);
+        let upgrade = button_bounds(&wb, "Upgrade");
+        let font = button_bounds(&wb, "JetBrains Mono");
+        let theme = button_bounds(&wb, "Muxr Dark");
+        assert!(
+            size < cursor && cursor < gap && gap < padding,
+            "{size} {cursor} {gap} {padding}"
+        );
+        assert!(padding < upgrade.y0, "{padding} {upgrade:?}");
+        assert!(upgrade.y1 < font.y0, "{upgrade:?} {font:?}");
+        assert!(font.y1 < theme.y0, "{font:?} {theme:?}");
+    }
+
+    #[test]
+    fn a_pro_account_stacks_the_controls_above_the_font_list_with_no_card() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = stacked_terminal_page();
+        set_store_entitlement(Entitlement::Pro);
+        let pro = expect_pro_controller();
+        spawn_local(async move { pro.refresh().await });
+        wb.until("the card to leave", |wb| !wb.listed("Upgrade"));
+        let [size, cursor, gap, padding] = control_tops(&wb);
+        let font = button_bounds(&wb, "JetBrains Mono");
+        let theme = button_bounds(&wb, "Muxr Dark");
+        assert!(
+            size < cursor && cursor < gap && gap < padding,
+            "{size} {cursor} {gap} {padding}"
+        );
+        assert!(padding < font.y0, "{padding} {font:?}");
+        assert!(font.y1 < theme.y0, "{font:?} {theme:?}");
+    }
+
+    #[test]
+    fn the_theme_grid_shows_four_cards_on_a_row_at_full() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(Size::new(1_366.0, 1_024.0));
+        wb.switch(&app_at("terminal"));
+        clear_needs_you(&mut wb);
+        let names: Vec<&str> = muxr::ui::themes::all()
+            .into_iter()
+            .filter(|info| info.mode == muxr::ui::themes::ThemeMode::Dark)
+            .map(|info| info.name)
+            .take(5)
+            .collect();
+        let cards: Vec<Rect> = names.iter().map(|name| button_bounds(&wb, name)).collect();
+        for card in &cards[..4] {
+            assert!((card.y0 - cards[0].y0).abs() < 1.0, "{cards:?}");
+        }
+        assert!(cards[4].y0 > cards[0].y1, "{cards:?}");
+        assert!(cards[3].x0 > cards[0].x0, "{cards:?}");
+    }
+
+    #[test]
+    fn the_lock_button_sits_at_the_list_foot_and_opens_the_confirm() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.push(APP_ROUTE);
+        assert!(!wb.listed(LOCK_SECTION), "{}", wb.digest());
+        let lock = button_bounds(&wb, "Lock & disconnect");
+        let entry = button_bounds(&wb, "behaviour");
+        assert!(
+            lock.x0 >= entry.x0 && lock.x1 <= entry.x1 && lock.y1 > FULL.height - 40.0,
+            "{lock:?} against the list entry {entry:?}"
+        );
+        wb.tap_label("Lock & disconnect");
+        assert!(
+            wb.texts().iter().any(|t| t.contains("Locks the keyring")),
+            "{}",
+            wb.digest()
+        );
+    }
+
+    #[test]
+    fn a_one_pane_window_keeps_lock_and_disconnect_in_the_list() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(PORTRAIT);
+        wb.push(APP_ROUTE);
+        wb.until("the list", |wb| wb.listed(LOCK_SECTION));
+    }
+
+    #[test]
+    fn the_detail_title_and_subtitle_share_a_row() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("behaviour"));
+        let title = text_bounds(&wb, "behaviour");
+        let subtitle = text_bounds(&wb, "how often the layout refreshes, and bell alerts");
+        assert!(
+            (title.y1 - subtitle.y1).abs() < 6.0,
+            "{title:?} {subtitle:?}"
+        );
+        assert!(subtitle.x0 > title.x1, "{title:?} {subtitle:?}");
+        assert!(title.height() > subtitle.height(), "{title:?} {subtitle:?}");
+    }
+
+    const SHOW_NAVIGATOR: &str = "Show navigator";
+
+    #[test]
+    fn the_list_header_has_a_navigator_button_while_the_column_is_not_shown_and_reveals_it() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.push(APP_ROUTE);
+        wb.until("the section list", |wb| wb.listed("behaviour"));
+        assert!(
+            wb.shows(SHOW_NAVIGATOR),
+            "an expanded rail still lays out the strip alone on settings: {}",
+            wb.digest()
+        );
+
+        wb.tap_label(SHOW_NAVIGATOR);
+        wb.until("the navigator out", |wb| !wb.shows(SHOW_NAVIGATOR));
+        assert!(
+            muxr::stage_host::stage_host().is_some_and(|host| host.rail_expanded()),
+            "the frame shows the navigator column"
+        );
+    }
+
+    #[test]
+    fn a_hidden_rail_leaves_the_list_header_a_button_that_opens_the_drawer() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(PORTRAIT);
+        wb.push(APP_ROUTE);
+        wb.until("the navigator button", |wb| wb.shows(SHOW_NAVIGATOR));
+        let ui = muxr::workbench::shell::WorkbenchUi::ensure();
+        assert!(!ui.overlay_open.get_untracked());
+
+        wb.tap_label(SHOW_NAVIGATOR);
+        wb.until("the drawer", |_| ui.overlay_open.get_untracked());
+    }
+
+    #[test]
+    fn the_settings_headers_centre_their_titles_in_the_bar() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("behaviour"));
+        wb.until("the behaviour detail", |wb| {
+            wb.selected_sections() == ["behaviour"]
+        });
+        let bar_middle = 28.0;
+        for title in ["settings", "behaviour"] {
+            let rows: Vec<Rect> = wb
+                .root
+                .semantics()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() != Role::Button)
+                .filter(|(_, node)| node.label() == Some(title) || node.value() == Some(title))
+                .filter_map(|(_, node)| node.bounds())
+                .filter(|b| b.y1 <= 56.0)
+                .collect();
+            let header = rows
+                .first()
+                .unwrap_or_else(|| panic!("no {title:?} header text: {}", wb.digest()));
+            let middle = (header.y0 + header.y1) / 2.0;
+            assert!(
+                middle > bar_middle - 12.0 && header.y0 > 4.0,
+                "{title}: {header:?} hugs the bar's top"
+            );
+        }
+    }
+
+    fn switch_center(wb: &Wb, label: &str) -> Option<Point> {
+        wb.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Switch && node.label() == Some(label))
+            .and_then(|(_, node)| node.bounds())
+            .map(|b| Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0))
+    }
+
+    #[test]
+    fn the_show_all_panes_switch_persists_and_flips_the_live_preference() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&app_at("behaviour"));
+        assert!(wb.shows(SHOW_ALL_PANES_VALUE), "{}", wb.digest());
+        let live = || workbench_prefs_handle().get_untracked().show_all_panes;
+        assert!(live());
+
+        for on in [false, true] {
+            let at = switch_center(&wb, SHOW_ALL_PANES_LABEL).expect("the switch");
+            wb.tap_at(at);
+            wb.until("the live preference", |_| live() == on);
+            let stored =
+                block_on_theme(expect_preferences_repository().load_preferences()).expect("loads");
+            assert_eq!(stored.workbench.show_all_panes, on);
+        }
+    }
+
+    #[test]
+    fn a_phone_has_no_show_all_panes_switch() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(Size::new(390.0, 3_000.0));
+        wb.push(APP_ROUTE);
+        assert!(
+            wb.shows("layout refresh") || wb.shows("BEHAVIOUR"),
+            "{}",
+            wb.digest()
+        );
+        assert!(!wb.shows(SHOW_ALL_PANES_VALUE), "{}", wb.digest());
+        assert!(switch_center(&wb, SHOW_ALL_PANES_LABEL).is_none());
+    }
+}

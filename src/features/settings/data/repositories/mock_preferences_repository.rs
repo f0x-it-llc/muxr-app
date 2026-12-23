@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use crate::failure::AppFailure;
 use crate::features::settings::domain::entities::{
-    AppearancePrefs, CursorStyle, PollPrefs, Preferences,
+    AppearancePrefs, CursorStyle, PANE_GAP_MAX_PX, PANE_INSET_MAX_PX, PollPrefs, Preferences,
+    WorkbenchPrefs,
 };
 use crate::features::settings::domain::repositories::PreferencesRepository;
 
@@ -51,6 +52,18 @@ fn validate_appearance(prefs: &AppearancePrefs) -> Result<(), AppFailure> {
         return Err(AppFailure::Internal(format!(
             "save_appearance: unsupported font size {}",
             prefs.font_size_px
+        )));
+    }
+    if prefs.pane_gap_px > PANE_GAP_MAX_PX {
+        return Err(AppFailure::Internal(format!(
+            "save_appearance: pane gap {} past the cap",
+            prefs.pane_gap_px
+        )));
+    }
+    if prefs.pane_inset_px > PANE_INSET_MAX_PX {
+        return Err(AppFailure::Internal(format!(
+            "save_appearance: pane inset {} past the cap",
+            prefs.pane_inset_px
         )));
     }
     // Exhaustive so a variant added without being offered fails to compile.
@@ -106,6 +119,15 @@ impl PreferencesRepository for MockPreferencesRepository {
         self.lock().poll = prefs;
         Ok(prefs)
     }
+
+    async fn save_workbench_prefs(
+        &self,
+        prefs: WorkbenchPrefs,
+    ) -> Result<WorkbenchPrefs, AppFailure> {
+        clean_signals::time::sleep(MOCK_LATENCY).await;
+        self.lock().workbench = prefs;
+        Ok(prefs)
+    }
 }
 
 #[cfg(test)]
@@ -136,6 +158,8 @@ mod tests {
             font_size_px: 14,
             cursor_style: CursorStyle::Bar,
             theme_id: Preferences::defaults().appearance.theme_id,
+            pane_gap_px: 12,
+            pane_inset_px: 6,
         };
 
         let stored = block_on(repo.save_appearance(next.clone())).expect("save");
@@ -203,6 +227,25 @@ mod tests {
         let loaded = block_on(repo.load_preferences()).expect("load");
         assert_eq!(loaded.poll, next);
         assert_eq!(loaded.appearance, Preferences::defaults().appearance);
+    }
+
+    #[test]
+    fn saving_workbench_prefs_round_trips_and_leaves_the_rest_alone() {
+        use crate::features::settings::domain::entities::{RailMemory, RailState};
+        let repo = MockPreferencesRepository::seeded();
+        let next = WorkbenchPrefs {
+            enabled: true,
+            rail: RailMemory::new(RailState::Strip, RailState::Expanded),
+            ..WorkbenchPrefs::default()
+        };
+
+        let stored = block_on(repo.save_workbench_prefs(next)).expect("save");
+
+        assert_eq!(stored, next);
+        let loaded = block_on(repo.load_preferences()).expect("load");
+        assert_eq!(loaded.workbench, next);
+        assert_eq!(loaded.appearance, Preferences::defaults().appearance);
+        assert_eq!(loaded.poll, Preferences::defaults().poll);
     }
 
     #[test]

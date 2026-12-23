@@ -15,6 +15,14 @@ pub enum LinkStatus {
     PaneGone,
 }
 
+/// A down link's retry schedule: failed attempts, time to the next, the last frame's second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reconnect {
+    pub attempt: u32,
+    pub next_in: Option<std::time::Duration>,
+    pub last_frame_unix_s: Option<u64>,
+}
+
 /// Mirrors the wire's `MouseKind`, which also reserves press and drag values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WheelKind {

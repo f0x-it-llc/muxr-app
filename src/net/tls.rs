@@ -127,7 +127,7 @@ fn pins_match(presented: &[u8; PIN_LEN], expected: &[u8; PIN_LEN]) -> bool {
 
 /// Installs aws-lc-rs as the process default when none is set: tonic builds its `ClientConfig`
 /// from `CryptoProvider::get_default()`, so one provider must be shared. A lost race is a no-op.
-fn crypto_provider() -> Arc<CryptoProvider> {
+pub(crate) fn crypto_provider() -> Arc<CryptoProvider> {
     if let Some(installed) = CryptoProvider::get_default() {
         return installed.clone();
     }

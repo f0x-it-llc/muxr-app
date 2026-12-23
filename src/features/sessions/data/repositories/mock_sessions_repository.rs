@@ -10,7 +10,7 @@ use crate::agents::{AgentSummary, PREVIEW_AGENT_MARKS, agent_sort_key};
 use crate::failure::AppFailure;
 use crate::features::sessions::domain::entities::{
     CreateSessionParams, LayoutSummary, PaneRect, PaneSummary, RenameRequest, Session,
-    SessionAgent, SessionBackend, SessionStatus, TabSummary, ThirdMetric,
+    SessionAgent, SessionBackend, SessionClient, SessionStatus, TabSummary, ThirdMetric,
 };
 use crate::features::sessions::domain::repositories::SessionsRepository;
 
@@ -29,13 +29,25 @@ static REX_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub struct MockSessionsRepository {
     sessions: Mutex<Vec<Session>>,
+    clients: Mutex<Vec<(String, Vec<SessionClient>)>>,
 }
 
 impl MockSessionsRepository {
     pub fn seeded() -> Self {
         Self {
             sessions: Mutex::new(seed()),
+            clients: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Test seam: the attaches `list_clients` reports for session `id`.
+    pub fn seed_clients_for_tests(&self, id: &str, clients: Vec<SessionClient>) {
+        let mut seeded = self
+            .clients
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        seeded.retain(|(session, _)| session != id);
+        seeded.push((id.to_string(), clients));
     }
 
     pub fn snapshot(&self) -> Vec<Session> {
@@ -440,6 +452,19 @@ impl SessionsRepository for MockSessionsRepository {
         })
     }
 
+    async fn list_clients(&self, session_id: String) -> Result<Vec<SessionClient>, AppFailure> {
+        clean_signals::time::sleep(MOCK_LATENCY).await;
+        let seeded = self
+            .clients
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Ok(seeded
+            .iter()
+            .find(|(id, _)| *id == session_id)
+            .map(|(_, clients)| clients.clone())
+            .unwrap_or_default())
+    }
+
     async fn create_session(&self, params: CreateSessionParams) -> Result<Session, AppFailure> {
         clean_signals::time::sleep(MOCK_LATENCY).await;
         let name = params.name.trim().to_string();
@@ -529,6 +554,27 @@ mod tests {
             name: name.to_string(),
             backend: SessionBackend::Zellij,
         }
+    }
+
+    #[test]
+    fn list_clients_returns_the_seeded_rows_and_none_otherwise() {
+        let repo = MockSessionsRepository::seeded();
+        let row = SessionClient {
+            cols: 100,
+            rows: 30,
+            read_only: true,
+            is_caller: true,
+            attached_unix_s: 42,
+        };
+        repo.seed_clients_for_tests(SEEDED_DEV_ID, vec![row]);
+        assert_eq!(
+            block_on(repo.list_clients(SEEDED_DEV_ID.to_string())),
+            Ok(vec![row])
+        );
+        assert_eq!(
+            block_on(repo.list_clients(SEEDED_TMUX_ID.to_string())),
+            Ok(Vec::new())
+        );
     }
 
     #[test]

@@ -2,6 +2,8 @@
 //! happens in `layout` and `paint` only replays it. Content requests no frames (the pump's one
 //! signal write is the wake); only the cursor blink requests paced frames.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -85,7 +87,27 @@ struct CursorCell {
     inverse_glyph: Option<TextLayout>,
 }
 
+/// Cells a host decided, in place of solving them from the box. A `mirror` takes only the type
+/// size and cell box, keeps the emulator's own size and never resizes it.
+#[derive(Clone)]
+pub struct GridPin {
+    pub cell: Rc<Cell<Option<CellGeometry>>>,
+    pub mirror: bool,
+}
+
+thread_local! {
+    static MIRROR_SHAPES: RefCell<HashMap<String, usize>> = RefCell::default();
+}
+
+/// How often the mirror grid labelled `label` has shaped on this thread, for a suite to compare.
+pub fn debug_mirror_shapes(label: &str) -> usize {
+    MIRROR_SHAPES.with(|shapes| shapes.borrow().get(label).copied().unwrap_or(0))
+}
+
 pub struct TerminalGridView {
+    pin: Option<GridPin>,
+    /// The pin as this view saw it: a change is what relays a retained grid out.
+    pinned_at: Option<CellGeometry>,
     generation: u64,
     emulator: SharedEmulator,
     palette: TerminalPalette,
@@ -109,6 +131,8 @@ pub fn terminal_grid(
     font_size: f32,
 ) -> TerminalGridView {
     TerminalGridView {
+        pin: None,
+        pinned_at: None,
         generation,
         emulator,
         palette,
@@ -126,6 +150,13 @@ pub fn terminal_grid(
 }
 
 impl TerminalGridView {
+    #[must_use]
+    pub fn pinned(mut self, pin: GridPin) -> Self {
+        self.pinned_at = pin.cell.get();
+        self.pin = Some(pin);
+        self
+    }
+
     #[must_use]
     pub fn cursor(mut self, cursor: CursorStyle) -> Self {
         self.cursor = cursor;
@@ -205,6 +236,7 @@ enum Grab {
 }
 
 pub struct TerminalGridWidget {
+    pin: Option<GridPin>,
     generation: u64,
     emulator: SharedEmulator,
     palette: TerminalPalette,
@@ -247,6 +279,7 @@ impl<State: 'static> View<State> for TerminalGridView {
         }
         self.install_seams();
         TerminalGridWidget {
+            pin: self.pin.clone(),
             generation: self.generation,
             emulator: Rc::clone(&self.emulator),
             palette: self.palette,
@@ -288,7 +321,10 @@ impl<State: 'static> View<State> for TerminalGridView {
             || prev.font_size != self.font_size
             || prev.font_family != self.font_family
             || prev.palette != self.palette
-            || !Rc::ptr_eq(&prev.emulator, &self.emulator);
+            || !Rc::ptr_eq(&prev.emulator, &self.emulator)
+            || prev.pinned_at != self.pinned_at
+            || prev.pin.is_some() != self.pin.is_some();
+        element.pin = self.pin.clone();
         if reshapes {
             element.generation = self.generation;
             element.font_size = self.font_size;
@@ -349,6 +385,9 @@ impl Widget for TerminalGridWidget {
     /// Takes exactly the grid's own box; a tight parent gets its size instead, with the grid
     /// anchored top-left over the terminal background.
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        if let Some(pin) = self.pin.clone() {
+            return self.layout_pinned(ctx, bc, &pin);
+        }
         let available = bc.max();
         // A different family can measure a different advance at the same size.
         let cache_hit = matches!(
@@ -398,6 +437,9 @@ impl Widget for TerminalGridWidget {
         };
         let origin = ctx.origin();
         let size = ctx.size();
+        if let Some(seam) = self.selection.as_ref() {
+            seam.set_window_origin(origin);
+        }
 
         // `has_focus` also catches a container-routed blur that never reaches `event`, so a blurred
         // grid stops blinking on the next frame.
@@ -477,6 +519,46 @@ fn overlaps(a: Rect, b: Rect) -> bool {
 }
 
 impl TerminalGridWidget {
+    fn layout_pinned(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints, pin: &GridPin) -> Size {
+        let Some(mut geometry) = pin.cell.get() else {
+            return bc.constrain(Size::ZERO);
+        };
+        if pin.mirror {
+            (geometry.cols, geometry.rows) = self.emulator.borrow().size();
+        } else if self
+            .emulator
+            .borrow_mut()
+            .resize(geometry.cols, geometry.rows)
+        {
+            self.shaped = None;
+        }
+        let family_held = self.geometry_family.as_ref() == Some(&self.font_family);
+        if !family_held || self.geometry.map(|(_, _, held)| held) != Some(geometry) {
+            self.geometry = Some((bc.max(), geometry.font_size, geometry));
+            self.geometry_family = Some(self.font_family.clone());
+            self.shaped = None;
+        }
+        if self.shaped != Some(self.generation) {
+            self.reshape(ctx, geometry);
+            self.shaped = Some(self.generation);
+            if pin.mirror {
+                MIRROR_SHAPES.with(|shapes| {
+                    let mut shapes = shapes.borrow_mut();
+                    match shapes.get_mut(&self.label) {
+                        Some(count) => *count += 1,
+                        None => {
+                            shapes.insert(self.label.clone(), 1);
+                        }
+                    }
+                });
+            }
+        }
+        if let Some(seam) = self.selection.as_ref() {
+            seam.set_metrics(geometry);
+        }
+        bc.constrain(geometry.grid_size())
+    }
+
     /// The `Rc` is cloned out first so the `RefCell` borrow does not also borrow `self`.
     fn reshape(&mut self, ctx: &mut LayoutCtx, geometry: CellGeometry) {
         let emulator = Rc::clone(&self.emulator);

@@ -13,18 +13,26 @@ use std::time::{Duration, Instant};
 use clean_signals::{ControllerCore, RunOptions};
 use clean_signals_frust::use_interval;
 use frust::authoring::text::FontFamily;
-use frust::{Get, GetUntracked, RwSignal, Set, With, WithUntracked, on_cleanup, spawn_local};
+use frust::{
+    Get, GetUntracked, RwSignal, Set, With, WithUntracked, on_cleanup, spawn_local, use_context,
+};
 
 use crate::agents::{AgentStatus, agent_sort_key};
-use crate::connection::{CAP_AGENTS_STREAM, CAP_SPLIT_DIRECTION, ConnectionController, ServerInfo};
+use crate::connection::{
+    CAP_AGENTS_STREAM, CAP_PANE_STREAMS, CAP_SPLIT_DIRECTION, ConnectionController, ServerInfo,
+};
 use crate::failure::AppFailure;
+use crate::features::settings::di::{
+    SharedPreferencesRepository, WorkbenchPrefsHandle, workbench_prefs_handle,
+};
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::data::feeds::grpc_feed::{GrpcTerminalFeed, ResumeSlot};
+use crate::features::terminal::di::SharedPaneStreamFeed;
 use crate::features::terminal::domain::entities::{
     AgentEntry, AgentEventEntry, PaneEntry, RenameRequest, ScrollStep, SettingsCursorStyle, Space,
-    SplitDirection, TabEntry, TermLine, Workspace,
+    SplitDirection, TabChip, TabEntry, TermLine, Workspace,
 };
-use crate::features::terminal::domain::feed::{LinkStatus, TerminalFeed};
+use crate::features::terminal::domain::feed::{LinkStatus, Reconnect, TerminalFeed};
 use crate::features::terminal::domain::repositories::{
     AgentSink, Created, PreferencesRepository, SessionsRepository, TerminalRepository, WatchEnd,
     WatchHandle,
@@ -34,8 +42,10 @@ use crate::features::terminal::domain::use_cases::{
 };
 use crate::fonts;
 use crate::net::client::MuxrClient;
+use crate::responsive::OnWorkbenchStage;
 use crate::ui::toasts::app_toasts;
 
+use super::mirrors::{MirrorInputs, PaneMirrorSnapshot, PaneMirrors};
 use super::term;
 
 pub struct TerminalController {
@@ -82,12 +92,24 @@ pub struct TerminalController {
     /// Entered once per mount; there is no path back.
     pub live: RwSignal<bool>,
     live_attached: AtomicBool,
+    /// Set once from the route's `view=only` before the first attach; the feed asks for a watcher.
+    view_only: AtomicBool,
     pub link: RwSignal<Option<LinkStatus>>,
+    /// The retry schedule while the link is down, `next_in` in whole seconds so a countdown writes
+    /// once a second.
+    pub reconnect: RwSignal<Option<Reconnect>>,
+    /// The live emulator's (cols, rows), published by the screen that owns it: the emulator's
+    /// handles are not `Send`, so the controller keeps a copy.
+    grid_cells: RwSignal<Option<(u16, u16)>>,
     /// A `Mutex`, not a `Cell`: this type is `Send + Sync`.
     bound_connection_id: Mutex<String>,
     /// Seeded with the shipped default so the first live frame is right before the prefs read lands.
     pub cursor_style: RwSignal<term::CursorStyle>,
     pub font_size: RwSignal<f32>,
+    /// The distance between neighbouring pane frames on the workbench stage, in logical pixels.
+    pub pane_gap_px: RwSignal<u32>,
+    /// The distance between a pane's frame and its content there.
+    pub pane_inset_px: RwSignal<u32>,
     pub font_family: RwSignal<FontFamily>,
     /// Resolved once by the factory, never per poll tick.
     preferences: Arc<dyn PreferencesRepository + Send + Sync>,
@@ -117,6 +139,13 @@ pub struct TerminalController {
     resume: Arc<ResumeSlot>,
     /// `Relaxed`: atomics for the `Send + Sync` bound on the UI executor, not for concurrency.
     docked: AtomicBool,
+    /// The mirrored panes as last published; their emulators are on [`LiveSession::mirrors`].
+    pub pane_mirrors: RwSignal<PaneMirrorSnapshot>,
+    /// Bumped whenever a mirror emulator took bytes.
+    pub mirror_frames: RwSignal<u64>,
+    mirror_host: Mutex<MirrorHost>,
+    /// The pane the attach was last pointed at (herdr, rex); `None` where the server chose it.
+    attach_pane: Mutex<Option<u32>>,
     attach_target: Mutex<Option<AttachTarget>>,
     /// The attached pane exited and the session did not: nothing is sent until a fresh stream binds.
     pane_gone: AtomicBool,
@@ -130,6 +159,14 @@ pub struct TerminalController {
     revived: AtomicBool,
     /// zellij ignores resume hints, so the picked pane is focused once the fresh stream binds.
     revive_focus: Mutex<Option<(u32, bool)>>,
+}
+
+/// What the mirrors need from the page's owner, which the pump that ticks them does not have.
+#[derive(Default)]
+struct MirrorHost {
+    on_stage: bool,
+    feed: Option<SharedPaneStreamFeed>,
+    prefs: Option<WorkbenchPrefsHandle>,
 }
 
 /// Applied at most once, against a tab list published after the link could route. Only a landed
@@ -147,6 +184,8 @@ pub struct AttachTarget {
 
 /// Transcribed from settings' `Preferences::defaults()`.
 const DEFAULT_LIVE_FONT_SIZE: f32 = 12.0;
+const DEFAULT_PANE_GAP_PX: u32 = 12;
+const DEFAULT_PANE_INSET_PX: u32 = 6;
 
 /// `PreferencesRepository` has no push seam; `sessions`' own 3s cadence.
 const APPEARANCE_POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -170,6 +209,12 @@ struct FullscreenExpectation {
 /// The tab flag or any pane flag: zellij's per-pane flag is a union over attached clients.
 pub fn tab_shows_fullscreen(tab: &TabEntry) -> bool {
     tab.fullscreen_active || tab.panes.iter().any(|pane| pane.is_fullscreen)
+}
+
+/// Whether a converging pinch goes to the map: only while no pane is fullscreen, which keeps the
+/// pinch that exits one.
+pub fn pinch_opens_map(tab: Option<&TabEntry>) -> bool {
+    !tab.is_some_and(tab_shows_fullscreen)
 }
 
 /// A full relist under a live agents stream, as a safety net.
@@ -377,10 +422,15 @@ impl TerminalController {
             next_epoch: AtomicU64::new(1),
             live: RwSignal::new(false),
             live_attached: AtomicBool::new(false),
+            view_only: AtomicBool::new(false),
             link: RwSignal::new(None),
+            reconnect: RwSignal::new(None),
+            grid_cells: RwSignal::new(None),
             bound_connection_id: Mutex::new(String::new()),
             cursor_style: RwSignal::new(term::CursorStyle::Block),
             font_size: RwSignal::new(DEFAULT_LIVE_FONT_SIZE),
+            pane_gap_px: RwSignal::new(DEFAULT_PANE_GAP_PX),
+            pane_inset_px: RwSignal::new(DEFAULT_PANE_INSET_PX),
             font_family: RwSignal::new(fonts::default_terminal_family()),
             preferences,
             appearance_writes: AtomicU64::new(0),
@@ -398,6 +448,10 @@ impl TerminalController {
             layout_writes: AtomicU64::new(0),
             resume: Arc::new(ResumeSlot::default()),
             docked: AtomicBool::new(false),
+            pane_mirrors: RwSignal::new(PaneMirrorSnapshot::default()),
+            mirror_frames: RwSignal::new(0),
+            mirror_host: Mutex::new(MirrorHost::default()),
+            attach_pane: Mutex::new(None),
             attach_target: Mutex::new(None),
             pane_gone: AtomicBool::new(false),
             ended_connection_id: Mutex::new(String::new()),
@@ -655,8 +709,68 @@ impl TerminalController {
         self.expanded_tab.set(Some(self.active_tab.get_untracked()));
     }
 
+    /// Called from the page's `init` and `build`, the moments its contexts are ambient.
     pub fn set_docked(&self, docked: bool) -> bool {
+        self.capture_mirror_host();
         self.docked.swap(docked, Ordering::Relaxed) != docked
+    }
+
+    fn capture_mirror_host(&self) {
+        let prefs = use_context::<SharedPreferencesRepository>().map(|_| workbench_prefs_handle());
+        *lock(&self.mirror_host) = MirrorHost {
+            on_stage: OnWorkbenchStage::of(use_context()),
+            feed: use_context::<SharedPaneStreamFeed>(),
+            prefs,
+        };
+    }
+
+    /// One wake of `mirrors` against what this screen knows now, publishing what moved. `capable`
+    /// is whether the server advertises pane streams.
+    pub fn tick_mirrors(
+        &self,
+        mirrors: &mut PaneMirrors,
+        link: LinkStatus,
+        connection_id: &str,
+        capable: bool,
+        now: Instant,
+    ) {
+        let (feed, on_stage, prefs) = {
+            let host = lock(&self.mirror_host);
+            let Some(feed) = host.feed.clone() else {
+                return;
+            };
+            let prefs = host.prefs.map(|prefs| prefs.get_untracked());
+            (feed, host.on_stage, prefs.unwrap_or_default())
+        };
+        // A narrow stage reads as a phone, so the stage marker counts beside the class.
+        let enabled =
+            capable && prefs.enabled && prefs.show_all_panes && (on_stage || self.is_docked());
+        let session = self.attached_session();
+        let inputs = MirrorInputs {
+            enabled,
+            session: session.as_deref().filter(|id| is_pane_attached(id)),
+            link,
+            connection_id,
+            attach_pane: *lock(&self.attach_pane),
+        };
+        mirrors.tick(feed.as_ref(), inputs, now);
+        self.publish_mirrors(mirrors);
+    }
+
+    /// Publishes what moved in `mirrors` since the last time.
+    pub fn publish_mirrors(&self, mirrors: &mut PaneMirrors) {
+        if mirrors.take_changed() {
+            let snapshot = mirrors.snapshot();
+            let held = self.pane_mirrors.try_get_untracked();
+            if held.is_some_and(|held| held != snapshot) {
+                let _ = self.pane_mirrors.try_set(snapshot);
+            }
+        }
+        if mirrors.take_rendered()
+            && let Some(frames) = self.mirror_frames.try_get_untracked()
+        {
+            let _ = self.mirror_frames.try_set(frames + 1);
+        }
     }
 
     pub fn is_docked(&self) -> bool {
@@ -699,6 +813,7 @@ impl TerminalController {
         if !self.tell_move(self.terminal.go_to_tab(tab_id)).await {
             return false;
         }
+        self.point_attach(None);
         let Ok(lines) = self
             .core
             .run(&self.switch, key.clone(), RunOptions::default())
@@ -727,21 +842,71 @@ impl TerminalController {
             .await
     }
 
+    /// [`commit_pane`](Self::commit_pane) of a terminal pane, showing the move before it lands.
+    /// `hand_over` runs right before the focus verb is sent, and only inside the active tab; when
+    /// it answers `Some` the attach is pointed at the pane at once, and a verb that does not land
+    /// points it back and runs `give_back`.
+    pub async fn commit_pane_handing_over<T>(
+        &self,
+        tab_key: String,
+        pane_id: u32,
+        hand_over: impl FnOnce() -> Option<T>,
+        give_back: impl FnOnce(T),
+    ) -> bool {
+        let Some(_claim) = self.claim_user_move() else {
+            return false;
+        };
+        if self.is_pane_gone() {
+            return self.revive_at(None, &tab_key, None, pane_id, false);
+        }
+        self.commit_pane_exchanging(tab_key, pane_id, false, hand_over, give_back)
+            .await
+    }
+
+    async fn commit_pane_unclaimed(&self, tab_key: String, pane_id: u32, is_plugin: bool) -> bool {
+        self.commit_pane_exchanging(tab_key, pane_id, is_plugin, || None, |()| {})
+            .await
+    }
+
     /// Teardown-safe: every read on this path is `try_*`, since the tap resumes a pump (or a
     /// switch) later; a commit whose screen is gone answers `false`.
-    async fn commit_pane_unclaimed(&self, tab_key: String, pane_id: u32, is_plugin: bool) -> bool {
+    async fn commit_pane_exchanging<T>(
+        &self,
+        tab_key: String,
+        pane_id: u32,
+        is_plugin: bool,
+        hand_over: impl FnOnce() -> Option<T>,
+        give_back: impl FnOnce(T),
+    ) -> bool {
         let Some(active) = self.active_tab.try_get_untracked() else {
             return false;
         };
-        if tab_key != active && !self.switch_tab(tab_key.clone()).await {
+        let in_tab = tab_key == active;
+        if !in_tab && !self.switch_tab(tab_key.clone()).await {
             return false;
         }
-        if !self
-            .tell_move(self.terminal.focus_pane(pane_id, is_plugin))
-            .await
-        {
+        let mut handed = None;
+        // Inside the told work, which a verb dropped before its RPC never polls.
+        let told = async {
+            if in_tab && let Some(token) = hand_over() {
+                handed = Some((*lock(&self.attach_pane), token));
+                self.point_attach(Some(pane_id));
+            }
+            self.terminal.focus_pane(pane_id, is_plugin).await
+        };
+        if !self.tell_move(told).await {
+            if let Some((before, token)) = handed {
+                // An attach bound meanwhile was pointed by its own resume target.
+                let mut pointed = lock(&self.attach_pane);
+                if *pointed == Some(pane_id) {
+                    *pointed = before;
+                }
+                drop(pointed);
+                give_back(token);
+            }
             return false;
         }
+        self.point_attach((!is_plugin).then_some(pane_id));
         self.focus_pane_locally(&tab_key, pane_id, is_plugin);
         if self.is_pane_attached() {
             self.remember_resume_pane(&tab_key, pane_id);
@@ -802,6 +967,7 @@ impl TerminalController {
         {
             return false;
         }
+        self.point_attach(None);
         if self.has_spaces() {
             self.resume.remember_space(space_id.clone());
         }
@@ -881,9 +1047,14 @@ impl TerminalController {
         {
             return false;
         }
+        self.point_attach((!is_plugin).then_some(pane_id));
         self.focus_pane_locally(&tab_key, pane_id, is_plugin);
         self.reload_tabs().await;
         true
+    }
+
+    fn point_attach(&self, pane_id: Option<u32>) {
+        *lock(&self.attach_pane) = pane_id;
     }
 
     /// One focused pane per tab whatever its layer: the sheet shows one badge.
@@ -934,6 +1105,7 @@ impl TerminalController {
         if !self.tell_move(self.terminal.switch_space(id.clone())).await {
             return false;
         }
+        self.point_attach(None);
         if self.has_spaces() {
             self.resume.remember_space(id.clone());
         }
@@ -975,6 +1147,7 @@ impl TerminalController {
         };
         self.settle_create().await;
         if self.has_spaces() && !info.is_empty() {
+            self.point_attach(None);
             self.follow_created_space(info).await;
             return;
         }
@@ -998,6 +1171,7 @@ impl TerminalController {
             return;
         };
         if let Some(info) = self.tell_created(true, self.terminal.new_tab(name)).await {
+            self.point_attach(None);
             self.settle_create().await;
             self.load().await;
             if self.is_pane_attached()
@@ -1062,10 +1236,11 @@ impl TerminalController {
         let pane_id = info
             .strip_prefix("terminal_")
             .and_then(|id| id.parse::<u32>().ok());
-        if self.is_pane_attached()
-            && let Some(pane_id) = pane_id
-        {
-            self.follow_created_pane(pane_id);
+        if self.is_pane_attached() {
+            self.point_attach(pane_id);
+            if let Some(pane_id) = pane_id {
+                self.follow_created_pane(pane_id);
+            }
         }
         true
     }
@@ -1140,6 +1315,56 @@ impl TerminalController {
         self.focus_pane_from_tap(next.id, next.is_plugin).await
     }
 
+    /// [`focus_next_pane`](Self::focus_next_pane) the other way round: the previous terminal pane,
+    /// wrapping; `false` with nothing to move to.
+    pub async fn focus_previous_pane(&self) -> bool {
+        if self.refuse_without_pane() {
+            return false;
+        }
+        let Some(tab) = self.active_tab_snapshot() else {
+            return false;
+        };
+        let Some(previous) = previous_pane(&tab.panes, front_index(&tab)) else {
+            return false;
+        };
+        self.focus_pane_from_tap(previous.id, previous.is_plugin)
+            .await
+    }
+
+    /// The `n`th tab (1-based) of the tabs shown; a no-op, answering `false`, out of range.
+    pub async fn go_to_tab_index(&self, n: usize) -> bool {
+        let Some(key) = self
+            .tabs
+            .try_get_untracked()
+            .and_then(|tabs| tab_key_at(&tabs, n).map(str::to_string))
+        else {
+            return false;
+        };
+        self.go_to_tab_key(key).await
+    }
+
+    /// The tab whose `TabEntry::index` is `index`, the number the tab bar and navigator show.
+    pub async fn go_to_tab_numbered(&self, index: u32) -> bool {
+        let Some(key) = self.tabs.try_get_untracked().and_then(|tabs| {
+            tabs.into_iter()
+                .find(|tab| tab.index == index)
+                .map(|tab| tab.key)
+        }) else {
+            return false;
+        };
+        self.go_to_tab_key(key).await
+    }
+
+    async fn go_to_tab_key(&self, key: String) -> bool {
+        let Some(_claim) = self.claim_user_move() else {
+            return false;
+        };
+        if self.active_tab.try_get_untracked().as_ref() == Some(&key) {
+            return true;
+        }
+        self.switch_tab(key).await
+    }
+
     /// The pane this client has in front in the active tab: the target of close, float and rename.
     pub fn pane_in_front(&self) -> Option<PaneEntry> {
         front_pane(&self.active_tab_snapshot()?).cloned()
@@ -1200,6 +1425,7 @@ impl TerminalController {
     fn land_on_created(&self, tab_key: &str, pane_id: Option<u32>) {
         self.active_tab.set(tab_key.to_string());
         self.tabs.update_active(tab_key);
+        self.point_attach(pane_id);
         if let Some(pane_id) = pane_id {
             self.focus_pane_locally(tab_key, pane_id, false);
             self.remember_resume_pane(tab_key, pane_id);
@@ -1945,6 +2171,55 @@ impl TerminalController {
             .find(|tab| tab.key == key)
     }
 
+    /// (cols, rows) of the live emulator; `None` before one has been published.
+    pub fn grid_size(&self) -> Option<(u16, u16)> {
+        self.grid_cells.try_get().flatten()
+    }
+
+    /// Called by the screen that owns the live emulator, with [`LiveSession::grid_size`].
+    pub fn publish_grid_size(&self, grid: Option<(u16, u16)>) {
+        // A deferred publication can outlive the mount that asked for it.
+        if self.grid_cells.try_get_untracked() == Some(grid) {
+            return;
+        }
+        let _ = self.grid_cells.try_set(grid);
+    }
+
+    /// One chip per tab, each carrying its worst agent status.
+    pub fn tab_chips(&self) -> Vec<TabChip> {
+        tab_chips_of(&self.tabs.get(), &self.agents.get())
+    }
+
+    /// The tab the stage's bars name: the one the tab bar marks active, which is what the server
+    /// reports, rather than the screen's own browse selection. Tracked.
+    pub fn stage_tab(&self) -> Option<TabEntry> {
+        let key = self.active_tab.get();
+        let tabs = self.tabs.get();
+        let flagged = tabs.iter().position(|tab| tab.active);
+        let at = flagged.or_else(|| tabs.iter().position(|tab| tab.key == key))?;
+        tabs.into_iter().nth(at)
+    }
+
+    /// One-based position of the pane in front within [`stage_tab`](Self::stage_tab). Tracked.
+    pub fn stage_pane_ordinal(&self) -> Option<usize> {
+        front_index(&self.stage_tab()?).map(|at| at + 1)
+    }
+
+    /// [`crumb_labels`](Self::crumb_labels) with its tab taken from [`stage_tab`](Self::stage_tab).
+    pub fn stage_crumb_labels(&self) -> Vec<String> {
+        let space = self
+            .spaces
+            .get()
+            .into_iter()
+            .find(|space| space.selected)
+            .map(|space| space.name);
+        let tab = self.stage_tab().map(|tab| tab.label);
+        [self.session_name.get(), space, tab]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
     pub fn crumb_labels(&self) -> Vec<String> {
         let space = self
             .spaces
@@ -1982,11 +2257,35 @@ impl TerminalController {
         self.live.set(true);
     }
 
+    /// Whether this attach was asked to watch only; the credential's own read-only flag is separate.
+    pub fn is_view_only(&self) -> bool {
+        self.view_only.load(Ordering::Relaxed)
+    }
+
+    pub fn set_view_only(&self, view_only: bool) {
+        self.view_only.store(view_only, Ordering::Relaxed);
+    }
+
     pub fn attached_session(&self) -> Option<String> {
         if self.live_attached.load(Ordering::Relaxed) {
             self.session_id.clone()
         } else {
             None
+        }
+    }
+
+    /// Read-compare-then-write, like [`mirror_link`](Self::mirror_link): only a link that is down
+    /// has a schedule to show.
+    pub fn mirror_reconnect(&self, status: LinkStatus, schedule: Reconnect) {
+        let shown =
+            matches!(status, LinkStatus::Reconnecting | LinkStatus::Disconnected).then(|| {
+                Reconnect {
+                    next_in: schedule.next_in.map(whole_seconds),
+                    ..schedule
+                }
+            });
+        if self.reconnect.try_get_untracked() != Some(shown) {
+            let _ = self.reconnect.try_set(shown);
         }
     }
 
@@ -2026,6 +2325,10 @@ impl TerminalController {
             .unwrap_or_else(PoisonError::into_inner);
         if *bound != connection_id {
             connection_id.clone_into(&mut bound);
+            // A fresh attach goes where its resume hint sends it.
+            if !connection_id.is_empty() {
+                self.point_attach(self.resume.target().pane_id);
+            }
             self.terminal
                 .bind(self.session_id.clone(), Some(connection_id.clone()));
         }
@@ -2050,9 +2353,12 @@ impl TerminalController {
             return;
         }
         let focus = lock(&self.revive_focus).take();
-        if let Some((pane_id, is_plugin)) = focus {
-            self.tell_move(self.terminal.focus_pane(pane_id, is_plugin))
-                .await;
+        if let Some((pane_id, is_plugin)) = focus
+            && self
+                .tell_move(self.terminal.focus_pane(pane_id, is_plugin))
+                .await
+        {
+            self.point_attach((!is_plugin).then_some(pane_id));
         }
         self.load().await;
     }
@@ -2247,6 +2553,14 @@ impl TerminalController {
             self.font_size.set(font_size);
             wrote = true;
         }
+        if self.pane_gap_px.get_untracked() != prefs.appearance.pane_gap_px {
+            self.pane_gap_px.set(prefs.appearance.pane_gap_px);
+            wrote = true;
+        }
+        if self.pane_inset_px.get_untracked() != prefs.appearance.pane_inset_px {
+            self.pane_inset_px.set(prefs.appearance.pane_inset_px);
+            wrote = true;
+        }
         let font_family = fonts::resolve_terminal_family(&prefs.appearance.font_family);
         if self.font_family.get_untracked() != font_family {
             self.font_family.set(font_family);
@@ -2377,6 +2691,23 @@ fn next_pane(panes: &[PaneEntry], current: Option<usize>) -> Option<&PaneEntry> 
         .find(|pane| !pane.is_plugin)
 }
 
+/// The mirror of [`next_pane`]: plugin panes are skipped; with no current pane the last terminal
+/// pane is previous.
+fn previous_pane(panes: &[PaneEntry], current: Option<usize>) -> Option<&PaneEntry> {
+    let Some(focused) = current else {
+        return panes.iter().rev().find(|pane| !pane.is_plugin);
+    };
+    let count = panes.len();
+    (1..count)
+        .map(|step| &panes[(focused + count - step) % count])
+        .find(|pane| !pane.is_plugin)
+}
+
+/// `n` counts from one; `None` out of range.
+fn tab_key_at(tabs: &[TabEntry], n: usize) -> Option<&str> {
+    tabs.get(n.checked_sub(1)?).map(|tab| tab.key.as_str())
+}
+
 /// The pane a create left this connection on: the tab's focused one, else its first terminal.
 fn created_pane_of(tab: &TabEntry) -> Option<u32> {
     tab.panes
@@ -2490,6 +2821,33 @@ impl LiveFeed {
     }
 }
 
+/// Whole seconds, rounded up: "next in 0s" would read as already due.
+fn whole_seconds(left: Duration) -> Duration {
+    Duration::from_secs(left.as_secs() + u64::from(left.subsec_nanos() > 0))
+}
+
+fn tab_chips_of(tabs: &[TabEntry], agents: &[AgentEntry]) -> Vec<TabChip> {
+    tabs.iter()
+        .map(|tab| {
+            let published = agents
+                .iter()
+                .filter(|agent| agent.tab_id == tab.tab_id)
+                .map(|agent| agent.status);
+            let on_panes = tab
+                .panes
+                .iter()
+                .filter_map(|pane| pane.agent.as_ref().map(|mark| mark.status));
+            TabChip {
+                index: tab.index,
+                name: tab.label.clone(),
+                worst_agent_status: published.chain(on_panes).max_by_key(|s| s.priority()),
+                has_bell: tab.has_bell,
+                active: tab.active,
+            }
+        })
+        .collect()
+}
+
 /// Not a controller field: its `Rc` handles would make the controller `!Send`. Dropping it is
 /// the detach: [`GrpcTerminalFeed`]'s `Drop` shuts the request stream.
 pub struct LiveSession {
@@ -2497,12 +2855,16 @@ pub struct LiveSession {
     pub feed: LiveFeed,
     pub input: term::InputSeam,
     pub selection: term::SelectionSeam,
+    /// Beside the attach, never part of it: no input seam reaches these.
+    pub mirrors: Rc<RefCell<PaneMirrors>>,
     /// A tracked read in `Component::build` is what wakes the live pane's repaint.
     pub generation: RwSignal<u64>,
     pub reattach: Option<Reattach>,
     pump: Option<FeedPump>,
     /// The last [`TerminalController::revive_requests`] count this session answered.
     revived: Rc<Cell<u64>>,
+    /// How many times the link band's Retry reached this session.
+    pub retries: Rc<Cell<u32>>,
 }
 
 /// Restartable: the pump returns once its feed has ended, and a fresh attach after a pane exit
@@ -2564,9 +2926,16 @@ struct AttachSpec {
     resume: Arc<ResumeSlot>,
     /// So an auth expiry is fenced to the client the newest feed attached with, not whatever is live now.
     client: Arc<Mutex<Option<MuxrClient>>>,
+    /// Gate on `attach-view-only`; an older daemon ignores it.
+    view_only: bool,
 }
 
 impl LiveSession {
+    /// (cols, rows) of the emulator this session feeds.
+    pub fn grid_size(&self) -> (u16, u16) {
+        self.emulator.borrow().size()
+    }
+
     /// Must run under the screen's component owner (`Component::build`, never a press handler), so
     /// the pump's and poll's `on_cleanup` fire on unmount.
     pub fn enter(
@@ -2582,6 +2951,7 @@ impl LiveSession {
                 auth_expired: Arc::new(AtomicBool::new(false)),
                 resume: controller.resume_slot(),
                 client: Arc::new(Mutex::new(None)),
+                view_only: controller.is_view_only(),
             };
             let (cols, rows) = emulator.borrow().size();
             let feed = spec.attach(cols, rows)?;
@@ -2599,6 +2969,7 @@ impl LiveSession {
         input.wire_pump(Rc::clone(&emulator), generation);
         let selection = term::SelectionSeam::new(Rc::clone(&emulator));
         let revived = Rc::new(Cell::new(controller.revive_requests.get_untracked()));
+        let mirrors = Rc::new(RefCell::new(PaneMirrors::default()));
 
         let wiring = match (&feed, spec) {
             (LiveFeed::Grpc(grpc), Some(spec)) => {
@@ -2609,12 +2980,29 @@ impl LiveSession {
                 let flag = Arc::clone(&spec.auth_expired);
                 let feed_client = Arc::clone(&spec.client);
                 let answered = Rc::clone(&revived);
+                let mirrored = Rc::clone(&mirrors);
+                let server = Arc::clone(&spec.connection);
                 let on_tick: Rc<dyn Fn()> = Rc::new(move || {
-                    let (status, connection_id, backoff_step) = {
+                    let (status, connection_id, backoff_step, schedule) = {
                         let feed = watch.borrow();
-                        (feed.status(), feed.connection_id(), feed.backoff_step())
+                        (
+                            feed.status(),
+                            feed.connection_id(),
+                            feed.backoff_step(),
+                            feed.reconnect(),
+                        )
                     };
-                    if mirror.mirror_link(status, connection_id) {
+                    mirror.mirror_reconnect(status, schedule);
+                    // Binds first: a fresh attach re-points the pane the mirrors are told of.
+                    let settled = mirror.mirror_link(status, connection_id.clone());
+                    mirror.tick_mirrors(
+                        &mut mirrored.borrow_mut(),
+                        status,
+                        connection_id.as_deref().unwrap_or_default(),
+                        server.supports(CAP_PANE_STREAMS),
+                        Instant::now(),
+                    );
+                    if settled {
                         // Settled: re-read the layout, since the mount's own load had no connection id.
                         let settled = Arc::clone(&mirror);
                         spawn_local(async move { settled.settle_attach().await });
@@ -2670,16 +3058,20 @@ impl LiveSession {
             });
         }
         controller.open_agent_watch(connection);
+        crate::features::terminal::di::note_live_opened();
+        on_cleanup(crate::features::terminal::di::note_live_stopped);
 
         Self {
             emulator,
             feed,
             input,
             selection,
+            mirrors,
             generation,
             reattach,
             pump,
             revived,
+            retries: Rc::new(Cell::new(0)),
         }
     }
 
@@ -2695,6 +3087,16 @@ impl LiveSession {
         }
     }
 
+    /// The read-only emulator mirroring `pane_id`, while the watch holds one.
+    pub fn mirror_emulator(&self, pane_id: u32) -> Option<term::SharedEmulator> {
+        self.mirrors.borrow().emulator(pane_id)
+    }
+
+    /// What `pane_id`'s mirror grid reshapes on.
+    pub fn mirror_generation(&self, pane_id: u32) -> u64 {
+        self.mirrors.borrow().generation(pane_id)
+    }
+
     pub fn status(&self) -> Option<LinkStatus> {
         self.feed.status()
     }
@@ -2708,6 +3110,7 @@ impl LiveSession {
     /// A parked schedule re-arms through `reset_backoff`; a session ended for good (an expired
     /// credential) has no pump left, so only a fresh stream works.
     pub fn retry(&self) {
+        self.retries.set(self.retries.get() + 1);
         let LiveFeed::Grpc(feed) = &self.feed else {
             return;
         };
@@ -2730,6 +3133,17 @@ impl LiveSession {
     }
 }
 
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        // The pump may tick once more, so the mirrors are closed rather than merely emptied.
+        self.mirrors.borrow_mut().close();
+        // The stage's pane menu holds the page's actions, which hold this seam and the feed: a
+        // cycle that would keep the attach open after the page is gone.
+        self.selection.set_pane_menu(None);
+        crate::features::terminal::di::note_live_closed();
+    }
+}
+
 impl AttachSpec {
     /// `None` when nothing is connected: a torn-down connection degrades rather than panics.
     fn attach(&self, cols: u16, rows: u16) -> Option<GrpcTerminalFeed> {
@@ -2743,6 +3157,7 @@ impl AttachSpec {
             rows,
             Box::new(move || flag.store(true, Ordering::Release)),
             Arc::clone(&self.resume),
+            self.view_only,
         ))
     }
 
@@ -2799,7 +3214,7 @@ mod tests {
     use crate::features::sessions::data::repositories::MockSessionsRepository;
     use crate::features::sessions::data::repositories::mock_sessions_repository::SEEDED_DEV_ID;
     use crate::features::settings::data::repositories::MockPreferencesRepository;
-    use crate::features::settings::domain::entities::AppearancePrefs;
+    use crate::features::settings::domain::entities::{AppearancePrefs, Preferences};
     use crate::features::terminal::data::feeds::grpc_feed::ResumeTarget;
     use crate::features::terminal::data::repositories::MockTerminalRepository;
 
@@ -2818,6 +3233,74 @@ mod tests {
             .build()
             .expect("a current-thread runtime")
             .block_on(fut)
+    }
+
+    fn chip_tab(index: u32, tab_id: u64, active: bool, bell: bool) -> TabEntry {
+        TabEntry {
+            index,
+            key: format!("t{index}"),
+            tab_id,
+            label: format!("tab{index}"),
+            pane_title: String::new(),
+            pane_name: String::new(),
+            pane_path: String::new(),
+            panes: Vec::new(),
+            active,
+            has_bell: bell,
+            floating_panes_visible: false,
+            fullscreen_active: false,
+        }
+    }
+
+    fn chip_agent(tab_id: u64, status: AgentStatus) -> AgentEntry {
+        AgentEntry {
+            pane_id: 1,
+            tab_id,
+            tab_key: String::new(),
+            space_id: None,
+            space_name: None,
+            tab_name: String::new(),
+            kind: "claude".into(),
+            name: None,
+            display_kind: None,
+            status,
+            title: None,
+            summary: None,
+            cwd: None,
+            focused: false,
+            change_seq: 0,
+            state_since_unix_s: None,
+        }
+    }
+
+    #[test]
+    fn tab_chips_roll_up_the_worst_agent_status() {
+        let tabs = [
+            chip_tab(1, 10, true, false),
+            chip_tab(2, 20, false, true),
+            chip_tab(3, 30, false, false),
+        ];
+        let agents = [
+            chip_agent(10, AgentStatus::Working),
+            chip_agent(10, AgentStatus::Blocked),
+            chip_agent(10, AgentStatus::Idle),
+            chip_agent(20, AgentStatus::Done),
+        ];
+        let chips = tab_chips_of(&tabs, &agents);
+        assert_eq!(chips[0].worst_agent_status, Some(AgentStatus::Blocked));
+        assert!(chips[0].active && !chips[0].has_bell);
+        assert_eq!(chips[1].worst_agent_status, Some(AgentStatus::Done));
+        assert!(!chips[1].active && chips[1].has_bell);
+        assert_eq!(chips[2].worst_agent_status, None);
+        assert_eq!(chips[2].name, "tab3");
+    }
+
+    #[test]
+    fn the_grid_size_is_what_the_screen_published() {
+        let c = controller(None);
+        assert_eq!(c.grid_size(), None);
+        c.publish_grid_size(Some((118, 40)));
+        assert_eq!(c.grid_size(), Some((118, 40)));
     }
 
     #[test]
@@ -3732,6 +4215,85 @@ mod tests {
             Some(10),
             "the badge stays on the pane the session is actually on"
         );
+    }
+
+    /// Commits `pane_id` with a hand-over that logs itself, and the verbs sent before it, then
+    /// answers `token`; the undo logs what it was given.
+    fn commit_logged(
+        c: &TerminalController,
+        repository: &RecordingRepository,
+        (tab_key, pane_id): (&str, u32),
+        token: Option<u8>,
+    ) -> (bool, Vec<String>) {
+        let log = RefCell::new(Vec::new());
+        let landed = block_on(c.commit_pane_handing_over(
+            tab_key.to_string(),
+            pane_id,
+            || {
+                let sent = repository.actions().len();
+                log.borrow_mut().push(format!("hand over after {sent}"));
+                token
+            },
+            |token| log.borrow_mut().push(format!("give back {token}")),
+        ));
+        (landed, log.into_inner())
+    }
+
+    #[test]
+    fn a_hand_over_runs_right_before_the_focus_verb_is_sent() {
+        let (c, repository) = recorded("herdr:work");
+        c.attach_live();
+
+        let (landed, log) = commit_logged(&c, &repository, ("alpha", 11), Some(7));
+
+        assert!(landed);
+        assert_eq!(log, ["hand over after 0"]);
+        assert_eq!(repository.actions(), ["focus_pane(11,false)"]);
+        assert_eq!(*lock(&c.attach_pane), Some(11));
+        assert_eq!(focused_pane(&c, "alpha"), Some(11));
+    }
+
+    #[test]
+    fn a_failed_focus_verb_gives_back_and_leaves_the_attach_where_it_was() {
+        let (c, repository) = recorded("herdr:work");
+        c.attach_live();
+        c.point_attach(Some(10));
+        repository.refuse("focus_pane");
+
+        let (landed, log) = commit_logged(&c, &repository, ("alpha", 11), Some(7));
+        assert!(!landed);
+        assert_eq!(log, ["hand over after 0", "give back 7"]);
+        assert_eq!(*lock(&c.attach_pane), Some(10));
+
+        let (landed, log) = commit_logged(&c, &repository, ("alpha", 11), None);
+        assert!(!landed);
+        assert_eq!(log, ["hand over after 1"], "nothing taken, nothing undone");
+        assert_eq!(*lock(&c.attach_pane), Some(10));
+    }
+
+    #[test]
+    fn a_commit_that_is_refused_revives_or_changes_tab_hands_nothing_over() {
+        let (c, repository) = recorded("herdr:work");
+        c.attach_live();
+        let claim = c.claim_move().expect("free");
+        let (landed, log) = commit_logged(&c, &repository, ("alpha", 11), Some(7));
+        assert!(!landed && log.is_empty(), "{log:?}");
+        drop(claim);
+
+        c.exit_due.store(true, Ordering::SeqCst);
+        let (landed, log) = commit_logged(&c, &repository, ("alpha", 11), Some(7));
+        assert!(!landed && log.is_empty(), "an ended stream: {log:?}");
+        c.exit_due.store(false, Ordering::SeqCst);
+        assert!(repository.actions().is_empty());
+
+        let (landed, log) = commit_logged(&c, &repository, ("beta", 21), Some(7));
+        assert!(landed && log.is_empty(), "{log:?}");
+
+        c.pane_gone.store(true, Ordering::SeqCst);
+        let sent = repository.actions().len();
+        let (_, log) = commit_logged(&c, &repository, ("beta", 20), Some(7));
+        assert!(log.is_empty(), "{log:?}");
+        assert_eq!(repository.actions().len(), sent, "a revive sends no verb");
     }
 
     #[test]
@@ -4663,6 +5225,66 @@ mod tests {
         assert_eq!(
             repository.actions(),
             ["focus_pane(11,false)", "focus_pane(10,false)"]
+        );
+    }
+
+    #[test]
+    fn focus_previous_pane_moves_back_and_wraps() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+
+        assert!(block_on(c.focus_previous_pane()));
+        assert_eq!(focused_pane(&c, "alpha"), Some(11));
+        assert!(block_on(c.focus_previous_pane()));
+        assert_eq!(focused_pane(&c, "alpha"), Some(10));
+
+        assert_eq!(
+            repository.actions(),
+            ["focus_pane(11,false)", "focus_pane(10,false)"]
+        );
+    }
+
+    #[test]
+    fn go_to_tab_index_is_one_based_and_ignores_the_out_of_range() {
+        let (c, repository) = recorded(SEEDED_DEV_ID);
+        let before = repository.actions().len();
+
+        assert!(!block_on(c.go_to_tab_index(0)));
+        assert!(!block_on(c.go_to_tab_index(99)));
+        assert_eq!(repository.actions().len(), before, "nothing was sent");
+
+        assert!(block_on(c.go_to_tab_index(2)));
+        assert_eq!(repository.actions()[before..], ["go_to_tab(2)"]);
+    }
+
+    #[test]
+    fn previous_pane_mirrors_next_pane() {
+        let panes = [
+            wire_pane(1, false, false),
+            wire_pane(2, false, true),
+            wire_pane(3, true, false),
+            wire_pane(4, false, true),
+        ];
+        let step = |from: usize, forward: bool| {
+            let found = if forward {
+                next_pane(&panes, Some(from))
+            } else {
+                previous_pane(&panes, Some(from))
+            };
+            found.map(|pane| pane.id)
+        };
+        assert_eq!(step(2, true), Some(1));
+        assert_eq!(step(0, false), Some(3), "back past a plugin, wrapping");
+        assert_eq!(step(2, false), Some(1));
+        for (index, pane) in panes.iter().enumerate().filter(|(_, p)| !p.is_plugin) {
+            let forward = step(index, true).and_then(|id| panes.iter().position(|p| p.id == id));
+            let back = forward.and_then(|at| step(at, false));
+            assert_eq!(back, Some(pane.id), "next then previous returns");
+        }
+        assert_eq!(previous_pane(&panes[..1], Some(0)), None, "one pane: no-op");
+        assert_eq!(
+            previous_pane(&panes, None).map(|pane| pane.id),
+            Some(3),
+            "with none in front the last terminal pane is previous"
         );
     }
 
@@ -6074,6 +6696,8 @@ mod tests {
             font_size_px: 12,
             cursor_style: SettingsCursorStyle::Block,
             theme_id: "muxr-dark".to_string(),
+            pane_gap_px: 12,
+            pane_inset_px: 6,
         }));
 
         block_on(c.refresh_appearance());
@@ -6101,6 +6725,8 @@ mod tests {
             font_size_px: 12,
             cursor_style: SettingsCursorStyle::Block,
             theme_id: "muxr-dark".to_string(),
+            pane_gap_px: 12,
+            pane_inset_px: 6,
         }));
 
         block_on(c.refresh_appearance());
@@ -6112,6 +6738,40 @@ mod tests {
     }
 
     #[test]
+    fn refresh_appearance_follows_the_stored_pane_gap() {
+        let prefs = Arc::new(MockPreferencesRepository::seeded());
+        let c = controller_over(&prefs);
+        assert_eq!(c.pane_gap_px.get_untracked(), 12);
+        let stored = AppearancePrefs {
+            pane_gap_px: 4,
+            ..Preferences::defaults().appearance
+        };
+        let _ = block_on(prefs.save_appearance(stored));
+
+        block_on(c.refresh_appearance());
+
+        assert_eq!(c.pane_gap_px.get_untracked(), 4);
+        assert_eq!(c.pane_inset_px.get_untracked(), 6);
+    }
+
+    #[test]
+    fn refresh_appearance_follows_the_stored_pane_inset() {
+        let prefs = Arc::new(MockPreferencesRepository::seeded());
+        let c = controller_over(&prefs);
+        assert_eq!(c.pane_inset_px.get_untracked(), 6);
+        let stored = AppearancePrefs {
+            pane_inset_px: 20,
+            ..Preferences::defaults().appearance
+        };
+        let _ = block_on(prefs.save_appearance(stored));
+
+        block_on(c.refresh_appearance());
+
+        assert_eq!(c.pane_inset_px.get_untracked(), 20);
+        assert_eq!(c.pane_gap_px.get_untracked(), 12);
+    }
+
+    #[test]
     fn a_second_identical_poll_writes_the_font_family_signal_nothing_further() {
         let prefs = Arc::new(MockPreferencesRepository::seeded());
         let c = controller_over(&prefs);
@@ -6120,6 +6780,8 @@ mod tests {
             font_size_px: 12,
             cursor_style: SettingsCursorStyle::Block,
             theme_id: "muxr-dark".to_string(),
+            pane_gap_px: 12,
+            pane_inset_px: 6,
         }));
 
         block_on(c.refresh_appearance());
@@ -6153,6 +6815,7 @@ mod tests {
             cwd: None,
             focused: false,
             change_seq: seq,
+            state_since_unix_s: None,
         }
     }
 
@@ -6807,5 +7470,58 @@ mod tests {
         block_on(c.apply_attach_target());
         assert!(app_toasts().pending_untracked().is_empty());
         assert!(repository.calls()[before..].is_empty());
+    }
+
+    #[test]
+    fn the_stage_crumb_names_the_tab_the_tab_bar_marks_active() {
+        let c = controller(Some("rex:api"));
+        c.session_name.set(Some("api".to_string()));
+        c.spaces.set(vec![Space {
+            id: "s1".to_string(),
+            name: "main".to_string(),
+            selected: true,
+        }]);
+        let named = |index: u32, label: &str, active: bool| TabEntry {
+            label: label.to_string(),
+            ..chip_tab(index, u64::from(index), active, false)
+        };
+        c.tabs.set(vec![
+            named(1, "editor", true),
+            named(2, "shell", false),
+            named(3, "logs", false),
+        ]);
+        c.active_tab.set("t1".to_string());
+        assert_eq!(c.stage_crumb_labels(), ["api", "main", "editor"]);
+
+        // The server moved to tab 2 while the screen's own selection stayed behind.
+        c.tabs.set(vec![
+            named(1, "editor", false),
+            named(2, "shell", true),
+            named(3, "logs", false),
+        ]);
+        assert_eq!(c.stage_crumb_labels(), ["api", "main", "shell"]);
+        assert_eq!(c.crumb_labels(), ["api", "main", "editor"]);
+
+        c.active_tab.set("t2".to_string());
+        assert_eq!(c.stage_crumb_labels(), c.crumb_labels());
+        c.tabs.set(Vec::new());
+        assert_eq!(c.stage_crumb_labels(), ["api", "main"]);
+    }
+
+    #[test]
+    fn a_reconnect_schedule_is_kept_only_while_the_link_is_down_and_counts_whole_seconds() {
+        let c = controller(None);
+        let schedule = Reconnect {
+            attempt: 2,
+            next_in: Some(Duration::from_millis(3_200)),
+            last_frame_unix_s: Some(9),
+        };
+        c.mirror_reconnect(LinkStatus::Reconnecting, schedule);
+        assert_eq!(
+            c.reconnect.get_untracked().and_then(|r| r.next_in),
+            Some(Duration::from_secs(4))
+        );
+        c.mirror_reconnect(LinkStatus::Connected, schedule);
+        assert_eq!(c.reconnect.get_untracked(), None);
     }
 }

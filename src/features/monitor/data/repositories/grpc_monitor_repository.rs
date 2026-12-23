@@ -463,6 +463,29 @@ fn process_signal(signal: ProcessSignal) -> wire::ProcessSignal {
         ProcessSignal::Kill => wire::ProcessSignal::Kill,
         ProcessSignal::Int => wire::ProcessSignal::Int,
         ProcessSignal::Hup => wire::ProcessSignal::Hup,
+        ProcessSignal::Stop => wire::ProcessSignal::Stop,
+        ProcessSignal::Cont => wire::ProcessSignal::Cont,
+        ProcessSignal::Quit => wire::ProcessSignal::Quit,
+        ProcessSignal::Usr1 => wire::ProcessSignal::Usr1,
+        ProcessSignal::Usr2 => wire::ProcessSignal::Usr2,
+    }
+}
+
+/// The inverse of [`process_signal`]; an unspecified or unknown wire value falls back to `Term`.
+#[cfg(test)]
+fn signal_from_wire(value: i32) -> ProcessSignal {
+    match wire::ProcessSignal::try_from(value) {
+        Ok(wire::ProcessSignal::Kill) => ProcessSignal::Kill,
+        Ok(wire::ProcessSignal::Int) => ProcessSignal::Int,
+        Ok(wire::ProcessSignal::Hup) => ProcessSignal::Hup,
+        Ok(wire::ProcessSignal::Stop) => ProcessSignal::Stop,
+        Ok(wire::ProcessSignal::Cont) => ProcessSignal::Cont,
+        Ok(wire::ProcessSignal::Quit) => ProcessSignal::Quit,
+        Ok(wire::ProcessSignal::Usr1) => ProcessSignal::Usr1,
+        Ok(wire::ProcessSignal::Usr2) => ProcessSignal::Usr2,
+        Ok(wire::ProcessSignal::Term) | Ok(wire::ProcessSignal::Unspecified) | Err(_) => {
+            ProcessSignal::Term
+        }
     }
 }
 
@@ -1024,6 +1047,30 @@ mod tests {
             wire::HistoryRange::HistoryRange1h
         );
         assert_eq!(process_signal(ProcessSignal::Hup), wire::ProcessSignal::Hup);
+    }
+
+    #[test]
+    fn every_signal_maps_to_the_wire_and_back() {
+        let all = [
+            (ProcessSignal::Term, wire::ProcessSignal::Term),
+            (ProcessSignal::Kill, wire::ProcessSignal::Kill),
+            (ProcessSignal::Int, wire::ProcessSignal::Int),
+            (ProcessSignal::Hup, wire::ProcessSignal::Hup),
+            (ProcessSignal::Stop, wire::ProcessSignal::Stop),
+            (ProcessSignal::Cont, wire::ProcessSignal::Cont),
+            (ProcessSignal::Quit, wire::ProcessSignal::Quit),
+            (ProcessSignal::Usr1, wire::ProcessSignal::Usr1),
+            (ProcessSignal::Usr2, wire::ProcessSignal::Usr2),
+        ];
+        for (signal, expected) in all {
+            assert_eq!(process_signal(signal), expected);
+            assert_eq!(signal_from_wire(expected as i32), signal);
+        }
+        assert_eq!(signal_from_wire(99), ProcessSignal::Term);
+        assert_eq!(
+            signal_from_wire(wire::ProcessSignal::Unspecified as i32),
+            ProcessSignal::Term
+        );
     }
 
     #[test]

@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use frust_charts::Tone;
 
+use crate::features::monitor::domain::entities::HostInfo;
+
 use super::widgets::uptime_label;
 
 const KIB: f64 = 1024.0;
@@ -121,6 +123,26 @@ pub fn clock(unix_s: i64, offset_s: i64) -> String {
     )
 }
 
+/// `<os> <version> · <arch> · up <uptime>`; the uptime is read off `clock_ms`, the latest sample's
+/// clock, and each part the host does not report is left out.
+pub fn host_line(host: &HostInfo, clock_ms: i64) -> String {
+    let mut parts = vec![
+        format!("{} {}", host.os_name, host.os_version)
+            .trim()
+            .to_string(),
+    ];
+    if !host.arch.is_empty() {
+        parts.push(host.arch.clone());
+    }
+    if let Some(boot) = host.boot_unix_s {
+        parts.push(format!(
+            "up {}",
+            age((clock_ms / 1_000).saturating_sub(boot))
+        ));
+    }
+    parts.join(" \u{b7} ")
+}
+
 pub fn age(elapsed_s: i64) -> String {
     uptime_label(Duration::from_secs(u64::try_from(elapsed_s).unwrap_or(0)))
 }
@@ -230,6 +252,27 @@ mod tests {
         assert_eq!(age(-5), "<1m");
         assert_eq!(age(3 * 86_400 + 2 * 3_600), "3d 2h");
         let _ = started(i64::MIN, i64::MAX, i64::MAX);
+    }
+
+    #[test]
+    fn the_host_line_reads_os_arch_and_uptime() {
+        let host = HostInfo {
+            os_name: "Manjaro Linux".to_string(),
+            os_version: "26.1.3".to_string(),
+            arch: "x86_64".to_string(),
+            boot_unix_s: Some(1_000),
+            ..HostInfo::default()
+        };
+        let clock = (1_000 + 8 * 3_600 + 40 * 60) * 1_000;
+        assert_eq!(
+            host_line(&host, clock),
+            "Manjaro Linux 26.1.3 \u{b7} x86_64 \u{b7} up 8h 40m"
+        );
+        let bare = HostInfo {
+            os_name: "Linux".to_string(),
+            ..HostInfo::default()
+        };
+        assert_eq!(host_line(&bare, clock), "Linux");
     }
 
     #[test]

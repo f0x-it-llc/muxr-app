@@ -8,12 +8,14 @@ mod dashboard;
 mod host_strip;
 mod menu;
 mod overview;
+mod process_panel;
 mod process_row;
 mod process_sheet;
 mod process_table;
 mod processes;
 mod range_chips;
 mod states;
+mod workbench_stage;
 
 pub use card::{CardHead, key_value, legend_dot, monitor_card, reading, tappable_card};
 pub use cpu_detail::{
@@ -34,6 +36,11 @@ pub use overview::{
     PROCESSES_CARD_LABEL, PROCESSES_TITLE, SWAP_KEY, SWAP_METER_LABEL, cpu_meta, io_line,
     network_totals, overview, processes_meta, volumes_meta,
 };
+pub use process_panel::{
+    BASIC_SIGNALS, COMMAND_HIDDEN, MORE_SIGNALS, OTHER_SIGNALS_LINK, PANEL_CLOSE, PANEL_LABEL,
+    PANEL_WIDTH, PAUSE_SIGNAL, PanelTaps, ProcessPanel, SEND_A_SIGNAL, offered, parent_value,
+    pinned_line, process_panel,
+};
 pub use process_row::{
     CPU_HEADING, MEM_HEADING, PROCESS_HEADING, process_header, process_memory, process_row,
     process_subtitle,
@@ -44,8 +51,9 @@ pub use process_sheet::{
     confirm_title, parent_line, process_sheet, sent_toast, signal_label, signal_name, state_badge,
 };
 pub use process_table::{
-    DETAILS, PID_HEADING, ProcessTable, SELECTED, TableTaps, USER_HEADING, action_meta,
-    process_table,
+    DETAILS, PID_HEADING, ProcessTable, SELECTED, StageTable, StageTableTaps, TableTaps,
+    USER_HEADING, action_meta, column_server_sort, process_table, sort_column, sort_direction,
+    sorted_by_user, stage_rows, stage_table,
 };
 pub use processes::{
     ASCENDING, DESCENDING, FILTER_PLACEHOLDER, NO_MATCHES, ProcessList, ProcessTaps, SORTS,
@@ -56,4 +64,9 @@ pub use states::{
     DECIDING_TITLE, DISABLED_BODY, DISABLED_TITLE, OFFLINE_TITLE, UNSUPPORTED_TITLE,
     UNVERIFIED_RETRY, UNVERIFIED_TITLE, deciding_state, dimmed, disabled_state, offline_state,
     placeholder, unsupported_body, unsupported_state, unverified_state,
+};
+pub use workbench_stage::{
+    BACK_BUTTON, HEADER_HEIGHT, HIDE_NAVIGATOR, HeaderTaps, PAUSE_BUTTON, RESUME_BUTTON,
+    SHOW_NAVIGATOR, STAGE_CPU_TITLE, STAGE_RANGE_LABELS, STAGE_RANGES, STAGE_TITLE, StageBody,
+    StageHeader, TASKS_KEY, link_label, stage_body, stage_cpu_meta, stage_header, tasks_line,
 };

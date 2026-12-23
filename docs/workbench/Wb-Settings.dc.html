@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings — terminal and appearance</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#ffb627}a:hover{color:#ffd27a}
+.lb{font-size:10px;letter-spacing:.12em;color:#948d78;text-transform:uppercase}
+.fo{display:flex;align-items:center;gap:10px;height:40px;padding:0 12px;border-radius:9px;border:1px solid rgba(242,234,217,.1);background:transparent;color:#f2ead9;font-family:inherit;font-size:12.5px;text-align:left;width:100%}
+.th{display:flex;flex-direction:column;gap:6px;border:0;background:transparent;padding:0;font-family:inherit;font-size:11px;color:#f2ead9;text-align:left}
+.sw{height:58px;border-radius:9px;padding:10px;box-sizing:border-box;display:flex;flex-direction:column;gap:5px;border:1px solid rgba(242,234,217,.12);position:relative}
+.sw i{display:block;height:4px;border-radius:2px}
+.dots{display:flex;gap:4px;margin-top:auto}.dots b{width:6px;height:6px;border-radius:50%}
+</style>
+</helmet>
+<div style="width:1194px;height:834px;display:flex;position:relative;background:#10131a;color:#f2ead9;font-family:'JetBrains Mono',ui-monospace,monospace;overflow:hidden"><div style="width:56px;flex-shrink:0;position:relative"><dc-import name="Strip" mode="settings" connect="{{ false }}" hint-size="56px,100%"></dc-import></div><nav aria-label="Settings sections" style="width:240px;flex-shrink:0;background:#161a23;border-right:1px solid rgba(242,234,217,.07);display:flex;flex-direction:column;padding:16px 10px;gap:2px"><div style="font-size:15px;font-weight:700;padding:0 10px 10px">settings</div><div style="font-size:10px;letter-spacing:.12em;color:#948d78;text-transform:uppercase;padding:14px 10px 6px">app</div><a href="#" style="display:flex;align-items:center;height:38px;padding:0 10px;border-radius:8px;text-decoration:none;font-size:12.5px;background:rgba(255,182,39,.12);color:#ffb627;">terminal & appearance</a><a href="#" style="display:flex;align-items:center;height:38px;padding:0 10px;border-radius:8px;text-decoration:none;font-size:12.5px;color:#f2ead9;">behaviour</a><a href="#" style="display:flex;align-items:center;height:38px;padding:0 10px;border-radius:8px;text-decoration:none;font-size:12.5px;color:#f2ead9;">muxr pro</a><a href="#" style="display:flex;align-items:center;height:38px;padding:0 10px;border-radius:8px;text-decoration:none;font-size:12.5px;color:#f2ead9;">saved servers</a><a href="#" style="display:flex;align-items:center;height:38px;padding:0 10px;border-radius:8px;text-decoration:none;font-size:12.5px;color:#f2ead9;">about</a><div style="font-size:10px;letter-spacing:.12em;color:#948d78;text-transform:uppercase;padding:14px 10px 6px">server · precision</div><a href="#" style="display:flex;align-items:center;height:38px;padding:0 10px;border-radius:8px;text-decoration:none;font-size:12.5px;color:#f2ead9;">connection</a><a href="#" style="display:flex;align-items:center;height:38px;padding:0 10px;border-radius:8px;text-decoration:none;font-size:12.5px;color:#f2ead9;">auth tokens</a><div style="flex:1"></div><button style="height:40px;border-radius:9px;border:1px solid rgba(255,107,107,.4);background:transparent;color:#ff8a8a;font-family:inherit;font-size:12px">lock &amp; disconnect</button></nav><section aria-label="Terminal and appearance" style="flex:1;min-width:0;padding:22px 28px;display:flex;flex-direction:column;gap:18px;overflow:hidden">
+  <div style="display:flex;align-items:baseline;gap:12px"><h1 style="margin:0;font-size:20px">terminal &amp; appearance</h1><span style="font-size:11.5px;color:#a39c88">changes apply to the app and the attached terminal at once</span></div>
+  <div aria-label="Preview" style="border-radius:12px;background:#0c0f15;border:1px solid rgba(242,234,217,.1);padding:12px 16px;font-size:13px;line-height:20px;white-space:pre;color:#c9c2ae"><span style="color:#5fd88f">❯</span> cargo test --test term_widget
+<span style="color:#5fd88f">   Compiling</span> muxr v1.0.4   <span style="color:#948d78"># JetBrains Mono · 13 pt · block cursor</span>
+test result: <span style="color:#5fd88f">ok</span>. 23 passed; <span style="color:#ff6b6b">0 failed</span> <span style="display:inline-block;width:8px;height:16px;background:#ffb627;vertical-align:-3px"></span></div>
+  <div style="flex:1;min-height:0;display:flex;gap:28px">
+    <div style="width:360px;flex-shrink:0;display:flex;flex-direction:column;gap:12px">
+      <span class="lb">font family</span>
+      <button class="fo" style="border-color:rgba(255,182,39,.5);background:rgba(255,182,39,.08)">JetBrains Mono<span style="flex:1"></span><span style="font-size:10.5px;color:#a39c88">built-in</span><span style="color:#ffb627">✓</span></button>
+      <button class="fo">IBM Plex Mono<span style="flex:1"></span><span style="font-size:10.5px;color:#a39c88">downloaded</span></button>
+      <button class="fo">Space Mono<span style="flex:1"></span><span style="font-size:10.5px;color:#ffb627">download ↓</span></button>
+      <button class="fo">Fira Code<span style="flex:1"></span><span style="font-size:10.5px;color:#ffb627">download ↓</span></button>
+      <span style="font-size:11px;color:#948d78">Downloads are kept on this device.</span>
+      <span class="lb" style="margin-top:6px">font size</span>
+      <div style="display:flex;align-items:center;gap:12px">
+        <button aria-label="Smaller" style="width:40px;height:40px;border-radius:9px;border:1px solid rgba(242,234,217,.18);background:#1e2330;color:#f2ead9;font-family:inherit;font-size:16px">−</button>
+        <span style="width:56px;text-align:center;font-size:15px">13 pt</span>
+        <button aria-label="Larger" style="width:40px;height:40px;border-radius:9px;border:1px solid rgba(242,234,217,.18);background:#1e2330;color:#f2ead9;font-family:inherit;font-size:16px">+</button>
+        <span style="font-size:11px;color:#948d78;line-height:16px">or pinch<br>in a pane</span>
+      </div>
+      <span class="lb" style="margin-top:6px">cursor</span>
+      <div role="radiogroup" aria-label="Cursor style" style="display:flex;padding:3px;border-radius:9px;background:#10131a;border:1px solid rgba(242,234,217,.09)">
+        <button role="radio" aria-checked="true" style="flex:1;height:34px;border-radius:6px;border:0;background:#1e2330;color:#ffb627;font-family:inherit;font-size:12px">█ block</button>
+        <button role="radio" style="flex:1;height:34px;border-radius:6px;border:0;background:transparent;color:#a39c88;font-family:inherit;font-size:12px">_ underline</button>
+        <button role="radio" style="flex:1;height:34px;border-radius:6px;border:0;background:transparent;color:#a39c88;font-family:inherit;font-size:12px">▏bar</button>
+      </div>
+    </div>
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;align-items:center;gap:12px"><span class="lb">theme</span><span style="flex:1"></span>
+        <div role="radiogroup" aria-label="Brightness" style="display:flex;padding:3px;border-radius:9px;background:#10131a;border:1px solid rgba(242,234,217,.09)">
+          <button role="radio" aria-checked="true" style="height:28px;padding:0 14px;border-radius:6px;border:0;background:#1e2330;color:#ffb627;font-family:inherit;font-size:11.5px">dark</button>
+          <button role="radio" style="height:28px;padding:0 14px;border-radius:6px;border:0;background:transparent;color:#a39c88;font-family:inherit;font-size:11.5px">light</button>
+        </div></div>
+      <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px"><button class="th"><span class="sw" style="background:#10131a;border:2px solid #ffb627;"><i style="width:60%;background:#f2ead9"></i><i style="width:38%;background:#ffb627"></i><span class="dots"><b style="background:#ff6b6b"></b><b style="background:#5fd88f"></b><b style="background:#ffb627"></b><b style="background:#5ec8d8"></b><b style="background:#d98adf"></b></span></span>Muxr Dark</button><button class="th"><span class="sw" style="background:#282828;"><i style="width:60%;background:#ebdbb2"></i><i style="width:38%;background:#fabd2f"></i><span class="dots"><b style="background:#fb4934"></b><b style="background:#b8bb26"></b><b style="background:#fabd2f"></b><b style="background:#83a598"></b><b style="background:#d3869b"></b></span></span>Gruvbox Dark</button><button class="th"><span class="sw" style="background:#1e1e2e;"><span style="position:absolute;right:6px;top:6px;font-size:9px;padding:1px 5px;border-radius:4px;background:rgba(255,182,39,.16);color:#ffb627">pro</span><i style="width:60%;background:#cdd6f4"></i><i style="width:38%;background:#f9e2af"></i><span class="dots"><b style="background:#f38ba8"></b><b style="background:#a6e3a1"></b><b style="background:#f9e2af"></b><b style="background:#89b4fa"></b><b style="background:#cba6f7"></b></span></span>Catppuccin Mocha</button><button class="th"><span class="sw" style="background:#1a1b26;"><span style="position:absolute;right:6px;top:6px;font-size:9px;padding:1px 5px;border-radius:4px;background:rgba(255,182,39,.16);color:#ffb627">pro</span><i style="width:60%;background:#c0caf5"></i><i style="width:38%;background:#e0af68"></i><span class="dots"><b style="background:#f7768e"></b><b style="background:#9ece6a"></b><b style="background:#e0af68"></b><b style="background:#7aa2f7"></b><b style="background:#bb9af7"></b></span></span>Tokyo Night</button><button class="th"><span class="sw" style="background:#2e3440;"><span style="position:absolute;right:6px;top:6px;font-size:9px;padding:1px 5px;border-radius:4px;background:rgba(255,182,39,.16);color:#ffb627">pro</span><i style="width:60%;background:#eceff4"></i><i style="width:38%;background:#ebcb8b"></i><span class="dots"><b style="background:#bf616a"></b><b style="background:#a3be8c"></b><b style="background:#ebcb8b"></b><b style="background:#81a1c1"></b><b style="background:#b48ead"></b></span></span>Nord</button><button class="th"><span class="sw" style="background:#191724;"><span style="position:absolute;right:6px;top:6px;font-size:9px;padding:1px 5px;border-radius:4px;background:rgba(255,182,39,.16);color:#ffb627">pro</span><i style="width:60%;background:#e0def4"></i><i style="width:38%;background:#f6c177"></i><span class="dots"><b style="background:#eb6f92"></b><b style="background:#31748f"></b><b style="background:#f6c177"></b><b style="background:#9ccfd8"></b><b style="background:#c4a7e7"></b></span></span>Rosé Pine</button><button class="th"><span class="sw" style="background:#282a36;"><span style="position:absolute;right:6px;top:6px;font-size:9px;padding:1px 5px;border-radius:4px;background:rgba(255,182,39,.16);color:#ffb627">pro</span><i style="width:60%;background:#f8f8f2"></i><i style="width:38%;background:#f1fa8c"></i><span class="dots"><b style="background:#ff5555"></b><b style="background:#50fa7b"></b><b style="background:#f1fa8c"></b><b style="background:#8be9fd"></b><b style="background:#ff79c6"></b></span></span>Dracula</button><button class="th"><span class="sw" style="background:#2d353b;"><span style="position:absolute;right:6px;top:6px;font-size:9px;padding:1px 5px;border-radius:4px;background:rgba(255,182,39,.16);color:#ffb627">pro</span><i style="width:60%;background:#d3c6aa"></i><i style="width:38%;background:#dbbc7f"></i><span class="dots"><b style="background:#e67e80"></b><b style="background:#a7c080"></b><b style="background:#dbbc7f"></b><b style="background:#7fbbb3"></b><b style="background:#d699b6"></b></span></span>Everforest</button></div>
+      <div style="display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:12px;border:1px solid rgba(255,182,39,.36);background:rgba(255,182,39,.06);font-size:12px"><span style="color:#ffb627;font-weight:700">Muxr Pro</span><span style="color:#a39c88;flex:1">97 schemes from 34 families, more servers, the monitor. One-time purchase.</span><button style="height:36px;padding:0 14px;border-radius:8px;border:0;background:#ffb627;color:#10131a;font-family:inherit;font-weight:700;font-size:12px">Upgrade · $9.99</button></div>
+      <a href="#" style="font-size:11.5px;text-decoration:none">theme credits — open-source licences →</a>
+    </div>
+  </div>
+</section></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1194,"height":834}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

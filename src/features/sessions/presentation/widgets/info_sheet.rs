@@ -2,6 +2,7 @@
 //! the session by id on every build, so it follows the poll and closes once the session is gone.
 //! Every action, the agents line too, closes through [`SheetHandle::close_then`]: what it opens lands after the exit.
 
+use frust::GetUntracked;
 use frust::authoring::text::{FontWeight, TextOverflow, TextStyle};
 use frust::authoring::{Color, DashPattern};
 use frust::icons::CHEVRON_RIGHT;
@@ -14,6 +15,7 @@ use frust::{
 use frust_glyph::{BadgeVariant, avatar, badge};
 
 use crate::agents::AgentStatus;
+use crate::features::sessions::di::track_info_sheet;
 use crate::features::sessions::domain::entities::{
     Session, SessionBackend, TabSummary, ThirdMetric,
 };
@@ -91,6 +93,8 @@ pub(in crate::features::sessions::presentation) fn open_info_sheet(
 ) {
     let (actions, id) = (actions.clone(), id.to_string());
     show_sheet(&actions.overlays.clone(), move |sheet| {
+        // So a Compact -> Tablet change can close it: the root overlay host outlives the swap.
+        track_info_sheet(sheet.clone());
         component(InfoSheet {
             actions: actions.clone(),
             sheet: sheet.clone(),
@@ -120,12 +124,12 @@ impl Component for InfoSheet {
     fn init(&self) -> InfoSheetState {
         InfoSheetState {
             chosen: None,
-            last: self.actions.controller.session(&self.id),
+            last: self.session_now(),
         }
     }
 
     fn build(&self, state: &mut InfoSheetState) -> impl View<InfoSheetState> {
-        match self.actions.controller.session(&self.id) {
+        match self.session_now() {
             Some(session) => state.last = Some(session),
             None => {
                 self.sheet.close();
@@ -151,6 +155,17 @@ impl Component for InfoSheet {
 }
 
 impl InfoSheet {
+    /// The session by id; `None` once it is gone, or once the page whose controller this is was
+    /// unmounted (a window crossing the size-class line), which the sheet then leaves for.
+    fn session_now(&self) -> Option<Session> {
+        self.actions
+            .controller
+            .sessions
+            .try_get_untracked()?
+            .into_iter()
+            .find(|session| session.id == self.id)
+    }
+
     fn body(
         &self,
         session: &Session,
@@ -249,7 +264,10 @@ fn body_height(session: &Session, mutable: bool, width: f64) -> f64 {
 }
 
 /// The server refuses rename and kill for herdr, and a read-only token may not change anything.
-fn mutable(session: &Session, read_only: bool) -> bool {
+pub(in crate::features::sessions::presentation) fn mutable(
+    session: &Session,
+    read_only: bool,
+) -> bool {
     !read_only && session.backend != SessionBackend::Herdr
 }
 
