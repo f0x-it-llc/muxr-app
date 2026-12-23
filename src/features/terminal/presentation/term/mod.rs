@@ -372,7 +372,7 @@ impl SelectionSeam {
         if self.pinching.get() {
             return;
         }
-        frust::perform_haptic(frust::HapticFeedback::Selection);
+        crate::ui::feedback::tick();
         let pasteable = self.can_paste();
         let mut state = self.state.borrow_mut();
         state.haptics += 1;
@@ -1008,6 +1008,8 @@ mod tests {
         for _ in 0..50 {
             THREAD_SELECTIONS.with(|n| n.set(0));
             frust::set_haptic_sink(Some(count_selection));
+            // Another test may have published the touch switch off.
+            crate::ui::feedback::set_feedback(true, true);
             let emulator = Rc::new(RefCell::new(TerminalEmulator::new(20, 4, 0)));
             let selection = SelectionSeam::new(emulator);
             selection.begin();
