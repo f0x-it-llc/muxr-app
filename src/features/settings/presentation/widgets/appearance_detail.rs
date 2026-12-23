@@ -1,5 +1,8 @@
 //! The terminal and appearance section of the workbench's settings: a live preview, then the
-//! font, size and cursor controls beside the theme picker (stacked on a narrow stage).
+//! font size, cursor and pane spacing controls, the Muxr Pro card on a free account, the font
+//! list and the theme picker with its credits link. A narrow stage stacks them in that order; a
+//! wide one puts the controls and font list on the left, and the card above the themes on the
+//! right.
 
 use std::rc::Rc;
 
@@ -28,7 +31,7 @@ use super::theme_row::{ThemeRow, theme_card, theme_switch};
 
 const PINCH_CAPTION: &str = "or pinch in a pane";
 const GAP_CAPTION: &str = "pane spacing";
-const GAP_SUBLINE: &str = "space inside each pane frame; applies to the tablet layout";
+const GAP_SUBLINE: &str = "space between pane frames; applies to the tablet layout";
 const UPGRADE_TITLE: &str = "Muxr Pro";
 const UPGRADE_COPY: &str = "Every theme, more servers and the server monitor. One-time purchase.";
 const UPGRADE_LABEL: &str = "Upgrade";
@@ -65,7 +68,7 @@ pub(in super::super) struct TerminalDetail<'a> {
 /// How the section arranges itself in the stage it has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) struct TerminalLayout {
-    /// The font, size and cursor controls beside the themes rather than above them.
+    /// The controls and font list beside the themes rather than above them.
     pub side_by_side: bool,
     pub grid_columns: usize,
 }
@@ -104,22 +107,32 @@ pub(in super::super) fn terminal_rows(
             view,
         ))
     };
-    let controls = controls_column(detail, colors);
-    let themes = themes_column(detail, colors);
+    let mut controls = control_blocks(detail, colors);
+    let upgrade = (!detail.pro).then(|| upgrade_card(colors));
     let body = if detail.layout.side_by_side {
+        controls.extend(font_blocks(detail, colors));
+        let mut themes: Vec<AnyView<AppSettingsState>> = upgrade.into_iter().collect(); // erasure: keep accumulator into Vec<AnyView>
+        themes.extend(theme_blocks(detail, colors));
         any(FlexView::new(
             frust::Axis::Horizontal,
             vec![
                 inflexible(
-                    SizedBox::<AppSettingsState>(Some(LEFT_COLUMN_WIDTH), None).child(controls),
+                    SizedBox::<AppSettingsState>(Some(LEFT_COLUMN_WIDTH), None)
+                        .child(stretch_column(controls).gap(DETAIL_GAP)),
                 ),
                 h_gap(COLUMN_GAP),
-                flexible(1, themes),
+                flexible(1, stretch_column(themes).gap(DETAIL_GAP)),
             ],
         )
         .cross_axis(CrossAxisAlignment::Start))
     } else {
-        any(stretch_column((controls, themes)).gap(COLUMN_GAP))
+        controls.extend(upgrade);
+        controls.extend(font_blocks(detail, colors));
+        any(stretch_column((
+            stretch_column(controls).gap(DETAIL_GAP),
+            stretch_column(theme_blocks(detail, colors)).gap(DETAIL_GAP),
+        ))
+        .gap(COLUMN_GAP))
     };
     vec![
         inset(preview(detail.prefs, colors), PREVIEW_GAP),
@@ -127,37 +140,45 @@ pub(in super::super) fn terminal_rows(
     ]
 }
 
-/// Font family, size and cursor, one column.
-fn controls_column(detail: &TerminalDetail<'_>, colors: &Palette) -> AnyView<AppSettingsState> {
-    let mut blocks: Vec<AnyView<AppSettingsState>> = vec![any(caption("font family", colors))]; // erasure: keep accumulator into Vec<AnyView>
+/// A caption that opens a further group within a column.
+fn group_caption(label: &str, colors: &Palette) -> AnyView<AppSettingsState> {
+    any(Padding(
+        EdgeInsets {
+            left: 0.0,
+            top: spacing::XS,
+            right: 0.0,
+            bottom: 0.0,
+        },
+        caption::<AppSettingsState>(label, colors),
+    ))
+}
+
+/// Font size, cursor and pane spacing, each under its caption.
+fn control_blocks(detail: &TerminalDetail<'_>, colors: &Palette) -> Vec<AnyView<AppSettingsState>> {
+    vec![
+        any(caption("font size", colors)),
+        size_row(detail.prefs, colors),
+        group_caption("cursor", colors),
+        cursor_row(detail.prefs.cursor_style),
+        group_caption(GAP_CAPTION, colors),
+        gap_row(detail.prefs.pane_gap_px, colors),
+    ]
+}
+
+/// The font family caption and the font list.
+fn font_blocks(detail: &TerminalDetail<'_>, colors: &Palette) -> Vec<AnyView<AppSettingsState>> {
+    let mut blocks = vec![group_caption("font family", colors)];
     blocks.extend(inline_font_buttons::<AppSettingsState>(
         detail.fonts,
         colors,
         Rc::new(|state: &mut AppSettingsState, family| state.actions.pick_font_family(family)),
         Rc::new(|state: &mut AppSettingsState, family| state.actions.download_font(&family)),
     ));
-    let spaced = |view: AnyView<AppSettingsState>| {
-        any(Padding(
-            EdgeInsets {
-                left: 0.0,
-                top: spacing::XS,
-                right: 0.0,
-                bottom: 0.0,
-            },
-            view,
-        ))
-    };
-    blocks.push(spaced(any(caption("font size", colors))));
-    blocks.push(size_row(detail.prefs, colors));
-    blocks.push(spaced(any(caption("cursor", colors))));
-    blocks.push(cursor_row(detail.prefs.cursor_style));
-    blocks.push(spaced(any(caption(GAP_CAPTION, colors))));
-    blocks.push(gap_row(detail.prefs.pane_gap_px, colors));
-    any(stretch_column(blocks).gap(DETAIL_GAP))
+    blocks
 }
 
-/// The theme picker: its caption with the brightness switch, the grid, the Pro card and credits.
-fn themes_column(detail: &TerminalDetail<'_>, colors: &Palette) -> AnyView<AppSettingsState> {
+/// The theme picker: its caption with the brightness switch, the grid and the credits link.
+fn theme_blocks(detail: &TerminalDetail<'_>, colors: &Palette) -> Vec<AnyView<AppSettingsState>> {
     let header = centered_row(vec![
         inflexible(caption::<AppSettingsState>("theme", colors)),
         flexible(1, SizedBox::<AppSettingsState>(None, Some(0.0))),
@@ -166,12 +187,11 @@ fn themes_column(detail: &TerminalDetail<'_>, colors: &Palette) -> AnyView<AppSe
             |state: &mut AppSettingsState, mode| state.theme_tab = mode,
         )),
     ]);
-    let mut blocks: Vec<AnyView<AppSettingsState>> = vec![any(header), theme_grid(detail, colors)]; // erasure: keep accumulator into Vec<AnyView>
-    if !detail.pro {
-        blocks.push(upgrade_card(colors));
-    }
-    blocks.push(credits_link(colors));
-    any(stretch_column(blocks).gap(DETAIL_GAP))
+    vec![
+        any(header),
+        theme_grid(detail, colors),
+        credits_link(colors),
+    ]
 }
 
 fn preview(prefs: &AppearancePrefs, colors: &Palette) -> AnyView<AppSettingsState> {

@@ -6575,10 +6575,15 @@ mod workbench_settings {
         let mut wb = Wb::connected(FULL);
         wb.switch(&app_at("terminal"));
         clear_needs_you(&mut wb);
+        let size = text_bounds(&wb, "FONT SIZE");
         let font = text_bounds(&wb, "FONT FAMILY");
         let theme = text_bounds(&wb, "THEME");
-        assert!((theme.y0 - font.y0).abs() < 16.0, "{font:?} {theme:?}");
+        let upgrade = button_bounds(&wb, "Upgrade");
+        assert!(size.y0 < font.y0, "{size:?} {font:?}");
+        assert!(upgrade.y1 < theme.y0, "{upgrade:?} {theme:?}");
+        assert!(upgrade.x0 > font.x0 + 300.0, "{font:?} {upgrade:?}");
         assert!(theme.x0 > font.x0 + 300.0, "{font:?} {theme:?}");
+        assert!(theme.y0 < size.y0 + 160.0, "{size:?} {theme:?}");
 
         let mut wb = Wb::connected(PORTRAIT);
         wb.switch(&app_at("terminal"));
@@ -6589,6 +6594,74 @@ mod workbench_settings {
         let theme = text_bounds(&wb, "THEME");
         assert!(theme.y0 > font.y1, "{font:?} {theme:?}");
         assert!((theme.x0 - font.x0).abs() < 1.0, "{font:?} {theme:?}");
+    }
+
+    /// The terminal section stacked in one column, as a portrait tablet shows it.
+    fn stacked_terminal_page() -> Wb {
+        let mut wb = Wb::connected(PORTRAIT);
+        wb.switch(&app_at("terminal"));
+        clear_needs_you(&mut wb);
+        wb.tap_label("terminal & appearance");
+        wb.until("the detail", |wb| wb.shows("THEME"));
+        wb
+    }
+
+    /// The tops of the size stepper, the cursor control and the pane spacing stepper.
+    fn control_tops(wb: &Wb) -> [f64; 3] {
+        let tops = |role: Role| -> Vec<f64> {
+            wb.root
+                .semantics()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == role)
+                .filter_map(|(_, node)| node.bounds())
+                .map(|b| b.y0)
+                .collect()
+        };
+        let steppers = tops(Role::SpinButton);
+        assert_eq!(steppers.len(), 2, "{}", wb.digest());
+        let cursor = wb
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Tab && node.label() == Some("block"))
+            .and_then(|(_, node)| node.bounds())
+            .expect("the cursor control")
+            .y0;
+        [steppers[0], cursor, steppers[1]]
+    }
+
+    #[test]
+    fn a_free_account_stacks_the_controls_and_the_pro_card_above_the_font_and_theme_lists() {
+        let _g = serial();
+        let _ambient = setup();
+        let wb = stacked_terminal_page();
+        let [size, cursor, gap] = control_tops(&wb);
+        let upgrade = button_bounds(&wb, "Upgrade");
+        let font = button_bounds(&wb, "JetBrains Mono");
+        let theme = button_bounds(&wb, "Muxr Dark");
+        assert!(size < cursor && cursor < gap, "{size} {cursor} {gap}");
+        assert!(gap < upgrade.y0, "{gap} {upgrade:?}");
+        assert!(upgrade.y1 < font.y0, "{upgrade:?} {font:?}");
+        assert!(font.y1 < theme.y0, "{font:?} {theme:?}");
+    }
+
+    #[test]
+    fn a_pro_account_stacks_the_controls_above_the_font_list_with_no_card() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = stacked_terminal_page();
+        set_store_entitlement(Entitlement::Pro);
+        let pro = expect_pro_controller();
+        spawn_local(async move { pro.refresh().await });
+        wb.until("the card to leave", |wb| !wb.listed("Upgrade"));
+        let [size, cursor, gap] = control_tops(&wb);
+        let font = button_bounds(&wb, "JetBrains Mono");
+        let theme = button_bounds(&wb, "Muxr Dark");
+        assert!(size < cursor && cursor < gap, "{size} {cursor} {gap}");
+        assert!(gap < font.y0, "{gap} {font:?}");
+        assert!(font.y1 < theme.y0, "{font:?} {theme:?}");
     }
 
     #[test]
