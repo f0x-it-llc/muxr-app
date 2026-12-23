@@ -36,11 +36,11 @@ const DIVIDER_WIDTH: f64 = 1.0;
 type OnPress<S> = Rc<dyn Fn(&mut S)>;
 type OnSecondaryTap<S> = Rc<dyn Fn(&mut S, SecondaryTapDetails)>;
 
-/// How a selected row shows: a raised fill under the normal title, or the accent wash and an
-/// accent title.
+/// How a selected row shows: the neutral selection fill and its foreground, or the accent wash and
+/// an accent title.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SelectedTone {
-    Raised,
+    Neutral,
     Accent,
 }
 
@@ -71,7 +71,7 @@ pub fn list_row<S: 'static>(title: impl Into<String>) -> ListRowView<S> {
         leading: None,
         trailing: None,
         selected: None,
-        tone: SelectedTone::Raised,
+        tone: SelectedTone::Neutral,
         nested: false,
         dim: false,
         divider: false,
@@ -195,7 +195,7 @@ impl<S: 'static> ListRowView<S> {
         let on = self.selected == Some(true);
         let (fill, mut ink) = match (on, self.tone) {
             (false, _) => (None, if self.dim { colors.fg_dim } else { colors.fg }),
-            (true, SelectedTone::Raised) => (Some(colors.raised), colors.fg),
+            (true, SelectedTone::Neutral) => (Some(colors.selected), colors.on_selected),
             (true, SelectedTone::Accent) => (Some(colors.amber_faint), colors.amber),
         };
         if let Some(own) = self.title_ink {
@@ -741,6 +741,7 @@ mod tests {
     use crate::ui::themes::theme_for;
     use frust::authoring::text::TextContext;
     use frust_core::{DiscardScene, PointerButton, RenderRoot};
+    use frust_scene::GlyphRun;
     use kurbo::BezPath;
     use peniko::Brush;
     use std::any::Any;
@@ -758,6 +759,8 @@ mod tests {
     struct Fills {
         squares: Vec<Color>,
         rounded: Vec<(Size, f64, Color)>,
+        text: Vec<Color>,
+        lines: Vec<Color>,
     }
 
     impl PaintScene for Fills {
@@ -768,7 +771,14 @@ mod tests {
             self.rounded.push((s, r, c));
         }
         fn draw_text(&mut self, _o: Point, _t: &str) {}
-        fn stroke_line(&mut self, _a: Point, _b: Point, _w: f64, _c: Color) {}
+        fn draw_glyph_run(&mut self, run: GlyphRun) {
+            if let Brush::Solid(c) = run.brush {
+                self.text.push(c);
+            }
+        }
+        fn stroke_line(&mut self, _a: Point, _b: Point, _w: f64, c: Color) {
+            self.lines.push(c);
+        }
         fn stroke_path(&mut self, _o: Point, _p: &BezPath, _w: f64, _b: &Brush) {}
     }
 
@@ -821,7 +831,7 @@ mod tests {
     fn a_selected_row_paints_one_rounded_fill_of_its_tone() {
         let colors = Palette::from_theme(&frust_glyph::baseline());
         let cases = [
-            (SelectedTone::Raised, false, colors.raised, RADIUS),
+            (SelectedTone::Neutral, false, colors.selected, RADIUS),
             (SelectedTone::Accent, false, colors.amber_faint, RADIUS),
             (
                 SelectedTone::Accent,
@@ -842,6 +852,21 @@ mod tests {
             assert_eq!((got, got_radius), (color, radius), "{tone:?}");
             assert_eq!(size.width, WIDTH);
         }
+    }
+
+    #[test]
+    fn a_neutral_selection_paints_no_accent() {
+        let colors = Palette::from_theme(&frust_glyph::baseline());
+        let (mut root, _, _) = mount(|| deploy().selected(true).divider(true), None);
+        let scene = painted(&mut root);
+        assert_eq!(scene.rounded.len(), 1);
+        assert_eq!(scene.rounded[0].2, colors.selected);
+        assert!(!scene.text.is_empty());
+        assert!(scene.text.iter().all(|c| *c == colors.on_selected));
+        let rgb = |c: Color| c.components[..3].to_vec();
+        let mut all = scene.squares.iter().chain(&scene.text).chain(&scene.lines);
+        assert!(all.all(|c| rgb(*c) != rgb(colors.amber)));
+        assert_ne!(rgb(scene.rounded[0].2), rgb(colors.amber));
     }
 
     #[test]

@@ -36,6 +36,12 @@ pub struct Palette {
     pub hairline: Color,
     /// The foreground at the workbench design's control-border alpha.
     pub hairline_strong: Color,
+    /// The fill of a selected, current or latched control.
+    pub selected: Color,
+    /// The border of a selected, current or latched control.
+    pub selected_border: Color,
+    /// The foreground on [`Self::selected`].
+    pub on_selected: Color,
     /// The fill behind the attached terminal's pane area on the workbench stage.
     pub well: Color,
     /// The workbench tab bar's fill.
@@ -94,6 +100,9 @@ impl Palette {
             rule: scheme.outline_variant,
             hairline: scheme.on_surface.with_alpha(HAIRLINE_ALPHA),
             hairline_strong: scheme.on_surface.with_alpha(HAIRLINE_STRONG_ALPHA),
+            selected: scheme.surface_container_high,
+            selected_border: scheme.on_surface.with_alpha(HAIRLINE_STRONG_ALPHA),
+            on_selected: scheme.on_surface,
             well,
             bar,
             amber: scheme.primary,
@@ -252,6 +261,33 @@ mod tests {
         let palette = Palette::from_theme(&theme);
         assert_eq!(palette.magenta, terminal.ansi[5]);
         assert_ne!(palette.magenta, MAGENTA);
+    }
+
+    #[test]
+    fn selection_roles_are_neutral_scheme_roles() {
+        let glyph = frust_glyph::baseline;
+        let cases = [
+            (glyph(), frust::Brightness::Dark),
+            (
+                crate::ui::themes::theme_for(crate::ui::themes::MUXR_LIGHT_ID, glyph()),
+                frust::Brightness::Light,
+            ),
+            (
+                crate::ui::themes::theme_for("dracula", glyph()),
+                frust::Brightness::Dark,
+            ),
+        ];
+        for (theme, brightness) in cases {
+            assert_eq!(theme.brightness, brightness);
+            let scheme = theme.scheme();
+            let palette = Palette::from_theme(&theme);
+            assert_eq!(palette.selected, scheme.surface_container_high);
+            assert_eq!(
+                palette.selected_border,
+                scheme.on_surface.with_alpha(HAIRLINE_STRONG_ALPHA)
+            );
+            assert_eq!(palette.on_selected, scheme.on_surface);
+        }
     }
 
     #[test]
