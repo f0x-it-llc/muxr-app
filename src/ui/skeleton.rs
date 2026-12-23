@@ -6,10 +6,9 @@ use frust::{
 };
 use frust_glyph::skeleton;
 
+use crate::ui::list_row::HEIGHT as ROW_HEIGHT;
 use crate::ui::spacing;
 
-/// The resting height of `ui::list_row`.
-const ROW_HEIGHT: f64 = 34.0;
 const LINE_GAP: f64 = 4.0;
 const TITLE_HEIGHT: f64 = 14.0;
 const SUB_HEIGHT: f64 = 10.0;
@@ -35,15 +34,8 @@ fn skeleton_row<S: 'static>(index: usize) -> AnyView<S> {
             TITLE_WIDTHS[index % TITLE_WIDTHS.len()],
             TITLE_HEIGHT,
         ))
-        .child(Padding(
-            EdgeInsets {
-                left: 0.0,
-                top: LINE_GAP,
-                right: 0.0,
-                bottom: 0.0,
-            },
-            skeleton(SUB_WIDTHS[index % SUB_WIDTHS.len()], SUB_HEIGHT),
-        ))
+        .child(skeleton(SUB_WIDTHS[index % SUB_WIDTHS.len()], SUB_HEIGHT))
+        .gap(LINE_GAP)
         .cross_axis(CrossAxisAlignment::Start);
     any(SizedBox::<S>(None, Some(ROW_HEIGHT)).child(Padding(
         EdgeInsets {
