@@ -10,8 +10,8 @@ use frust_shared_preferences::{PrefsError, SharedPreferences};
 
 use crate::failure::AppFailure;
 use crate::features::settings::domain::entities::{
-    AppearancePrefs, CursorStyle, PANE_GAP_MAX_PX, PANE_INSET_MAX_PX, PollPrefs, Preferences,
-    RailMemory, RailState, WorkbenchPrefs,
+    AppearancePrefs, CursorStyle, HintPrefs, PANE_GAP_MAX_PX, PANE_INSET_MAX_PX, PollPrefs,
+    Preferences, RailMemory, RailState, WorkbenchPrefs,
 };
 use crate::features::settings::domain::repositories::PreferencesRepository;
 
@@ -29,6 +29,7 @@ const KEY_WORKBENCH_ENABLED: &str = "pref_workbench_enabled";
 const KEY_WORKBENCH_RAIL_LANDSCAPE: &str = "pref_workbench_rail_landscape";
 const KEY_WORKBENCH_RAIL_PORTRAIT: &str = "pref_workbench_rail_portrait";
 const KEY_WORKBENCH_SHOW_ALL_PANES: &str = "pref_workbench_show_all_panes";
+const KEY_HINT_PANE_LONG_PRESS_SEEN: &str = "pref_hint_pane_long_press_seen";
 
 /// A zero period would spin the sessions poll.
 const MIN_LAYOUT_REFRESH_SECS: u32 = 1;
@@ -299,6 +300,12 @@ impl PreferencesRepository for PrefsRepository {
                 touch_feedback,
             },
             workbench: read_workbench(&self.store),
+            hint: HintPrefs {
+                pane_long_press_seen: self
+                    .store
+                    .get_bool(KEY_HINT_PANE_LONG_PRESS_SEEN)
+                    .unwrap_or(defaults.hint.pane_long_press_seen),
+            },
         })
     }
 
@@ -350,6 +357,18 @@ impl PreferencesRepository for PrefsRepository {
         let writes = Arc::clone(&self.workbench_writes);
         let ticket = writes.ticket();
         spawn_blocking(move || writes.write(ticket, || write_workbench(&store, prefs)));
+        Ok(prefs)
+    }
+
+    async fn save_hint_prefs(&self, prefs: HintPrefs) -> Result<HintPrefs, AppFailure> {
+        let store = self.store.clone();
+        spawn_blocking(move || {
+            if let Err(err) =
+                store.set_bool(KEY_HINT_PANE_LONG_PRESS_SEEN, prefs.pane_long_press_seen)
+            {
+                log::warn!("preferences: failed to persist the long-press hint: {err}");
+            }
+        });
         Ok(prefs)
     }
 }

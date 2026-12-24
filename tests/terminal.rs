@@ -32,7 +32,9 @@ use muxr::features::sessions::di::{
     shell_sessions,
 };
 use muxr::features::sessions::domain::entities::SessionAgent;
-use muxr::features::settings::di::expect_preferences_repository;
+use muxr::features::settings::di::{
+    MockPreferencesRepository, SharedPreferencesRepository, expect_preferences_repository,
+};
 use muxr::features::terminal::data::feeds::grpc_feed::ResumeTarget;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     TEST_FLOATING_PANE_ID, TEST_FLOATING_PANE_TITLE, clear_test_agents, clear_test_tabs,
@@ -61,6 +63,7 @@ use muxr::{AppState, MuxrApp};
 use tokio::sync::oneshot;
 
 mod support;
+use support::terminal::Phone;
 use support::{
     EPSILON, RecScene, added, by_width, center, char_key, drag, frame, frame_at_sized, largest, ms,
     named_key, node_centers_by_label, node_centers_by_name, node_centers_by_value, node_labels,
@@ -4690,4 +4693,343 @@ fn open_on_an_agent_in_another_space_attaches_at_its_space_tab_and_pane() {
     });
     assert_eq!(param("session").as_deref(), Some(SEEDED_HERDR_ID));
     assert_eq!(param("space").as_deref(), Some("zelli_mobile"));
+}
+
+const HINT: &str = "Press and hold any pane for split, zoom and close.";
+const GOT_IT: &str = "Got it";
+const GRID_CELLS: [&str; 10] = [
+    "Copy",
+    "Paste",
+    "Split right",
+    "Split down",
+    "Zoom",
+    "Float",
+    "Next pane",
+    "Rename",
+    "New tab here",
+    "Close pane",
+];
+
+/// A live phone page over `session`; `prepare` runs between the app's init and the page's.
+fn live_phone(session: &str, prepare: impl FnOnce()) -> Phone {
+    let mut phone = Phone::mount(session, prepare);
+    debug_controller().expect("mounted").enter_live();
+    phone.pump_until("the live grid", |_| {
+        debug_live_probe().is_some_and(|probe| probe.selection.metrics().is_some())
+    });
+    phone.settle();
+    phone
+}
+
+fn over_store(store: &Arc<MockPreferencesRepository>) {
+    provide_context::<SharedPreferencesRepository>(store.clone());
+}
+
+fn first_run() -> Arc<MockPreferencesRepository> {
+    Arc::new(MockPreferencesRepository::first_run())
+}
+
+fn hint_seen(store: &MockPreferencesRepository) -> bool {
+    store.snapshot().hint.pane_long_press_seen
+}
+
+fn grid_point(col: u16, row: u16) -> Point {
+    let probe = debug_live_probe().expect("live");
+    let cell = probe.selection.metrics().expect("laid out");
+    let origin = probe.selection.window_origin();
+    Point::new(
+        origin.x + (f64::from(col) + 0.5) * cell.width,
+        origin.y + (f64::from(row) + 0.5) * cell.height,
+    )
+}
+
+/// Empty terminal space: the screen is wiped first, as the fixture replay may have written there.
+fn blank_point() -> Point {
+    let probe = debug_live_probe().expect("live");
+    probe.emulator.borrow_mut().feed(b"\x1b[H\x1b[2J");
+    grid_point(20, 20)
+}
+
+/// The grid cells on screen, in reading order.
+fn grid_cells(phone: &Phone) -> Vec<&'static str> {
+    let mut shown: Vec<(&'static str, Point)> = GRID_CELLS
+        .into_iter()
+        .filter(|label| phone.shows(label))
+        .map(|label| (label, phone.point(label)))
+        .collect();
+    shown.sort_by(|(_, a), (_, b)| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+    shown.into_iter().map(|(label, _)| label).collect()
+}
+
+fn set_read_only(read_only: bool) {
+    let connection = expect_connection_controller();
+    let mut info = connection.server_info.get_untracked().expect("connected");
+    info.is_read_only = read_only;
+    connection.server_info.set(Some(info));
+    connection.is_read_only.set(read_only);
+}
+
+#[test]
+fn a_phone_long_press_on_blank_space_opens_the_grid_in_two_columns() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = live_phone(SESSION_ID, || {});
+    let rest = phone.depth();
+
+    phone.long_press(blank_point());
+
+    assert_eq!(phone.depth(), rest + 1);
+    assert_eq!(grid_cells(&phone), GRID_CELLS[1..]);
+    let (paste, right, down) = (
+        phone.point("Paste"),
+        phone.point("Split right"),
+        phone.point("Split down"),
+    );
+    assert_eq!(paste.y, right.y, "two cells a row");
+    assert!(paste.x < right.x && down.y > right.y);
+}
+
+#[test]
+fn every_phone_grid_cell_runs_its_own_verb_and_closes_the_grid() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = live_phone(SESSION_ID, || {});
+    let connection = expect_connection_controller();
+    let mut info = connection.server_info.get_untracked().expect("connected");
+    info.capabilities.insert(CAP_SPLIT_DIRECTION.to_string());
+    connection.server_info.set(Some(info));
+    phone.settle();
+    let rest = phone.depth();
+    set_create_settle_for_tests(Some(Duration::ZERO));
+
+    for (cell, verb) in [
+        ("Split right", "split_pane:right"),
+        ("Split down", "split_pane:down"),
+        ("Zoom", "toggle_pane_fullscreen:"),
+        ("Float", "toggle_pane_floating:"),
+        ("Next pane", "focus_pane:"),
+        ("Close pane", "close_pane:"),
+    ] {
+        phone.long_press(blank_point());
+        clear_verb_log_for_tests();
+        phone.tap(cell);
+        phone.pump_until(cell, |_| {
+            verb_log_for_tests().iter().any(|v| v.starts_with(verb))
+        });
+        // The create claim is held until the reload behind a split has landed.
+        phone.pump_for(Duration::from_millis(200));
+        assert_eq!(phone.depth(), rest, "{cell} closed the grid");
+    }
+    set_create_settle_for_tests(None);
+
+    for (cell, dialog) in [("Rename", "Rename pane"), ("New tab here", "New tab")] {
+        phone.long_press(blank_point());
+        phone.tap(cell);
+        assert_eq!(phone.depth(), rest + 1, "{cell} left only its dialog");
+        assert!(
+            phone.shows(dialog),
+            "{dialog}: {:?}",
+            node_labels(&phone.root)
+        );
+        phone.nav.pop();
+        phone.settle();
+    }
+}
+
+#[test]
+fn a_phone_long_press_on_a_word_selects_it_and_opens_no_grid() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = live_phone(SESSION_ID, || {});
+    let probe = debug_live_probe().expect("live");
+    probe.emulator.borrow_mut().feed(b"\x1b[H\x1b[2Jhello");
+    let rest = phone.depth();
+
+    phone.long_press(grid_point(2, 0));
+
+    assert_eq!(phone.depth(), rest);
+    assert!(probe.selection.range().is_some());
+    assert!(grid_cells(&phone).iter().all(|cell| *cell != "Split right"));
+}
+
+#[test]
+fn a_scrim_tap_closes_the_phone_grid_and_runs_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = live_phone(SESSION_ID, || {});
+    let rest = phone.depth();
+    phone.long_press(blank_point());
+    clear_verb_log_for_tests();
+
+    phone.tap_at(SCRIM_POINT);
+    phone.settle();
+
+    assert_eq!(phone.depth(), rest);
+    assert!(grid_cells(&phone).is_empty());
+    assert!(verb_log_for_tests().is_empty());
+}
+
+#[test]
+fn the_phone_grid_closes_when_the_window_stops_being_compact() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = live_phone(SESSION_ID, || {});
+    let rest = phone.depth();
+    phone.long_press(blank_point());
+    assert_eq!(phone.depth(), rest + 1);
+
+    support::reprovide_metrics(support::metrics_at(1024.0, 768.0));
+    phone.pump_until("the grid to close", |p| p.depth() == rest);
+}
+
+#[test]
+fn a_one_pane_backend_leaves_zoom_and_float_off_the_phone_grid() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = live_phone(HERDR_SESSION_ID, || {});
+
+    phone.long_press(blank_point());
+
+    assert!(phone.shows("Split right"));
+    assert!(!phone.shows("Zoom") && !phone.shows("Float"));
+}
+
+#[test]
+fn a_read_only_phone_grid_hides_every_mutating_cell() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = live_phone(SESSION_ID, || {});
+    set_read_only(true);
+    phone.settle();
+
+    phone.long_press(blank_point());
+
+    assert_eq!(grid_cells(&phone), ["Next pane"]);
+}
+
+#[test]
+fn the_hint_leaves_on_got_it_and_a_remount_never_shows_it_again() {
+    let _g = serial();
+    let _ambient = setup();
+    let store = first_run();
+    let mut phone = live_phone(SESSION_ID, || over_store(&store));
+    phone.pump_until("the hint", |p| p.shows(HINT));
+    assert!(!hint_seen(&store));
+    let size = || debug_live_probe().expect("live").emulator.borrow().size();
+    let with_card = size();
+
+    phone.tap(GOT_IT);
+
+    assert!(!phone.shows(HINT));
+    phone.pump_until("the stored flag", |_| hint_seen(&store));
+    phone.settle();
+    assert_eq!(size(), with_card, "the card floats over the grid");
+
+    phone.unmount_page();
+    drop(phone);
+    let mut again = live_phone(SESSION_ID, || over_store(&store));
+    again.pump_for(Duration::from_millis(200));
+    assert!(!again.shows(HINT));
+}
+
+#[test]
+fn opening_the_long_press_grid_marks_the_hint_seen() {
+    let _g = serial();
+    let _ambient = setup();
+    let store = first_run();
+    let mut phone = live_phone(SESSION_ID, || over_store(&store));
+    phone.pump_until("the hint", |p| p.shows(HINT));
+
+    phone.long_press(blank_point());
+
+    assert!(phone.shows("Split right"));
+    assert!(!phone.shows(HINT));
+    phone.pump_until("the stored flag", |_| hint_seen(&store));
+}
+
+#[test]
+fn twelve_seconds_on_screen_marks_the_hint_seen() {
+    let _g = serial();
+    let _ambient = setup();
+    let store = first_run();
+    let mut phone = live_phone(SESSION_ID, || over_store(&store));
+    phone.pump_until("the hint", |p| p.shows(HINT));
+
+    phone.pump_for(Duration::from_secs(9));
+    assert!(phone.shows(HINT) && !hint_seen(&store));
+
+    phone.pump_until("the stored flag", |_| hint_seen(&store));
+    assert!(!phone.shows(HINT));
+}
+
+#[test]
+fn a_read_only_connection_never_shows_the_hint() {
+    let _g = serial();
+    let _ambient = setup();
+    let store = first_run();
+    let mut phone = Phone::mount(SESSION_ID, || over_store(&store));
+    set_read_only(true);
+    debug_controller().expect("mounted").enter_live();
+    phone.settle();
+
+    phone.pump_for(Duration::from_millis(200));
+    assert!(!phone.shows(HINT) && !hint_seen(&store));
+
+    set_read_only(false);
+    phone.pump_until("the hint once writable", |p| p.shows(HINT));
+}
+
+#[test]
+fn a_tablet_window_never_shows_the_hint() {
+    let _g = serial();
+    let _ambient = setup();
+    let store = first_run();
+    let mut phone = live_phone(SESSION_ID, || {
+        over_store(&store);
+        support::reprovide_metrics(support::metrics_at(1024.0, 768.0));
+    });
+
+    phone.pump_for(Duration::from_millis(200));
+    assert!(!phone.shows(HINT) && !hint_seen(&store));
+
+    support::reprovide_metrics(support::metrics_at(402.0, 874.0));
+    phone.pump_until("the hint on a phone window", |p| p.shows(HINT));
+}
+
+#[test]
+fn a_grid_left_over_a_page_that_is_gone_runs_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = live_phone(SESSION_ID, || {});
+    let rest = phone.depth();
+    phone.long_press(blank_point());
+    phone.unmount_page();
+    assert!(phone.shows("Rename"), "the grid outlives the page");
+
+    // Rename opens a dialog straight from the overlay navigator, page or no page.
+    phone.tap("Rename");
+    phone.pump_for(Duration::from_millis(100));
+
+    assert_eq!(
+        phone.depth(),
+        rest,
+        "the grid closed and no dialog followed"
+    );
+}
+
+#[test]
+fn a_dropped_link_withdraws_the_hint_without_spending_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let store = first_run();
+    let mut phone = live_phone(SESSION_ID, || over_store(&store));
+    phone.pump_until("the hint", |p| p.shows(HINT));
+    let controller = debug_controller().expect("mounted");
+
+    controller.link.set(Some(LinkStatus::Reconnecting));
+    phone.settle();
+    assert!(!phone.shows(HINT) && !hint_seen(&store));
+
+    controller.link.set(Some(LinkStatus::Connected));
+    phone.pump_until("the hint again", |p| p.shows(HINT));
 }

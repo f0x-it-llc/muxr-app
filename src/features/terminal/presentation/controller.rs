@@ -25,6 +25,8 @@ use crate::failure::AppFailure;
 use crate::features::settings::di::{
     SharedPreferencesRepository, WorkbenchPrefsHandle, workbench_prefs_handle,
 };
+use crate::features::settings::domain::entities::HintPrefs;
+use crate::features::settings::domain::use_cases::UpdateHintPrefs;
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::data::feeds::grpc_feed::{GrpcTerminalFeed, ResumeSlot};
 use crate::features::terminal::di::SharedPaneStreamFeed;
@@ -114,6 +116,9 @@ pub struct TerminalController {
     pub font_family: RwSignal<FontFamily>,
     /// Resolved once by the factory, never per poll tick.
     preferences: Arc<dyn PreferencesRepository + Send + Sync>,
+    save_hint: UpdateHintPrefs,
+    /// Whether this install has seen the long-press hint; `None` until the store answers.
+    long_press_hint_seen: RwSignal<Option<bool>>,
     appearance_writes: AtomicU64,
     /// Bumped before a round trip, re-checked before commit, so a slower fetch never rolls back a newer one.
     layout_generation: AtomicU64,
@@ -435,7 +440,9 @@ impl TerminalController {
             pane_gap_px: RwSignal::new(DEFAULT_PANE_GAP_PX),
             pane_inset_px: RwSignal::new(DEFAULT_PANE_INSET_PX),
             font_family: RwSignal::new(fonts::default_terminal_family()),
+            save_hint: UpdateHintPrefs::new(Arc::clone(&preferences)),
             preferences,
+            long_press_hint_seen: RwSignal::new(None),
             appearance_writes: AtomicU64::new(0),
             layout_generation: AtomicU64::new(0),
             agents_generation: AtomicU64::new(0),
@@ -2542,6 +2549,47 @@ impl TerminalController {
         } else {
             None
         }
+    }
+
+    pub async fn load_long_press_hint(&self) {
+        let Ok(prefs) = self.preferences.load_preferences().await else {
+            return;
+        };
+        // A press that marked the hint while the read was out wins.
+        if self.long_press_hint_seen.try_get_untracked() == Some(None) {
+            self.long_press_hint_seen
+                .set(Some(prefs.hint.pane_long_press_seen));
+        }
+    }
+
+    /// Tracked. False until the store has answered.
+    pub fn long_press_hint_unseen(&self) -> bool {
+        self.long_press_hint_seen.get() == Some(false)
+    }
+
+    /// Hides the hint at once and writes the flag; a failed write is logged and not retried.
+    pub fn mark_long_press_hint_seen(self: &Arc<Self>) {
+        if !self.signals_alive() || self.long_press_hint_seen.get_untracked() == Some(true) {
+            return;
+        }
+        self.long_press_hint_seen.set(Some(true));
+        let controller = Arc::clone(self);
+        spawn_local(async move {
+            let prefs = HintPrefs {
+                pane_long_press_seen: true,
+            };
+            let options = RunOptions {
+                emit_failure: false,
+                ..RunOptions::default()
+            };
+            if let Err(failure) = controller
+                .core
+                .run(&controller.save_hint, prefs, options)
+                .await
+            {
+                log::warn!("terminal: the long-press hint was not saved: {failure}");
+            }
+        });
     }
 
     /// Read-compare-then-write, since all three are tracked in `build`. Each tick spawns detached

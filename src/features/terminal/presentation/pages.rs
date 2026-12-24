@@ -65,6 +65,7 @@ use super::widgets::agents_section::{
 };
 use super::widgets::attention_host;
 use super::widgets::card::{CardInk, card_body, pane_lines};
+use super::widgets::hint::long_press_hint;
 use super::widgets::link_strip::{
     empty_stage_body, link_strip, no_pane_body, phone_link_band, phone_read_only_band,
     read_only_band, workbench_link_band,
@@ -72,7 +73,8 @@ use super::widgets::link_strip::{
 use super::widgets::new_tab_dialog::new_tab_dialog;
 use super::widgets::pane_marks_view::{MarksInk, MarksSpec, PaneMarksView, now_unix_s};
 use super::widgets::pane_menu::{
-    PaneMenuChoice, PaneMenuFacts, pane_header, pane_menu, pane_menu_choice,
+    PaneMenuChoice, PaneMenuFacts, close_grid_off_compact, pane_header, pane_menu,
+    pane_menu_choice, show_pane_grid,
 };
 use super::widgets::rail::MiniActions;
 use super::widgets::session_sheet::{close_dialogs_off_compact, show_session_sheet};
@@ -595,6 +597,9 @@ impl Component for TerminalScreen {
             leave_mount_order(id);
         });
 
+        let hint = Arc::clone(&actions.controller);
+        spawn_local(async move { hint.load_long_press_hint().await });
+
         let holding = Rc::new(Holding {
             session: actions.controller.session_id(),
             placement,
@@ -805,6 +810,7 @@ impl Component for TerminalScreen {
         let empty_stage = on_stage && controller.session_id().is_none();
         state.actions.tablet.set(tablet);
         close_dialogs_off_compact(&state.actions, tablet);
+        close_grid_off_compact(&state.actions.overlays, state.actions.owner(), tablet);
         // With the attach's pane nowhere in the layout, the single grid stays.
         let mirrors = (workbench && !pane_gone && state.live.is_some())
             .then(|| controller.pane_mirrors.get())
@@ -870,13 +876,15 @@ impl Component for TerminalScreen {
                 if let Some(sink) = demo_copy_sink() {
                     chip = chip.copy_sink(sink);
                 }
-                // Only the workbench stage has the menu; elsewhere the seam keeps its old gestures.
-                session.selection.set_pane_menu(workbench.then(|| {
-                    let actions = state.actions.clone();
-                    Rc::new(move |selection: &term::SelectionSeam, at: Point| {
-                        actions.open_pane_menu(at, selection);
-                    }) as term::PaneMenuSink
-                }));
+                // The workbench stage and the phone have the menu; a plain tablet keeps the chip.
+                session
+                    .selection
+                    .set_pane_menu((workbench || !tablet).then(|| {
+                        let actions = state.actions.clone();
+                        Rc::new(move |selection: &term::SelectionSeam, at: Point| {
+                            actions.open_pane_menu(at, selection);
+                        }) as term::PaneMenuSink
+                    }));
                 let surface =
                     term::terminal_surface_with_pinch(session.selection.clone(), grid, chip, pinch);
                 if workbench {
@@ -936,6 +944,14 @@ impl Component for TerminalScreen {
             )
             .fill(colors.void))
         } else if !tablet {
+            // Tracked, so the card goes the moment the flag is set.
+            let unseen = controller.long_press_hint_unseen();
+            let attached = state.live.as_ref().is_some_and(|session| match link {
+                Some(status) => status == LinkStatus::Connected,
+                // The fixture replay reports no link.
+                None => session.feed.demo().is_some(),
+            });
+            let hint = unseen && attached && !read_only;
             any(phone_page(
                 state,
                 PhoneSurface {
@@ -945,6 +961,7 @@ impl Component for TerminalScreen {
                     read_only,
                     fullscreen,
                     pane_gone,
+                    hint,
                 },
                 &colors,
                 &ink,
@@ -1071,6 +1088,8 @@ struct PhoneSurface {
     read_only: bool,
     fullscreen: bool,
     pane_gone: bool,
+    /// The long-press hint is due.
+    hint: bool,
 }
 
 /// The panes a phone titles: the tiled ones, and the floating ones while their layer shows. A lone
@@ -1100,6 +1119,7 @@ fn phone_page(
         read_only,
         fullscreen,
         pane_gone,
+        hint,
     } = surface;
     let controller = &state.actions.controller;
     let host = state
@@ -1158,6 +1178,15 @@ fn phone_page(
     } else {
         Either::Right(SizedBox::<TerminalState>(Some(0.0), Some(0.0)))
     };
+    // Stacked over the terminal, so the grid keeps its size with and without it.
+    let hint = if hint {
+        Either::Left(frust::Align(
+            frust::Alignment::new(0.0, 1.0),
+            long_press_hint::<TerminalState>(Arc::clone(controller)),
+        ))
+    } else {
+        Either::Right(SizedBox::<TerminalState>(Some(0.0), Some(0.0)))
+    };
     let column = FlexView::new(
         Axis::Vertical,
         vec![
@@ -1170,7 +1199,10 @@ fn phone_page(
             // Under the bands, so the floating controls never cover a band's button.
             flexible(
                 1,
-                stack().child(dimmed(content, alpha, false)).child(controls),
+                stack()
+                    .child(dimmed(content, alpha, false))
+                    .child(controls)
+                    .child(hint),
             ),
         ],
     )
@@ -1877,7 +1909,12 @@ impl Actions {
         );
     }
 
-    /// The workbench's pane menu at a window point. It targets the pane under the point, or the
+    /// Which terminal an overlay belongs to; a remount of the page keeps its controller.
+    fn owner(&self) -> usize {
+        Arc::as_ptr(&self.controller) as usize
+    }
+
+    /// The pane menu at a window point. It targets the pane under the point, or the
     /// one in front when the point maps to none, and focuses it before a verb that acts on the
     /// focused pane. Read-only and pane-attached backends drop the rows they refuse.
     pub(super) fn open_pane_menu(&self, at: Point, selection: &term::SelectionSeam) {
@@ -1966,9 +2003,24 @@ impl Actions {
         let focus =
             (!target.focused || off_attach).then(|| (tab.key.clone(), target.id, target.is_plugin));
         let renaming = (target.id, target.is_plugin, target.title.clone());
-        let (entries, decode) = (facts.clone(), facts);
-        let (actions, selection) = (self.clone(), selection.clone());
         let anchor = Rect::new(at.x, at.y, at.x + 1.0, at.y + 1.0);
+        let (actions, selection) = (self.clone(), selection.clone());
+        if !self.tablet.get() {
+            self.controller.mark_long_press_hint_seen();
+            show_pane_grid(
+                &self.overlays,
+                self.owner(),
+                anchor,
+                &facts,
+                move |choice| {
+                    if actions.controller.signals_alive() {
+                        actions.run_pane_choice(choice, &selection, focus.clone(), &renaming);
+                    }
+                },
+            );
+            return;
+        }
+        let (entries, decode) = (facts.clone(), facts);
         show_glyph_menu(
             &self.overlays,
             anchor,
@@ -2034,7 +2086,7 @@ impl Actions {
         };
         let controller = Arc::clone(&self.controller);
         spawn_local(async move {
-            if controller.commit_pane(key, pane_id, is_plugin).await {
+            if controller.commit_pane(key, pane_id, is_plugin).await && controller.signals_alive() {
                 run_terminal_command(command);
             }
         });

@@ -57,8 +57,8 @@ use muxr::features::settings::di::{
     expect_theme_selection,
 };
 use muxr::features::settings::domain::entities::{
-    AppearancePrefs, AuthToken, CreateTokenRequest, CursorStyle, DEFAULT_THEME_ID, MintedToken,
-    PollPrefs, Preferences, TokenScope,
+    AppearancePrefs, AuthToken, CreateTokenRequest, CursorStyle, DEFAULT_THEME_ID, HintPrefs,
+    MintedToken, PollPrefs, Preferences, TokenScope,
 };
 use muxr::features::settings::domain::repositories::{AuthTokensRepository, PreferencesRepository};
 use muxr::features::settings::presentation::app_pages::app_settings_page;
@@ -4345,6 +4345,31 @@ fn a_store_without_the_touch_key_loads_as_on_and_keeps_a_saved_off() {
     let reopened = PrefsRepository::over_store_for_tests(store);
     let again = block_on_theme(reopened.load_preferences()).expect("loads");
     assert!(!again.poll.touch_feedback);
+}
+
+#[test]
+fn the_long_press_hint_flag_defaults_to_unseen_and_persists() {
+    let store = SharedPreferences::in_memory();
+    let repository = PrefsRepository::over_store_for_tests(store.clone());
+
+    let loaded = block_on_theme(repository.load_preferences()).expect("loads");
+    assert!(!loaded.hint.pane_long_press_seen);
+
+    block_on_theme(repository.save_hint_prefs(HintPrefs {
+        pane_long_press_seen: true,
+    }))
+    .expect("saves");
+    let deadline = Instant::now() + PUMP_DEADLINE;
+    while store.get_bool("pref_hint_pane_long_press_seen") != Some(true) {
+        assert!(
+            Instant::now() < deadline,
+            "the flag never reached the store"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let reopened = PrefsRepository::over_store_for_tests(store);
+    let again = block_on_theme(reopened.load_preferences()).expect("loads");
+    assert!(again.hint.pane_long_press_seen);
 }
 
 #[test]
