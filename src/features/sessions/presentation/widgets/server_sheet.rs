@@ -132,7 +132,7 @@ impl ServerSheetEnv {
 }
 
 /// [`strip_gate`] for the phone home, whose sheet is gone before the paywall answers: an unlock's
-/// retry runs as one from a surface still on screen, which the home is.
+/// retry runs as one from a surface still on screen, which holds only while the home is.
 pub(in crate::features::sessions::presentation) fn phone_gate(
     overlays: &NavigatorController<AppState>,
     nav: &Nav,
@@ -142,13 +142,17 @@ pub(in crate::features::sessions::presentation) fn phone_gate(
         paywall,
         add_server,
     } = strip_gate(overlays, nav);
-    let switcher = Arc::clone(switcher);
+    let (switcher, nav) = (Arc::clone(switcher), nav.clone());
     SwitchGate {
         paywall: Rc::new(move |retry| {
-            let switcher = Arc::clone(&switcher);
+            let (switcher, nav) = (Arc::clone(&switcher), nav.clone());
             paywall(Rc::new(move || {
+                if !nav.on_sessions() {
+                    return;
+                }
                 switcher.set_strip_mounted(true);
                 retry();
+                switcher.set_strip_mounted(false);
             }));
         }),
         add_server,

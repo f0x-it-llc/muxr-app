@@ -2415,6 +2415,7 @@ fn a_failed_dial_from_the_sheet_with_no_saved_page_lands_on_connect() {
     sheet_gone(&h);
     assert!(connected_endpoint().is_none());
     assert!(matches!(face_kind(B_ENDPOINT), FaceKind::Failed { .. }));
+    h.pump_until(|h| h.labels().iter().any(|l| l == "Pair by QR code"));
     reset_reconnect_rig();
 }
 
