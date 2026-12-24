@@ -1,13 +1,15 @@
 //! The session sheet: spaces, tabs, the current tab's panes and the pane actions.
 //! A root overlay page that can outlive the terminal, so every read and press checks it is alive.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use frust::authoring::Color;
 use frust::authoring::text::{FontWeight, TextOverflow};
 use frust::{
     AnyView, CrossAxisAlignment, GestureDetector, Get, GetUntracked, IconSource, RwSignal, Set,
-    SizedBox, any, column, container, icon, icons, row, semantics, spawn_local, text,
+    SizedBox, WindowMetrics, any, column, container, icon, icons, row, semantics, spawn_local,
+    text, use_context,
 };
 use frust_glyph::{BadgeVariant, section_header, status_dot, tab_chip, tab_chips};
 
@@ -17,6 +19,7 @@ use crate::features::sessions::domain::entities::SessionClient;
 use crate::features::terminal::domain::entities::{
     AgentStatus, PaneEntry, SplitDirection, TabChip,
 };
+use crate::responsive::Responsive;
 use crate::ui::agent_marks::{self, status_tone};
 use crate::ui::feedback;
 use crate::ui::list_row::list_row;
@@ -25,8 +28,10 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::sheet::{SheetHandle, show_scroll_sheet};
 use crate::ui::spacing;
 
+use super::super::keyrail::MUX_PANES;
 use super::super::pages::Actions;
 use super::session_sheet_more::{clients_page, more_page};
+use super::side_sheet_tree::TabPath;
 use super::util::{sized, stretch_column};
 
 const CHIP_HEIGHT: f64 = 44.0;
@@ -46,6 +51,7 @@ const BELL_LABEL: &str = "bell";
 const SPLIT_RIGHT_WORD: &str = "split right";
 const SPLIT_DOWN_WORD: &str = "split down";
 const ZOOM_WORD: &str = "zoom";
+const NEW_PANE_WORD: &str = "new pane";
 const NEW_TAB_WORD: &str = "new tab";
 const MORE_ROW: &str = "More: float, rename, detach, close, kill";
 
@@ -62,6 +68,51 @@ pub(super) struct SheetView {
     pub sheet: SheetHandle,
     pub page: RwSignal<SheetPage>,
     pub clients: RwSignal<Option<Vec<SessionClient>>>,
+    /// The overlay depth under the sheet, which a dialog it opens sits on.
+    pub depth: usize,
+}
+
+/// A dialog the sheet opened and that may still be up.
+#[derive(Clone, Copy)]
+struct SheetDialog {
+    /// Which terminal it belongs to; a remount of the page keeps its controller.
+    owner: usize,
+    depth: usize,
+    seen: bool,
+}
+
+thread_local! {
+    static DIALOG: Cell<Option<SheetDialog>> = const { Cell::new(None) };
+}
+
+fn owner_of(actions: &Actions) -> usize {
+    Arc::as_ptr(&actions.controller) as usize
+}
+
+/// Closes what the sheet's dialog left over the terminal once the window is no longer Compact.
+/// The terminal page calls this from every build.
+pub(crate) fn close_dialogs_off_compact(actions: &Actions, tablet: bool) {
+    let Some(dialog) = DIALOG.get() else {
+        return;
+    };
+    let depth = actions.overlays.depth();
+    let up = depth > dialog.depth;
+    if dialog.owner != owner_of(actions) || (!up && dialog.seen) {
+        DIALOG.set(None);
+    } else if up && tablet {
+        DIALOG.set(None);
+        let overlays = actions.overlays.clone();
+        spawn_local(async move {
+            for _ in dialog.depth..depth {
+                overlays.pop();
+            }
+        });
+    } else if up {
+        DIALOG.set(Some(SheetDialog {
+            seen: true,
+            ..dialog
+        }));
+    }
 }
 
 pub(super) struct PaneFacts {
@@ -192,11 +243,14 @@ pub(crate) fn show_session_sheet(actions: &Actions) {
     let page = RwSignal::new(SheetPage::Main);
     let clients: RwSignal<Option<Vec<SessionClient>>> = RwSignal::new(None);
     let body_actions = actions.clone();
+    let depth = actions.overlays.depth();
+    DIALOG.set(None);
     show_scroll_sheet(&actions.overlays, move |sheet| {
         let view = SheetView {
             sheet: sheet.clone(),
             page,
             clients,
+            depth,
         };
         sheet_page(&body_actions, &view)
     });
@@ -218,6 +272,10 @@ pub(crate) fn show_session_sheet(actions: &Actions) {
 fn sheet_page(actions: &Actions, view: &SheetView) -> AnyView<AppState> {
     if !actions.controller.signals_alive() {
         return any(stretch_column(Vec::new()));
+    }
+    // The other window class has the docked tree instead.
+    if Responsive::of(use_context::<WindowMetrics>()).is_tablet() {
+        view.sheet.close();
     }
     let facts = SheetFacts::read(actions, view);
     match view.page.try_get().unwrap_or(SheetPage::Main) {
@@ -300,7 +358,7 @@ fn space_row(facts: &SheetFacts, actions: &Actions, view: &SheetView) -> AnyView
     }
     let ids: Vec<String> = facts.spaces.iter().map(|(id, _, _)| id.clone()).collect();
     let selected = facts.spaces.iter().position(|(_, _, selected)| *selected);
-    let (actions, sheet) = (actions.clone(), view.sheet.clone());
+    let (actions, view) = (actions.clone(), view.clone());
     any(tab_chips(items)
         .selected(selected)
         .height(CHIP_HEIGHT)
@@ -309,7 +367,7 @@ fn space_row(facts: &SheetFacts, actions: &Actions, view: &SheetView) -> AnyView
                 return;
             }
             let Some(id) = ids.get(at).cloned() else {
-                then_dialog(&actions, &sheet, Actions::open_create_space_dialog);
+                then_dialog(&actions, &view, Actions::open_create_space_dialog);
                 return;
             };
             if selected != Some(at) {
@@ -430,6 +488,25 @@ fn action_cells(
     if facts.read_only {
         return cells;
     }
+    if !facts.can_split
+        && let Some(tab_key) = facts.current_tab.and_then(|at| facts.tab_keys.get(at))
+    {
+        let path = TabPath {
+            space_id: None,
+            tab_key: tab_key.clone(),
+        };
+        cells.push(cell(
+            NEW_PANE_WORD,
+            MUX_PANES,
+            colors,
+            actions,
+            view,
+            move |actions, view| {
+                view.sheet.close();
+                actions.new_tree_pane(&path);
+            },
+        ));
+    }
     if facts.can_split {
         for (word, mark, direction) in [
             (
@@ -445,8 +522,8 @@ fn action_cells(
                 colors,
                 actions,
                 view,
-                move |actions, sheet| {
-                    sheet.close();
+                move |actions, view| {
+                    view.sheet.close();
                     let controller = Arc::clone(&actions.controller);
                     spawn_local(async move {
                         controller.split(direction).await;
@@ -462,8 +539,8 @@ fn action_cells(
             colors,
             actions,
             view,
-            |actions, sheet| {
-                sheet.close();
+            |actions, view| {
+                view.sheet.close();
                 let controller = Arc::clone(&actions.controller);
                 spawn_local(async move {
                     controller.zoom_focused_pane().await;
@@ -477,7 +554,7 @@ fn action_cells(
         colors,
         actions,
         view,
-        |actions, sheet| then_dialog(actions, sheet, Actions::open_new_tab_dialog),
+        |actions, view| then_dialog(actions, view, Actions::open_new_tab_dialog),
     ));
     cells
 }
@@ -488,7 +565,7 @@ fn cell(
     colors: &Palette,
     actions: &Actions,
     view: &SheetView,
-    fire: impl Fn(&Actions, &SheetHandle) + 'static,
+    fire: impl Fn(&Actions, &SheetView) + 'static,
 ) -> AnyView<AppState> {
     let theme = active_theme();
     let face = column()
@@ -507,11 +584,11 @@ fn cell(
     .fill(colors.surface)
     .border(colors.hairline_strong, HAIRLINE)
     .radius(CELL_RADIUS);
-    let (actions, sheet) = (actions.clone(), view.sheet.clone());
+    let (actions, view) = (actions.clone(), view.clone());
     any(
         semantics(GestureDetector(boxed).on_tap(move |_app: &mut AppState| {
             if actions.controller.signals_alive() {
-                fire(&actions, &sheet);
+                fire(&actions, &view);
             }
         }))
         .label(word)
@@ -523,12 +600,18 @@ fn cell(
 /// is gone.
 pub(super) fn then_dialog(
     actions: &Actions,
-    sheet: &SheetHandle,
+    view: &SheetView,
     open: impl FnOnce(&Actions) + 'static,
 ) {
     let actions = actions.clone();
-    sheet.close_then(move || {
+    let depth = view.depth;
+    view.sheet.close_then(move || {
         if actions.controller.signals_alive() {
+            DIALOG.set(Some(SheetDialog {
+                owner: owner_of(&actions),
+                depth,
+                seen: false,
+            }));
             open(&actions);
         }
     });

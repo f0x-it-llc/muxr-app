@@ -11,8 +11,8 @@ use frust::authoring::{
     teardown_child,
 };
 use frust::{
-    ConstrainedBox, CrossAxisAlignment, EdgeInsets, GestureDetector, IconData, IconSource, Padding,
-    SizedBox, Theme, WindowMetrics, icon, row, semantics, text,
+    ConstrainedBox, CrossAxisAlignment, EdgeInsets, Either, GestureDetector, IconData, IconSource,
+    Padding, SizedBox, Theme, WindowMetrics, icon, row, semantics, text,
 };
 
 use crate::ui::palette::{Palette, active_theme, inked};
@@ -43,6 +43,8 @@ const TITLE_SIZE: f32 = 17.0;
 const TITLE_MARK_SLOT: f64 = 8.0;
 const TITLE_CHEVRON: f64 = 16.0;
 const TITLE_GAP: f64 = spacing::SM;
+const SPLIT_TITLE_SIZE: f32 = 15.0;
+const SPLIT_TITLE_CHEVRON: f64 = 12.0;
 /// The widest title before the window's own width is known.
 const TITLE_FALLBACK: f64 = 240.0;
 
@@ -114,16 +116,76 @@ pub fn title_button<State: 'static, F: Fn(&mut State) + 'static>(
         )
         .gap(TITLE_GAP)
         .cross_axis(CrossAxisAlignment::Center);
+    title_press(face, spacing::BASE, label, on_press)
+}
+
+fn title_press<State: 'static, F: Fn(&mut State) + 'static>(
+    face: impl View<State>,
+    pad: f64,
+    label: impl Into<String>,
+    on_press: F,
+) -> impl View<State> {
     semantics(
         GestureDetector(
             SizedBox::<State>(None, Some(TITLE_HEIGHT))
-                .child(Padding(EdgeInsets::symmetric(spacing::BASE, 0.0), face)),
+                .child(Padding(EdgeInsets::symmetric(pad, 0.0), face)),
         )
         .on_tap(on_press),
     )
     .merged(true)
     .button()
     .label(label)
+}
+
+/// [`title_button`] for a leading slot the back button shares: `title`, an optional quieter
+/// `detail` and the chevron. Each run is cut to the width given with it.
+pub fn split_title_button<State: 'static, F: Fn(&mut State) + 'static>(
+    title: (String, f64),
+    detail: Option<(String, f64)>,
+    label: impl Into<String>,
+    on_press: F,
+) -> impl View<State> {
+    let theme = active_theme();
+    let colors = Palette::from_theme(&theme);
+    let base = inked(&theme.type_scale.title_medium, colors.fg).with_size(SPLIT_TITLE_SIZE);
+    let run = |(word, room): (String, f64), style| {
+        ConstrainedBox().max_width(room).child(
+            text(word)
+                .style(style)
+                .max_lines(1)
+                .overflow(TextOverflow::Ellipsis),
+        )
+    };
+    let title = run(title, base.clone().with_weight(FontWeight::BOLD));
+    let detail = match detail {
+        Some(detail) => Either::Left(run(
+            detail,
+            base.with_weight(FontWeight::REGULAR)
+                .with_color(colors.fg_muted),
+        )),
+        None => Either::Right(SizedBox::<State>(None, None)),
+    };
+    let face = row()
+        .child(title)
+        .child(detail)
+        .child(
+            icon(CHEVRON_DOWN)
+                .size(SPLIT_TITLE_CHEVRON)
+                .color(colors.fg_muted),
+        )
+        .gap(TITLE_GAP)
+        .cross_axis(CrossAxisAlignment::Center);
+    title_press(face, spacing::SM, label, on_press)
+}
+
+/// What a [`split_title_button`]'s two runs may share beside the back button.
+pub fn split_title_room(metrics: Option<WindowMetrics>) -> f64 {
+    metrics.map_or(TITLE_FALLBACK, |metrics| {
+        let sides = metrics.insets.view_padding.left + metrics.insets.view_padding.right;
+        let taken =
+            2.0 * (BAR_PAD_X + spacing::SM + TITLE_GAP) + BAR_ICON_SLOT + SPLIT_TITLE_CHEVRON;
+        (metrics.size.width - sides - taken).max(0.0)
+    })
 }
 
 fn title_room(metrics: Option<WindowMetrics>) -> f64 {

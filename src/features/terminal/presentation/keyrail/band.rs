@@ -1,16 +1,14 @@
 //! The rail's layout: the key capsule, the nub slot and the smart capsule spread across the band
-//! the tablet bar also stands on, each key's face for its state, and the band's floating rows
-//! and mux panel.
+//! the tablet bar also stands on, each key's face for its state, and the band's floating rows.
 
 use std::rc::Rc;
 
 use frust::authoring::text::{FontWeight, TextStyle};
 use frust::authoring::{Color, InputEvent, Key, KeyEvent, Modifiers, Toggled};
 use frust::{
-    Align, Alignment, AnyView, Axis, CrossAxisAlignment, EdgeInsets, FlexView, GetUntracked,
-    IconSource, OverlayBand, OverlayInput, OverlayPlacement, OverlaySide, Padding, Set, SizedBox,
-    Theme, View, any, colored_box, column, container, flexible, icon, inflexible, overlay_portal,
-    row, stack, text,
+    Align, Alignment, AnyView, Axis, CrossAxisAlignment, EdgeInsets, FlexView, IconSource,
+    OverlayBand, OverlayInput, OverlayPlacement, OverlaySide, Padding, SizedBox, Theme, View, any,
+    colored_box, column, container, flexible, icon, inflexible, overlay_portal, row, stack, text,
 };
 
 use crate::ui::paint::HAIRLINE;
@@ -26,7 +24,6 @@ use super::floats::{
 };
 use super::icons::{BACK_TAB_MARK, MUX_PANES, SHIFT_MARK};
 use super::key::{KeyView, Lift, PopView, Press};
-use super::mux_panel::{mux_panel, swipe_tab};
 use super::nub::{NubInk, NubView, PAGING_KEYS, STRIP_HINT, STRIP_LIFT, StripInk, StripView};
 use super::{
     CAPSULE_PAD, CAPSULE_RADIUS, CONTEXT_GLYPH, CONTEXT_LABEL, CORNER_ALPHA, CORNER_RIGHT,
@@ -46,7 +43,6 @@ enum Look {
     Rest,
     Once,
     Locked,
-    On,
 }
 
 impl Look {
@@ -61,7 +57,7 @@ impl Look {
     fn toggled(self) -> Toggled {
         match self {
             Look::Rest => Toggled::False,
-            Look::Once | Look::On => Toggled::True,
+            Look::Once => Toggled::True,
             Look::Locked => Toggled::Mixed,
         }
     }
@@ -119,9 +115,6 @@ impl RailSlot {
         match (self, self.modifier()) {
             (_, Some(modifier)) => Rc::new(move || {
                 rail.key_sent(seam.cycle_latch(modifier).as_ref());
-                if modifier == Modifier::Ctrl && seam.latch().ctrl != LatchState::Off {
-                    rail.close_mux();
-                }
             }),
             (RailSlot::Esc, None) => Rc::new(move || {
                 rail.key_sent(seam.press_bar_key(BarKey::Esc).as_ref());
@@ -159,7 +152,6 @@ impl RailSlot {
 pub(super) fn band<State: 'static>(
     seam: &InputSeam,
     rail: &KeyRail,
-    mux_open: bool,
 ) -> impl View<State> + use<State> {
     let theme = active_theme();
     let ink = CardInk::from_theme(&theme);
@@ -186,7 +178,7 @@ pub(super) fn band<State: 'static>(
             flexible(1, SizedBox::<State>(None, None)),
             inflexible(kit.nub()),
             flexible(1, SizedBox::<State>(None, None)),
-            inflexible(kit.capsule(vec![kit.context_key(), kit.mux_key(mux_open)])),
+            inflexible(kit.capsule(vec![kit.context_key(), kit.mux_key()])),
         ],
     )
     .cross_axis(CrossAxisAlignment::Center);
@@ -194,18 +186,12 @@ pub(super) fn band<State: 'static>(
     if !alternate {
         rail.editor.set(false);
     }
-    let row = kit.row(latch, mux_open, alternate);
-    let panel = if mux_open {
-        mux_panel(rail, &kit.theme)
-    } else {
-        None
-    };
+    let row = kit.row(latch, alternate);
     floats(
         band_backdrop(&ink, PAD_X, PAD_Y, groups),
         seam,
         rail,
         row,
-        panel,
         kit.pill_look(),
     )
 }
@@ -239,7 +225,7 @@ impl Kit<'_> {
                 Some(colors.on_selected),
                 colors.on_selected,
             ),
-            Look::Locked | Look::On => (Some(colors.on_selected), None, colors.surface),
+            Look::Locked => (Some(colors.on_selected), None, colors.surface),
         }
     }
 
@@ -369,15 +355,10 @@ impl Kit<'_> {
     }
 
     /// The chord chips while ctrl is a one-shot, else the editor row if toggled on the
-    /// alternate screen; the mux panel takes the space when it is open.
-    fn row(
-        &self,
-        latch: ModifierLatch,
-        mux_open: bool,
-        alternate: bool,
-    ) -> Option<(&'static [FloatKey], RowLook)> {
+    /// alternate screen.
+    fn row(&self, latch: ModifierLatch, alternate: bool) -> Option<(&'static [FloatKey], RowLook)> {
         let colors = &self.colors;
-        if mux_open || self.seam.read_only() {
+        if self.seam.read_only() {
             return None;
         }
         if latch.ctrl == LatchState::Once {
@@ -524,25 +505,23 @@ impl Kit<'_> {
         self.lifting(key, pop)
     }
 
-    fn mux_key<State: 'static>(&self, open: bool) -> AnyView<State> {
-        let look = if open { Look::On } else { Look::Rest };
-        let (_, _, ink) = self.inks(look);
+    fn mux_key<State: 'static>(&self) -> AnyView<State> {
+        let (_, _, ink) = self.inks(Look::Rest);
         let content = Align(Alignment::CENTER, icon(MUX_PANES).size(MUX_ICON).color(ink));
-        let mux_open = self.rail.mux_open;
-        let rail = self.rail.clone();
+        let (opener, swiper) = (self.rail.clone(), self.rail.clone());
         any(KeyView {
             name: "Panes and tabs",
             toggled: None,
-            expanded: Some(open),
-            face: self.face(look, any(content)),
+            expanded: None,
+            face: self.face(Look::Rest, any(content)),
             seam: self.seam.clone(),
             keyboard_down: false,
             tap: Rc::new(move || {
                 crate::ui::feedback::tick();
-                mux_open.set(!mux_open.get_untracked());
+                opener.open_sheet();
             }),
             lift: None,
-            swipe: Some(Rc::new(move |left| swipe_tab(&rail, left))),
+            swipe: Some(Rc::new(move |left| swiper.swipe_tab(left))),
         })
     }
 }

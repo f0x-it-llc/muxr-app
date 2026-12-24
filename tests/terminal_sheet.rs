@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use frust::{GetUntracked, HapticFeedback, Set, provide_context};
+use frust::{GetUntracked, HapticFeedback, Set, SizedBox, any, provide_context};
+
+use muxr::AppState;
 
 use muxr::connection::{CAP_SPLIT_DIRECTION, expect_connection_controller};
 use muxr::failure::AppFailure;
@@ -25,7 +27,7 @@ use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for
 
 mod support;
 use support::terminal::Phone;
-use support::{node_by_label, serial, setup};
+use support::{metrics_at, node_by_label, reprovide_metrics, serial, setup};
 
 const HERDR: &str = "herdr:work";
 const REX: &str = "rex:6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b";
@@ -468,4 +470,85 @@ fn the_tab_marked_current_after_a_new_tab_is_the_new_one() {
     assert_eq!(selected(&phone, "fresh"), Some(true));
     assert_eq!(selected(&phone, "devbox"), Some(false));
     clear_test_tabs();
+}
+
+fn unfold(phone: &mut Phone) {
+    reprovide_metrics(metrics_at(900.0, 900.0));
+    phone.settle();
+    phone.pump_for(Duration::from_millis(100));
+    phone.settle();
+}
+
+#[test]
+fn unfolding_to_a_tablet_window_closes_the_sheet_on_every_page() {
+    let _g = serial();
+    let _ambient = setup();
+    for pages in [&[][..], &[MORE][..], &[MORE, "Clients"][..]] {
+        let mut phone = mount(SEEDED_DEV_ID);
+        let rest = phone.depth();
+        open(&mut phone);
+        for page in pages {
+            phone.tap(page);
+        }
+        assert_eq!(phone.depth(), rest + 1);
+
+        unfold(&mut phone);
+
+        assert_eq!(phone.depth(), rest, "{pages:?}");
+        phone.unmount_page();
+    }
+}
+
+#[test]
+fn unfolding_to_a_tablet_window_closes_the_dialog_the_sheet_opened() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = mount(SEEDED_DEV_ID);
+    let rest = phone.depth();
+    open(&mut phone);
+    phone.tap(MORE);
+    phone.tap("Rename session");
+    assert_eq!(phone.depth(), rest + 1, "the dialog is up");
+
+    unfold(&mut phone);
+
+    assert_eq!(phone.depth(), rest);
+    assert!(!phone.shows("Cancel"));
+}
+
+#[test]
+fn a_dialog_dismissed_on_the_phone_leaves_later_overlays_alone_on_unfold() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = mount(SEEDED_DEV_ID);
+    let rest = phone.depth();
+    open(&mut phone);
+    phone.tap("new tab");
+    phone.tap("Cancel");
+    assert_eq!(phone.depth(), rest);
+    phone
+        .nav
+        .push(|| any(SizedBox::<AppState>(Some(1.0), Some(1.0))));
+    phone.settle();
+
+    unfold(&mut phone);
+
+    assert_eq!(phone.depth(), rest + 1, "not the sheet's to close");
+}
+
+#[test]
+fn a_dialog_answered_after_the_page_left_does_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = mount(SEEDED_DEV_ID);
+    open(&mut phone);
+    phone.tap(MORE);
+    phone.tap("Rename tab");
+
+    phone.unmount_page();
+    phone.tap("Save");
+    phone.pump_for(Duration::from_millis(400));
+
+    let log = verb_log_for_tests();
+    assert!(!log.iter().any(|v| v.starts_with("rename")), "{log:?}");
 }

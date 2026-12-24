@@ -29,7 +29,10 @@ use crate::features::sessions::presentation::widgets::{
 };
 use crate::features::settings::presentation::token_pages::open_new_token;
 use crate::features::terminal::di::announce_arrangement_swap;
-use crate::features::terminal::presentation::pages::open_terminal_menu;
+use crate::features::terminal::presentation::pages::{
+    open_session_sheet, open_terminal_menu, phone_title,
+};
+use crate::features::terminal::presentation::widgets::status::phone_title_row;
 use crate::responsive::Responsive;
 use crate::routes::{
     BarAction, BarDirection, BarLeading, BarTitle, CONNECT_LOCATION, Nav, SETTINGS_ROUTE, app_nav,
@@ -294,6 +297,31 @@ fn shell_bar(
         .or_else(|| {
             notice.map(|version| banner_spec(update_notice_text(&version), BannerVariant::Warning))
         });
+    // The phone's terminal bar is its title button: no fixed title and no menu.
+    let phone_terminal = !rule.is_tablet() && meta.action == Some(BarAction::TerminalMenu);
+    if phone_terminal {
+        let back = {
+            let nav = nav.clone();
+            bar_icon(
+                icons::CHEVRON_LEFT,
+                BACK_LABEL,
+                move |_state: &mut AppState| nav.pop(),
+            )
+        };
+        let name = phone_title()
+            .map(|title| phone_title_row(&title, shell_window_metrics(), open_session_sheet));
+        let leading = frust::row()
+            .child(back)
+            .children(name)
+            .cross_axis(frust::CrossAxisAlignment::Center);
+        return Some(
+            app_bar::<AppState>("")
+                .banner(banner)
+                .title_direction(direction)
+                .title_position(TitlePosition::Center)
+                .leading(leading),
+        );
+    }
     let mut bar = app_bar::<AppState>(title)
         .banner(banner)
         .title_direction(direction)
