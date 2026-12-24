@@ -27,7 +27,7 @@ use crate::features::pro::di::{
 };
 use crate::features::pro::domain::entities::ProFeature;
 use crate::features::servers::di::{
-    ReconnectBanner, ServersSwitcherController, SwitchGate, expect_servers_controller, strip_gate,
+    ReconnectBanner, ServersSwitcherController, SwitchGate, expect_servers_controller, phone_gate,
 };
 use crate::features::servers::domain::entities::{FaceKind, ServerFace};
 use crate::routes::{APP_SETTINGS_ROUTE, MONITOR_ROUTE, Nav, SETTINGS_ROUTE};
@@ -108,14 +108,16 @@ pub(crate) struct ServerSheetEnv {
 }
 
 impl ServerSheetEnv {
-    fn resolve(overlays: &NavigatorController<AppState>, nav: &Nav) -> Self {
-        let switcher = expect_servers_controller();
+    pub(in crate::features::sessions::presentation) fn resolve(
+        overlays: &NavigatorController<AppState>,
+        nav: &Nav,
+    ) -> Self {
         Self {
             overlays: overlays.clone(),
             nav: nav.clone(),
             connection: expect_connection_controller(),
-            gate: phone_gate(overlays, nav, &switcher),
-            switcher,
+            gate: phone_gate(overlays, nav),
+            switcher: expect_servers_controller(),
             attention: expect_attention_controller(),
             pro: expect_pro_controller(),
             summary: expect_vitals_summary(),
@@ -128,34 +130,6 @@ impl ServerSheetEnv {
             self.connection.connecting.get(),
             self.switcher.banner.get().as_ref(),
         )
-    }
-}
-
-/// [`strip_gate`] for the phone home, whose sheet is gone before the paywall answers: an unlock's
-/// retry runs as one from a surface still on screen, which holds only while the home is.
-pub(in crate::features::sessions::presentation) fn phone_gate(
-    overlays: &NavigatorController<AppState>,
-    nav: &Nav,
-    switcher: &Arc<ServersSwitcherController>,
-) -> SwitchGate {
-    let SwitchGate {
-        paywall,
-        add_server,
-    } = strip_gate(overlays, nav);
-    let (switcher, nav) = (Arc::clone(switcher), nav.clone());
-    SwitchGate {
-        paywall: Rc::new(move |retry| {
-            let (switcher, nav) = (Arc::clone(&switcher), nav.clone());
-            paywall(Rc::new(move || {
-                if !nav.on_sessions() {
-                    return;
-                }
-                switcher.set_strip_mounted(true);
-                retry();
-                switcher.set_strip_mounted(false);
-            }));
-        }),
-        add_server,
     }
 }
 
@@ -187,7 +161,7 @@ pub(crate) fn server_title(
     )
 }
 
-fn open_server_sheet(env: &ServerSheetEnv) {
+pub(in crate::features::sessions::presentation) fn open_server_sheet(env: &ServerSheetEnv) {
     let env = env.clone();
     show_sheet(&env.overlays.clone(), move |sheet| {
         component(ServerSheet {

@@ -12,8 +12,8 @@ use std::time::Duration;
 use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::{
     AnyView, Axis, Component, CrossAxisAlignment, EitherOf4, FlexView, Get, GetUntracked,
-    NavigatorController, Owner, RwSignal, Set, Stack, View, WindowMetrics, any, component,
-    flexible, inflexible, on_cleanup, scroll_view, spawn_local, use_context,
+    NavigatorController, Owner, RwSignal, Set, Stack, View, WindowMetrics, WithUntracked, any,
+    component, flexible, inflexible, on_cleanup, scroll_view, spawn_local, use_context,
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::{Notify, broadcast};
@@ -33,7 +33,7 @@ use crate::features::pro::domain::entities::ProFeature;
 use crate::features::pro::presentation::UpgradeContext;
 use crate::features::pro::presentation::controller::ProController;
 use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
-use crate::features::servers::di::{SwitchGate, stage_settled, strip_gate, use_servers_controller};
+use crate::features::servers::di::{SwitchGate, phone_gate, stage_settled, use_servers_controller};
 use crate::features::servers::domain::entities::PageSnapshot;
 use crate::features::servers::presentation::controller::ServersSwitcherController;
 use crate::features::sessions::di::{
@@ -143,6 +143,8 @@ pub struct SessionsState {
     /// open (it covers this screen without moving a navigator).
     pub(super) switcher: Option<Arc<ServersSwitcherController>>,
     switch_gate: SwitchGate,
+    /// What the notice's Servers action opens; `None` without a switcher.
+    server_sheet: Option<widgets::ServerSheetEnv>,
     held_dial: HeldDial,
     attention: Arc<AttentionController>,
     pub(super) heartbeat: HeartbeatState,
@@ -325,6 +327,7 @@ impl VitalsHold {
 struct HeldDial {
     dialing: bool,
     failures: BTreeMap<String, String>,
+    held_failures: u64,
 }
 
 impl HeldDial {
@@ -334,6 +337,7 @@ impl HeldDial {
             failures: switcher
                 .map(|switcher| switcher.failures.get_untracked())
                 .unwrap_or_default(),
+            held_failures: switcher.map_or(0, |switcher| switcher.held_failures.get_untracked()),
         }
     }
 
@@ -346,6 +350,11 @@ impl HeldDial {
         self.failures = failures;
         let ended = std::mem::replace(&mut self.dialing, dialing) && !dialing;
         !dialing && (ended || fresh)
+    }
+
+    /// Whether the switcher gave up on a switch it had no page for since the last build.
+    fn refused(&mut self, held_failures: u64) -> bool {
+        std::mem::replace(&mut self.held_failures, held_failures) != held_failures
     }
 }
 
@@ -798,10 +807,9 @@ impl Component for SessionsScreen {
                 vitals: hold,
             },
             connection,
-            switch_gate: match use_servers_controller() {
-                Some(switcher) => widgets::phone_gate(&self.overlays, &app_nav(), &switcher),
-                None => strip_gate(&self.overlays, &app_nav()),
-            },
+            switch_gate: phone_gate(&self.overlays, &app_nav()),
+            server_sheet: use_servers_controller()
+                .map(|_| widgets::ServerSheetEnv::resolve(&self.overlays, &app_nav())),
             held_dial: HeldDial::new(use_servers_controller().as_deref()),
             switcher: use_servers_controller(),
             attention: expect_attention_controller(),
@@ -1100,14 +1108,14 @@ fn held_dial(state: &mut SessionsState, rule: Responsive) -> Option<String> {
     let failed = state
         .held_dial
         .failed(dialing.is_some(), switcher.failures.get());
+    // A page still up is the server's before the one refused, whose own retry the switch dropped.
+    let refused = state.held_dial.refused(switcher.held_failures.get());
     if rule.is_tablet() {
         return None;
     }
     let connection = &state.connection;
-    let stranded = !connection.connected.get_untracked()
-        && !connection.connecting.get_untracked()
-        && state.seeded.is_none();
-    if failed && stranded {
+    let down = !connection.connected.get_untracked() && !connection.connecting.get_untracked();
+    if down && (refused || failed && state.seeded.is_none()) {
         let nav = state.actions.app_nav.clone();
         spawn_local(async move { nav.go(CONNECT_LOCATION) });
     }
@@ -1450,8 +1458,24 @@ impl Actions {
             &self.overlays,
             creatable_backends(&served),
             widgets::taken_backends(&sessions, &served),
-            move |name, backend| actions.create_and_attach(name, backend),
+            move |name, backend| {
+                if !actions.page_left() {
+                    actions.create_and_attach(name, backend);
+                }
+            },
         );
+    }
+
+    /// The page behind these actions is gone, and its controller's signals with it: a sheet's exit
+    /// or a call in flight can outlive both, as when the window changes class.
+    pub(super) fn page_left(&self) -> bool {
+        let controller = &self.controller;
+        controller.core().is_disposed() || controller.sessions.try_with_untracked(|_| ()).is_none()
+    }
+
+    fn session(&self, id: &str) -> Option<Session> {
+        let sessions = self.controller.sessions.try_get_untracked()?;
+        sessions.into_iter().find(|session| session.id == id)
     }
 
     fn create_and_attach(&self, name: String, backend: SessionBackend) {
@@ -1461,7 +1485,8 @@ impl Actions {
             let made = actions
                 .controller
                 .sessions
-                .get_untracked()
+                .try_get_untracked()
+                .unwrap_or_default()
                 .into_iter()
                 .find(|session| session.name == name && session.backend == backend);
             if let Some(made) = made {
@@ -1491,12 +1516,12 @@ impl Actions {
         if self.controller.is_offline() {
             return;
         }
-        let Some(session) = self.controller.session(id) else {
+        let Some(session) = self.session(id) else {
             // List moved since paint (a poll landed between paint and tap): nothing to rename.
             return;
         };
         self.pause_for_push();
-        let controller = Arc::clone(&self.controller);
+        let (actions, controller) = (self.clone(), Arc::clone(&self.controller));
         let id = id.to_string();
         name_input_dialog(
             &self.overlays,
@@ -1505,7 +1530,9 @@ impl Actions {
             move |_app: &mut AppState, name: String| {
                 let handle = Arc::clone(&controller);
                 let id = id.clone();
-                spawn_local(async move { handle.rename(id, name).await });
+                if !actions.page_left() {
+                    spawn_local(async move { handle.rename(id, name).await });
+                }
             },
         );
     }
@@ -1558,7 +1585,7 @@ impl Actions {
 
     /// No poll pause: the sheet follows the polled session it shows.
     pub fn open_info_sheet(&self, id: &str, read_only: bool) {
-        if self.controller.is_offline() || self.controller.session(id).is_none() {
+        if self.controller.is_offline() || self.session(id).is_none() {
             return;
         }
         widgets::open_info_sheet(self, id, read_only);
@@ -1566,7 +1593,7 @@ impl Actions {
 
     /// No poll pause either: the rows follow the poll while the dialog is up.
     pub fn open_agents_dialog(&self, id: &str) {
-        if self.controller.is_offline() || self.controller.session(id).is_none() {
+        if self.controller.is_offline() || self.session(id).is_none() {
             return;
         }
         widgets::open_agents_dialog(self, id);
@@ -1574,7 +1601,7 @@ impl Actions {
 
     /// What a long-press on a phone row offers. No poll pause: the sheet follows the session.
     fn open_manage_sheet(&self, id: &str, access: Access) {
-        if self.controller.is_offline() || self.controller.session(id).is_none() {
+        if self.controller.is_offline() || self.session(id).is_none() {
             return;
         }
         widgets::open_manage_sheet(self, id, access);
@@ -1582,7 +1609,7 @@ impl Actions {
 
     /// The phone's info sheet, whose manage sheet has the other actions.
     pub(super) fn open_phone_info_sheet(&self, id: &str, access: Access) {
-        if self.controller.is_offline() || self.controller.session(id).is_none() {
+        if self.controller.is_offline() || self.session(id).is_none() {
             return;
         }
         widgets::open_phone_info_sheet(self, id, access);
@@ -1590,7 +1617,7 @@ impl Actions {
 
     /// The phone's list of the agents in `id`, grouped by state.
     pub fn open_agents_list(&self, id: &str) {
-        if self.controller.is_offline() || self.controller.session(id).is_none() {
+        if self.controller.is_offline() || self.session(id).is_none() {
             return;
         }
         widgets::open_agents_list(self, id);
@@ -1746,6 +1773,12 @@ pub(super) fn select(state: &mut SessionsState, id: &str) {
 
 pub(super) fn attach_waiting(state: &mut SessionsState, agent: &WaitingAgent) {
     state.actions.attach_waiting(agent);
+}
+
+pub(super) fn open_servers(state: &mut SessionsState) {
+    if let Some(env) = &state.server_sheet {
+        widgets::open_server_sheet(env);
+    }
 }
 
 /// Switches to another saved server as the strip does: the paywall, the add-server page and the

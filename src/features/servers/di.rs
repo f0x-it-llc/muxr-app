@@ -440,6 +440,19 @@ pub fn strip_gate(
     SwitchGate::standard(overlays, &expect_pro_controller(), nav)
 }
 
+/// [`strip_gate`] for the phone home's list and server sheet, which are no stage: an unlock's
+/// retry runs while `/sessions` is still the phone's page.
+pub fn phone_gate(
+    overlays: &NavigatorController<AppState>,
+    nav: &crate::routes::Nav,
+) -> SwitchGate {
+    let home = nav.clone();
+    SwitchGate {
+        home_here: Some(Rc::new(move || home.on_sessions())),
+        ..strip_gate(overlays, nav)
+    }
+}
+
 /// The free tier's Monitor mode opens the same upgrade sheet the vitals teaser does.
 pub fn show_monitor_upgrade(overlays: &NavigatorController<AppState>) {
     show_upgrade_sheet_for(

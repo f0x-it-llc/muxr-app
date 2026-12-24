@@ -4862,7 +4862,7 @@ const CONDITIONS: [Condition; 5] = [
 impl Condition {
     fn title(self) -> &'static str {
         match self {
-            Condition::Link => "Reconnecting to mock.example",
+            Condition::Link => "Couldn't reach mock.example",
             Condition::Security => "Connection is not verified",
             Condition::Access => "View only",
             Condition::Health => "/data is 87% full",
@@ -4872,16 +4872,16 @@ impl Condition {
 
     fn detail(self) -> Option<&'static str> {
         match self {
-            Condition::Link => Some("Couldn't reach mock.example"),
             Condition::Security => Some("Trust anyway is on for this server"),
             Condition::Access => Some("This token can watch but not type"),
-            Condition::Health | Condition::Update => None,
+            Condition::Link | Condition::Health | Condition::Update => None,
         }
     }
 
     fn action(self) -> Option<&'static str> {
         match self {
-            Condition::Link | Condition::Access => None,
+            Condition::Link => Some("Servers"),
+            Condition::Access => None,
             Condition::Security => Some("Details"),
             Condition::Health => Some("Monitor"),
             Condition::Update => Some("How"),
@@ -5539,13 +5539,37 @@ fn the_phones_agents_list_closes_when_its_session_leaves() {
     assert_eq!(h.depth(), 1);
 }
 
+fn resize(h: &mut Harness, size: Size) {
+    support::reprovide_metrics(support::metrics_at(size.width, size.height));
+    h.surface = size;
+    h.settle();
+}
+
+#[test]
+fn the_list_of_all_agents_leaves_when_the_window_grows_to_a_tablet() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = dialog_harness(&DialogRepo::new(false), false);
+    let actions = page_actions(&mut h);
+    resize(&mut h, PHONE);
+    actions.open_all_agents();
+    h.settle();
+    h.pump_until("the list", |h| has_label(h, "builder, working"));
+
+    resize(&mut h, FULL_TABLET);
+    h.pump_until("the list to leave", |h| h.state.overlays.depth() == 0);
+    assert!(!has_label(&h, "builder, working"));
+}
+
 #[test]
 fn the_list_of_all_agents_groups_every_live_sessions_and_attaches_in_the_right_one() {
     let _g = serial();
     let _ambient = setup();
     let repo = DialogRepo::new(false);
     let mut h = dialog_harness(&repo, false);
-    page_actions(&mut h).open_all_agents();
+    let actions = page_actions(&mut h);
+    resize(&mut h, PHONE);
+    actions.open_all_agents();
     h.settle();
     let rows = [
         HERDR_ROWS[0],
@@ -5564,10 +5588,12 @@ fn the_list_of_all_agents_groups_every_live_sessions_and_attaches_in_the_right_o
         node_values(&h.root)
     );
     let shown = listed(&h, &rows);
-    let headers: Vec<&String> = shown
+    let mut headers: Vec<&String> = shown
         .iter()
         .filter(|l| GROUPS.contains(&l.as_str()))
         .collect();
+    // The home behind the sheet has a NEEDS YOU header of its own, drawn first.
+    headers.dedup();
     assert_eq!(headers, ["NEEDS YOU", "WORKING", "DONE", "IDLE"]);
     assert!(position(&shown, "builder, working") < position(&shown, "DONE"));
 
