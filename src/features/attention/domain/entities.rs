@@ -15,6 +15,17 @@ const YES_NO_PROMPTS: [&str; 3] = ["[y/n]", "(y/n)", "(yes/no)"];
 pub struct PeekRequest {
     pub session: String,
     pub pane: u32,
+    /// The block a reply is offered for; `None` for a pane nobody blocks in.
+    pub change_seq: Option<u64>,
+}
+
+impl PeekRequest {
+    /// Whether `agent` is still in the very block this was offered for.
+    pub fn is_block_of(&self, agent: &SessionAgent) -> bool {
+        agent.pane_id == self.pane
+            && agent.status == AgentStatus::Blocked
+            && Some(agent.change_seq) == self.change_seq
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,6 +245,7 @@ impl WaitingAgent {
         PeekRequest {
             session: self.session_id.clone(),
             pane: self.pane_id,
+            change_seq: Some(self.change_seq),
         }
     }
 

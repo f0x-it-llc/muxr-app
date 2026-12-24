@@ -209,7 +209,7 @@ fn a_blocked_summary_yields_one_agent_with_its_preview_lines() {
     assert_eq!(verbs("pane_text_in").len(), 1, "read once per change");
 
     rig.poll();
-    assert_eq!(fetches_for_tests() - before, 1, "an unchanged summary");
+    assert_eq!(fetches_for_tests() - before, 2, "one per list update");
 }
 
 #[test]
@@ -266,12 +266,16 @@ fn a_reply_sends_its_exact_bytes_to_the_agents_own_pane() {
     assert_eq!(found.len(), 2, "{found:?}");
     for (reply, wire) in REPLIES.into_iter().zip(["31", "32", "1b"]) {
         clear_verb_log_for_tests();
-        rig.attention.reply(&found[1], reply);
+        rig.attention.reply(&rig.waiting()[1], reply);
         rig.pump_until("the write", |_| !verbs("write_to_pane").is_empty());
         assert_eq!(
             verbs("write_to_pane"),
             [format!("write_to_pane:{SEEDED_HERDR_ID}:7:false:{wire}")]
         );
+        rig.pump_until("the reply taken", |rig| rig.waiting()[1].replies.is_empty());
+        other.change_seq += 1;
+        rig.attention
+            .inject_for_tests(SEEDED_HERDR_ID, vec![other.clone()]);
     }
     other.status = AgentStatus::Working;
     rig.attention.inject_for_tests(SEEDED_HERDR_ID, vec![other]);
@@ -347,6 +351,183 @@ fn a_reply_to_an_agent_that_left_blocked_sends_nothing_and_says_so() {
     assert_eq!(app_toasts().pending_untracked(), [FOCUS_MOVED_TOAST]);
     assert!(verbs("write_to_pane").is_empty());
     assert!(!rig.attention.reply_failed(&seventh.peek_request()));
+}
+
+fn at(pane: u32, change_seq: u64) -> SessionAgent {
+    SessionAgent {
+        change_seq,
+        ..blocked(pane)
+    }
+}
+
+/// What the server answers for the herdr session's agents, its list roll-up unchanged.
+fn serve(rows: Vec<SessionAgent>) {
+    expect_mock_sessions_repository().seed_agent_rows_for_tests(SEEDED_HERDR_ID, rows);
+}
+
+fn serving(rows: Vec<SessionAgent>) -> Rig {
+    let rig = Rig::new(with_pane_text);
+    serve(rows);
+    rig.poll();
+    app_toasts().clear();
+    rig
+}
+
+fn places(rig: &Rig) -> Vec<(u32, u64)> {
+    let found = rig.waiting().into_iter();
+    found
+        .map(|agent| (agent.pane_id, agent.change_seq))
+        .collect()
+}
+
+fn assert_refused(rig: &Rig, agent: &WaitingAgent) {
+    rig.attention.reply(agent, QuickReply::ONE);
+    rig.pump_until("the toast", |_| {
+        !app_toasts().pending_untracked().is_empty()
+    });
+    rig.pump_for(Duration::from_millis(100));
+    assert_eq!(app_toasts().pending_untracked(), [FOCUS_MOVED_TOAST]);
+    assert!(verbs("write_to_pane").is_empty());
+}
+
+#[test]
+fn a_reply_to_a_block_the_server_has_replaced_writes_nothing() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9)]);
+    serve(vec![at(7, 10)]);
+    assert_eq!(places(&rig), [(7, 9)], "the local rows lag");
+    assert_refused(&rig, &rig.waiting()[0]);
+    assert_eq!(rig.waiting()[0].replies, REPLIES, "not taken");
+}
+
+#[test]
+fn the_attached_sessions_replies_ask_the_server_too() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9)]);
+    let controller = &rig.sessions.controller;
+    controller.watch_agents_for(Some(SEEDED_HERDR_ID.to_string()));
+    rig.pump_until("the attached rows", |_| {
+        controller.agents_of.get_untracked().as_deref() == Some(SEEDED_HERDR_ID)
+    });
+    serve(vec![at(7, 10)]);
+    assert_eq!(places(&rig), [(7, 9)]);
+    assert_refused(&rig, &rig.waiting()[0]);
+}
+
+#[test]
+fn a_reply_whose_check_fails_writes_nothing() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9)]);
+    expect_mock_sessions_repository().refuse_agents_for_tests(true);
+    assert_refused(&rig, &rig.waiting()[0]);
+}
+
+#[test]
+fn a_block_takes_one_reply_and_offers_none_until_the_next() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9)]);
+    let agent = rig.waiting().remove(0);
+    rig.attention.reply(&agent, QuickReply::ONE);
+    rig.attention.reply(&agent, QuickReply::TWO);
+    rig.pump_until("the reply taken", |rig| rig.waiting()[0].replies.is_empty());
+    assert!(rig.waiting()[0].answers().is_empty());
+    rig.attention.reply(&agent, QuickReply::ESC);
+    rig.pump_for(Duration::from_millis(200));
+    assert_eq!(
+        verbs("write_to_pane"),
+        [format!("write_to_pane:{SEEDED_HERDR_ID}:7:false:31")]
+    );
+    rig.poll();
+    assert!(rig.waiting()[0].replies.is_empty(), "still the same block");
+    serve(vec![at(7, 10)]);
+    rig.poll();
+    assert_eq!(rig.waiting()[0].replies, REPLIES);
+    assert!(!rig.waiting()[0].answers().is_empty());
+}
+
+#[test]
+fn a_taken_reply_is_forgotten_with_its_block() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9)]);
+    let request = rig.waiting()[0].peek_request();
+    rig.attention.reply(&rig.waiting()[0], QuickReply::ONE);
+    rig.pump_until("the reply taken", |rig| rig.attention.reply_taken(&request));
+    serve(vec![at(8, 11)]);
+    rig.poll();
+    rig.pump_for(Duration::from_millis(50));
+    rig.attention.refresh(&rig.sessions.controller);
+    rig.pump_until("the block forgotten", |rig| {
+        !rig.attention.reply_taken(&request)
+    });
+}
+
+#[test]
+fn a_failed_write_leaves_its_block_answerable_after_the_window() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9)]);
+    let agent = rig.waiting().remove(0);
+    set_reply_failure_window_for_tests(200);
+    refuse_pane_writes_for_tests(true);
+    rig.attention.reply(&agent, QuickReply::ONE);
+    rig.pump_until("the failure", |rig| rig.waiting()[0].replies.is_empty());
+    assert!(!rig.attention.reply_taken(&agent.peek_request()));
+    refuse_pane_writes_for_tests(false);
+    rig.pump_until("the replies back", |rig| {
+        rig.waiting()[0].replies == REPLIES
+    });
+    rig.attention.reply(&agent, QuickReply::ONE);
+    rig.pump_until("the second write", |_| verbs("write_to_pane").len() == 2);
+}
+
+#[test]
+fn an_equal_summary_still_brings_the_new_blocks() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9)]);
+    rig.attention.load_preview(&rig.waiting()[0]);
+    rig.pump_until("the pane lines", |rig| {
+        rig.waiting()[0].preview != PanePreview::Unread
+    });
+    let summary = |rig: &Rig| {
+        let listed = rig.sessions.controller.session(SEEDED_HERDR_ID);
+        listed.and_then(|session| session.agents)
+    };
+    let before = summary(&rig);
+    serve(vec![at(7, 10)]);
+    rig.poll();
+    assert_eq!(places(&rig), [(7, 10)]);
+    assert_eq!(rig.waiting()[0].preview, PanePreview::Unread);
+    let mut calm = at(7, 11);
+    calm.status = AgentStatus::Working;
+    serve(vec![calm, at(8, 12)]);
+    rig.poll();
+    assert_eq!(places(&rig), [(8, 12)]);
+    assert_eq!(summary(&rig), before);
+}
+
+#[test]
+fn builds_between_two_list_updates_fetch_a_blocked_session_once_and_a_calm_one_never() {
+    let _g = serial();
+    let rig = Rig::new(with_pane_text);
+    let before = fetches_for_tests();
+    let build = |rig: &Rig| {
+        for _ in 0..5 {
+            rig.attention.refresh(&rig.sessions.controller);
+            rig.pump_for(Duration::from_millis(30));
+        }
+    };
+    build(&rig);
+    assert_eq!(fetches_for_tests(), before, "no list update, no fetch");
+    rig.poll();
+    build(&rig);
+    assert_eq!(fetches_for_tests() - before, 1);
+    expect_mock_sessions_repository().refuse_agents_for_tests(true);
+    rig.poll();
+    build(&rig);
+    assert_eq!(fetches_for_tests() - before, 2, "a failed fetch waits too");
+    expect_mock_sessions_repository().seed_agents_for_tests(SEEDED_HERDR_ID, None);
+    rig.poll();
+    build(&rig);
+    assert_eq!(fetches_for_tests() - before, 2, "nothing blocks");
 }
 
 #[test]

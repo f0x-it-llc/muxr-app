@@ -316,6 +316,7 @@ fn gather() -> Gathered {
                 pane_label: label,
                 kind: agent.kind.clone(),
                 status: agent.status,
+                change_seq: agent.change_seq,
                 in_state: None,
                 backend: session.backend,
             });
@@ -396,7 +397,7 @@ fn palette(
         .as_ref()
         .and_then(|row| row.peek(data.read_write, &[]));
     if let Some(peek) = &mut peek
-        && attention.reply_failed(&peek.request)
+        && (attention.reply_failed(&peek.request) || attention.reply_taken(&peek.request))
     {
         peek.quick_replies.clear();
     }

@@ -176,19 +176,28 @@ fn mount_rows(items: Vec<WaitingAgent>, others: Vec<WaitingElsewhere>) -> Harnes
     })
 }
 
-fn actions() -> CardActions<State> {
-    CardActions::new("devbox", |state: &mut State, item| {
+fn actions(attention: &Arc<AttentionController>) -> CardActions<State> {
+    CardActions::new(attention, "devbox", |state: &mut State, item| {
         state.opened.push(item.title())
     })
 }
 
-fn mount_card(item: WaitingAgent) -> Harness {
-    Harness::mount(move || any(needs_you_card(&item, &actions())))
+/// A controller for views whose keys are only looked at.
+fn idle_attention() -> Arc<AttentionController> {
+    muxr::features::terminal::di::provide();
+    muxr::features::attention::di::provide();
+    expect_attention_controller()
 }
 
-fn mount_answers(item: WaitingAgent) -> Harness {
+fn mount_card(item: WaitingAgent) -> Harness {
+    let actions = actions(&idle_attention());
+    Harness::mount(move || any(needs_you_card(&item, &actions)))
+}
+
+fn mount_answers(attention: &Arc<AttentionController>, item: WaitingAgent) -> Harness {
+    let attention = Arc::clone(attention);
     Harness::mount(move || {
-        shown(answer_row(&item, |state: &mut State, reply| {
+        shown(answer_row(&attention, &item, |state: &mut State, reply| {
             state.replied.push(reply.label)
         }))
     })
@@ -197,7 +206,7 @@ fn mount_answers(item: WaitingAgent) -> Harness {
 struct Rig {
     attention: Arc<AttentionController>,
     sessions: ShellSessions,
-    _ambient: Owner,
+    ambient: Owner,
 }
 
 impl Rig {
@@ -227,7 +236,7 @@ impl Rig {
                 controller: Arc::new(SessionsController::new(expect_sessions_repository())),
                 connection: Arc::clone(&connection),
             },
-            _ambient: ambient,
+            ambient,
         };
         connection.connect(ConnectTarget {
             host: "mock.example".to_string(),
@@ -268,7 +277,7 @@ impl Rig {
         let (attention, sessions) = (Arc::clone(&self.attention), self.sessions.clone());
         Harness::mount(move || {
             let item = attention.waiting(&sessions).remove(0);
-            any(needs_you_card(&item, &actions()))
+            any(needs_you_card(&item, &actions(&attention)))
         })
     }
 }
@@ -366,8 +375,9 @@ fn a_card_shows_the_last_four_lines_of_a_numbered_prompt_on_the_void_surface() {
 fn a_cards_keys_and_open_button_fit_the_popover() {
     let _g = serial();
     let _ambient = setup();
-    let h = Harness::mount(|| {
-        let card = needs_you_card(&waiting(1, "reviewer"), &actions());
+    let actions = actions(&idle_attention());
+    let h = Harness::mount(move || {
+        let card = needs_you_card(&waiting(1, "reviewer"), &actions);
         any(frust::row().child(SizedBox::<State>(Some(POPOVER_BODY), None).child(card)))
     });
     let open = h.bounds("Open herdr \u{b7} reviewer");
@@ -419,10 +429,9 @@ fn a_yes_no_card_sends_y_with_one_confirm() {
 #[test]
 fn a_numbered_card_sends_the_bytes_of_the_key_tapped() {
     let _g = serial();
-    let rig = Rig::new(&["1. Yes", "2. No"], |_| {});
-    let mut h = rig.mount_card();
     for (key, wire) in NUMBERED.into_iter().zip(["31", "32", "33", "1b"]) {
-        clear_verb_log_for_tests();
+        let rig = Rig::new(&["1. Yes", "2. No"], |_| {});
+        let mut h = rig.mount_card();
         h.tap(key);
         pump_until("the write", || !writes().is_empty());
         assert_eq!(
@@ -454,20 +463,22 @@ fn a_refused_write_takes_the_keys_off_the_card_and_the_answer_row() {
     pump_until("the failure", || rig.attention.reply_failed(&request));
     h.frame();
     assert!(h.keys().is_empty());
-    assert!(mount_answers(rig.waiting().remove(0)).is_empty());
+    assert!(mount_answers(&rig.attention, rig.waiting().remove(0)).is_empty());
 }
 
 #[test]
 fn the_body_lists_a_card_per_agent_and_the_working_count() {
     let _g = serial();
     let _ambient = setup();
+    let attention = idle_attention();
     let mount = |working: u32| {
+        let actions = actions(&attention);
         Harness::mount(move || {
             let items = [waiting(1, "reviewer"), waiting(2, "migrate")];
             any(needs_you_body(
                 &items,
                 working,
-                &actions(),
+                &actions,
                 |state: &mut State| state.taps += 1,
             ))
         })
@@ -514,7 +525,7 @@ fn the_pill_counts_in_both_forms_and_hides_at_zero() {
 fn the_answer_row_sends_and_reports_the_key_tapped() {
     let _g = serial();
     let rig = Rig::new(&["Go? (y/n)"], |_| {});
-    let mut h = mount_answers(rig.waiting().remove(0));
+    let mut h = mount_answers(&rig.attention, rig.waiting().remove(0));
     assert!(h.shows("answer"));
     assert_eq!(h.keys(), YES_NO);
     h.tap("Send n");
@@ -528,10 +539,42 @@ fn the_answer_row_sends_and_reports_the_key_tapped() {
 }
 
 #[test]
+fn a_key_sends_with_no_ambient_owner_current() {
+    let _g = serial();
+    let rig = Rig::new(&["Go? (y/n)"], |_| {});
+    let mut card = rig.mount_card();
+    let mut row = mount_answers(&rig.attention, rig.waiting().remove(0));
+    rig.ambient.clone().unset();
+    assert!(Owner::current().is_none());
+    for h in [&mut card, &mut row] {
+        let at = node_center_by_label(&h.root, "Send y").expect("the key");
+        tap(&mut h.root, &mut h.state, at);
+    }
+    assert_eq!(row.state.replied, ["y"]);
+    pump_until("the write", || !writes().is_empty());
+    assert_eq!(
+        writes(),
+        [format!("write_to_pane:{SEEDED_HERDR_ID}:0:false:79")]
+    );
+}
+
+#[test]
+fn an_answered_card_loses_its_keys_at_once() {
+    let _g = serial();
+    let rig = Rig::new(&["1. Yes"], |_| {});
+    let mut h = rig.mount_card();
+    h.tap("Send 1");
+    let request = rig.waiting()[0].peek_request();
+    pump_until("the reply taken", || rig.attention.reply_taken(&request));
+    h.frame();
+    assert!(h.keys().is_empty() && h.shows("1. Yes"));
+}
+
+#[test]
 fn the_answer_row_hides_without_answers() {
     let _g = serial();
     let _ambient = setup();
     let mut item = waiting(1, "reviewer");
     item.replies.clear();
-    assert!(mount_answers(item).is_empty());
+    assert!(mount_answers(&idle_attention(), item).is_empty());
 }

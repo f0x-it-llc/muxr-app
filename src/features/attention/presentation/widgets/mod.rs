@@ -6,11 +6,13 @@ pub mod pill;
 pub mod rows;
 pub mod sheet;
 
+use std::sync::Arc;
+
 use frust::authoring::text::FontWeight;
 use frust::{Alignment, ButtonStyle, ConstrainedBox, View, button, semantics, text};
 
-use crate::features::attention::di::expect_attention_controller;
 use crate::features::attention::domain::entities::{QuickReply, WaitingAgent, waiting_for};
+use crate::features::attention::presentation::controller::AttentionController;
 use crate::features::connect::domain::entities::epoch_millis;
 use crate::ui::feedback;
 use crate::ui::palette::{Palette, active_theme, inked};
@@ -37,14 +39,15 @@ fn age_of(item: &WaitingAgent) -> Option<String> {
 
 /// Sends `reply` to the item's pane when tapped, then calls `on_sent`.
 fn answer_key<S: 'static, F: Fn(&mut S, QuickReply) + 'static>(
+    attention: &Arc<AttentionController>,
     item: &WaitingAgent,
     reply: QuickReply,
     on_sent: F,
 ) -> impl View<S> + use<S, F> {
-    let item = item.clone();
+    let (attention, item) = (Arc::clone(attention), item.clone());
     let key = button(reply.label, move |state: &mut S| {
         feedback::confirm();
-        expect_attention_controller().reply(&item, reply);
+        attention.reply(&item, reply);
         on_sent(state, reply);
     })
     .style(ButtonStyle::Secondary)

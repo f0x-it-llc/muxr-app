@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::sync::Arc;
 
 use frust::authoring::text::{FontWeight, TextOverflow};
 use frust::{
@@ -9,6 +10,7 @@ use frust::{
 use super::{KEY_SIZE, age_of, answer_key};
 use crate::agents::AgentStatus;
 use crate::features::attention::domain::entities::WaitingAgent;
+use crate::features::attention::presentation::controller::AttentionController;
 use crate::ui::agent_marks::status_dot;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
@@ -25,6 +27,8 @@ type OnOpen<S> = Rc<dyn Fn(&mut S, &WaitingAgent)>;
 
 /// What a card needs besides its item.
 pub struct CardActions<S: 'static> {
+    /// Sends the answers.
+    pub attention: Arc<AttentionController>,
     /// The label of the server the items are on.
     pub server: String,
     pub on_open: OnOpen<S>,
@@ -32,10 +36,12 @@ pub struct CardActions<S: 'static> {
 
 impl<S: 'static> CardActions<S> {
     pub fn new(
+        attention: &Arc<AttentionController>,
         server: impl Into<String>,
         on_open: impl Fn(&mut S, &WaitingAgent) + 'static,
     ) -> CardActions<S> {
         CardActions {
+            attention: Arc::clone(attention),
             server: server.into(),
             on_open: Rc::new(on_open),
         }
@@ -54,7 +60,7 @@ pub fn needs_you_card<S: 'static>(
     let keys: Vec<_> = item
         .answers()
         .into_iter()
-        .map(|reply| answer_key(item, reply, |_: &mut S, _| {}))
+        .map(|reply| answer_key(&actions.attention, item, reply, |_: &mut S, _| {}))
         .collect();
     let open = semantics(
         SizedBox::<S>(None, Some(KEY_SIZE)).child(
