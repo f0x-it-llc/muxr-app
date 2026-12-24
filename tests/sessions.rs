@@ -4075,6 +4075,210 @@ fn a_free_install_meets_the_paywall_instead_of_the_other_server() {
     assert_eq!(live_endpoint().as_deref(), Some(MOCK_ENDPOINT));
 }
 
+const GOTO: &str = "Go to";
+const CANCEL: &str = "Cancel";
+const FARAWAY: &str = "faraway, 1 tab, zellij";
+
+fn shell_has(shell: &Shell, label: &str) -> bool {
+    node_labels(&shell.root).iter().any(|l| l == label)
+}
+
+fn shell_tap(shell: &mut Shell, label: &str) {
+    let at = *node_centers_by_label(&shell.root, label)
+        .first()
+        .unwrap_or_else(|| panic!("no {label:?}: {:?}", node_labels(&shell.root)));
+    tap(&mut shell.root, &mut shell.state, at);
+    shell.settle();
+}
+
+/// The Go to sheet's rows, each named by its title, sub line and trailing word.
+fn goto_rows(shell: &Shell) -> Vec<String> {
+    node_labels(&shell.root)
+        .into_iter()
+        .filter(|label| {
+            ["zellij", "herdr", "tmux", "rex", "mock.example"]
+                .iter()
+                .any(|word| label.ends_with(&format!(", {word}")))
+        })
+        .collect()
+}
+
+fn goto_row(shell: &Shell, title: &str) -> String {
+    goto_rows(shell)
+        .into_iter()
+        .find(|row| row.starts_with(&format!("{title}, ")))
+        .unwrap_or_else(|| panic!("no row {title:?}: {:?}", goto_rows(shell)))
+}
+
+fn open_goto(shell: &mut Shell) {
+    shell_tap(shell, GOTO);
+    shell.pump_until("Go to", |s| {
+        shell_has(s, CANCEL) && !goto_rows(s).is_empty()
+    });
+    shell.settle();
+}
+
+fn type_query(shell: &mut Shell, query: &str) {
+    for c in query.chars() {
+        shell
+            .root
+            .event(&mut shell.state, &char_key(&c.to_string()));
+    }
+    shell.settle();
+}
+
+fn attached_session() -> Option<String> {
+    (!app_nav().on_sessions())
+        .then(|| terminal_param(muxr::routes::TERMINAL_SESSION_QUERY_KEY))
+        .flatten()
+}
+
+/// The saved server, last seen with one session the mock will also list.
+fn phone_with_a_session_elsewhere() -> (Shell, Arc<ProController>) {
+    let mut shell = Shell::mount(PHONE);
+    let pro = save_an_unlocked_peer(&mut shell);
+    let mut session = stub_session("faraway");
+    session.id = SEEDED_DEV_ID.to_string();
+    session.layout.tabs = 1;
+    session.backend = SessionBackend::Zellij;
+    let page = PageSnapshot {
+        sessions: vec![session],
+        info: None,
+        read_only: false,
+    };
+    use_last_seen()
+        .expect("the app provides the last-seen handle")
+        .record_seen(
+            SAVED_ENDPOINT,
+            SeenServer {
+                glimpses: Vec::new(),
+                seen_at_ms: epoch_millis(),
+                page: Some(Arc::new(page)),
+            },
+        );
+    (shell, pro)
+}
+
+#[test]
+fn go_to_opens_on_a_focused_field_filters_as_typed_and_cancel_closes_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut shell = Shell::mount(PHONE);
+    let rest = shell.state.overlays.depth();
+    open_goto(&mut shell);
+    assert_eq!(shell.state.overlays.depth(), rest + 1);
+    let all = goto_rows(&shell).len();
+    goto_row(&shell, "dev");
+    goto_row(&shell, "ops");
+
+    type_query(&mut shell, "jumping");
+    let rows = goto_rows(&shell);
+    assert!(rows.len() < all, "{rows:?}");
+    assert!(
+        rows.iter().all(|row| row.starts_with("jumping-peach")),
+        "{rows:?}"
+    );
+
+    shell_tap(&mut shell, CANCEL);
+    shell.pump_until("Go to to close", |s| s.state.overlays.depth() == rest);
+}
+
+#[test]
+fn a_go_to_row_of_the_connected_server_attaches() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut shell = Shell::mount(PHONE);
+    open_goto(&mut shell);
+    let row = goto_row(&shell, "dev");
+    shell_tap(&mut shell, &row);
+    shell.pump_until("the terminal", |_| {
+        attached_session().as_deref() == Some(SEEDED_DEV_ID)
+    });
+}
+
+#[test]
+fn a_go_to_needs_you_row_opens_the_needs_you_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut shell = Shell::mount(PHONE);
+    shell.pump_until("the waiting agent", |s| shell_has(s, WAITING_ROW));
+    let rest = shell.state.overlays.depth();
+    open_goto(&mut shell);
+    let row = goto_row(&shell, "herdr \u{b7} reviewer");
+    shell_tap(&mut shell, &row);
+    shell.pump_until("the needs-you sheet", |s| {
+        shell_has(s, "Send 1") && !shell_has(s, CANCEL)
+    });
+    assert_eq!(shell.state.overlays.depth(), rest + 1);
+    assert!(app_nav().on_sessions());
+}
+
+#[test]
+fn a_go_to_row_of_another_server_switches_and_attaches_when_its_list_arrives() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut shell, _pro) = phone_with_a_session_elsewhere();
+    open_goto(&mut shell);
+    shell_tap(&mut shell, FARAWAY);
+    shell.pump_until("the attach", |_| {
+        attached_session().as_deref() == Some(SEEDED_DEV_ID)
+    });
+    assert_eq!(live_endpoint().as_deref(), Some(SAVED_ENDPOINT));
+}
+
+#[test]
+fn opening_go_to_again_drops_the_attach_still_waiting_for_another_server() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut shell, _pro) = phone_with_a_session_elsewhere();
+    let rest = shell.state.overlays.depth();
+    open_goto(&mut shell);
+    shell_tap(&mut shell, FARAWAY);
+    shell_tap(&mut shell, GOTO);
+    shell.pump_until("the switch to land", |_| {
+        live_endpoint().as_deref() == Some(SAVED_ENDPOINT)
+    });
+    // The second sheet covers the home, so its own rows tell when the new list is in.
+    shell.pump_until("the new server's list", |s| {
+        goto_rows(s).iter().any(|row| row.starts_with("ops, "))
+    });
+    shell.settle();
+    assert_eq!(shell.state.overlays.depth(), rest + 1);
+    assert_eq!(attached_session(), None);
+}
+
+#[test]
+fn a_free_install_meets_the_paywall_on_another_servers_go_to_row() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut shell, pro) = phone_with_a_session_elsewhere();
+    save_server("mock.example", 7777, "Mock rig");
+    pro.entitlement.set(Entitlement::Free);
+    shell.settle();
+    let rest = shell.state.overlays.depth();
+    open_goto(&mut shell);
+    shell_tap(&mut shell, FARAWAY);
+    shell.pump_until("the paywall", |s| {
+        s.state.overlays.depth() == rest + 1 && !shell_has(s, CANCEL)
+    });
+    assert_eq!(live_endpoint().as_deref(), Some(MOCK_ENDPOINT));
+    assert_eq!(attached_session(), None);
+}
+
+#[test]
+fn go_to_closes_when_the_window_grows_to_a_tablet_whose_bar_has_no_search() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut shell = Shell::mount(PHONE);
+    let rest = shell.state.overlays.depth();
+    open_goto(&mut shell);
+    support::reprovide_metrics(support::metrics_at(FULL_TABLET.width, FULL_TABLET.height));
+    shell.surface = FULL_TABLET;
+    shell.settle();
+    shell.pump_until("Go to to close", |s| s.state.overlays.depth() == rest);
+    assert!(!shell_has(&shell, GOTO), "{:?}", node_labels(&shell.root));
+}
+
 #[test]
 fn a_peer_snapshot_render_leaves_the_live_detail_on_its_chosen_tab_chip() {
     let _g = serial();

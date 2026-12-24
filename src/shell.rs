@@ -23,6 +23,7 @@ use crate::features::servers::presentation::controller::{
     ReconnectBanner, ServersSwitcherController, SwitchGate, update_notice_text,
 };
 use crate::features::servers::presentation::widgets::{bar::servers_bar, faces, label_row};
+use crate::features::sessions::di::request_goto;
 use crate::features::sessions::presentation::widgets::{
     dialing_host, server_title, sessions_snapshot, shell_responsive, shell_window_metrics,
     switcher_fab,
@@ -46,6 +47,7 @@ use crate::workbench::presentation::workbench_prefs;
 use crate::workbench::shell::{Arrangement, WorkbenchUi, workbench_page};
 
 const SETTINGS_LABEL: &str = "Settings";
+const GOTO_LABEL: &str = "Go to";
 /// The design's value.
 const TABLET_CARD_SCALE: f64 = 0.58;
 /// The scaffold's default (16 px) is the Compact parity.
@@ -280,7 +282,12 @@ fn shell_bar(
             app_bar::<AppState>("")
                 .title_direction(direction)
                 .title_position(TitlePosition::Center)
-                .leading(server_title(overlays, nav, host)),
+                .leading(server_title(overlays, nav, host))
+                .actions(vec![bar_icon(
+                    icons::SEARCH,
+                    GOTO_LABEL,
+                    |_: &mut AppState| request_goto(),
+                )]),
         );
     }
     let banner = switcher

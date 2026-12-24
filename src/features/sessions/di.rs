@@ -18,7 +18,7 @@ use crate::features::sessions::domain::repositories::{
 };
 pub use crate::features::sessions::presentation::controllers::SessionsController;
 pub use crate::features::sessions::presentation::pages::{
-    NavigatorActions, resolve_poll_interval, start_shell_sessions, waiting_location,
+    NavigatorActions, request_goto, resolve_poll_interval, start_shell_sessions, waiting_location,
 };
 use crate::ui::SheetHandle;
 
