@@ -8,12 +8,13 @@ use crate::connection::expect_connection_controller;
 use crate::features::monitor::data::repositories::{GrpcMonitorRepository, MockMonitorRepository};
 use crate::features::monitor::domain::entities::{ProcessQuery, ProcessSort};
 use crate::features::monitor::domain::repositories::MonitorRepository;
+pub use crate::features::monitor::presentation::controllers::{
+    DiskFill, SUMMARY_CPU, SUMMARY_DISK, SUMMARY_MEMORY, VitalsSummary, VitalsSummaryController,
+};
 use crate::features::monitor::presentation::controllers::{
     MonitorController, MonitorEnv, ProcessesController, Scheduler, default_process_query,
 };
-pub use crate::features::monitor::presentation::controllers::{
-    SUMMARY_CPU, SUMMARY_DISK, SUMMARY_MEMORY, VitalsSummary, VitalsSummaryController,
-};
+pub use crate::features::monitor::presentation::format::{LoadTone, load_tone, whole_percent};
 pub use crate::features::monitor::presentation::widgets::HEADER_HEIGHT as STAGE_HEADER_HEIGHT;
 use crate::features::monitor::presentation::widgets::OVERVIEW_ROWS;
 use crate::features::pro::di::expect_pro_controller;

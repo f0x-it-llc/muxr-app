@@ -20,7 +20,9 @@ use muxr::connection::CAP_SIGNALS_EXTENDED;
 use muxr::connection::{CAP_HOST_VITALS, ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::failure::AppFailure;
 use muxr::features::monitor::di::{docked_process, stage_host};
-use muxr::features::monitor::di::{expect_mock_monitor_repository, expect_monitor_controller};
+use muxr::features::monitor::di::{
+    expect_mock_monitor_repository, expect_monitor_controller, expect_vitals_summary,
+};
 use muxr::features::monitor::domain::entities::{
     DiskVolume, HistoryRange, HostInfo, LoadAverage, Memory, NetInterface, ProcessQuery,
     ProcessRow, ProcessSignal, ProcessSnapshot, ProcessSort, ProcessState, Temperature,
@@ -801,6 +803,74 @@ fn leaving_while_deciding_never_redirects_later(layout: Layout) {
 }
 
 both_layouts!(leaving_while_deciding_never_redirects_later);
+
+/// A sample at `disk`, `memory` and `cpu` percent, the disk on `/data`.
+fn loaded_sample(disk: u64, memory: u64, cpu: f32) -> VitalsSample {
+    VitalsSample {
+        cpu_percent: cpu,
+        memory: Memory {
+            total: 100 * GIB,
+            used: memory * GIB,
+            ..Memory::default()
+        },
+        disks: vec![
+            DiskVolume {
+                mount: "/".to_string(),
+                total_bytes: 100 * GIB,
+                used_bytes: 40 * GIB,
+                ..DiskVolume::default()
+            },
+            DiskVolume {
+                mount: "/data".to_string(),
+                total_bytes: 100 * GIB,
+                used_bytes: disk * GIB,
+                ..DiskVolume::default()
+            },
+        ],
+        ..VitalsSample::default()
+    }
+}
+
+fn a_critical_summary_names_the_disk_then_the_memory_then_the_cpu(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(layout);
+    let summary = expect_vitals_summary();
+    h.until("the seeded summary", |_| {
+        summary.summary.get_untracked().is_some()
+    });
+    let titles = ["/data is 87% full", "Memory is 85% used", "CPU is at 97%"];
+
+    for (disk, memory, cpu, wanted) in [
+        (87, 91, 97.0, Some(titles[0])),
+        (84, 85, 97.0, Some(titles[1])),
+        (84, 84, 97.0, Some(titles[2])),
+        (84, 84, 84.0, None),
+    ] {
+        expect_mock_monitor_repository().push_sample(loaded_sample(disk, memory, cpu));
+        h.until("the pushed sample", |_| {
+            let summary = summary.summary.get_untracked();
+            summary.is_some_and(|summary| {
+                summary.cpu_percent == cpu && summary.memory_used_fraction == memory as f32 / 100.0
+            })
+        });
+        h.settle();
+        let shown: Vec<_> = titles.into_iter().filter(|t| h.shows(t)).collect();
+        let row = format!("cpu {cpu:.0} percent, memory {memory} percent, disk {disk} percent");
+        match layout {
+            Layout::Compact => {
+                assert_eq!(shown, Vec::from_iter(wanted), "{:?}", h.texts());
+                assert!(!h.shows("Server vitals"), "{:?}", h.texts());
+            }
+            _ => {
+                assert!(shown.is_empty(), "{shown:?}");
+                assert!(h.shows("Server vitals") && h.shows(&row), "{:?}", h.texts());
+            }
+        }
+    }
+}
+
+both_layouts!(a_critical_summary_names_the_disk_then_the_memory_then_the_cpu);
 
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;

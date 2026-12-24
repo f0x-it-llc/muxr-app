@@ -16,7 +16,9 @@ use super::data::{MockLastSeenStore, PrefsLastSeenStore};
 use super::domain::entities::{LastSeen, SeenServer, ServerFace, SessionGlimpse, faces_for};
 use super::domain::repositories::LastSeenStore;
 use super::presentation::controller::install_landing;
-pub use super::presentation::controller::{ServersSwitcherController, SwitchGate};
+pub use super::presentation::controller::{
+    ReconnectBanner, ServersSwitcherController, SwitchGate, update_notice_text,
+};
 pub use super::presentation::widgets::faces::last_seen_label;
 pub use super::presentation::widgets::strip_tile::{STRIP_WIDTH, strip_tile, strip_tile_label};
 use crate::AppState;

@@ -95,7 +95,7 @@ pub(crate) fn shell_page(
     if !nav.on_sessions() && switcher.open.get_untracked() {
         switcher.close_stage();
     }
-    let bar = shell_bar(&nav, connection);
+    let bar = shell_bar(&nav, rule, connection);
     let landing = nav.clone();
     let mut pages = navigator(inner, move || landing.landing_page()).transition(route_transition());
     if let Some(route) = nav.landing_route() {
@@ -237,7 +237,11 @@ fn peer_face(
 }
 
 /// A fullscreen terminal gets no bar: `app_bar_opt(None)` hands the body the bar's band.
-fn shell_bar(nav: &Nav, connection: &ConnectionController) -> Option<impl View<AppState>> {
+fn shell_bar(
+    nav: &Nav,
+    rule: Responsive,
+    connection: &ConnectionController,
+) -> Option<impl View<AppState>> {
     let state = nav.bar();
     let meta = state.meta?;
     if state.fullscreen {
@@ -257,6 +261,7 @@ fn shell_bar(nav: &Nav, connection: &ConnectionController) -> Option<impl View<A
         title = host;
     }
     // Read on every build so its timer starts with the connect; the reconnect banner owns the slot.
+    // The phone's Sessions page shows both itself.
     let notice = switcher.observe_update_notice();
     let banner = switcher
         .banner
@@ -272,7 +277,8 @@ fn shell_bar(nav: &Nav, connection: &ConnectionController) -> Option<impl View<A
         })
         .or_else(|| {
             notice.map(|version| banner_spec(update_notice_text(&version), BannerVariant::Warning))
-        });
+        })
+        .filter(|_| rule.is_tablet() || !nav.on_sessions());
     let mut bar = app_bar::<AppState>(title)
         .banner(banner)
         .title_direction(direction)
