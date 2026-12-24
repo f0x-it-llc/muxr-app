@@ -1390,19 +1390,12 @@ impl Actions {
     /// Attach to a waiting agent's session at its tab and pane, or just to the session for an agent
     /// the layout could not place.
     pub fn attach_waiting(&self, agent: &WaitingAgent) {
-        let Some(tab) = agent.tab else {
-            return self.attach(&agent.session_id);
-        };
         if self.controller.is_offline() {
             return;
         }
         self.note_opened(&agent.session_id);
         self.pause_for_push();
-        self.app_nav.open_terminal(&terminal_agent_location(
-            &agent.session_id,
-            (tab, agent.pane_id),
-            agent.space_id.as_deref(),
-        ));
+        self.app_nav.open_terminal(&waiting_location(agent));
     }
 
     /// Attach to `id` as a watcher for this attach alone.
@@ -1733,6 +1726,22 @@ impl NavigatorActions {
         self.actions(state).attach_pane(id, tab, pane);
     }
 
+    /// [`Actions::open_all_agents`] over the frame's controller, on `overlays`.
+    pub(in crate::features::sessions) fn open_all_agents(
+        &self,
+        overlays: &NavigatorController<AppState>,
+    ) {
+        let actions = Actions {
+            nav: self.nav.clone(),
+            overlays: overlays.clone(),
+            app_nav: self.app_nav.clone(),
+            controller: Arc::clone(&self.controller),
+            keyring: self.keyring.clone(),
+            vitals: Arc::clone(&self.vitals),
+        };
+        actions.open_all_agents();
+    }
+
     /// Whether rename and kill apply: not read-only, and not herdr, which the server refuses.
     pub fn can_change(session: &Session, read_only: bool) -> bool {
         widgets::mutable(session, read_only)
@@ -1773,8 +1782,25 @@ pub(super) fn select(state: &mut SessionsState, id: &str) {
     state.actions.controller.select_and_refresh_agents(id);
 }
 
-pub(super) fn attach_waiting(state: &mut SessionsState, agent: &WaitingAgent) {
-    state.actions.attach_waiting(agent);
+pub(super) fn open_needs_you(state: &mut SessionsState, agent: &WaitingAgent) {
+    widgets::open_needs_you_sheet(
+        &state.actions,
+        &state.attention,
+        &state.connection,
+        &agent.key,
+    );
+}
+
+/// Where `agent` waits: its pane, or just its session for an agent the layout could not place.
+pub fn waiting_location(agent: &WaitingAgent) -> String {
+    match agent.tab {
+        Some(tab) => terminal_agent_location(
+            &agent.session_id,
+            (tab, agent.pane_id),
+            agent.space_id.as_deref(),
+        ),
+        None => terminal_location(&agent.session_id, None),
+    }
 }
 
 pub(super) fn open_servers(state: &mut SessionsState) {

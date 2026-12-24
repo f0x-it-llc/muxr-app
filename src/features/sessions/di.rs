@@ -3,7 +3,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use frust::{Owner, provide_context, spawn_local, use_context};
+use frust::{GetUntracked, NavigatorController, Owner, provide_context, spawn_local, use_context};
+
+use crate::AppState;
 
 use crate::connection::{ConnectionController, expect_connection_controller};
 use crate::features::connect::domain::entities::epoch_millis;
@@ -15,7 +17,9 @@ use crate::features::sessions::domain::repositories::{
     GroupCollapseRepository, RecencyRepository, SessionsRepository,
 };
 pub use crate::features::sessions::presentation::controllers::SessionsController;
-pub use crate::features::sessions::presentation::pages::{NavigatorActions, start_shell_sessions};
+pub use crate::features::sessions::presentation::pages::{
+    NavigatorActions, resolve_poll_interval, start_shell_sessions, waiting_location,
+};
 use crate::ui::SheetHandle;
 
 pub type SharedSessionsRepository = Arc<dyn SessionsRepository + Send + Sync>;
@@ -403,6 +407,32 @@ pub fn leave_frame_sessions(controller: &Arc<SessionsController>) {
     {
         owner.cleanup();
     }
+}
+
+/// The sessions the shell holds, for a page with no list of its own.
+pub fn shell_sessions() -> Option<ShellSessions> {
+    SHARED.with(|slot| slot.borrow().as_ref().map(|shared| shared.sessions.clone()))
+}
+
+/// One list poll for a page that covers the list: the list's own poll holds while covered.
+pub async fn refresh_covered_sessions(sessions: &ShellSessions) {
+    let controller = &sessions.controller;
+    if controller.core().is_disposed()
+        || controller.list_may_poll()
+        || controller.is_offline()
+        || !sessions.connection.connected.get_untracked()
+    {
+        return;
+    }
+    controller.refresh_from_poll().await;
+}
+
+/// The grouped list of every session's agents on `overlays`. Call where an owner is ambient; the
+/// returned opener needs none. `None` without shell sessions.
+pub fn all_agents_opener(overlays: &NavigatorController<AppState>) -> Option<Rc<dyn Fn()>> {
+    let actions = NavigatorActions::new(overlays, shell_sessions()?.controller);
+    let overlays = overlays.clone();
+    Some(Rc::new(move || actions.open_all_agents(&overlays)))
 }
 
 /// Whether `controller` is still the shared one.

@@ -3,6 +3,7 @@
 //! The card inks from [`card::CardInk`]; everything else resolves [`crate::ui::palette::Palette`].
 
 pub(crate) mod agents_section;
+pub(crate) mod attention_host;
 pub(crate) mod card;
 pub(crate) mod link_strip;
 pub(crate) mod new_tab_dialog;

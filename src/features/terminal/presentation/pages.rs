@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::authoring::text::FontStyle;
@@ -21,7 +21,10 @@ use frust_glyph::{show_glyph_dialog, show_glyph_menu};
 use crate::AppState;
 use crate::connection::{CAP_MOUSE_INPUT, ConnectionController, expect_connection_controller};
 use crate::failure::AppFailure;
-use crate::features::sessions::di::{SharedSessionsRepository, expect_sessions_repository};
+use crate::features::attention::di::{AttentionController, expect_attention_controller};
+use crate::features::sessions::di::{
+    SharedSessionsRepository, all_agents_opener, expect_sessions_repository,
+};
 use crate::features::settings::di::{expect_preferences_repository, workbench_prefs};
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::di::{
@@ -57,6 +60,7 @@ use super::term::mirror_stage::{
 use super::widgets::agents_section::{
     AgentsData, FocusedPane, PressAgent, agents_section, tree_split,
 };
+use super::widgets::attention_host;
 use super::widgets::card::{CardInk, card_body};
 use super::widgets::link_strip::{
     empty_stage_body, link_strip, no_pane_body, read_only_band, workbench_link_band,
@@ -178,19 +182,22 @@ fn detached_owner() -> Owner {
 /// Published in a `thread_local!` for the app bar, since `provide_context` needs `Send + Sync`.
 #[derive(Clone)]
 pub struct Actions {
-    id: u64,
+    pub(super) id: u64,
     pub overlays: NavigatorController<AppState>,
     pub app_nav: Nav,
     pub controller: Arc<TerminalController>,
     pub connection: Arc<ConnectionController>,
     /// Resolved in `init`: a press handler has no owner to look it up from.
     pub(super) sessions: SharedSessionsRepository,
+    pub(super) attention: Arc<AttentionController>,
+    /// Opens the list of every session's agents; `None` when no list sits under this page.
+    pub(super) all_agents: Option<Rc<dyn Fn()>>,
     /// Shared by every clone, so one mount leaves `/terminal` at most once.
     detaching: Rc<Cell<bool>>,
     /// A shared cell: `Actions` is cloned into [`TERMINAL_CHROME`] before any `LiveSession` exists.
     live_probe: Rc<RefCell<Option<LiveProbe>>>,
     grid_hooks: Rc<RefCell<Option<GridHooks>>>,
-    tablet: Rc<Cell<bool>>,
+    pub(super) tablet: Rc<Cell<bool>>,
     menu_anchor: Rc<Cell<Rect>>,
     /// The window metrics the last build read: what the stage handed this page.
     seen_metrics: Rc<Cell<Option<WindowMetrics>>>,
@@ -292,7 +299,7 @@ pub fn mounted_controllers_for_tests() -> Vec<Arc<TerminalController>> {
     })
 }
 
-fn is_top_mount(id: u64) -> bool {
+pub(super) fn is_top_mount(id: u64) -> bool {
     MOUNT_ORDER.with(|order| order.borrow().last().is_some_and(|(top, _)| *top == id))
 }
 
@@ -461,6 +468,12 @@ pub(crate) fn phone_title() -> Option<PhoneTitle> {
     Some(PhoneTitle::new(session, &tabs, &active))
 }
 
+/// The phone bar's pill for the agents waiting outside the pane on screen. Tracked.
+pub(crate) fn phone_needs_you_pill() -> Option<AnyView<AppState>> {
+    let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone())?;
+    attention_host::needs_you_pill_of(&actions)
+}
+
 /// Opens the session sheet over the mounted terminal; a press with none mounted is ignored.
 pub fn open_session_sheet(_state: &mut AppState) {
     if let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) {
@@ -544,6 +557,8 @@ impl Component for TerminalScreen {
             controller,
             connection,
             sessions: expect_sessions_repository(),
+            attention: expect_attention_controller(),
+            all_agents: all_agents_opener(&self.overlays),
             detaching: Rc::new(Cell::new(false)),
             live_probe: Rc::new(RefCell::new(None)),
             grid_hooks: Rc::new(RefCell::new(None)),
@@ -558,6 +573,10 @@ impl Component for TerminalScreen {
                 .borrow_mut()
                 .push((actions.id, Arc::clone(&actions.controller)));
         });
+
+        let watching = Arc::new(AtomicBool::new(true));
+        attention_host::watch(&actions, expect_preferences_repository(), &watching);
+        on_cleanup(move || watching.store(false, Ordering::SeqCst));
 
         // `on_cleanup` needs `Send + Sync`, which the `Rc`-backed `Nav` cannot satisfy.
         let bar_fullscreen = actions.app_nav.fullscreen();
@@ -1012,7 +1031,16 @@ impl Component for TerminalScreen {
                         && !pane_gone;
                     // Tracked here too: the context key reads the alternate screen in this build.
                     let _generation = session.generation.get();
-                    EitherOf3::C(key_rail(keyboard_up, &session.input, &state.rail))
+                    let answered = (!read_only && !pane_gone)
+                        .then(|| attention_host::on_screen_agent(&state.actions))
+                        .flatten();
+                    EitherOf3::C(attention_host::bottom_chrome(
+                        &state.actions.attention,
+                        answered,
+                        key_rail(keyboard_up, &session.input, &state.rail),
+                        keyboard_up,
+                        &ink,
+                    ))
                 };
                 Either::Left(
                     column()

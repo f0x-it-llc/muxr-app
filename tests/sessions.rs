@@ -100,6 +100,7 @@ const SEEDED_GROUPS: usize = 4;
 const HOME_ROW_HEIGHT: f64 = 60.0;
 const NEW_SESSION: &str = "New session";
 const WAITING_ROW: &str = "Open herdr \u{b7} reviewer";
+const SHEET_HINT: &str = "keys go straight to the pane";
 const INFO: &str = "Info";
 const ATTACH: &str = "Attach";
 const RENAME: &str = "Rename\u{2026}";
@@ -684,7 +685,18 @@ fn a_blocked_agent_heads_the_phone_list_and_opens_at_its_own_pane() {
     h.tap_label(WAITING_ROW);
     h.settle();
     assert_eq!(recorded_feedback_for_tests().len(), 1, "one tick");
-    assert_eq!(h.depth(), 2, "the terminal is up");
+    assert_eq!(h.depth(), 2, "the sheet is up");
+    assert!(has_value(&h, SHEET_HINT) && has_label(&h, "Send 1"));
+
+    // The home's own row is behind the scrim; the card's `Open` is the last of that name.
+    let open = *node_centers_by_label(&h.root, WAITING_ROW)
+        .last()
+        .expect("the card's Open");
+    h.tap(open);
+    h.flush();
+    h.settle();
+    assert_eq!(h.depth(), 2, "the terminal took the sheet's place");
+    assert!(!has_value(&h, SHEET_HINT));
     use muxr::routes::{
         TERMINAL_PANE_QUERY_KEY, TERMINAL_SESSION_QUERY_KEY, TERMINAL_SPACE_QUERY_KEY,
         TERMINAL_TAB_QUERY_KEY,
@@ -698,6 +710,29 @@ fn a_blocked_agent_heads_the_phone_list_and_opens_at_its_own_pane() {
     .map(|key| terminal_param(key).unwrap_or_default());
     assert_eq!(at, [SEEDED_HERDR_ID, "0", "0", "home"]);
     await_opened(&mut h, &[SEEDED_HERDR_ID]);
+}
+
+#[test]
+fn the_working_row_of_the_homes_needs_you_sheet_opens_the_grouped_agents_list() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    await_needs_you(&mut h);
+    h.tap_label(WAITING_ROW);
+    h.settle();
+    let working = node_labels(&h.root)
+        .into_iter()
+        .find(|label| label.ends_with("working, show all agents"))
+        .expect("the working row");
+
+    h.tap_label(&working);
+    h.flush();
+    h.pump_until("the agents list", |h| {
+        has_value(h, "4 on mock.example") || node_values(&h.root).iter().any(|v| v == "Agents")
+    });
+    h.settle();
+    assert_eq!(h.depth(), 2, "the list took the sheet's place");
+    assert!(!has_value(&h, SHEET_HINT));
 }
 
 #[test]
