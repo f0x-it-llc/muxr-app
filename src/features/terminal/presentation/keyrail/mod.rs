@@ -1,33 +1,30 @@
 //! The phone's key rail: esc / ctrl / alt / tab with swipe-up alternates, a slot for the arrow
-//! nub, the context and mux keys, and the rows and mux panel floating over the terminal above
-//! them. Like the tablet bar, its slot is always mounted.
+//! nub, the context and mux keys, and the rows floating over the terminal above them. Like the tablet bar, its slot is always mounted.
 
 mod band;
 mod floats;
 mod icons;
 mod key;
-mod mux_panel;
 mod nub;
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use frust::{Either, Get, GetUntracked, RwSignal, Set, SizedBox, View};
+use frust::{Either, Get, GetUntracked, RwSignal, Set, SizedBox, View, spawn_local};
 
 use crate::ui::{feedback, spacing};
 
 use super::pages::Actions;
 use super::term::{Emission, InputSeam, echo_label};
+use super::widgets::session_sheet::show_session_sheet;
 
 pub use floats::{
     CHIP_HEIGHT, CHORD_CHIP_MIN_WIDTH, ECHO_TIMEOUT, EDITOR_CHIP_MIN_WIDTH, PILL_HEIGHT, PILL_LIFT,
     ROW_LIFT,
 };
-pub use icons::{
-    BACK_TAB_MARK, FLOAT_PANE, MUX_PANES, NEXT_PANE, SHIFT_MARK, SPLIT_DOWN, SPLIT_RIGHT,
-};
+pub(crate) use icons::{FLOAT_PANE, MUX_PANES, NEXT_PANE, SPLIT_DOWN, SPLIT_RIGHT};
 pub(crate) use key::{KeyView, Press};
-pub use mux_panel::{CELL_HEIGHT, PANEL_COLUMNS, PANEL_MARGIN, TAB_CHIP_HEIGHT};
 pub(crate) use nub::nub_with_strip;
 pub use nub::{
     DEAD_ZONE, FAR_REACH, FAST_REPEAT, FIRST_REPEAT, HOLD, NUB_HINT, PAGING_KEYS, SLOW_REPEAT,
@@ -97,7 +94,6 @@ pub struct EchoNote {
 /// paging strip follow the finger on paint alone, so a gesture never rebuilds the screen.
 #[derive(Clone)]
 pub struct KeyRail {
-    pub mux_open: RwSignal<bool>,
     pub echo: RwSignal<Option<EchoNote>>,
     lifted: Rc<Cell<Option<RailSlot>>>,
     paging: Rc<nub::Paging>,
@@ -105,35 +101,58 @@ pub struct KeyRail {
     editor: Rc<Cell<bool>>,
     editor_turns: RwSignal<u64>,
     floats: Rc<floats::Shared>,
-    /// The attached session's verbs; without them the mux key opens no panel.
-    mux: Option<Actions>,
-    panel: Rc<mux_panel::PanelShared>,
+    /// The attached session's verbs; without them the mux key opens and switches nothing.
+    session: Option<Actions>,
 }
 
 impl KeyRail {
     pub fn new() -> Self {
         Self {
-            mux_open: RwSignal::new(false),
             echo: RwSignal::new(None),
             lifted: Rc::new(Cell::new(None)),
             paging: Rc::new(nub::Paging::default()),
             editor: Rc::new(Cell::new(false)),
             editor_turns: RwSignal::new(0),
             floats: Rc::default(),
-            mux: None,
-            panel: Rc::default(),
+            session: None,
         }
     }
 
-    pub fn with_mux(mut self, actions: Actions) -> Self {
-        self.mux = Some(actions);
+    pub fn with_session(mut self, actions: Actions) -> Self {
+        self.session = Some(actions);
         self
     }
 
-    fn close_mux(&self) {
-        if self.mux_open.get_untracked() {
-            self.mux_open.set(false);
+    fn open_sheet(&self) {
+        if let Some(actions) = &self.session {
+            show_session_sheet(actions);
         }
+    }
+
+    /// The mux key's sideways swipe: the next (left) or previous (right) tab, wrapping.
+    fn swipe_tab(&self, left: bool) {
+        let Some(actions) = &self.session else {
+            return;
+        };
+        let controller = Arc::clone(&actions.controller);
+        let tabs = controller.tabs.get_untracked();
+        let count = tabs.len();
+        if count < 2 {
+            return;
+        }
+        let active = controller.active_tab.get_untracked();
+        let at = tabs.iter().position(|tab| tab.key == active).unwrap_or(0);
+        let next = &tabs[if left {
+            (at + 1) % count
+        } else {
+            (at + count - 1) % count
+        }];
+        feedback::tick();
+        self.note_echo(format!("tab \u{b7} {}", next.label));
+        let key = next.key.clone();
+        spawn_local(async move {
+            controller.switch_tab(key).await;
+        });
     }
 
     fn toggle_editor_row(&self) {
@@ -178,7 +197,7 @@ impl Default for KeyRail {
     }
 }
 
-/// Reads `seam.revision` and `mux_open` tracked. The host's build must also read the session's
+/// Reads `seam.revision` tracked. The host's build must also read the session's
 /// `generation`, which is what keeps the context key on the alternate screen's lane.
 pub fn key_rail<State: 'static>(
     active: bool,
@@ -188,10 +207,8 @@ pub fn key_rail<State: 'static>(
     // Read before the early-out, so the subscriptions exist while the rail is hidden.
     let _revision = seam.revision.get();
     let _editor_turns = rail.editor_turns.get();
-    let mux_open = rail.mux_open.get();
     if !active {
-        rail.close_mux();
         return Either::Left(SizedBox::<State>(None, Some(0.0)));
     }
-    Either::Right(band::band(seam, rail, mux_open))
+    Either::Right(band::band(seam, rail))
 }

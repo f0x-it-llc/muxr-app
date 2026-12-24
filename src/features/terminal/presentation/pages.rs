@@ -1,6 +1,6 @@
 //! The `/terminal` route page: [`terminal_page`] hosts a [`TerminalController`] and arranges
-//! [`super::widgets`] around it. The app bar's menu press reaches [`open_terminal_menu`]; on a
-//! Tablet the tree docks beside the card.
+//! [`super::widgets`] around it. The app bar reaches [`open_session_sheet`] on a phone and
+//! [`open_terminal_menu`] on a Tablet, where the tree docks beside the card.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -67,13 +67,13 @@ use super::widgets::pane_menu::{
     PaneMenuChoice, PaneMenuFacts, pane_header, pane_menu, pane_menu_choice,
 };
 use super::widgets::rail::MiniActions;
-use super::widgets::session_sheet::show_session_sheet;
+use super::widgets::session_sheet::{close_dialogs_off_compact, show_session_sheet};
 use super::widgets::side_sheet_tree::{
     PressMenu, RowTarget, TabPath, TreeActions, TreeData, TreeMode, TreeMutations,
     auto_expand_after_cascade, tree_body,
 };
 use super::widgets::status::{
-    PanesControl, StatusOptions, TerminalMenuChoice, status_row, terminal_menu,
+    PanesControl, PhoneTitle, StatusOptions, TerminalMenuChoice, status_row, terminal_menu,
     terminal_menu_choice,
 };
 use super::widgets::util::{centered_row, h_gap, sized, stretch_column, v_gap};
@@ -136,7 +136,7 @@ pub struct TerminalState {
     pub actions: Actions,
     /// `Some` from the first `build` that observes `TerminalController::live`, never `None` again.
     pub(super) live: Option<Rc<LiveSession>>,
-    /// The phone's key rail; its `mux_open` outlives the rail's own mounts.
+    /// The phone's key rail, kept across the rail's own mounts.
     pub rail: KeyRail,
     holding: Rc<Holding>,
     /// A session adopted from another page, taken by the first `build`.
@@ -429,17 +429,36 @@ pub fn run_terminal_command(command: TerminalCommand) -> bool {
     true
 }
 
-/// A press with no terminal screen mounted is ignored.
+/// The Tablet's bar menu; a press with no Tablet terminal mounted is ignored.
 pub fn open_terminal_menu(_state: &mut AppState) {
     let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone());
-    // The Tablet's docked rail is the tree already, so its kebab is a menu.
-    if let Some(actions) = actions {
-        if actions.tablet.get() {
-            actions.open_terminal_menu();
-        } else {
-            actions.open_sheet();
-        }
+    if let Some(actions) = actions.filter(|actions| actions.tablet.get()) {
+        actions.open_terminal_menu();
     }
+}
+
+/// The tree sheet has no entry point left in the app; its suites open it here.
+#[doc(hidden)]
+pub fn open_tree_sheet_for_tests(_state: &mut AppState) {
+    if let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) {
+        actions.open_tree_sheet();
+    }
+}
+
+/// What the phone's bar names; `None` without a mounted terminal. Tracked.
+pub(crate) fn phone_title() -> Option<PhoneTitle> {
+    let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone())?;
+    let controller = &actions.controller;
+    if !controller.signals_alive() {
+        return None;
+    }
+    let tabs = controller.tabs.get();
+    let active = controller.active_tab.get();
+    let session = controller
+        .session_name
+        .get()
+        .or_else(|| controller.session_id());
+    Some(PhoneTitle::new(session, &tabs, &active))
 }
 
 /// Opens the session sheet over the mounted terminal; a press with none mounted is ignored.
@@ -568,7 +587,7 @@ impl Component for TerminalScreen {
             born: Cell::new(0),
         });
         register_mounted(&holding);
-        let rail = KeyRail::new().with_mux(actions.clone());
+        let rail = KeyRail::new().with_session(actions.clone());
         TerminalState {
             actions,
             live: None,
@@ -768,6 +787,7 @@ impl Component for TerminalScreen {
         let workbench = on_stage || (tablet && workbench_prefs().enabled);
         let empty_stage = on_stage && controller.session_id().is_none();
         state.actions.tablet.set(tablet);
+        close_dialogs_off_compact(&state.actions, tablet);
         // With the attach's pane nowhere in the layout, the single grid stays.
         let mirrors = (workbench && !pane_gone && state.live.is_some())
             .then(|| controller.pane_mirrors.get())
@@ -1370,9 +1390,14 @@ impl Actions {
         }
     }
 
+    /// The phone's one secondary surface.
+    pub fn open_sheet(&self) {
+        show_session_sheet(self);
+    }
+
     /// Refreshes the layout without blocking the open: a slow link costs a late row, never a
     /// stuck sheet. Dismissal resets the whole browse.
-    pub fn open_sheet(&self) {
+    fn open_tree_sheet(&self) {
         self.controller.seed_expansion();
         let body_actions = self.clone();
         let footer_actions = self.clone();
@@ -1561,6 +1586,9 @@ impl Actions {
             RENAME_TITLE,
             current,
             move |_app: &mut AppState, name: String| {
+                if !controller.signals_alive() {
+                    return;
+                }
                 let handle = Arc::clone(&controller);
                 spawn_local(async move {
                     if let Some(name) = handle.rename(name).await {
@@ -1581,6 +1609,9 @@ impl Actions {
         let detaching = Rc::clone(&self.detaching);
         spawn_local(async move {
             if controller.detach().await {
+                if !controller.signals_alive() {
+                    return;
+                }
                 nav.pop();
                 app_toasts().show(DETACHED_TOAST);
             } else {
@@ -1596,6 +1627,9 @@ impl Actions {
             CREATE_SPACE_TITLE,
             "",
             move |_app: &mut AppState, label: String| {
+                if !controller.signals_alive() {
+                    return;
+                }
                 let controller = Arc::clone(&controller);
                 spawn_local(async move {
                     controller.create_space(label).await;
@@ -1637,7 +1671,9 @@ impl Actions {
             &self.overlays,
             move || new_tab_dialog(value, &page_nav),
             move |_app: &mut AppState, result: PopResult| {
-                if let Some(name) = result.take::<String>() {
+                if let Some(name) = result.take::<String>()
+                    && controller.signals_alive()
+                {
                     let controller = Arc::clone(&controller);
                     spawn_local(async move {
                         controller.new_tab(name).await;
@@ -1655,6 +1691,9 @@ impl Actions {
             RENAME_SPACE_TITLE,
             label,
             move |_app: &mut AppState, label: String| {
+                if !controller.signals_alive() {
+                    return;
+                }
                 let controller = Arc::clone(&controller);
                 let id = id.clone();
                 spawn_local(async move {
@@ -1672,6 +1711,9 @@ impl Actions {
             RENAME_TAB_TITLE,
             name,
             move |_app: &mut AppState, name: String| {
+                if !controller.signals_alive() {
+                    return;
+                }
                 let controller = Arc::clone(&controller);
                 spawn_local(async move {
                     controller.rename_tab(tab_id, name).await;
@@ -1850,6 +1892,9 @@ impl Actions {
             RENAME_PANE_TITLE,
             title,
             move |_app: &mut AppState, name: String| {
+                if !controller.signals_alive() {
+                    return;
+                }
                 let controller = Arc::clone(&controller);
                 spawn_local(async move {
                     controller.rename_pane(pane_id, is_plugin, name).await;

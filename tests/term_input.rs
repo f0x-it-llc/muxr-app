@@ -44,8 +44,8 @@ use muxr::ui::palette::Palette;
 
 mod support;
 use support::{
-    EPSILON, RecScene, drag, frame_at_sized, ime_bottom_inset, ms, node_by_label,
-    node_center_by_label, node_labels, pointer, rounded_in, serial, setup,
+    EPSILON, RecScene, drag, frame_at_sized, ime_bottom_inset, ms, node_center_by_label,
+    node_labels, pointer, rounded_in, serial, setup,
 };
 
 const FONT_SIZE: f32 = 13.0;
@@ -355,10 +355,6 @@ impl Mounted {
             .iter()
             .find(|(_, node)| node.label() == Some(label))
             .and_then(|(_, node)| node.toggled())
-    }
-
-    fn expanded(&self, label: &str) -> Option<bool> {
-        node_by_label(&self.root, label).and_then(|node| node.is_expanded())
     }
 
     fn tap_cap(&mut self, label: &str) {
@@ -1321,62 +1317,25 @@ fn the_context_key_follows_the_alternate_screen() {
     assert!(shell(&mounted), "back on the shell lane");
 }
 
+const MUX_KEY: &str = "Panes and tabs";
+
 #[test]
-fn the_mux_key_toggles_mux_open() {
+fn the_mux_key_sends_nothing_and_keeps_the_keyboard() {
     let _serial = serial();
     let _owner = setup();
     let mut mounted = Mounted::new();
     mounted.tap(IN_GRID);
     mounted.set_bar(true);
     mounted.drain();
-    assert!(!mounted.rail.mux_open.get_untracked());
-    assert_eq!(mounted.expanded(MUX_KEY), Some(false));
 
     mounted.tap_cap(MUX_KEY);
-    assert!(mounted.rail.mux_open.get_untracked());
-    assert_eq!(mounted.expanded(MUX_KEY), Some(true));
-    assert!(mounted.drain().is_empty(), "the toggle sends nothing");
+
+    assert!(mounted.drain().is_empty());
     assert!(mounted.root.ime_state().is_some_and(|ime| ime.active));
-
-    mounted.tap_cap(MUX_KEY);
-    assert!(!mounted.rail.mux_open.get_untracked());
-}
-
-const MUX_KEY: &str = "Panes and tabs";
-
-#[test]
-fn arming_ctrl_closes_the_mux_panel() {
-    let _serial = serial();
-    let _owner = setup();
-    let mut mounted = Mounted::new();
-    mounted.tap(IN_GRID);
-    mounted.set_bar(true);
-    mounted.tap_cap(MUX_KEY);
-    assert!(mounted.rail.mux_open.get_untracked());
-
-    mounted.tap_cap("Control");
-    assert!(!mounted.rail.mux_open.get_untracked());
-    assert_eq!(mounted.toggled("Control"), Some(Toggled::True));
 }
 
 #[test]
-fn the_band_going_away_closes_the_mux_panel() {
-    let _serial = serial();
-    let _owner = setup();
-    let mut mounted = Mounted::new();
-    mounted.tap(IN_GRID);
-    mounted.set_bar(true);
-    mounted.tap_cap(MUX_KEY);
-    assert!(mounted.rail.mux_open.get_untracked());
-
-    mounted.set_bar(false);
-    mounted.set_bar(true);
-    assert!(!mounted.rail.mux_open.get_untracked());
-    assert_eq!(mounted.expanded(MUX_KEY), Some(false));
-}
-
-#[test]
-fn a_sideways_swipe_on_the_mux_key_neither_opens_the_panel_nor_sends_a_byte() {
+fn a_sideways_swipe_on_the_mux_key_sends_no_byte() {
     let _serial = serial();
     let _owner = setup();
     let mut mounted = Mounted::new();
@@ -1391,7 +1350,6 @@ fn a_sideways_swipe_on_the_mux_key_neither_opens_the_panel_nor_sends_a_byte() {
         .root
         .event(&mut mounted.state, &pointer(PointerPhase::Up, to));
     mounted.frame();
-    assert!(!mounted.rail.mux_open.get_untracked());
     assert!(mounted.drain().is_empty());
     assert!(mounted.root.ime_state().is_some_and(|ime| ime.active));
 }

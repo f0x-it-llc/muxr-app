@@ -146,7 +146,7 @@ fn pane_section(
             actions,
             view,
             |actions, view| match actions.controller.pane_in_front() {
-                Some(pane) => then_dialog(actions, &view.sheet, move |actions| {
+                Some(pane) => then_dialog(actions, view, move |actions| {
                     actions.open_rename_pane_dialog(pane.id, pane.is_plugin, &pane.title);
                 }),
                 None => app_toasts().show(NO_PANE_TOAST),
@@ -194,7 +194,7 @@ fn tab_section(
         view,
         move |actions, view| {
             let name = name.clone();
-            then_dialog(actions, &view.sheet, move |actions| {
+            then_dialog(actions, view, move |actions| {
                 actions.open_rename_tab_dialog(tab_id, &name);
             });
         },
@@ -221,7 +221,7 @@ fn space_section(
         view,
         move |actions, view| {
             let (id, name) = (id.clone(), name.clone());
-            then_dialog(actions, &view.sheet, move |actions| {
+            then_dialog(actions, view, move |actions| {
                 actions.open_rename_space_dialog(&id, &name);
             });
         },
@@ -264,7 +264,7 @@ fn session_section(
             RENAME_SESSION_ROW,
             actions,
             view,
-            |actions, view| then_dialog(actions, &view.sheet, Actions::open_rename_dialog),
+            |actions, view| then_dialog(actions, view, Actions::open_rename_dialog),
         )));
     }
     parts.push(any(action_row(
@@ -279,7 +279,7 @@ fn session_section(
     // herdr refuses a kill.
     if !facts.read_only && !facts.has_spaces {
         parts.push(any(action_row(KILL_ROW, actions, view, |actions, view| {
-            then_dialog(actions, &view.sheet, open_kill_dialog);
+            then_dialog(actions, view, open_kill_dialog);
         })
         .title_ink(colors.error)));
     }

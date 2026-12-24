@@ -343,11 +343,32 @@ fn the_phones_sessions_bar_is_the_server_button_alone() {
     assert!(title.x1 <= bar.x1, "inside the bar: {title:?} {bar:?}");
 }
 
+/// The phone's terminal bar: the title button and no fixed title or menu.
+fn assert_terminal_bar(h: &mut Harness) -> String {
+    h.park();
+    assert!(h.has_bar(), "the shell bar is mounted");
+    let labels = h.labels();
+    for gone in ["terminal", TERMINAL_MENU] {
+        assert!(!labels.iter().any(|l| l == gone), "no {gone:?}: {labels:?}");
+    }
+    labels
+        .iter()
+        .find(|label| label.ends_with(TITLE_SUFFIX))
+        .cloned()
+        .unwrap_or_else(|| panic!("no terminal title button: {labels:?}"))
+}
+
+const TITLE_SUFFIX: &str = ". Tabs, panes and actions";
+
 fn round_trip_through(route: &str, title: &str) {
     let mut h = Harness::on_sessions();
 
     h.push(route);
     assert_titled(&h, title);
+    back_out_home(h);
+}
+
+fn back_out_home(mut h: Harness) {
     assert!(
         h.labels().iter().any(|l| l == BACK),
         "a pushed route wears the ‹: {:?}",
@@ -376,7 +397,10 @@ fn settings_is_titled_and_backed_and_pops_home() {
 fn the_terminal_route_is_titled_and_backed_and_pops_home() {
     let _g = serial();
     let _ambient = setup();
-    round_trip_through("/terminal?session=s-1", "terminal");
+    let mut h = Harness::on_sessions();
+    h.push("/terminal?session=s-1");
+    assert_terminal_bar(&mut h);
+    back_out_home(h);
 }
 
 #[test]
@@ -711,7 +735,7 @@ fn the_terminal_menu_button_keeps_its_name_on_a_tablet() {
 }
 
 #[test]
-fn the_terminal_menu_button_opens_its_side_sheet_directly_and_gives_the_bar_back_after_it() {
+fn the_terminal_title_opens_the_session_sheet_and_gives_the_bar_back_after_it() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions();
@@ -719,38 +743,26 @@ fn the_terminal_menu_button_opens_its_side_sheet_directly_and_gives_the_bar_back
 
     h.push("/terminal?session=s-1");
     let covered_depth = h.depth();
-    h.park();
-    assert_titled(&h, "terminal");
+    let title = assert_terminal_bar(&mut h);
 
-    h.tap_label(TERMINAL_MENU);
+    h.tap_label(&title);
     h.park();
     assert_eq!(
         h.overlay_depth(),
         REST_DEPTH + 1,
-        "the side sheet is its own page on the host — above the bar it \
-         anchors to, rather than clipped under it"
+        "the session sheet is its own page on the host"
     );
     assert_eq!(h.depth(), covered_depth, "…over an untouched route stack");
-    assert!(
-        !h.has_bar(),
-        "…and it takes the bar it anchors to out of the tree with it: {:?}",
-        node_roles(&h.root)
-    );
 
     h.tap_parked(SHEET_SCRIM_POINT);
 
     assert_eq!(
         h.overlay_depth(),
         REST_DEPTH,
-        "the scrim tap popped the side sheet"
+        "the scrim tap popped the sheet"
     );
     assert_eq!(h.depth(), covered_depth, "…and the route stayed put");
-    assert!(
-        h.has_bar(),
-        "…and the bar is lit and addressable again with no further input: {:?}",
-        node_roles(&h.root)
-    );
-    assert_titled(&h, "terminal");
+    assert_eq!(assert_terminal_bar(&mut h), title);
     h.tap_label(BACK);
     h.settle();
     assert_home(&h, HOST);
@@ -1007,7 +1019,7 @@ fn back_on_the_terminal_route_still_pops_to_sessions_with_no_question_asked() {
     let mut h = Harness::on_sessions();
 
     h.push("/terminal?session=s-1");
-    assert_titled(&h, "terminal");
+    assert_terminal_bar(&mut h);
     let generation = sessions_back_signal().get();
 
     // Only `/sessions` carries `DismissAnimated`; every other route keeps the

@@ -49,8 +49,8 @@ use muxr::features::terminal::presentation::controller::{
     AttachTarget, TerminalController, advance_agents_clock_for_tests,
 };
 use muxr::features::terminal::presentation::pages::{
-    debug_controller, debug_grid_hooks, debug_live_probe, open_terminal_menu, set_demo_copy_sink,
-    terminal_page,
+    debug_controller, debug_grid_hooks, debug_live_probe, open_tree_sheet_for_tests,
+    set_demo_copy_sink, terminal_page,
 };
 use muxr::features::terminal::presentation::term::CursorStyle as GridCursorStyle;
 use muxr::features::terminal::presentation::term::chip::{CHIP_H, CHIP_W};
@@ -214,7 +214,7 @@ impl Harness {
     }
 
     fn open_menu(&mut self) -> RecScene {
-        open_terminal_menu(&mut self.state);
+        open_tree_sheet_for_tests(&mut self.state);
         self.settle()
     }
 
@@ -2816,6 +2816,7 @@ fn pinch_converge_restores_the_fullscreen_pane_and_is_a_no_op_without_one() {
 
 const NO_PANE: &str = "No pane open";
 const PANES_BUTTON: &str = "Panes & tabs";
+const MORE_ROW: &str = "More: float, rename, detach, close, kill";
 const ENDED_ID: &str = "c-1";
 const FRESH_ID: &str = "c-2";
 
@@ -2935,7 +2936,7 @@ fn assert_no_pane(h: &Harness, button: bool) {
 }
 
 #[test]
-fn a_gone_pane_on_a_phone_says_no_pane_open_and_offers_the_panes_sheet() {
+fn a_gone_pane_on_a_phone_says_no_pane_open_and_offers_the_session_sheet() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::mount();
@@ -2947,14 +2948,12 @@ fn a_gone_pane_on_a_phone_says_no_pane_open_and_offers_the_panes_sheet() {
     clear_verb_log_for_tests();
     h.tap_label(PANES_BUTTON);
     h.settle();
+    let labels = node_labels(&h.root);
     assert!(
-        support::node_values(&h.root)
-            .iter()
-            .any(|v| v == SHEET_LABEL),
-        "the button opens the panes-and-tabs sheet"
+        labels.iter().any(|l| l == MORE_ROW),
+        "the button opens the session sheet: {labels:?}"
     );
-    let rows = tree_pane_rows(&h.frame());
-    h.tap(center(rows[1]));
+    h.tap_label("ed@devbox zsh");
     h.pump_until("the pick to ask for a fresh attach", |_| {
         c.revive_requests.get_untracked() == 1
     });
