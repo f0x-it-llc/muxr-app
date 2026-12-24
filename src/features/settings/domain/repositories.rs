@@ -2,7 +2,7 @@
 
 use crate::failure::AppFailure;
 use crate::features::settings::domain::entities::{
-    AppearancePrefs, AuthToken, CreateTokenRequest, MintedToken, PollPrefs, Preferences,
+    AppearancePrefs, AuthToken, CreateTokenRequest, HintPrefs, MintedToken, PollPrefs, Preferences,
     WorkbenchPrefs,
 };
 
@@ -36,6 +36,11 @@ pub trait PreferencesRepository {
         &self,
         prefs: WorkbenchPrefs,
     ) -> Result<WorkbenchPrefs, AppFailure> {
+        Ok(prefs)
+    }
+
+    /// Defaulted like the workbench save: it stores nothing.
+    async fn save_hint_prefs(&self, prefs: HintPrefs) -> Result<HintPrefs, AppFailure> {
         Ok(prefs)
     }
 }

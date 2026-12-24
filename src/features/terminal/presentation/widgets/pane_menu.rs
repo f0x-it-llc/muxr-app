@@ -1,9 +1,23 @@
-//! The workbench's pane menu, opened by a long press or secondary click: the verbs of the pane
-//! under the finger, headed `pane N · <command>`. It speaks the terminal's own commands, and its
-//! one table is both the rows and the decode of a chosen index.
+//! The pane menu a long press or secondary click opens: a Glyph menu on the workbench, a two-column
+//! grid on a phone. One table decides the verbs of both, and decodes the menu's chosen index.
 
-use frust::icons;
-use frust_glyph::{MenuEntry, menu_header, menu_item, menu_item_danger, menu_separator};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use frust::authoring::Rect;
+use frust::{
+    AnyView, Axis, CrossAxisAlignment, FlexView, NavigatorController, PageToken, PushOptions,
+    SizedBox, TransitionSpec, View, any, container, flexible, icons, inflexible, spawn_local,
+    stack,
+};
+use frust_glyph::{
+    MenuEntry, glyph_popover, menu_header, menu_item, menu_item_danger, menu_separator,
+};
+
+use crate::AppState;
+use crate::ui::list_row::list_row;
+use crate::ui::palette::{Palette, active_theme};
+use crate::ui::sheet::SCRIM_ALPHA;
 
 use super::super::keyrail::{FLOAT_PANE, NEXT_PANE, SPLIT_DOWN, SPLIT_RIGHT};
 use super::super::term::chip::CONTENT_PASTE;
@@ -125,6 +139,150 @@ pub(crate) fn pane_menu_choice(facts: &PaneMenuFacts, index: usize) -> Option<Pa
         .and_then(|(choice, _)| *choice)
 }
 
+/// The phone grid's cells: the table's verbs in its order, in the grid's own words.
+fn pane_menu_cells(facts: &PaneMenuFacts) -> Vec<(PaneMenuChoice, &'static str)> {
+    pane_menu_table(facts)
+        .into_iter()
+        .filter_map(|(choice, _)| choice)
+        .map(|choice| (choice, cell_label(choice)))
+        .collect()
+}
+
+fn cell_label(choice: PaneMenuChoice) -> &'static str {
+    match choice {
+        PaneMenuChoice::Copy => "Copy",
+        PaneMenuChoice::Paste => "Paste",
+        PaneMenuChoice::SplitRight => "Split right",
+        PaneMenuChoice::SplitDown => "Split down",
+        PaneMenuChoice::Zoom => "Zoom",
+        PaneMenuChoice::Float => "Float",
+        PaneMenuChoice::NextPane => "Next pane",
+        PaneMenuChoice::Rename => "Rename",
+        PaneMenuChoice::NewTab => "New tab here",
+        PaneMenuChoice::Close => "Close pane",
+    }
+}
+
+/// The popover pads its content by 12, so the panel comes out 290 wide.
+const GRID_WIDTH: f64 = 266.0;
+const PANEL_WIDTH: f64 = 290.0;
+const CELL_HEIGHT: f64 = 46.0;
+const CELL_GAP: f64 = 2.0;
+const CELL_WORD: f32 = 13.5;
+
+type PressCell = Rc<dyn Fn(PaneMenuChoice)>;
+
+fn grid_cell(
+    choice: PaneMenuChoice,
+    label: &'static str,
+    colors: &Palette,
+    press: &PressCell,
+) -> AnyView<AppState> {
+    let ink = if choice == PaneMenuChoice::Close {
+        colors.error
+    } else {
+        colors.fg
+    };
+    let press = Rc::clone(press);
+    any(list_row::<AppState>(label)
+        .height(CELL_HEIGHT)
+        .title_size(CELL_WORD)
+        .title_ink(ink)
+        .on_press(move |_app: &mut AppState| press(choice)))
+}
+
+fn grid(
+    cells: &[(PaneMenuChoice, &'static str)],
+    colors: &Palette,
+    press: &PressCell,
+) -> impl View<AppState> {
+    let rows = cells
+        .chunks(2)
+        .map(|pair| {
+            let mut row: Vec<_> = pair
+                .iter()
+                .map(|(choice, label)| flexible(1, grid_cell(*choice, label, colors, press)))
+                .collect();
+            if row.len() == 1 {
+                row.push(flexible(1, SizedBox::<AppState>(None, Some(0.0))));
+            }
+            inflexible(FlexView::new(Axis::Horizontal, row).gap(CELL_GAP))
+        })
+        .collect();
+    SizedBox::<AppState>(Some(GRID_WIDTH), None).child(
+        FlexView::new(Axis::Vertical, rows)
+            .gap(CELL_GAP)
+            .cross_axis(CrossAxisAlignment::Stretch),
+    )
+}
+
+/// The open grid: which terminal's it is, and its page.
+type OpenGrid = (usize, PageToken);
+
+thread_local! {
+    static OPEN_GRID: RefCell<Option<OpenGrid>> = const { RefCell::new(None) };
+}
+
+/// Pushes the phone's grid beside `anchor` over a scrim. A cell closes it before it runs; a tap
+/// outside the panel closes it alone.
+pub(crate) fn show_pane_grid(
+    nav: &NavigatorController<AppState>,
+    owner: usize,
+    anchor: Rect,
+    facts: &PaneMenuFacts,
+    on_choice: impl Fn(PaneMenuChoice) + 'static,
+) {
+    let token = PageToken::new();
+    OPEN_GRID.with(|open| *open.borrow_mut() = Some((owner, token.clone())));
+    let header = facts.header.clone();
+    let cells = pane_menu_cells(facts);
+    let on_choice: PressCell = Rc::new(on_choice);
+    let (page_nav, page_token) = (nav.clone(), token.clone());
+    nav.push_with_options(
+        move || {
+            let colors = Palette::from_theme(&active_theme());
+            let (close_nav, close_token) = (page_nav.clone(), page_token.clone());
+            let close: Rc<dyn Fn()> = Rc::new(move || close_nav.pop_page(&close_token));
+            let (chosen, on_choice) = (Rc::clone(&close), Rc::clone(&on_choice));
+            let press: PressCell = Rc::new(move |choice| {
+                chosen();
+                on_choice(choice);
+            });
+            let scrim = container(SizedBox::<AppState>(
+                Some(f64::INFINITY),
+                Some(f64::INFINITY),
+            ))
+            .fill(colors.void.with_alpha(SCRIM_ALPHA));
+            let panel = glyph_popover(anchor, grid(&cells, &colors, &press))
+                .max_width(PANEL_WIDTH)
+                .offset(0.0)
+                .semantics_label(header.clone())
+                .on_close(move || close());
+            any(stack().child(scrim).child(panel))
+        },
+        PushOptions::transparent()
+            .transition(TransitionSpec::NONE)
+            .token(token),
+    );
+}
+
+/// Closes `owner`'s grid once its window is no longer Compact; the terminal page calls this from
+/// every build.
+pub(crate) fn close_grid_off_compact(
+    nav: &NavigatorController<AppState>,
+    owner: usize,
+    tablet: bool,
+) {
+    if !tablet {
+        return;
+    }
+    let open = OPEN_GRID.with(|open| open.borrow_mut().take_if(|(of, _)| *of == owner));
+    if let Some((_, token)) = open {
+        let nav = nav.clone();
+        spawn_local(async move { nav.pop_page(&token) });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +308,33 @@ mod tests {
         assert_eq!(pane_header(2, "claude"), "pane 2 \u{b7} claude");
         assert_eq!(pane_header(1, "  "), "pane 1");
         assert_eq!(pane_menu(&facts())[0], menu_header("pane 2 \u{b7} claude"));
+    }
+
+    #[test]
+    fn the_grid_lists_the_menus_verbs_in_order_in_sentence_case() {
+        let all = PaneMenuFacts {
+            has_selection: true,
+            ..facts()
+        };
+        let labels: Vec<&str> = pane_menu_cells(&all)
+            .iter()
+            .map(|(_, word)| *word)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Copy",
+                "Paste",
+                "Split right",
+                "Split down",
+                "Zoom",
+                "Float",
+                "Next pane",
+                "Rename",
+                "New tab here",
+                "Close pane",
+            ]
+        );
     }
 
     #[test]

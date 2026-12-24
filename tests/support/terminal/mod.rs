@@ -9,7 +9,7 @@ use frust::{
     AnyView, Component, GetUntracked, NavigatorController, SizedBox, Stack, any, navigator,
     provide_context,
 };
-use frust_core::{PointerPhase, RenderRoot};
+use frust_core::{InputEvent, PointerButton, PointerEvent, PointerPhase, RenderRoot};
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
 use kurbo::{Point, Size};
@@ -20,7 +20,7 @@ use muxr::routes::{app_nav, install_app_router};
 use muxr::{AppState, MuxrApp};
 
 use super::{
-    frame_at_sized, metrics_at, ms, node_by_label, node_labels, node_values, pointer, tap,
+    HELD_MS, frame_at_sized, metrics_at, ms, node_by_label, node_labels, node_values, pointer, tap,
 };
 
 pub const PHONE: Size = Size::new(402.0, 874.0);
@@ -183,6 +183,32 @@ impl Phone {
     pub fn tap(&mut self, label: &str) {
         let point = self.point(label);
         self.tap_at(point);
+        self.settle();
+    }
+
+    /// Holds past the long-press threshold on the running clock, releases and settles.
+    pub fn long_press(&mut self, at: Point) {
+        self.root
+            .event(&mut self.state, &pointer(PointerPhase::Down, at));
+        self.frame();
+        self.clock += HELD_MS;
+        self.frame();
+        self.root
+            .event(&mut self.state, &pointer(PointerPhase::Up, at));
+        self.settle();
+    }
+
+    pub fn secondary_tap(&mut self, at: Point) {
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            self.root.event(
+                &mut self.state,
+                &InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: at,
+                    button: PointerButton::Secondary,
+                }),
+            );
+        }
         self.settle();
     }
 

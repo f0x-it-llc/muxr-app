@@ -5,6 +5,7 @@
 pub(crate) mod agents_section;
 pub(crate) mod attention_host;
 pub(crate) mod card;
+pub(crate) mod hint;
 pub(crate) mod link_strip;
 pub(crate) mod new_tab_dialog;
 pub(crate) mod pane_marks_view;

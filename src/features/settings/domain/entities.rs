@@ -69,6 +69,7 @@ pub struct Preferences {
     pub appearance: AppearancePrefs,
     pub poll: PollPrefs,
     pub workbench: WorkbenchPrefs,
+    pub hint: HintPrefs,
 }
 
 impl Preferences {
@@ -88,8 +89,15 @@ impl Preferences {
                 touch_feedback: true,
             },
             workbench: WorkbenchPrefs::default(),
+            hint: HintPrefs::default(),
         }
     }
+}
+
+/// One-time teaching cards this install has already shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HintPrefs {
+    pub pane_long_press_seen: bool,
 }
 
 const DEFAULT_FONT_FAMILY: &str = "JetBrains Mono";
