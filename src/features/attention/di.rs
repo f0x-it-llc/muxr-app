@@ -9,11 +9,16 @@ use crate::features::terminal::di::{expect_terminal_repository, use_mock_termina
 
 pub use crate::features::attention::domain::entities::{
     PanePreview, Peek, PeekRequest, QuickReply, WaitingAgent, WaitingElsewhere, agent_key,
-    quick_replies, replies_for, waiting_for,
+    need_you_label, quick_replies, replies_for, waiting_for,
 };
 pub use crate::features::attention::presentation::controller::{
     AttentionController, fetches_for_tests,
 };
+pub use crate::features::attention::presentation::widgets::answer_row::answer_row;
+pub use crate::features::attention::presentation::widgets::card::{CardActions, needs_you_card};
+pub use crate::features::attention::presentation::widgets::pill::needs_you_pill;
+pub use crate::features::attention::presentation::widgets::rows::needs_you_rows;
+pub use crate::features::attention::presentation::widgets::sheet::needs_you_body;
 
 static REPLY_FAILURE_MS: AtomicU64 = AtomicU64::new(10_000);
 

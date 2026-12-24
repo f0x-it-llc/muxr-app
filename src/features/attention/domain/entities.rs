@@ -6,6 +6,8 @@ use crate::features::sessions::domain::entities::{Session, SessionAgent, Session
 
 const LINE_CHARS: usize = 80;
 const PROMPT_LINES: usize = 3;
+const PREVIEW_LINES: usize = 4;
+const NEEDS_YOU: &str = "needs you";
 const YES_NO_PROMPTS: [&str; 3] = ["[y/n]", "(y/n)", "(yes/no)"];
 
 /// A pane of any session, attached or not.
@@ -53,6 +55,10 @@ impl QuickReply {
         label: "esc",
         bytes: b"\x1b",
     };
+
+    pub fn accessibility_label(&self) -> String {
+        format!("Send {}", self.label)
+    }
 }
 
 /// The replies an agent takes: none unless it is blocked, the credential is read-write and its
@@ -116,6 +122,24 @@ pub struct WaitingElsewhere {
     pub label: String,
     pub blocked: u32,
     pub age: String,
+}
+
+impl WaitingElsewhere {
+    pub fn line(&self) -> String {
+        format!("{} waiting \u{b7} as of {}", self.blocked, self.age)
+    }
+
+    pub fn accessibility_label(&self) -> String {
+        format!("Switch to {}", self.label)
+    }
+}
+
+/// `2 agents need you`, the spoken form of a count.
+pub fn need_you_label(count: usize) -> String {
+    match count {
+        1 => "1 agent needs you".to_string(),
+        _ => format!("{count} agents need you"),
+    }
 }
 
 /// Never the live server, nor one the keyring still locks.
@@ -229,6 +253,38 @@ impl WaitingAgent {
             PanePreview::Unread => None,
             PanePreview::Lines(lines) => last_line(lines).or_else(|| self.summary_line()),
         }
+    }
+
+    /// The session and the agent's name, else its tab's, else its kind.
+    pub fn title(&self) -> String {
+        let named = [self.agent_name.as_deref(), Some(self.tab_name.as_str())]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|name| !name.is_empty())
+            .unwrap_or(&self.kind);
+        format!("{} \u{b7} {named}", self.session_name)
+    }
+
+    pub fn open_label(&self) -> String {
+        format!("Open {}", self.title())
+    }
+
+    /// The agent's own summary, else `needs you`.
+    pub fn ask(&self) -> String {
+        self.summary_line().unwrap_or_else(|| NEEDS_YOU.to_string())
+    }
+
+    /// The last lines of a read pane, trailing blank ones left out; empty for any other preview.
+    pub fn preview_tail(&self) -> &[String] {
+        let PanePreview::Lines(lines) = &self.preview else {
+            return &[];
+        };
+        let end = lines
+            .iter()
+            .rposition(|line| !line.trim().is_empty())
+            .map_or(0, |last| last + 1);
+        &lines[end.saturating_sub(PREVIEW_LINES)..end]
     }
 
     fn summary_line(&self) -> Option<String> {
@@ -386,5 +442,56 @@ mod tests {
         assert!(quick_replies(blocked, herdr, true, &[SessionBackend::Herdr]).is_empty());
         assert!(quick_replies(blocked, herdr, false, &[]).is_empty());
         assert!(quick_replies(working, herdr, true, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_title_names_the_agent_then_its_tab_then_its_kind() {
+        let session = session("herdr", SessionStatus::Running);
+        let mut waiting = WaitingAgent::new(&session, &agent(1, 1, AgentStatus::Blocked));
+        assert_eq!(waiting.title(), "herdr \u{b7} work");
+        waiting.agent_name = Some("reviewer".to_string());
+        assert_eq!(waiting.title(), "herdr \u{b7} reviewer");
+        assert_eq!(waiting.open_label(), "Open herdr \u{b7} reviewer");
+        waiting.agent_name = Some(" ".to_string());
+        waiting.tab_name.clear();
+        assert_eq!(waiting.title(), "herdr \u{b7} claude");
+    }
+
+    #[test]
+    fn an_agent_without_a_summary_just_needs_you() {
+        let session = session("s", SessionStatus::Running);
+        let mut waiting = WaitingAgent::new(&session, &agent(1, 1, AgentStatus::Blocked));
+        assert_eq!(waiting.ask(), "waiting for approval");
+        waiting.summary = Some(" \n".to_string());
+        assert_eq!(waiting.ask(), "needs you");
+    }
+
+    #[test]
+    fn the_preview_tail_is_the_last_four_lines_without_trailing_blanks() {
+        let session = session("s", SessionStatus::Running);
+        let mut waiting = WaitingAgent::new(&session, &agent(1, 1, AgentStatus::Blocked));
+        assert!(waiting.preview_tail().is_empty());
+        let lines = |of: &[&str]| PanePreview::Lines(of.iter().map(|l| l.to_string()).collect());
+        waiting.preview = lines(&["a", "b", "", "c", "d", " ", ""]);
+        assert_eq!(waiting.preview_tail(), ["b", "", "c", "d"]);
+        waiting.preview = lines(&["only"]);
+        assert_eq!(waiting.preview_tail(), ["only"]);
+        waiting.preview = lines(&["", " "]);
+        assert!(waiting.preview_tail().is_empty());
+    }
+
+    #[test]
+    fn spoken_labels_agree_with_their_counts() {
+        assert_eq!(need_you_label(1), "1 agent needs you");
+        assert_eq!(need_you_label(2), "2 agents need you");
+        assert_eq!(QuickReply::ESC.accessibility_label(), "Send esc");
+        let elsewhere = WaitingElsewhere {
+            endpoint: "studio:7777".to_string(),
+            label: "studio".to_string(),
+            blocked: 2,
+            age: "2h ago".to_string(),
+        };
+        assert_eq!(elsewhere.line(), "2 waiting \u{b7} as of 2h ago");
+        assert_eq!(elsewhere.accessibility_label(), "Switch to studio");
     }
 }
