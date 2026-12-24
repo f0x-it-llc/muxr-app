@@ -2,6 +2,7 @@
 //! [`PageSnapshot`] with the live page's widgets inside [`Inert`], which forwards no events. Needs
 //! no state value, controller, poll or rain; assumes the loaded phase and a heartbeat at rest.
 
+use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -10,8 +11,8 @@ use frust::authoring::{
     PaintCtx, PaintScene, SemanticsCtx, Size, Widget, build_child, rebuild_child, teardown_child,
 };
 use frust::{
-    Align, Alignment, Axis, CrossAxisAlignment, EdgeInsets, Either, FlexView, Padding, SizedBox,
-    View, flexible, icons, inflexible, safe_area, scroll_view, use_context,
+    Axis, CrossAxisAlignment, Either, FlexView, View, flexible, icons, inflexible, scroll_view,
+    use_context,
 };
 use frust_glyph::{TitleDirection, TitlePosition, app_bar};
 
@@ -21,22 +22,17 @@ use crate::features::sessions::di::SharedGroupCollapseRepository;
 use crate::features::sessions::domain::entities::SessionBackend;
 use crate::responsive::Responsive;
 use crate::ui::palette::{Palette, active_theme};
-use crate::ui::spacing;
 use crate::ui::topbar::{bar_icon, brand_leading};
 
 use super::super::heartbeat::HeartbeatVisual;
-use super::super::pages::SessionsState;
+use super::super::pages::{self, SessionsState};
 use super::{
-    LoadPhase, available_backends, compact_list_pieces, detail_pane, gapped_column, host_of,
-    master_detail, page_tone, server_strip, tablet_list, tablet_list_pieces,
+    HomeList, LoadPhase, NeedsYou, available_backends, detail_pane, home_band, home_column,
+    home_pieces, host_of, master_detail, page_tone, server_strip, tablet_list, tablet_list_pieces,
 };
 
 const FALLBACK_TITLE: &str = "muxrd";
 const SETTINGS_LABEL: &str = "Settings";
-const LIST_PAD_X: f64 = spacing::XL;
-const LIST_PAD_Y: f64 = spacing::LG;
-const LIST_GAP: f64 = spacing::BASE;
-const CLAMP_WIDTH: f64 = 640.0;
 
 /// Snapshots built in this process: what a suite reads to prove a closed stage builds none.
 static BUILT: AtomicUsize = AtomicUsize::new(0);
@@ -120,27 +116,18 @@ fn body<'a>(
         let body = master_detail(strip, list, detail, full, colors);
         return Either::Left(page_tone(body, colors));
     }
-    let pieces = compact_list_pieces(
-        &page.sessions,
-        &available,
-        LoadPhase::Loaded,
-        page.read_only,
-        collapsed,
-        colors,
-    );
-    let list = Padding(
-        EdgeInsets::symmetric(LIST_PAD_X, LIST_PAD_Y),
-        gapped_column(pieces, LIST_GAP),
-    );
-    let band = safe_area(scroll_view(list)).top(false);
-    let band = if rule.wide_clamp {
-        Either::Left(Align(
-            Alignment::CENTER,
-            SizedBox::<SessionsState>(Some(CLAMP_WIDTH), None).child(band),
-        ))
-    } else {
-        Either::Right(band)
+    // What waits and what this device opened last are the live server's, not in the page.
+    let home = HomeList {
+        sessions: &page.sessions,
+        recency: &HashMap::new(),
+        needs_you: &NeedsYou::default(),
+        host: None,
+        phase: LoadPhase::Loaded,
+        read_only: page.read_only,
+        creatable: pages::default_backend(&available).is_some(),
     };
+    let list = home_column(home_pieces(&home, colors));
+    let band = home_band(scroll_view(list), rule.wide_clamp);
     let screen = FlexView::new(Axis::Vertical, vec![inflexible(strip), flexible(1, band)])
         .cross_axis(CrossAxisAlignment::Stretch);
     Either::Right(page_tone(screen, colors))
@@ -274,16 +261,23 @@ mod tests {
     }
 
     #[test]
-    fn a_compact_snapshot_prints_the_sessions_names_in_their_backend_group() {
+    fn a_compact_snapshot_draws_the_home_list() {
         let root = mounted(
             &page(&["alpha", "beta"]),
             rule_at(390.0, 844.0),
             Size::new(390.0, 844.0),
         );
-        let values = values(&root);
-        for wanted in ["alpha", "beta", "zellij", "MULTIPLEXERS", "2 sessions"] {
-            assert!(values.iter().any(|v| v == wanted), "{wanted}: {values:?}");
+        let mut shown = values(&root);
+        let nodes = root.semantics().nodes;
+        shown.extend(
+            nodes
+                .iter()
+                .filter_map(|(_, n)| n.label().map(String::from)),
+        );
+        for wanted in ["alpha", "beta", "SESSIONS"] {
+            assert!(shown.iter().any(|v| v == wanted), "{wanted}: {shown:?}");
         }
+        assert!(!shown.iter().any(|v| v == "MULTIPLEXERS"), "{shown:?}");
     }
 
     #[test]

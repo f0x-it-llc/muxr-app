@@ -1,69 +1,58 @@
-//! A session as one 52 px row of a backend group. On the phone a tap attaches and the agents and
-//! info buttons open their own overlays; on Tablet a tap selects and the row has no info button.
-//! A long-press opens the info sheet in both.
+//! A session as one 52 px row of a Tablet backend group: a tap selects it, a long-press opens the
+//! info sheet.
 
+use frust::authoring::Color;
 use frust::authoring::text::{FontWeight, TextOverflow};
-use frust::authoring::{Color, Size};
-use frust::icons::{INFO, NOTIFICATIONS};
+use frust::icons::NOTIFICATIONS;
 use frust::{
-    Align, Alignment, ConstrainedBox, EdgeInsets, Either, FlexChild, FlexView, GestureDetector,
-    Padding, SizedBox, View, colored_box, container, flexible, icon, inflexible, text,
+    Align, Alignment, ConstrainedBox, EdgeInsets, FlexChild, FlexView, GestureDetector, Padding,
+    SizedBox, View, colored_box, container, flexible, icon, inflexible, text,
 };
 use frust_glyph::{BadgeVariant, avatar};
 
 use crate::features::sessions::domain::entities::{Session, SessionStatus};
 use crate::ui::palette::{Palette, inked};
 use crate::ui::spacing;
-use crate::ui::topbar::icon_button;
 
 use super::super::pages::{self, SessionsState};
-use super::backend_group::{
-    BUTTON_BOX, BUTTON_PAD_RIGHT, BUTTON_RADIUS, agents_button, current_dot,
-};
+use super::backend_group::{BUTTON_PAD_RIGHT, agents_button, current_dot};
 use super::{active_theme, centered_row, h_gap};
 
-/// Design constants (Penpot 12 · Cockpit `group` rows and `infoBtn`).
+/// Design constants (Penpot 12 · Cockpit `group` rows).
 const CENTER_LEFT: Alignment = Alignment { x: -1.0, y: 0.0 };
 const ROW_HEIGHT: f64 = 52.0;
 const ROW_PAD_LEFT: f64 = spacing::LG;
 const AVATAR_SIZE: f64 = 26.0;
 const AVATAR_GAP: f64 = spacing::MD;
 const NAME_SIZE: f32 = 12.5;
-/// Leaves the inline words and the trailing controls their room on a phone-width row.
+/// Leaves the inline words and the trailing controls their room in the narrow column.
 const NAME_MAX_WIDTH: f64 = 150.0;
 const WORD_GAP: f64 = spacing::MD;
 const DOT_SIZE: f64 = 6.0;
 const DOT_GAP: f64 = spacing::TIGHT;
-const INFO_GAP: f64 = spacing::TIGHT;
-const INFO_ICON: f64 = 18.0;
 const SELECTED_BAR: f64 = 2.0;
 const BELL_ICON: f64 = 14.0;
 
-const INFO_LABEL: &str = "Info";
 const THIS_DEVICE: &str = "this device";
 const SAVED: &str = "saved";
 
-/// What a row's tap does: attach (phone) or select (Tablet's master column).
+/// How a row draws itself, as [`ListMode::row`] answers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::features::sessions::presentation) enum RowMode {
-    Attach,
-    Select { selected: bool },
+pub(in crate::features::sessions::presentation) struct RowMode {
+    selected: bool,
 }
 
 /// The list's mode, carrying the Tablet selection the rows and roll-ups compare against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::features::sessions::presentation) enum ListMode<'a> {
-    Phone,
     Tablet { selected: Option<&'a str> },
 }
 
 impl ListMode<'_> {
     pub(super) fn row(self, id: &str) -> RowMode {
-        match self {
-            ListMode::Phone => RowMode::Attach,
-            ListMode::Tablet { selected } => RowMode::Select {
-                selected: selected == Some(id),
-            },
+        let ListMode::Tablet { selected } = self;
+        RowMode {
+            selected: selected == Some(id),
         }
     }
 }
@@ -93,16 +82,12 @@ pub(in crate::features::sessions::presentation) fn session_row(
     lead.extend(inline_words(session, colors));
     lead.push(flexible(1, SizedBox::<SessionsState>(None, None)));
 
-    let pad_left = match mode {
-        RowMode::Attach => ROW_PAD_LEFT,
-        RowMode::Select { .. } => ROW_PAD_LEFT - SELECTED_BAR,
-    };
     let tap_id = session.id.clone();
     let press_id = session.id.clone();
     let body = GestureDetector(
         SizedBox::<SessionsState>(None, Some(ROW_HEIGHT)).child(Padding(
             EdgeInsets {
-                left: pad_left,
+                left: ROW_PAD_LEFT - SELECTED_BAR,
                 top: 0.0,
                 right: 0.0,
                 bottom: 0.0,
@@ -110,7 +95,7 @@ pub(in crate::features::sessions::presentation) fn session_row(
             Align(CENTER_LEFT, centered_row(lead)),
         )),
     )
-    .on_tap(move |state: &mut SessionsState| tap_row(state, mode, &tap_id))
+    .on_tap(move |state: &mut SessionsState| pages::select(state, &tap_id))
     .on_long_press(move |state: &mut SessionsState| pages::open_info_sheet(state, &press_id));
     let mut parts = vec![flexible(1, body)];
     if let Some(agents) = session.agents.as_ref().filter(|a| live && !a.is_empty()) {
@@ -118,37 +103,11 @@ pub(in crate::features::sessions::presentation) fn session_row(
         parts.push(inflexible(agents_button(
             agents,
             colors,
-            move |state: &mut SessionsState| match mode {
-                RowMode::Attach => pages::open_agents(state, &agents_id),
-                RowMode::Select { .. } => pages::select(state, &agents_id),
-            },
+            move |state: &mut SessionsState| pages::select(state, &agents_id),
         )));
     }
-    match mode {
-        RowMode::Attach => {
-            let info_id = session.id.clone();
-            let info = icon_button(INFO, INFO_LABEL, move |state: &mut SessionsState| {
-                pages::open_info_sheet(state, &info_id)
-            })
-            .ink(colors.fg_dim)
-            .icon_size(INFO_ICON)
-            .box_size(Size::new(BUTTON_BOX, BUTTON_BOX))
-            .radius(BUTTON_RADIUS);
-            parts.extend([h_gap(INFO_GAP), inflexible(info), h_gap(BUTTON_PAD_RIGHT)]);
-            Either::Left(centered_row(parts))
-        }
-        RowMode::Select { selected } => {
-            parts.push(h_gap(BUTTON_PAD_RIGHT));
-            Either::Right(selectable(centered_row(parts), selected, colors))
-        }
-    }
-}
-
-fn tap_row(state: &mut SessionsState, mode: RowMode, id: &str) {
-    match mode {
-        RowMode::Attach => pages::attach(state, id),
-        RowMode::Select { .. } => pages::select(state, id),
-    }
+    parts.push(h_gap(BUTTON_PAD_RIGHT));
+    selectable(centered_row(parts), mode.selected, colors)
 }
 
 /// The selection fill and leading bar of the selected row; an unselected row keeps the bar's slot so
@@ -245,16 +204,10 @@ mod tests {
     }
 
     #[test]
-    fn only_the_tablet_rows_select_and_only_the_selected_id_is_marked() {
-        assert_eq!(ListMode::Phone.row("a"), RowMode::Attach);
-        let tablet = ListMode::Tablet {
-            selected: Some("a"),
-        };
-        assert_eq!(tablet.row("a"), RowMode::Select { selected: true });
-        assert_eq!(tablet.row("b"), RowMode::Select { selected: false });
-        assert_eq!(
-            ListMode::Tablet { selected: None }.row("a"),
-            RowMode::Select { selected: false }
-        );
+    fn only_the_selected_id_is_marked() {
+        let marked = |selected, id| ListMode::Tablet { selected }.row(id).selected;
+        assert!(marked(Some("a"), "a"));
+        assert!(!marked(Some("a"), "b"));
+        assert!(!marked(None, "a"));
     }
 }

@@ -5,6 +5,7 @@
 mod agents_dialog;
 mod backend_group;
 mod detail;
+mod home_list;
 mod info_sheet;
 mod list;
 mod new_session_dialog;
@@ -34,9 +35,12 @@ pub(in crate::features::sessions::presentation) use crate::ui::palette::active_t
 pub(in crate::features::sessions::presentation) use agents_dialog::open_agents_dialog;
 pub(in crate::features::sessions::presentation) use backend_group::available_backends;
 pub(in crate::features::sessions::presentation) use detail::detail_pane;
+pub(in crate::features::sessions::presentation) use home_list::{
+    HomeList, NeedsYou, home_band, home_column, home_pieces,
+};
 pub(in crate::features::sessions::presentation) use info_sheet::{mutable, open_info_sheet};
 pub(in crate::features::sessions::presentation) use list::{
-    compact_list_pieces, header_band, master_detail, tablet_list, tablet_list_pieces,
+    header_band, master_detail, tablet_list, tablet_list_pieces,
 };
 pub(in crate::features::sessions::presentation) use new_session_dialog::{
     BackendChoice, open_new_session_dialog, open_new_session_dialog_for,

@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use frust::{provide_context, use_context};
 
+use crate::connection::ConnectionController;
 use crate::features::servers::di::{use_last_seen, use_servers_controller};
 use crate::features::sessions::di::use_mock_sessions_for_tests;
 use crate::features::terminal::di::{expect_terminal_repository, use_mock_terminal_for_tests};
@@ -38,9 +39,10 @@ pub fn use_mock_attention_for_tests() {
     use_mock_terminal_for_tests();
 }
 
-/// Needs `terminal::di::provide` first, and the `servers` singletons for the other servers' counts.
+/// Needs `terminal::di::provide` and the connection first, and `servers` for the other servers' counts.
 pub fn provide() {
     provide_context(Arc::new(AttentionController::new(
+        use_context::<Arc<ConnectionController>>(),
         expect_terminal_repository(),
         use_last_seen().zip(use_servers_controller()),
     )));

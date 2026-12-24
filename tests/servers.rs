@@ -44,8 +44,9 @@ use zeroize::Zeroizing;
 
 mod support;
 use support::{
-    RecScene, frame_sized, ms, node_centers_by_label, node_centers_by_value, node_labels,
-    node_values, on_screen_centre, pointer, serial, settle_sized, setup, strip_card_rect,
+    RecScene, frame_sized, ms, node_centers_by_label, node_centers_by_name, node_labels,
+    node_values, on_screen_centre, pointer, serial, settle_sized, setup, shown_names,
+    strip_card_rect,
 };
 
 const WINDOW: Size = Size::new(400.0, 800.0);
@@ -170,6 +171,10 @@ impl Harness {
 
     fn values(&self) -> Vec<String> {
         node_values(&self.root)
+    }
+
+    fn names(&self) -> Vec<String> {
+        shown_names(&self.root)
     }
 
     fn depth(&self) -> usize {
@@ -391,9 +396,9 @@ fn the_inner_page_is_inert_while_the_stage_is_open() {
     let _g = serial();
     let _ambient = setup();
     let mut h = three_servers(TrustMode::System, true);
-    h.pump_until(|h| !node_centers_by_value(&h.root, SESSION_NAME).is_empty());
+    h.pump_until(|h| !node_centers_by_name(&h.root, SESSION_NAME).is_empty());
     h.park();
-    let row_at = node_centers_by_value(&h.root, SESSION_NAME)
+    let row_at = node_centers_by_name(&h.root, SESSION_NAME)
         .first()
         .copied()
         .unwrap_or_else(|| panic!("no `{SESSION_NAME}` session on screen: {:?}", h.values()));
@@ -1355,7 +1360,7 @@ fn connecting_to(host: &str) -> Option<ReconnectBanner> {
 
 /// The page is on screen with its rows and its header: never empty, never "not connected".
 fn assert_page_shown(h: &Harness, rows: &[&str]) {
-    let values = h.values();
+    let values = h.names();
     assert!(!values.iter().any(|v| v == NOT_CONNECTED), "{values:?}");
     assert!(
         rows.iter().any(|row| values.iter().any(|v| v == row)),
@@ -1413,7 +1418,7 @@ fn a_cached_switch_closes_the_stage_at_once_and_refreshes_in_place_when_the_dial
     }
     assert_title(&mut h, B_HOST);
     assert_banner_text(&h, "Connecting to bravo.example\u{2026}");
-    let row = node_centers_by_value(&h.root, CACHED_ONLY)[0];
+    let row = node_centers_by_name(&h.root, CACHED_ONLY)[0];
     h.tap_parked(row);
     assert_eq!(h.depth(), depth, "attach is off until connected");
     assert_page_shown(&h, &[CACHED_ONLY]);
@@ -1428,9 +1433,9 @@ fn a_cached_switch_closes_the_stage_at_once_and_refreshes_in_place_when_the_dial
     assert_eq!(banner(), Some(ReconnectBanner::Connected));
     h.pump_until(|h| {
         assert_page_shown(h, &[CACHED_ONLY, SESSION_NAME]);
-        h.values().iter().any(|v| v == SESSION_NAME) && banner().is_none()
+        h.names().iter().any(|v| v == SESSION_NAME) && banner().is_none()
     });
-    assert!(!h.values().iter().any(|v| v == CACHED_ONLY), "replaced");
+    assert!(!h.names().iter().any(|v| v == CACHED_ONLY), "replaced");
     assert_eq!(face_kind(B_ENDPOINT), FaceKind::Live);
     reset_reconnect_rig();
 }
@@ -1602,7 +1607,7 @@ fn listed_on_a(unlocked: bool) -> Harness {
             .snapshot()
             .get(A_ENDPOINT)
             .is_some_and(|seen| seen.page.is_some())
-            && h.values().iter().any(|v| v == SESSION_NAME)
+            && h.names().iter().any(|v| v == SESSION_NAME)
     });
     h.park();
     app_toasts().clear();
@@ -1639,7 +1644,7 @@ fn a_live_expiry_with_an_unlocked_keyring_renews_in_place_under_the_banner() {
         assert_page_shown(&h, &[SESSION_NAME]);
     }
     assert!(app_nav().on_sessions(), "still on Sessions");
-    let row = node_centers_by_value(&h.root, SESSION_NAME)[0];
+    let row = node_centers_by_name(&h.root, SESSION_NAME)[0];
     h.tap_parked(row);
     assert_eq!(h.depth(), depth, "attach is off until the renewal lands");
 
