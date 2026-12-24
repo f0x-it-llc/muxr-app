@@ -360,6 +360,7 @@ mod tests {
             agent_name: None,
             summary: None,
             change_seq: seq,
+            state_since_unix_s: None,
             preview: PanePreview::Unsupported,
             replies: Vec::new(),
         }

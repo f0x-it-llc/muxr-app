@@ -13,17 +13,22 @@ use muxr::connection::{
 };
 use muxr::features::attention::di::{
     AttentionController, PanePreview, QuickReply, WaitingAgent, expect_attention_controller,
-    fetches_for_tests,
+    fetches_for_tests, replies_for, set_reply_failure_window_for_tests, waiting_for,
 };
+use muxr::features::connect::di::expect_saved_servers;
+use muxr::features::connect::domain::entities::{SavedServer, epoch_millis};
+use muxr::features::servers::di::use_last_seen;
+use muxr::features::servers::domain::entities::{PageSnapshot, SeenServer};
 use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_HERDR_ID;
 use muxr::features::sessions::di::{
     SessionsController, ShellSessions, expect_mock_sessions_repository, expect_sessions_repository,
 };
-use muxr::features::sessions::domain::entities::{SessionAgent, SessionBackend};
+use muxr::features::sessions::domain::entities::{Session, SessionAgent};
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_pane_text_for_tests, clear_verb_log_for_tests, refuse_pane_writes_for_tests,
     seed_pane_text_for_tests, verb_log_for_tests,
 };
+use muxr::features::terminal::di::FOCUS_MOVED_TOAST;
 use muxr::features::terminal::domain::entities::PaneText;
 use muxr::ui::toasts::app_toasts;
 
@@ -60,7 +65,12 @@ impl Rig {
         refuse_pane_writes_for_tests(false);
         clear_pane_text_for_tests();
         clear_verb_log_for_tests();
+        set_reply_failure_window_for_tests(10_000);
         let connection = provide_connection_controller();
+        muxr::features::connect::di::provide();
+        muxr::features::pro::di::provide();
+        muxr::features::servers::di::provide_last_seen();
+        muxr::features::servers::di::provide_controller();
         muxr::features::sessions::di::provide();
         muxr::features::terminal::di::provide();
         muxr::features::attention::di::provide();
@@ -131,6 +141,24 @@ impl Rig {
 
 fn with_pane_text(info: &mut ServerInfo) {
     info.capabilities.insert(CAP_PANE_TEXT.to_string());
+}
+
+fn blocked(pane: u32) -> SessionAgent {
+    SessionAgent {
+        pane_id: pane,
+        tab_position: Some(1),
+        space_id: None,
+        space_name: None,
+        tab_name: "notes".to_string(),
+        kind: "codex".to_string(),
+        name: None,
+        display_kind: None,
+        status: AgentStatus::Blocked,
+        title: None,
+        summary: None,
+        change_seq: 9,
+        state_since_unix_s: None,
+    }
 }
 
 fn verbs(prefix: &str) -> Vec<String> {
@@ -231,20 +259,7 @@ fn a_server_without_pane_text_yields_agents_without_a_preview() {
 fn a_reply_sends_its_exact_bytes_to_the_agents_own_pane() {
     let _g = serial();
     let rig = Rig::new(with_pane_text);
-    let mut other = SessionAgent {
-        pane_id: 7,
-        tab_position: Some(1),
-        space_id: None,
-        space_name: None,
-        tab_name: "notes".to_string(),
-        kind: "codex".to_string(),
-        name: None,
-        display_kind: None,
-        status: AgentStatus::Blocked,
-        title: None,
-        summary: None,
-        change_seq: 9,
-    };
+    let mut other = blocked(7);
     rig.attention
         .inject_for_tests(SEEDED_HERDR_ID, vec![other.clone()]);
     let found = rig.waiting();
@@ -264,7 +279,7 @@ fn a_reply_sends_its_exact_bytes_to_the_agents_own_pane() {
 }
 
 #[test]
-fn a_refused_write_takes_the_backends_replies_away_and_says_why_once() {
+fn a_failed_write_hides_that_items_replies_and_says_why_once() {
     let _g = serial();
     let rig = Rig::new(with_pane_text);
     let before = app_toasts().pending_untracked().len();
@@ -274,8 +289,233 @@ fn a_refused_write_takes_the_backends_replies_away_and_says_why_once() {
     rig.attention.reply(&agent, QuickReply::ESC);
     rig.pump_until("both writes", |_| verbs("write_to_pane").len() == 2);
     rig.pump_for(Duration::from_millis(50));
-    refuse_pane_writes_for_tests(false);
-    assert_eq!(rig.attention.refused(), [SessionBackend::Herdr]);
+    assert!(rig.attention.reply_failed(&agent.peek_request()));
     assert!(rig.waiting()[0].replies.is_empty());
+    assert!(rig.waiting()[0].answers().is_empty());
     assert_eq!(app_toasts().pending_untracked().len() - before, 1);
+}
+
+#[test]
+fn a_failure_leaves_other_items_alone_and_ends_with_its_window() {
+    let _g = serial();
+    let rig = Rig::new(with_pane_text);
+    rig.attention
+        .inject_for_tests(SEEDED_HERDR_ID, vec![blocked(7)]);
+    let seventh = rig.waiting().remove(1);
+    set_reply_failure_window_for_tests(300);
+    refuse_pane_writes_for_tests(true);
+    rig.attention.reply(&seventh, QuickReply::ONE);
+    rig.pump_until("the failure", |rig| rig.waiting()[1].replies.is_empty());
+    assert_eq!(rig.waiting()[0].replies, REPLIES, "the other item");
+    rig.pump_until("the replies back", |rig| {
+        rig.waiting()[1].replies == REPLIES
+    });
+}
+
+#[test]
+fn a_second_failure_outlives_the_firsts_window() {
+    let _g = serial();
+    let rig = Rig::new(with_pane_text);
+    let agent = rig.waiting().remove(0);
+    set_reply_failure_window_for_tests(300);
+    refuse_pane_writes_for_tests(true);
+    rig.attention.reply(&agent, QuickReply::ONE);
+    rig.pump_until("the failure", |rig| rig.waiting()[0].replies.is_empty());
+    set_reply_failure_window_for_tests(60_000);
+    rig.attention.reply(&agent, QuickReply::ONE);
+    rig.pump_until("the second write", |_| verbs("write_to_pane").len() == 2);
+    rig.pump_for(Duration::from_millis(500));
+    assert!(rig.waiting()[0].replies.is_empty());
+}
+
+#[test]
+fn a_reply_to_an_agent_that_left_blocked_sends_nothing_and_says_so() {
+    let _g = serial();
+    let rig = Rig::new(with_pane_text);
+    app_toasts().clear();
+    let mut other = blocked(7);
+    rig.attention
+        .inject_for_tests(SEEDED_HERDR_ID, vec![other.clone()]);
+    let seventh = rig.waiting().remove(1);
+    other.status = AgentStatus::Working;
+    rig.attention.inject_for_tests(SEEDED_HERDR_ID, vec![other]);
+    rig.attention.reply(&seventh, QuickReply::ONE);
+    rig.pump_until("the toast", |_| {
+        !app_toasts().pending_untracked().is_empty()
+    });
+    rig.pump_for(Duration::from_millis(100));
+    assert_eq!(app_toasts().pending_untracked(), [FOCUS_MOVED_TOAST]);
+    assert!(verbs("write_to_pane").is_empty());
+    assert!(!rig.attention.reply_failed(&seventh.peek_request()));
+}
+
+#[test]
+fn a_yes_no_prompt_in_the_pane_offers_y_and_n() {
+    let _g = serial();
+    let rig = Rig::new(with_pane_text);
+    seed_pane_text_for_tests(
+        0,
+        PaneText {
+            lines: vec!["Apply the migration? [y/N]".to_string()],
+            cols: 80,
+            rows: 24,
+            truncated: false,
+        },
+    );
+    rig.attention.load_preview(&rig.waiting()[0]);
+    rig.pump_until("the pane lines", |rig| {
+        rig.waiting()[0].preview != PanePreview::Unread
+    });
+    let agent = rig.waiting().remove(0);
+    assert_eq!(agent.answers(), [QuickReply::YES, QuickReply::NO]);
+    rig.attention.reply(&agent, QuickReply::THREE);
+    rig.attention.reply(&agent, QuickReply::YES);
+    rig.pump_until("the write", |_| !verbs("write_to_pane").is_empty());
+    rig.pump_for(Duration::from_millis(100));
+    assert_eq!(
+        verbs("write_to_pane"),
+        [format!("write_to_pane:{SEEDED_HERDR_ID}:0:false:79")]
+    );
+}
+
+#[test]
+fn replies_for_reads_the_last_three_lines_that_say_something() {
+    let lines = |of: &[&str]| of.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    let labels =
+        |of: &[&str]| -> Vec<&str> { replies_for(&lines(of)).iter().map(|r| r.label).collect() };
+    for prompt in ["[y/N]", "[Y/n]", "(y/n)", "(yes/no)", "(Y/N)", "(YES/no)"] {
+        assert_eq!(labels(&[&format!("Continue? {prompt} ")]), ["y", "n"]);
+    }
+    assert_eq!(labels(&["go? (y/n)", "", "a", " ", "b", ""]), ["y", "n"]);
+    let numbered = ["1", "2", "3", "esc"];
+    assert_eq!(labels(&["go? (y/n)", "a", "b", "c"]), numbered);
+    assert_eq!(labels(&["1. Yes", "2. No"]), numbered);
+    assert_eq!(labels(&[]), numbered);
+    let bytes =
+        |of: &[&str]| -> Vec<&[u8]> { replies_for(&lines(of)).iter().map(|r| r.bytes).collect() };
+    assert_eq!(bytes(&["(y/n)"]), [b"y", b"n"]);
+    assert_eq!(bytes(&[]), [b"1", b"2", b"3", b"\x1b"]);
+}
+
+#[test]
+fn waiting_for_is_compact_and_silent_without_a_usable_stamp() {
+    const NOW: u64 = 1_765_400_000;
+    let after = |secs: u64| waiting_for(Some(NOW - secs), NOW);
+    for (secs, text) in [
+        (0, "now"),
+        (59, "now"),
+        (60, "1m"),
+        (3_599, "59m"),
+        (3_600, "1h"),
+        (86_399, "23h"),
+        (86_400, "1d"),
+        (30 * 86_400, "30d"),
+    ] {
+        assert_eq!(after(secs).as_deref(), Some(text), "{secs} s");
+    }
+    assert_eq!(waiting_for(None, NOW), None);
+    assert_eq!(waiting_for(Some(0), NOW), None);
+    assert_eq!(waiting_for(Some(NOW + 1), NOW), None);
+}
+
+#[test]
+fn a_waiting_agent_carries_when_its_block_began() {
+    let _g = serial();
+    let rig = Rig::new(|_| {
+        expect_mock_sessions_repository().seed_state_since_for_tests(0, 1_765_400_000);
+    });
+    assert_eq!(rig.waiting()[0].state_since_unix_s, Some(1_765_400_000));
+}
+
+#[test]
+fn the_counts_follow_the_connected_servers_summaries() {
+    let _g = serial();
+    let rig = Rig::new(with_pane_text);
+    let counts = |rig: &Rig| {
+        (
+            rig.attention.count(&rig.sessions),
+            rig.attention.working_count(&rig.sessions),
+            rig.attention.done_count(&rig.sessions),
+        )
+    };
+    assert_eq!(counts(&rig), (1, 1, 1));
+    expect_mock_sessions_repository().seed_agents_for_tests(
+        SEEDED_HERDR_ID,
+        Some(AgentSummary {
+            total: 5,
+            working: 3,
+            done: 2,
+            ..AgentSummary::default()
+        }),
+    );
+    rig.poll();
+    assert_eq!(counts(&rig), (0, 3, 2));
+    rig.sessions.connection.disconnect();
+    assert_eq!(counts(&rig), (0, 0, 0));
+}
+
+fn save_server(host: &str, port: u16) {
+    expect_saved_servers()
+        .save(SavedServer {
+            host: host.to_string(),
+            port,
+            trust_mode: TrustMode::System,
+            label: format!("{host} label"),
+            last_used_ms: epoch_millis(),
+            read_only: false,
+            has_credential: false,
+            token_name: None,
+            fingerprint: None,
+        })
+        .expect("the mock store never fails");
+}
+
+fn see(endpoint: &str, sessions: Vec<Session>, ago_ms: i64) {
+    use_last_seen().expect("provided").record_seen(
+        endpoint,
+        SeenServer {
+            glimpses: Vec::new(),
+            seen_at_ms: epoch_millis() - ago_ms,
+            page: Some(Arc::new(PageSnapshot {
+                sessions,
+                info: None,
+                read_only: false,
+            })),
+        },
+    );
+}
+
+#[test]
+fn elsewhere_lists_other_servers_last_seen_waiting_and_no_others() {
+    let _g = serial();
+    let rig = Rig::new(with_pane_text);
+    let live = "mock.example:7777";
+    for host in [
+        "mock.example",
+        "busy.example",
+        "calm.example",
+        "new.example",
+    ] {
+        save_server(host, 7777);
+    }
+    let sessions = expect_mock_sessions_repository().snapshot();
+    let quiet = sessions
+        .iter()
+        .filter(|session| session.id != SEEDED_HERDR_ID)
+        .cloned()
+        .collect();
+    see("busy.example:7777", sessions.clone(), 2 * 3_600_000 + 1_000);
+    see("calm.example:7777", quiet, 0);
+    see(live, sessions.clone(), 0);
+    let found = |rig: &Rig| -> Vec<(String, u32, String)> {
+        rig.attention
+            .elsewhere()
+            .into_iter()
+            .map(|at| (at.label, at.blocked, at.age))
+            .collect()
+    };
+    let busy = |age: &str| [("busy.example label".to_string(), 1, age.to_string())];
+    assert_eq!(found(&rig), busy("2h ago"));
+    see("busy.example:7777", sessions, 5_000);
+    assert_eq!(found(&rig), busy("just now"));
 }
