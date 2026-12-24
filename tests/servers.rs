@@ -1376,6 +1376,7 @@ fn a_second_switch_during_the_delay_leaves_no_stale_banner() {
     let gate = SwitchGate {
         paywall: Rc::new(|_| {}),
         add_server: Rc::new(|_| {}),
+        home_here: None,
     };
     switcher().select_endpoint(C_ENDPOINT.to_string(), &gate);
     // Only C's own delay may bring a banner, and it names C, never B.
@@ -1442,10 +1443,31 @@ fn assert_link_notice(h: &Harness, host: &str, detail: Option<&str>) {
     assert!(!h.labels().contains(&shown), "{:?}", h.labels());
 }
 
+/// Nothing is bringing the link back: the notice says so and offers the servers, and the bar's
+/// title agrees.
+fn assert_lost_notice(h: &Harness, host: &str) {
+    let values = h.values();
+    assert!(
+        values.contains(&format!("Couldn't reach {host}")),
+        "{values:?}"
+    );
+    assert!(!claims_a_reconnect(h), "{values:?}");
+    assert!(h.labels().iter().any(|l| l == SERVERS_ACTION));
+    let button = format!("{host}, offline. {SERVER_BUTTON}");
+    assert!(h.labels().contains(&button), "{:?}", h.labels());
+}
+
+const SERVERS_ACTION: &str = "Servers";
+
+fn claims_a_reconnect(h: &Harness) -> bool {
+    h.values().iter().any(|v| v.starts_with("Reconnecting to"))
+}
+
 fn switch_via_controller(h: &mut Harness, endpoint: &str) {
     let gate = SwitchGate {
         paywall: Rc::new(|_| {}),
         add_server: Rc::new(|_| {}),
+        home_here: None,
     };
     switcher().select_endpoint(endpoint.to_string(), &gate);
     h.pump_until(|_| connected_endpoint().as_deref() == Some(endpoint) && !stage_is_open());
@@ -1559,6 +1581,8 @@ fn a_failed_background_dial_keeps_the_cached_page_and_marks_the_face_failed() {
     pump_for(&mut h, 200, || {
         assert!(matches!(banner(), Some(ReconnectBanner::Failed { .. })));
     });
+    assert_link_notice(&h, B_HOST, Some("Couldn't reach bravo.example"));
+    assert!(!h.labels().iter().any(|l| l == SERVERS_ACTION));
     switch_via_controller(&mut h, B_ENDPOINT);
     h.pump_until(|_| switcher().failures.get_untracked().is_empty());
     assert_eq!(switcher().pending_reconnect(), None);
@@ -2216,7 +2240,7 @@ fn the_reconnect_banner_takes_the_slot_from_a_showing_notice() {
     assert_eq!(banner(), Some(failed.clone()));
     h.pump_until(|h| h.values().iter().any(|value| *value == failed.text()));
     assert!(!notice_shown(&h), "{:?}", h.values());
-    assert_link_notice(&h, A_HOST, Some(&failed.text()));
+    assert_lost_notice(&h, A_HOST);
 }
 
 #[test]
@@ -2419,6 +2443,75 @@ fn a_failed_dial_from_the_sheet_with_no_saved_page_lands_on_connect() {
     reset_reconnect_rig();
 }
 
+/// The cached page of B over a dial that failed for good: its token went while it was out.
+fn settled_offline_on_b() -> Harness {
+    let mut h = cached_b();
+    let held = tap_cached_b_held(&mut h);
+    assert_link_notice(&h, B_HOST, None);
+    expect_keyring().lock();
+    held.release(false);
+    h.pump_until(|_| matches!(banner(), Some(ReconnectBanner::Failed { .. })));
+    assert_eq!(switcher().pending_reconnect(), None, "nothing to retry");
+    h
+}
+
+#[test]
+fn a_dial_that_failed_for_good_settles_on_couldnt_reach_and_offers_the_servers() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = settled_offline_on_b();
+    h.frame();
+    assert_lost_notice(&h, B_HOST);
+    h.pump_until(|h| {
+        assert!(!claims_a_reconnect(h), "{:?}", h.values());
+        banner().is_none()
+    });
+    for _ in 0..5 {
+        h.frame();
+        assert_page_shown(&h, &[CACHED_ONLY]);
+        assert_lost_notice(&h, B_HOST);
+    }
+
+    h.tap_label(SERVERS_ACTION);
+    h.settle();
+    h.park();
+    assert_eq!(h.overlay_depth(), REST_DEPTH + 1, "the server sheet");
+    h.sheet_row("Add a server");
+    reset_reconnect_rig();
+}
+
+#[test]
+fn a_failed_switch_to_an_unvisited_server_leaves_a_seeded_page_for_connect() {
+    let _g = serial();
+    let _ambient = setup();
+    for held in [false, true] {
+        let mut h = cached_b();
+        set_retry_backoff_for_tests(Some(60_000));
+        fail_next_mock_dials_for_tests(1);
+        h.tap_sheet_row(B_HOST);
+        h.pump_until(|_| switcher().pending_reconnect().is_some());
+        h.frame();
+        assert_page_shown(&h, &[CACHED_ONLY]);
+
+        if held {
+            let dial = hold_next_mock_dials_for_tests(1).remove(0);
+            h.tap_sheet_row(C_HOST);
+            h.pump_until(|_| switcher().busy.get_untracked().is_some());
+            h.park();
+            assert!(!claims_a_reconnect(&h), "{:?}", h.values());
+            dial.release(false);
+        } else {
+            fail_next_mock_dials_for_tests(1);
+            h.tap_sheet_row(C_HOST);
+        }
+        h.pump_until(|h| h.depth() == 1);
+        assert!(matches!(face_kind(C_ENDPOINT), FaceKind::Failed { .. }));
+        assert_eq!(switcher().pending_reconnect(), None);
+        h.pump_until(|h| h.labels().iter().any(|l| l == "Pair by QR code"));
+        reset_reconnect_rig();
+    }
+}
+
 /// A free phone on A with the paywall raised by the sheet's row for `name`.
 fn free_phone_at_the_paywall(name: &str) -> Harness {
     let mut h = three_servers(TrustMode::System, true);
@@ -2474,6 +2567,46 @@ fn add_a_server_opens_the_add_page_under_pro_and_the_paywall_before_it() {
     h.tap_sheet_row("Add a server");
     h.pump_until(|h| h.depth() == 3);
     sheet_gone(&h);
+}
+
+#[test]
+fn an_unlock_after_leaving_the_phone_home_retries_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    for name in [B_HOST, "Add a server"] {
+        let mut h = free_phone_at_the_paywall(name);
+        app_nav().push("/settings");
+        h.settle();
+        h.park();
+        assert!(!app_nav().on_sessions());
+        let (before, depth) = (dial_generation(), h.depth());
+
+        restore_pro(&mut h);
+        pump_for(&mut h, 200, || {});
+        sheet_gone(&h);
+        assert_eq!((dial_generation(), h.depth()), (before, depth), "{name}");
+        assert_eq!(connected_endpoint().as_deref(), Some(A_ENDPOINT));
+    }
+}
+
+#[test]
+fn an_unlock_after_the_phone_home_unfolded_retries_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    for name in [B_HOST, "Add a server"] {
+        let mut h = free_phone_at_the_paywall(name);
+        h.window = TABLET;
+        support::reprovide_metrics(support::metrics_at(TABLET.width, TABLET.height));
+        h.settle();
+        h.park();
+        assert!(app_nav().on_sessions());
+        let (before, depth) = (dial_generation(), h.depth());
+
+        restore_pro(&mut h);
+        pump_for(&mut h, 200, || {});
+        assert_eq!((dial_generation(), h.depth()), (before, depth), "{name}");
+        assert_eq!(connected_endpoint().as_deref(), Some(A_ENDPOINT));
+    }
 }
 
 #[test]

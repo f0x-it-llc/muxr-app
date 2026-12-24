@@ -20,7 +20,7 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::sheet::{SheetHandle, show_scroll_sheet};
 use crate::ui::spacing;
 
-use super::sheet_title;
+use super::{sheet_title, shell_responsive};
 
 const CANCEL_LABEL: &str = "Cancel";
 const SUBMIT_LABEL: &str = "Create";
@@ -221,6 +221,10 @@ impl Component for NewSessionSheet {
     }
 
     fn build(&self, state: &mut NewSessionState) -> impl View<NewSessionState> {
+        // The other window class creates in its own dialog.
+        if shell_responsive().is_tablet() {
+            self.sheet.close();
+        }
         let can_submit = !state.name.trim().is_empty();
         let field = text_input(
             state.name.clone(),

@@ -60,7 +60,9 @@ pub(in crate::features::sessions::presentation) use new_session_dialog::{
     taken_backends,
 };
 pub(in crate::features::sessions::presentation) use notice_slot::{home_notice, notice_slot};
-pub(in crate::features::sessions::presentation) use server_sheet::phone_gate;
+pub(in crate::features::sessions::presentation) use server_sheet::{
+    ServerSheetEnv, open_server_sheet,
+};
 pub(in crate::features::sessions::presentation) use server_strip::{DOT, server_strip};
 
 const SHEET_TITLE_SIZE: f32 = 17.0;

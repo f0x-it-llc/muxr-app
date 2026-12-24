@@ -31,7 +31,7 @@ use crate::ui::spacing;
 
 use super::super::controllers::SessionsController;
 use super::super::pages::Actions;
-use super::sheet_title;
+use super::{sheet_title, shell_responsive};
 
 /// Design constants (Penpot 12 · Cockpit `agentPills`, `agentRows` and the dialog's title row).
 const TITLE_SIZE: f32 = 15.0;
@@ -439,6 +439,10 @@ impl Component for AgentsList {
     }
 
     fn build(&self, state: &mut AgentsListState) -> impl View<AgentsListState> {
+        // The other window class lists a session's agents on its own surfaces.
+        if shell_responsive().is_tablet() {
+            self.sheet.close();
+        }
         let Some(sessions) = self.sessions() else {
             self.sheet.close();
             return Either::Right(SizedBox::<AgentsListState>(None, None));
@@ -590,7 +594,11 @@ impl AgentsList {
         let (session_id, agent) = (placed.session_id, Rc::new(agent));
         let row = row.on_press(move |_: &mut AgentsListState| {
             let (actions, id, agent) = (actions.clone(), session_id.clone(), Rc::clone(&agent));
-            if sheet.close_then(move || actions.attach_agent(&id, &agent)) {
+            if sheet.close_then(move || {
+                if !actions.page_left() {
+                    actions.attach_agent(&id, &agent);
+                }
+            }) {
                 feedback::tick();
             }
         });

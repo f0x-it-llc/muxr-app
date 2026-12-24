@@ -26,6 +26,7 @@ const UNVERIFIED_DETAIL: &str = "Trust anyway is on for this server";
 const UNVERIFIED_ACTION: &str = "Details";
 const VIEW_ONLY: &str = "View only";
 const VIEW_ONLY_DETAIL: &str = "This token can watch but not type";
+const LINK_ACTION: &str = "Servers";
 const HEALTH_ACTION: &str = "Monitor";
 const UPDATE_ACTION: &str = "How";
 
@@ -44,7 +45,7 @@ pub(in crate::features::sessions::presentation) fn home_notice(
     let link = switcher.and_then(|switcher| {
         // A dial still inside the banner's delay stays silent, as the bar does.
         let offline = switcher.offline_host().filter(|_| !connecting);
-        link_notice(switcher.banner.get(), offline)
+        link_notice(switcher.banner.get(), offline, switcher.reconnecting())
     });
     let update = switcher.and_then(ServersSwitcherController::observe_update_notice);
     pick_notice(&[
@@ -56,16 +57,27 @@ pub(in crate::features::sessions::presentation) fn home_notice(
     ])
 }
 
-fn link_notice(banner: Option<ReconnectBanner>, offline: Option<String>) -> Option<HomeNotice> {
-    let title = |host: &str| NoticeSpec::new(NoticeTone::Link, format!("Reconnecting to {host}"));
-    match banner {
-        Some(ReconnectBanner::Connecting { host }) => Some(title(&host)),
-        Some(ref failed @ ReconnectBanner::Failed { ref host }) => {
-            Some(title(host).detail(failed.text()))
-        }
-        Some(ReconnectBanner::Connected) => None,
-        None => offline.map(|host| title(&host)),
+/// `reconnecting` is the only ground for saying so; a link nothing is bringing back says that, and
+/// offers the other servers.
+fn link_notice(
+    banner: Option<ReconnectBanner>,
+    offline: Option<String>,
+    reconnecting: bool,
+) -> Option<HomeNotice> {
+    let (host, failed) = match banner {
+        Some(ReconnectBanner::Connected) => return None,
+        Some(ReconnectBanner::Connecting { host }) => (host, false),
+        Some(ReconnectBanner::Failed { host }) => (host, true),
+        None => (offline?, false),
+    };
+    let lost = ReconnectBanner::Failed { host: host.clone() }.text();
+    if !reconnecting {
+        return Some(
+            NoticeSpec::new(NoticeTone::Link, lost).action(LINK_ACTION, pages::open_servers),
+        );
     }
+    let notice = NoticeSpec::new(NoticeTone::Link, format!("Reconnecting to {host}"));
+    Some(if failed { notice.detail(lost) } else { notice })
 }
 
 fn security_notice(trust: TrustMode) -> Option<HomeNotice> {
@@ -159,25 +171,40 @@ mod tests {
     }
 
     #[test]
-    fn the_link_notice_carries_the_failure_and_leaves_with_the_connection() {
+    fn the_link_notice_claims_a_reconnect_only_while_one_is_under_way() {
         let host = || "bravo.example".to_string();
-        let shown = |banner, offline| {
-            link_notice(banner, offline).map(|spec: HomeNotice| (spec.title, spec.detail))
+        let connecting = || Some(ReconnectBanner::Connecting { host: host() });
+        let failed = || Some(ReconnectBanner::Failed { host: host() });
+        let shown = |banner, offline, reconnecting| {
+            link_notice(banner, offline, reconnecting).map(|spec: HomeNotice| {
+                assert_eq!(spec.tone, NoticeTone::Link);
+                let action = spec.action.map(|action| action.label);
+                (spec.title, spec.detail, action)
+            })
         };
-        let title = "Reconnecting to bravo.example".to_string();
+        let dialing = "Reconnecting to bravo.example".to_string();
+        let lost = "Couldn't reach bravo.example".to_string();
+        let settled = Some((lost.clone(), None, Some("Servers".to_string())));
         assert_eq!(
-            shown(Some(ReconnectBanner::Connecting { host: host() }), None),
-            Some((title.clone(), None))
+            shown(connecting(), None, true),
+            Some((dialing.clone(), None, None))
         );
         assert_eq!(
-            shown(Some(ReconnectBanner::Failed { host: host() }), None),
-            Some((
-                title.clone(),
-                Some("Couldn't reach bravo.example".to_string())
-            ))
+            shown(failed(), None, true),
+            Some((dialing.clone(), Some(lost), None))
         );
-        assert_eq!(shown(None, Some(host())), Some((title, None)));
-        assert_eq!(shown(Some(ReconnectBanner::Connected), None), None);
-        assert_eq!(shown(None, None), None);
+        assert_eq!(
+            shown(None, Some(host()), true),
+            Some((dialing, None, None)),
+            "a retry is pending"
+        );
+        assert_eq!(shown(None, Some(host()), false), settled);
+        assert_eq!(shown(failed(), Some(host()), false), settled);
+        assert_eq!(shown(connecting(), Some(host()), false), settled);
+        for reconnecting in [true, false] {
+            let connected = Some(ReconnectBanner::Connected);
+            assert_eq!(shown(connected, None, reconnecting), None);
+            assert_eq!(shown(None, None, reconnecting), None);
+        }
     }
 }

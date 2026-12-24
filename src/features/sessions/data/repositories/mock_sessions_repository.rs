@@ -2,10 +2,12 @@
 //! An unknown id or blank name maps to `AppFailure::Internal`; a duplicate name maps to `AppFailure::Network`.
 //! A `Mutex<Vec<Session>>` keeps it `Send + Sync`; `MOCK_LATENCY` keeps the async path realistic.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
+
+use tokio::sync::oneshot;
 
 use crate::agents::{AgentSummary, PREVIEW_AGENT_MARKS, agent_sort_key};
 use crate::failure::AppFailure;
@@ -34,6 +36,23 @@ pub struct MockSessionsRepository {
     state_since: Mutex<HashMap<u32, u64>>,
     agent_rows: Mutex<HashMap<String, Vec<SessionAgent>>>,
     refuse_agents: AtomicBool,
+    agent_reads: AtomicUsize,
+    held_agents: Mutex<VecDeque<oneshot::Receiver<()>>>,
+    held_creates: Mutex<VecDeque<oneshot::Receiver<()>>>,
+}
+
+fn hold_next(queue: &Mutex<VecDeque<oneshot::Receiver<()>>>) -> oneshot::Sender<()> {
+    let (release, held) = oneshot::channel();
+    let mut queue = queue.lock().unwrap_or_else(|p| p.into_inner());
+    queue.push_back(held);
+    release
+}
+
+async fn wait_out_hold(queue: &Mutex<VecDeque<oneshot::Receiver<()>>>) {
+    let held = queue.lock().unwrap_or_else(|p| p.into_inner()).pop_front();
+    if let Some(held) = held {
+        let _ = held.await;
+    }
 }
 
 impl MockSessionsRepository {
@@ -44,6 +63,9 @@ impl MockSessionsRepository {
             state_since: Mutex::new(HashMap::new()),
             agent_rows: Mutex::new(HashMap::new()),
             refuse_agents: AtomicBool::new(false),
+            agent_reads: AtomicUsize::new(0),
+            held_agents: Mutex::default(),
+            held_creates: Mutex::default(),
         }
     }
 
@@ -78,6 +100,23 @@ impl MockSessionsRepository {
         self.refuse_agents.store(refuse, Ordering::SeqCst);
     }
 
+    /// Test seam: how many `list_agents` calls were made.
+    pub fn agent_reads_for_tests(&self) -> usize {
+        self.agent_reads.load(Ordering::SeqCst)
+    }
+
+    /// Test seam: the next `list_agents` reads its rows, then answers once the sender is used or
+    /// dropped.
+    pub fn hold_next_agents_for_tests(&self) -> oneshot::Sender<()> {
+        hold_next(&self.held_agents)
+    }
+
+    /// Test seam: the next `create_session` creates, then answers once the sender is used or
+    /// dropped.
+    pub fn hold_next_create_for_tests(&self) -> oneshot::Sender<()> {
+        hold_next(&self.held_creates)
+    }
+
     pub fn snapshot(&self) -> Vec<Session> {
         self.lock().clone()
     }
@@ -100,6 +139,36 @@ impl MockSessionsRepository {
             .find(|s| s.id == id)
             .unwrap_or_else(|| panic!("seed_agents_for_tests: no session with id {id:?}"));
         session.agents = agents;
+    }
+
+    fn agents_now(&self, session_id: &str) -> Result<Vec<SessionAgent>, AppFailure> {
+        if self.refuse_agents.load(Ordering::SeqCst) {
+            return Err(AppFailure::Network("list_agents refused".to_string()));
+        }
+        let seeded = self
+            .agent_rows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(session_id)
+            .cloned();
+        if let Some(rows) = seeded {
+            return Ok(rows);
+        }
+        let agents = self
+            .snapshot()
+            .iter()
+            .find(|session| session.id == session_id)
+            .and_then(|session| session.agents.as_ref())
+            .is_some_and(|summary| !summary.is_empty());
+        Ok(if agents && session_id == SEEDED_HERDR_ID {
+            let state_since = self
+                .state_since
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            seed_herdr_agents(&state_since)
+        } else {
+            Vec::new()
+        })
     }
 
     /// Recovers a poisoned lock so one panicking test does not cascade.
@@ -467,34 +536,11 @@ impl SessionsRepository for MockSessionsRepository {
     }
 
     async fn list_agents(&self, session_id: String) -> Result<Vec<SessionAgent>, AppFailure> {
+        self.agent_reads.fetch_add(1, Ordering::SeqCst);
         clean_signals::time::sleep(MOCK_LATENCY).await;
-        if self.refuse_agents.load(Ordering::SeqCst) {
-            return Err(AppFailure::Network("list_agents refused".to_string()));
-        }
-        let seeded = self
-            .agent_rows
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&session_id)
-            .cloned();
-        if let Some(rows) = seeded {
-            return Ok(rows);
-        }
-        let agents = self
-            .snapshot()
-            .iter()
-            .find(|session| session.id == session_id)
-            .and_then(|session| session.agents.as_ref())
-            .is_some_and(|summary| !summary.is_empty());
-        Ok(if agents && session_id == SEEDED_HERDR_ID {
-            let state_since = self
-                .state_since
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            seed_herdr_agents(&state_since)
-        } else {
-            Vec::new()
-        })
+        let answer = self.agents_now(&session_id);
+        wait_out_hold(&self.held_agents).await;
+        answer
     }
 
     async fn list_clients(&self, session_id: String) -> Result<Vec<SessionClient>, AppFailure> {

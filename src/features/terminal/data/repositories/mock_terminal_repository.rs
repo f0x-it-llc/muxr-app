@@ -2,10 +2,12 @@
 //! recorded; selection, focus and the pane verbs move the store. The `*_for_tests` seams are
 //! process-global, so only a serialized suite may use them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use tokio::sync::oneshot;
 
 use crate::agents::PREVIEW_AGENT_MARKS;
 use crate::failure::AppFailure;
@@ -324,6 +326,35 @@ static PANE_TEXT_IN_CALLS: AtomicUsize = AtomicUsize::new(0);
 /// Makes `write_to_pane` answer a refused ack (`ok: false`) until cleared.
 pub fn refuse_pane_writes_for_tests(refuse: bool) {
     REFUSE_PANE_WRITES.store(refuse, Ordering::SeqCst);
+}
+
+type Holds = Mutex<VecDeque<oneshot::Receiver<()>>>;
+
+static HELD_PANE_WRITES: Holds = Mutex::new(VecDeque::new());
+static HELD_PANE_READS: Holds = Mutex::new(VecDeque::new());
+
+fn hold_next(queue: &Holds) -> oneshot::Sender<()> {
+    let (release, held) = oneshot::channel();
+    let mut queue = queue.lock().unwrap_or_else(|p| p.into_inner());
+    queue.push_back(held);
+    release
+}
+
+async fn wait_out_hold(queue: &Holds) {
+    let held = queue.lock().unwrap_or_else(|p| p.into_inner()).pop_front();
+    if let Some(held) = held {
+        let _ = held.await;
+    }
+}
+
+/// The next `write_to_pane` is logged, then answers once the sender is used or dropped.
+pub fn hold_next_pane_write_for_tests() -> oneshot::Sender<()> {
+    hold_next(&HELD_PANE_WRITES)
+}
+
+/// The next `pane_text_in` is logged, then answers once the sender is used or dropped.
+pub fn hold_next_pane_read_for_tests() -> oneshot::Sender<()> {
+    hold_next(&HELD_PANE_READS)
 }
 
 /// How many `pane_text_in` reads were made since the last clear.
@@ -875,6 +906,7 @@ impl TerminalRepository for MockTerminalRepository {
             "write_to_pane",
             format!("{session}:{pane_id}:{is_plugin}:{bytes}"),
         );
+        wait_out_hold(&HELD_PANE_WRITES).await;
         if REFUSE_PANE_WRITES.load(Ordering::SeqCst) {
             return Err(AppFailure::Network(
                 "unsupported: this backend takes no writes".to_string(),
@@ -893,6 +925,7 @@ impl TerminalRepository for MockTerminalRepository {
         clean_signals::time::sleep(MOCK_LATENCY).await;
         PANE_TEXT_IN_CALLS.fetch_add(1, Ordering::SeqCst);
         log_verb("pane_text_in", format!("{session}:{pane_id}:{is_plugin}"));
+        wait_out_hold(&HELD_PANE_READS).await;
         if is_plugin {
             return Err(AppFailure::Network(
                 "unsupported: a plugin pane has no text".to_string(),
