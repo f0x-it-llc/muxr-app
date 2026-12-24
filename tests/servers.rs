@@ -34,6 +34,8 @@ use muxr::features::servers::presentation::controller::{
     ReconnectBanner, ServersSwitcherController, SwitchGate, peer_endpoints,
     set_retry_backoff_for_tests,
 };
+use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_DEV_ID;
+use muxr::features::sessions::di::recency_repository;
 use muxr::features::sessions::presentation::controllers::snapshots_built_for_tests;
 use muxr::routes::app_nav;
 use muxr::ui::toasts::app_toasts;
@@ -952,6 +954,67 @@ fn forgetting_a_row_drops_its_snapshot() {
         !last_seen.snapshot().contains_key(B_ENDPOINT),
         "B's remembered page went with its row"
     );
+}
+
+fn block_on_ready<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a current-thread runtime")
+        .block_on(future)
+}
+
+/// The servers a session open is stored for.
+fn servers_with_opens() -> Vec<&'static str> {
+    let store = recency_repository().expect("the app provides the recency store");
+    [A_ENDPOINT, B_ENDPOINT, C_ENDPOINT]
+        .into_iter()
+        .filter(|endpoint| !block_on_ready(store.load(endpoint)).is_empty())
+        .collect()
+}
+
+fn store_an_open_on_each_server() {
+    let store = recency_repository().expect("the app provides the recency store");
+    for endpoint in [A_ENDPOINT, B_ENDPOINT, C_ENDPOINT] {
+        block_on_ready(store.touch(endpoint, SEEDED_DEV_ID, 1));
+    }
+    assert_eq!(servers_with_opens().len(), 3);
+}
+
+#[test]
+fn a_lock_clears_the_session_opens_of_every_server() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = open_pro_stage(TrustMode::System, true);
+    store_an_open_on_each_server();
+
+    switcher().lock_with(|_| {});
+    h.pump_until(|_| servers_with_opens().is_empty());
+}
+
+#[test]
+fn a_lock_from_elsewhere_clears_the_session_opens_at_the_next_strip() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = open_pro_stage(TrustMode::System, true);
+    store_an_open_on_each_server();
+
+    expect_keyring().lock();
+    switcher().refresh_faces();
+    h.pump_until(|_| servers_with_opens().is_empty());
+}
+
+#[test]
+fn forgetting_a_saved_server_clears_its_session_opens_alone() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = open_pro_stage(TrustMode::System, true);
+    store_an_open_on_each_server();
+
+    expect_saved_servers()
+        .remove(B_ENDPOINT)
+        .expect("the mock store never fails");
+    switcher().refresh_faces();
+    h.pump_until(|_| servers_with_opens() == [A_ENDPOINT, C_ENDPOINT]);
 }
 
 fn tap_b_with_a_held_dial(h: &mut Harness) -> HeldDial {

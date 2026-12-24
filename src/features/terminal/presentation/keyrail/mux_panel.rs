@@ -18,6 +18,7 @@ use frust::{
 };
 
 use crate::features::terminal::domain::entities::SplitDirection;
+use crate::ui::feedback;
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::Palette;
 use crate::ui::spacing;
@@ -200,7 +201,10 @@ pub(super) fn fire(rail: &KeyRail, target: &Target) {
     };
     let controller = Arc::clone(&actions.controller);
     let act = match target {
-        Target::Tab { key, .. } => {
+        Target::Tab { key, active, .. } => {
+            if !active {
+                feedback::tick();
+            }
             let key = key.clone();
             spawn_local(async move {
                 controller.switch_tab(key).await;
@@ -295,12 +299,7 @@ fn style(theme: &Theme, size: f32, weight: FontWeight, color: Color) -> TextStyl
         .with_color(color)
 }
 
-fn face<State: 'static>(
-    target: &Target,
-    theme: &Theme,
-    colors: &Palette,
-    on_amber: Color,
-) -> AnyView<State> {
+fn face<State: 'static>(target: &Target, theme: &Theme, colors: &Palette) -> AnyView<State> {
     match target {
         Target::Tab {
             index,
@@ -309,7 +308,7 @@ fn face<State: 'static>(
             ..
         } => {
             let (fill, ink) = if *active {
-                (colors.amber, on_amber)
+                (colors.on_selected, colors.surface)
             } else {
                 (colors.raised, colors.fg_dim)
             };
@@ -349,11 +348,10 @@ fn face<State: 'static>(
 pub(super) fn mux_panel<State: 'static>(rail: &KeyRail, theme: &Theme) -> Option<AnyView<State>> {
     let actions = rail.mux.as_ref()?;
     let colors = Palette::from_theme(theme);
-    let on_amber = theme.scheme().on_primary;
     let targets = targets(actions);
     let faces = targets
         .iter()
-        .map(|target| face(target, theme, &colors, on_amber))
+        .map(|target| face(target, theme, &colors))
         .collect();
     Some(any(PanelView {
         targets,
@@ -362,8 +360,8 @@ pub(super) fn mux_panel<State: 'static>(rail: &KeyRail, theme: &Theme) -> Option
             card: colors.raised,
             outline: colors.outline,
             cell: colors.base,
-            active: colors.amber_faint,
-            active_border: colors.amber_border,
+            active: colors.selected,
+            active_border: colors.selected_border,
             danger_border: colors.error.with_alpha(DANGER_BORDER),
             press: colors.amber.with_alpha(PRESS_WASH),
             shadow: Color::BLACK.with_alpha(POP_SHADOW_ALPHA),

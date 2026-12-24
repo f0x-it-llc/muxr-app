@@ -19,6 +19,7 @@ use frust_glyph::{BadgeVariant, badge, tooltip};
 
 use crate::features::terminal::domain::entities::{PaneEntry, Space, TabEntry};
 use crate::features::terminal::domain::feed::LinkStatus;
+use crate::ui::feedback;
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::spacing;
@@ -198,7 +199,7 @@ pub(crate) fn mini_rail<State: 'static>(
     let colors = Palette::from_theme(&theme);
     let mark = |source: IconData, label: &str, active: bool, press: Rc<dyn Fn(&mut State)>| {
         let (fill, ink) = if active {
-            (colors.amber_faint, colors.amber)
+            (colors.selected, colors.on_selected)
         } else {
             (colors.base, colors.fg_dim)
         };
@@ -241,7 +242,12 @@ pub(crate) fn mini_rail<State: 'static>(
                 badge(tab.index.to_string(), variant),
             )),
         )
-        .on_tap(move |state: &mut State| open(state, &target));
+        .on_tap(move |state: &mut State| {
+            if !active {
+                feedback::tick();
+            }
+            open(state, &target)
+        });
         let cell = labelled_button(tab.label.clone(), cell);
         items.push(any(tooltip(cell, tab.label.clone())));
     }

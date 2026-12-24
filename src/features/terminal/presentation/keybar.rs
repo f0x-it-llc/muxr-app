@@ -21,8 +21,9 @@ use crate::responsive::WidthBand;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::spacing;
 
+use super::keyrail::tick_sent;
 use super::term::input::BarKey;
-use super::term::{InputSeam, ModifierLatch};
+use super::term::{InputSeam, LatchState, ModifierLatch};
 use super::widgets::card::CardInk;
 
 const CAP_RADIUS: f64 = 8.0;
@@ -79,6 +80,14 @@ fn arrow_mark(key: BarKey) -> Option<IconSource> {
     }
 }
 
+fn locked(key: BarKey, latch: ModifierLatch) -> bool {
+    match key {
+        BarKey::Ctrl => latch.ctrl == LatchState::Locked,
+        BarKey::Alt => latch.alt == LatchState::Locked,
+        _ => false,
+    }
+}
+
 /// The soft keyboard's height: a band pads its foot by it, which keeps the grid above the keyboard.
 pub(super) fn keyboard_inset() -> f64 {
     frust::use_context::<WindowInsets>()
@@ -117,7 +126,10 @@ pub fn tablet_key_bar<State: 'static>(
             row.push(inflexible(SizedBox::<State>(Some(spacing::TIGHT), None)));
         }
         let cap = if key == BarKey::Fn {
-            let toggle = Rc::new(move |_state: &mut State| fn_row.set(!fn_row.get_untracked()));
+            let toggle = Rc::new(move |_state: &mut State| {
+                crate::ui::feedback::tick();
+                fn_row.set(!fn_row.get_untracked());
+            });
             kit.toggle_cap(key, TABLET_CAP, fn_open, toggle)
         } else {
             kit.cap(key, TABLET_CAP)
@@ -220,7 +232,7 @@ impl<'a> Kit<'a> {
         let pressed_seam = self.seam.clone();
         // Via `press_bar_key`, never hand-rolled: it holds the read-only gate.
         let on_press = Rc::new(move |_state: &mut State| {
-            pressed_seam.press_bar_key(key);
+            tick_sent(pressed_seam.press_bar_key(key).as_ref());
         });
         self.view(key, shape, key.armed(self.latch), key.is_latch(), on_press)
     }
@@ -244,8 +256,10 @@ impl<'a> Kit<'a> {
         on_press: Rc<dyn Fn(&mut State)>,
     ) -> KeyCapView<State> {
         let colors = &self.colors;
-        let (fill, border, ink) = if armed {
-            (colors.amber_faint, colors.amber_border, colors.amber)
+        let (fill, border, ink) = if locked(key, self.latch) {
+            (colors.on_selected, colors.on_selected, colors.surface)
+        } else if armed {
+            (colors.selected, colors.on_selected, colors.on_selected)
         } else if key.is_danger() {
             (
                 colors.raised,

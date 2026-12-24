@@ -29,6 +29,7 @@ use crate::features::settings::domain::use_cases::{
     CreateToken, ListTokens, LoadPreferences, RevokeToken, UpdateAppearance, UpdatePollPrefs,
     UpdateTheme, UpdateWorkbenchPrefs,
 };
+use crate::ui::feedback;
 use crate::ui::themes;
 use crate::ui::toasts::app_toasts;
 
@@ -716,7 +717,7 @@ impl AppSettingsController {
             .await
         {
             self.appearance.set(prefs.appearance);
-            self.poll.set(prefs.poll);
+            self.publish_poll(prefs.poll);
         }
         self.loaded.set(true);
     }
@@ -754,8 +755,13 @@ impl AppSettingsController {
             .run(&self.update_poll_prefs, prefs, RunOptions::default())
             .await
         {
-            self.poll.set(stored);
+            self.publish_poll(stored);
         }
+    }
+
+    fn publish_poll(&self, prefs: PollPrefs) {
+        feedback::set_feedback(prefs.touch_feedback, prefs.bell_notifications);
+        self.poll.set(prefs);
     }
 
     /// The stored value on success, which the caller publishes to the live workbench: the screen
@@ -1536,6 +1542,7 @@ mod tests {
         let poll = PollPrefs {
             bell_notifications: false,
             layout_refresh_secs: 10,
+            touch_feedback: false,
         };
         block_on(c.set_poll_prefs(poll));
         assert_eq!(c.poll_untracked(), poll);
@@ -1566,6 +1573,7 @@ mod tests {
         block_on(c.set_poll_prefs(PollPrefs {
             layout_refresh_secs: 5,
             bell_notifications: false,
+            touch_feedback: true,
         }));
 
         block_on(c.refresh());

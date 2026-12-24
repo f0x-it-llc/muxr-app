@@ -446,8 +446,9 @@ fn clients_card(session: &Session, colors: &Palette) -> impl View<SessionsState>
         let dot = colored_box::<SessionsState>()
             .size(CLIENT_DOT, CLIENT_DOT)
             .radius(RADIUS_FULL)
-            .fill(colors.amber);
-        let mark = text(THIS_DEVICE).style(inked(&theme.type_scale.label_large, colors.amber));
+            .fill(colors.on_selected);
+        let mark =
+            text(THIS_DEVICE).style(inked(&theme.type_scale.label_large, colors.on_selected));
         lines = lines.child(centered_row(vec![inflexible(dot), inflexible(mark)]).gap(CHIP_GAP));
     }
     lines = lines.child(text(line).style(inked(&theme.type_scale.label_small, colors.fg_dim)));
@@ -561,7 +562,7 @@ fn pane_pills(
 fn pane_pill(id: &str, tab: u32, pane: &PaneSummary, colors: &Palette) -> impl View<SessionsState> {
     let theme = active_theme();
     let (fill, border, ink) = if pane.focused {
-        (colors.amber_faint, colors.amber_border, colors.amber)
+        (colors.selected, colors.selected_border, colors.on_selected)
     } else {
         (colors.surface, colors.outline, colors.fg_muted)
     };

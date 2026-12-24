@@ -29,6 +29,9 @@ const OUTLINE: f32 = 0.30;
 const OUTLINE_VARIANT: f32 = 0.14;
 
 const ROLE_MIN_CONTRAST: f64 = 3.0;
+const WARNING_TRIGGER_CONTRAST: f64 = 1.25;
+const WARNING_TARGET_CONTRAST: f64 = 1.6;
+const WARNING_TO_ERROR: f32 = 0.35;
 const FLOOR_STEPS: u8 = 10;
 const FLOOR_STEP: f32 = 1.0 / FLOOR_STEPS as f32;
 const FIXED_DIM_TO_PAGE: f32 = 0.35;
@@ -107,6 +110,7 @@ struct Derivation {
     page: Color,
     surface: Color,
     ansi: [Color; 16],
+    mode: ThemeMode,
 }
 
 impl Derivation {
@@ -123,6 +127,38 @@ impl Derivation {
             .map(|step| mix(color, self.fg, f32::from(step) * FLOOR_STEP))
             .find(|mixed| contrast(*mixed, self.page) >= ROLE_MIN_CONTRAST)
             .unwrap_or(self.fg)
+    }
+
+    /// Slot 3, re-derived only when it would read as one colour with `primary`. Every candidate
+    /// keeps the page floor; if none reaches the target, the farthest one wins.
+    fn warning(&self, primary: Color) -> Color {
+        let preferred = self.floor(3);
+        let mut best = (preferred, contrast(preferred, primary));
+        if best.1 >= WARNING_TRIGGER_CONTRAST {
+            return preferred;
+        }
+        let yellow = self.ansi[3];
+        let deeper = match self.mode {
+            ThemeMode::Dark => Color::BLACK,
+            ThemeMode::Light => Color::WHITE,
+        };
+        let ladder = |end: Color| {
+            (1..=FLOOR_STEPS).map(move |step| mix(yellow, end, f32::from(step) * FLOOR_STEP))
+        };
+        let candidates = [self.ansi[11], mix(yellow, self.floor(1), WARNING_TO_ERROR)]
+            .into_iter()
+            .chain(ladder(self.fg))
+            .chain(ladder(deeper));
+        for candidate in candidates.filter(|c| contrast(*c, self.page) >= ROLE_MIN_CONTRAST) {
+            let ratio = contrast(candidate, primary);
+            if ratio >= WARNING_TARGET_CONTRAST {
+                return candidate;
+            }
+            if ratio > best.1 {
+                best = (candidate, ratio);
+            }
+        }
+        best.0
     }
 
     fn on(&self, color: Color) -> Color {
@@ -185,9 +221,9 @@ fn surfaces(mode: ThemeMode, bg: Color, fg: Color) -> Surfaces {
     }
 }
 
-fn status_colors(d: &Derivation) -> StatusColors {
+fn status_colors(d: &Derivation, primary: Color) -> StatusColors {
     let success = d.role(d.floor(2));
-    let warning = d.role(d.floor(3));
+    let warning = d.role(d.warning(primary));
     let info = d.role(d.floor(6));
     StatusColors {
         success: success.color,
@@ -320,9 +356,10 @@ fn community_theme(spec: &ThemeSpec, base: Theme) -> Theme {
         page: s.low,
         surface: s.surface,
         ansi: spec.ansi.map(rgb),
+        mode: spec.mode,
     };
     let scheme = color_scheme(&d, &s, d.floor(usize::from(spec.accent)));
-    let status = status_colors(&d);
+    let status = status_colors(&d, scheme.primary);
     let brightness = match spec.mode {
         ThemeMode::Dark => Brightness::Dark,
         ThemeMode::Light => Brightness::Light,

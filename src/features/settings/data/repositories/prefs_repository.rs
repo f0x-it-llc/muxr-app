@@ -20,6 +20,7 @@ const KEY_LAYOUT_REFRESH_SECONDS: &str = "pref_layout_refresh_seconds";
 const KEY_FONT_SIZE: &str = "pref_font_size";
 const KEY_CURSOR_STYLE: &str = "pref_cursor_style";
 const KEY_BELL_NOTIFICATIONS: &str = "pref_bell_notifications";
+const KEY_TOUCH_FEEDBACK: &str = "pref_touch_feedback";
 const KEY_FONT_FAMILY: &str = "pref_font_family";
 const KEY_THEME_ID: &str = "pref_theme_id";
 const KEY_PANE_GAP: &str = "pref_pane_gap";
@@ -75,6 +76,23 @@ impl PrefsRepository {
     pub fn stored_theme_id(&self) -> String {
         read_theme_id(&self.store)
     }
+
+    /// `(touch, bell)`, synchronous so the haptic gate is right before the first tap.
+    pub fn stored_feedback(&self) -> (bool, bool) {
+        let defaults = Preferences::defaults().poll;
+        let read = |key: &str, fallback: bool| self.store.get_bool(key).unwrap_or(fallback);
+        (
+            read(KEY_TOUCH_FEEDBACK, defaults.touch_feedback),
+            read(KEY_BELL_NOTIFICATIONS, defaults.bell_notifications),
+        )
+    }
+
+    pub fn over_store_for_tests(store: SharedPreferences) -> Self {
+        Self {
+            store,
+            workbench_writes: Arc::default(),
+        }
+    }
 }
 
 /// A missing or blank value is the default; an id the catalogue does not know is kept as stored.
@@ -129,6 +147,7 @@ fn clamp_poll(prefs: PollPrefs) -> PollPrefs {
     PollPrefs {
         layout_refresh_secs: prefs.layout_refresh_secs.max(MIN_LAYOUT_REFRESH_SECS),
         bell_notifications: prefs.bell_notifications,
+        touch_feedback: prefs.touch_feedback,
     }
 }
 
@@ -263,10 +282,7 @@ impl PreferencesRepository for PrefsRepository {
             .map(|value| value.max(MIN_LAYOUT_REFRESH_SECS))
             .unwrap_or(defaults.poll.layout_refresh_secs);
 
-        let bell_notifications = self
-            .store
-            .get_bool(KEY_BELL_NOTIFICATIONS)
-            .unwrap_or(defaults.poll.bell_notifications);
+        let (touch_feedback, bell_notifications) = self.stored_feedback();
 
         Ok(Preferences {
             appearance: AppearancePrefs {
@@ -280,6 +296,7 @@ impl PreferencesRepository for PrefsRepository {
             poll: PollPrefs {
                 layout_refresh_secs,
                 bell_notifications,
+                touch_feedback,
             },
             workbench: read_workbench(&self.store),
         })
@@ -317,6 +334,9 @@ impl PreferencesRepository for PrefsRepository {
             }
             if let Err(err) = store.set_bool(KEY_BELL_NOTIFICATIONS, clamped.bell_notifications) {
                 log::warn!("preferences: failed to persist bell notifications: {err}");
+            }
+            if let Err(err) = store.set_bool(KEY_TOUCH_FEEDBACK, clamped.touch_feedback) {
+                log::warn!("preferences: failed to persist touch feedback: {err}");
             }
         });
         Ok(clamped)
@@ -430,10 +450,7 @@ mod tests {
     }
 
     fn over(store: &SharedPreferences) -> PrefsRepository {
-        PrefsRepository {
-            store: store.clone(),
-            workbench_writes: Arc::default(),
-        }
+        PrefsRepository::over_store_for_tests(store.clone())
     }
 
     fn loaded_theme_id(store: &SharedPreferences) -> String {
@@ -769,6 +786,7 @@ mod tests {
         let clamped = clamp_poll(PollPrefs {
             layout_refresh_secs: 0,
             bell_notifications: false,
+            touch_feedback: true,
         });
         assert_eq!(clamped.layout_refresh_secs, MIN_LAYOUT_REFRESH_SECS);
         assert!(!clamped.bell_notifications, "left alone");
@@ -779,6 +797,7 @@ mod tests {
         let clamped = clamp_poll(PollPrefs {
             layout_refresh_secs: 10,
             bell_notifications: true,
+            touch_feedback: true,
         });
         assert_eq!(clamped.layout_refresh_secs, 10);
     }

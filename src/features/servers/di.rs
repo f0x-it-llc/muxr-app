@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use frust::{NavigatorController, provide_context, use_context};
+use frust::{NavigatorController, provide_context, spawn_local, use_context};
 use frust_glyph::SwitcherBack;
 
 use super::data::{MockLastSeenStore, PrefsLastSeenStore};
@@ -29,6 +29,7 @@ use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
 use crate::features::pro::presentation::UpgradeContext;
 use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
+use crate::features::sessions::di::{clear_recency, forget_server_recency};
 use crate::routes::app_nav;
 
 /// The close ramp (320 ms, 120 ms under reduced motion) keeps painting peer cards after close; the component drops any peer the next view omits at once.
@@ -131,7 +132,8 @@ struct Persistence {
 }
 
 /// What each server last showed. Backed by a [`LastSeenStore`] when one is attached: loaded once,
-/// written through (debounced) and purged on `retain`/`clear`.
+/// written through (debounced) and purged on `retain`/`clear`, which also purge the recorded
+/// session opens.
 #[derive(Clone, Default)]
 pub struct LastSeenHandle {
     seen: Arc<Mutex<LastSeen>>,
@@ -254,6 +256,9 @@ impl LastSeenHandle {
                 }
                 kept
             });
+        for endpoint in &dropped {
+            forget_server_recency(endpoint);
+        }
         let Some(persistence) = &self.persistence else {
             return;
         };
@@ -269,6 +274,7 @@ impl LastSeenHandle {
     }
 
     pub fn clear(&self) {
+        clear_recency();
         let Some(persistence) = &self.persistence else {
             self.seen
                 .lock()
@@ -336,9 +342,15 @@ pub fn provide_last_seen() -> LastSeenHandle {
                 .and_then(|saved| saved.list().ok())
                 .map(|rows| rows.iter().map(|row| row.endpoint()).collect());
             LastSeenHandle::with_store(store, |endpoint| {
-                saved
+                let kept = saved
                     .as_ref()
-                    .is_none_or(|rows| rows.iter().any(|row| row == endpoint))
+                    .is_none_or(|rows| rows.iter().any(|row| row == endpoint));
+                if !kept {
+                    // The sessions feature is provided after this one, so the purge waits a turn.
+                    let endpoint = endpoint.to_string();
+                    spawn_local(async move { forget_server_recency(&endpoint) });
+                }
+                kept
             })
         }
         None => LastSeenHandle::new(),

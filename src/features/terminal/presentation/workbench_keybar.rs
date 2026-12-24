@@ -17,7 +17,7 @@ use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme};
 
 use super::keybar::{band_backdrop_over, keyboard_inset};
-use super::keyrail::{KeyRail, KeyView, NUB_SLOT, Press, nub_with_strip};
+use super::keyrail::{KeyRail, KeyView, NUB_SLOT, Press, nub_with_strip, tick_sent};
 use super::term::chip::system_clipboard_source;
 use super::term::{BarKey, InputSeam, LatchState, Modifier, RailKey};
 use super::widgets::card::CardInk;
@@ -154,7 +154,6 @@ impl Cap {
 struct Kit<'a> {
     theme: Theme,
     colors: Palette,
-    on_amber: Color,
     seam: &'a InputSeam,
     keyboard_down: bool,
 }
@@ -176,8 +175,8 @@ impl Kit<'_> {
         match look {
             Look::Rest if danger => (colors.raised, colors.error.with_alpha(0.35), colors.error),
             Look::Rest => (colors.raised, colors.outline, colors.fg),
-            Look::Once | Look::On => (colors.amber_faint, colors.amber, colors.amber),
-            Look::Locked => (colors.amber, colors.amber, self.on_amber),
+            Look::Once | Look::On => (colors.selected, colors.on_selected, colors.on_selected),
+            Look::Locked => (colors.on_selected, colors.on_selected, colors.surface),
         }
     }
 
@@ -229,21 +228,21 @@ impl Kit<'_> {
     fn bar_key(&self, key: BarKey) -> Press {
         let seam = self.seam.clone();
         Rc::new(move || {
-            seam.press_bar_key(key);
+            tick_sent(seam.press_bar_key(key).as_ref());
         })
     }
 
     fn latch(&self, modifier: Modifier) -> Press {
         let seam = self.seam.clone();
         Rc::new(move || {
-            seam.cycle_latch(modifier);
+            tick_sent(seam.cycle_latch(modifier).as_ref());
         })
     }
 
     fn chord(&self, letter: char) -> Press {
         let seam = self.seam.clone();
         Rc::new(move || {
-            seam.press_rail_key(RailKey::Chord(letter));
+            tick_sent(seam.press_rail_key(RailKey::Chord(letter)).as_ref());
         })
     }
 
@@ -252,7 +251,7 @@ impl Kit<'_> {
         let source = system_clipboard_source();
         Rc::new(move || {
             if let Some(clip) = source() {
-                seam.paste(&clip);
+                tick_sent(seam.paste(&clip).as_ref());
             }
         })
     }
@@ -312,7 +311,6 @@ pub fn workbench_key_bar<State: 'static>(
     let theme = active_theme();
     let kit = Kit {
         colors: Palette::from_theme(&theme),
-        on_amber: theme.scheme().on_primary,
         theme,
         seam,
         keyboard_down: !keyboard_up,
@@ -343,7 +341,10 @@ pub fn workbench_key_bar<State: 'static>(
     ));
     items.push(kit.separator());
 
-    let toggle = Rc::new(move || fn_row.set(!fn_row.get_untracked()));
+    let toggle = Rc::new(move || {
+        crate::ui::feedback::tick();
+        fn_row.set(!fn_row.get_untracked());
+    });
     let fn_look = if fn_open { Look::On } else { Look::Rest };
     items.push(kit.key(Cap::new("Function keys", "fn").latched(fn_look), toggle));
     if fn_open {

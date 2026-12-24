@@ -42,12 +42,13 @@ use muxr::features::terminal::presentation::controller::{
     TerminalController, fail_next_tab_list_for_tests, set_create_settle_for_tests,
 };
 use muxr::features::terminal::presentation::keyrail::{
-    CELL_HEIGHT, PANEL_MARGIN, RAIL_HEIGHT, TAB_CHIP_HEIGHT,
+    CELL_HEIGHT, CHORD_CHIP_MIN_WIDTH, PANEL_MARGIN, RAIL_HEIGHT, TAB_CHIP_HEIGHT,
 };
 use muxr::features::terminal::presentation::pages::{
     debug_controller, debug_grid_hooks, debug_live_probe, open_terminal_menu, terminal_page,
 };
 use muxr::routes::{BarAction, app_nav, install_app_router, route_meta};
+use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
 
@@ -586,14 +587,14 @@ fn tree_pane_rows(scene: &RecScene) -> Vec<(Point, Size)> {
     candidates
 }
 
-/// A focused row's whole fill is the theme's `amber_faint` wash.
+/// A focused row's whole fill is the theme's selection fill.
 fn tree_focused_row(scene: &RecScene) -> Option<usize> {
     let colors = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline());
     let rows = tree_pane_rows(scene);
     scene
         .rounded_fills
         .iter()
-        .filter(|(_, size, r, color)| pill(*r, size) && *color == colors.amber_faint)
+        .filter(|(_, size, r, color)| pill(*r, size) && *color == colors.selected)
         .find_map(|(origin, size, _, _)| rows.iter().position(|row| same(row, &(*origin, *size))))
 }
 
@@ -2908,7 +2909,10 @@ fn chord_chips(scene: &RecScene) -> usize {
     let raised = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline()).raised;
     rounded_in(scene, raised)
         .iter()
-        .filter(|(_, size, _)| (size.height - CHIP_HEIGHT).abs() < EPSILON)
+        .filter(|(_, size, _)| {
+            (size.height - CHIP_HEIGHT).abs() < EPSILON
+                && size.width >= CHORD_CHIP_MIN_WIDTH - EPSILON
+        })
         .count()
 }
 
@@ -4347,4 +4351,60 @@ fn zoom_and_float_are_offered_on_zellij_and_tmux_and_not_on_herdr_or_rex() {
         }
         h.unmount_screen();
     }
+}
+
+fn felt() -> usize {
+    let felt = recorded_feedback_for_tests().len();
+    use_recording_feedback_for_tests();
+    felt
+}
+
+#[test]
+fn a_mux_panel_chip_is_felt_only_when_it_changes_the_tab() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_session(SESSION_ID);
+    h.raise_rail(false);
+    h.open_panel();
+    use_recording_feedback_for_tests();
+
+    h.tap_cell(DEVBOX_CHIP);
+    assert_eq!(felt(), 0, "already the current tab");
+    h.tap_cell(BTOP_CHIP);
+    assert_eq!(felt(), 1);
+}
+
+#[test]
+fn a_tree_tap_is_felt_only_when_it_leaves_the_current_tab() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount();
+
+    let (_, opened) = h.open_sheet();
+    use_recording_feedback_for_tests();
+    h.tap(center(tree_pane_rows(&opened)[1]));
+    assert_eq!(felt(), 0, "a pane of the current tab");
+    h.pump_until_closed("the sheet to close", |h| h.depth() == REST_DEPTH);
+
+    h.open_sheet();
+    use_recording_feedback_for_tests();
+    h.tap(h.value_point("btop"));
+    let browsed = h.settle();
+    assert_eq!(felt(), 0, "a tab row only browses");
+    h.tap(center(tree_pane_rows(&browsed)[0]));
+    assert_eq!(felt(), 1);
+}
+
+#[test]
+fn a_mini_rail_tab_cell_is_felt_only_when_it_changes_the_tab() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = mount_tablet(SESSION_ID, TABLET_COLLAPSED);
+    h.frame();
+    use_recording_feedback_for_tests();
+
+    h.tap_label("devbox");
+    assert_eq!(felt(), 0, "already the current tab");
+    h.tap_label("lumen-api");
+    assert_eq!(felt(), 1);
 }

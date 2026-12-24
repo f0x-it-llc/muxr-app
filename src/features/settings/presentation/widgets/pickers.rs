@@ -14,6 +14,7 @@ use frust::{
 };
 
 use crate::AppState;
+use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
@@ -171,6 +172,41 @@ impl Widget for WidenedWidget {
     }
 }
 
+/// A picker row's face. A selected one is the neutral fill inside a one-px selection border,
+/// bled to the sheet's edges: the sheet panel is as raised as the fill, so the border carries it.
+pub(super) fn pick_face<S: 'static, V: View<S>>(
+    row: V,
+    selected: bool,
+    ruled: bool,
+    radius: f64,
+    colors: &Palette,
+) -> impl View<S> + use<S, V> {
+    let (border, fill) = if selected {
+        (colors.selected_border, colors.selected)
+    } else {
+        (Color::TRANSPARENT, Color::TRANSPARENT)
+    };
+    let face = rounded_fill(
+        Padding(
+            EdgeInsets::symmetric(PICK_PAD_X, PICK_PAD_Y - HAIRLINE),
+            row,
+        ),
+        fill,
+        radius - HAIRLINE,
+    )
+    .bleed(PICK_BLEED - HAIRLINE);
+    let mut outer = rounded_fill(
+        Padding(EdgeInsets::symmetric(0.0, HAIRLINE), face),
+        border,
+        radius,
+    )
+    .bleed(PICK_BLEED);
+    if ruled {
+        outer = outer.bottom_rule(colors.rule);
+    }
+    outer
+}
+
 fn pick_row(
     option: &str,
     selected: bool,
@@ -179,40 +215,85 @@ fn pick_row(
     on_tap: impl Fn(&mut AppState) + 'static,
 ) -> impl View<AppState> {
     let theme = active_theme();
-    let ink = if selected { colors.amber } else { colors.fg };
+    let ink = if selected {
+        colors.on_selected
+    } else {
+        colors.fg
+    };
     let mut children = vec![flexible(
         1,
         text(option.to_string()).style(inked(&theme.type_scale.label_large, ink)),
     )];
     if selected {
         children.push(h_gap(ROW_GAP));
-        children.push(inflexible(icon(CHECK).size(CHECK_SIZE).color(colors.amber)));
+        children.push(inflexible(
+            icon(CHECK).size(CHECK_SIZE).color(colors.on_selected),
+        ));
     }
-    let fill = if selected {
-        colors.amber_faint
-    } else {
-        Color::TRANSPARENT
-    };
-    let mut box_ = rounded_fill(
-        Padding(
-            EdgeInsets::symmetric(PICK_PAD_X, PICK_PAD_Y),
-            centered_row(children),
-        ),
-        fill,
+    let box_ = pick_face(
+        centered_row(children),
+        selected,
+        ruled,
         theme.shape.small,
+        colors,
     );
-    if selected {
-        box_ = box_.bleed(PICK_BLEED);
-    }
-    if ruled {
-        box_ = box_.bottom_rule(colors.rule);
-    }
     GestureDetector(box_).on_tap(on_tap)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::themes::theme_for;
+    use frust::authoring::text::TextContext;
+    use frust::{FrameTime, Theme};
+    use frust_core::RenderRoot;
+    use std::any::Any;
+
+    #[derive(Default)]
+    struct Fills(Vec<Color>);
+
+    impl PaintScene for Fills {
+        fn fill_rect(&mut self, _o: Point, _s: Size, c: Color) {
+            self.0.push(c);
+        }
+        fn fill_rounded_rect(&mut self, _o: Point, _s: Size, _r: f64, c: Color) {
+            self.0.push(c);
+        }
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+    }
+
+    fn face_fills(theme: &Theme, selected: bool) -> Vec<Color> {
+        let colors = Palette::from_theme(theme);
+        let mut root = RenderRoot::new();
+        root.rebuild(
+            &mut |_: &mut ()| {
+                let row = SizedBox::<()>(None, Some(20.0));
+                pick_face(row, selected, false, 8.0, &colors)
+            },
+            &mut (),
+        );
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(300.0, 100.0), &mut tcx as &mut dyn Any);
+        let mut scene = Fills::default();
+        root.paint(&mut scene, FrameTime::ZERO);
+        scene.0
+    }
+
+    #[test]
+    fn only_a_selected_pick_face_paints_and_in_the_neutral_roles() {
+        let owner = reactive_graph::owner::Owner::new();
+        owner.set();
+        for id in ["muxr-dark", "muxr-light"] {
+            let theme = theme_for(id, frust_glyph::baseline());
+            let colors = Palette::from_theme(&theme);
+            assert!(face_fills(&theme, false).is_empty(), "{id}");
+            assert_eq!(
+                face_fills(&theme, true),
+                [colors.selected_border, colors.selected],
+                "{id}"
+            );
+        }
+    }
 
     #[test]
     fn every_picker_titles_itself_with_the_row_that_raised_it() {

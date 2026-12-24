@@ -19,7 +19,7 @@ use frust::input::TOUCH_SLOP;
 use frust::{AnyView, FrameTime, GetUntracked, PageReach, any};
 
 use crate::ui::paint::{HAIRLINE, RADIUS_FULL};
-use crate::ui::spacing;
+use crate::ui::{feedback, spacing};
 
 use super::super::term::{
     Echo, InputSeam, LatchState, Modifier, ModifierLatch, RailKey, echo_label,
@@ -130,7 +130,7 @@ impl FloatKey {
     fn send(self, seam: &InputSeam, rail: &KeyRail) {
         let text = match self.sends {
             Sends::Chord(ch) => {
-                rail.note_sent(seam.press_rail_key(RailKey::Chord(ch)).as_ref());
+                rail.key_sent(seam.press_rail_key(RailKey::Chord(ch)).as_ref());
                 return;
             }
             Sends::Typed(text) | Sends::Line(text) => text,
@@ -149,6 +149,7 @@ impl FloatKey {
                 repeat: false,
             }));
         }
+        feedback::tick();
         rail.note_echo(format!("sent {}", self.face));
     }
 }

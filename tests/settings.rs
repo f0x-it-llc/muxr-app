@@ -18,6 +18,7 @@ use frust::{
 use frust_core::accesskit::{Node, Rect, Role, Toggled};
 use frust_core::{InputEvent, NamedKey, PointerPhase, RenderRoot, ScrollDelta};
 use frust_reactive::ReactiveRuntime;
+use frust_shared_preferences::SharedPreferences;
 use frust_text::TextContext;
 use kurbo::{Point, Size};
 
@@ -49,7 +50,7 @@ use muxr::features::pro::presentation::widgets::upgrade_sheet::ALL_THEMES_COPY;
 use muxr::features::pro::presentation::{NOT_NOW_LABEL, NOTHING_TO_RESTORE_TOAST, RESTORE_LABEL};
 use muxr::features::settings::data::repositories::mock_auth_tokens_repository::MOCK_MINTED_SECRET_PREFIX;
 use muxr::features::settings::data::repositories::{
-    MockAuthTokensRepository, MockPreferencesRepository,
+    MockAuthTokensRepository, MockPreferencesRepository, PrefsRepository,
 };
 use muxr::features::settings::di::{
     SharedAuthTokensRepository, expect_auth_tokens_repository, expect_preferences_repository,
@@ -57,7 +58,7 @@ use muxr::features::settings::di::{
 };
 use muxr::features::settings::domain::entities::{
     AppearancePrefs, AuthToken, CreateTokenRequest, CursorStyle, DEFAULT_THEME_ID, MintedToken,
-    Preferences, TokenScope,
+    PollPrefs, Preferences, TokenScope,
 };
 use muxr::features::settings::domain::repositories::{AuthTokensRepository, PreferencesRepository};
 use muxr::features::settings::presentation::app_pages::app_settings_page;
@@ -83,6 +84,7 @@ use muxr::features::settings::presentation::widgets::{
 use muxr::fonts::catalog::{CatalogStatus, FontState};
 use muxr::fonts::source::FontSource;
 use muxr::routes::{APP_SETTINGS_ROUTE, TOKENS_ROUTE, app_nav, install_app_router};
+use muxr::ui::feedback;
 use muxr::ui::themes::{MUXR_DARK_ID, MUXR_LIGHT_ID, ThemeMode, all as all_themes};
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
@@ -431,6 +433,15 @@ impl Harness {
             .and_then(|(_, node)| node.toggled())
     }
 
+    fn touch_state(&self) -> Option<Toggled> {
+        self.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Touch feedback"))
+            .and_then(|(_, node)| node.toggled())
+    }
+
     fn read_only_toggle(&self) -> Option<(Role, Toggled)> {
         self.root
             .semantics()
@@ -623,6 +634,7 @@ fn the_server_page_shows_only_its_own_groups_and_the_disconnect_action() {
         "cursor style",
         "layout refresh",
         "bell notifications",
+        "Touch feedback",
     ] {
         assert!(
             !values.iter().any(|v| v == moved),
@@ -699,6 +711,7 @@ fn the_app_page_renders_its_five_groups_in_order_on_a_phone() {
         "cursor style",
         "layout refresh",
         "bell notifications",
+        "Touch feedback",
         PLAN_LABEL,
         "Home rig",
         ADD_SERVER_ROW,
@@ -4264,6 +4277,77 @@ fn the_bell_switch_is_a_real_switch_role_whose_own_tap_flips_it() {
 }
 
 #[test]
+fn the_touch_feedback_row_starts_on_and_its_choice_survives_a_reload() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::app();
+    feedback::use_recording_feedback_for_tests();
+
+    assert_eq!(h.touch_state(), Some(Toggled::True));
+    assert!(
+        node_values(&h.root)
+            .iter()
+            .any(|v| v == "light taps on keys and tab changes")
+    );
+    feedback::tick();
+    assert_eq!(feedback::recorded_feedback_for_tests().len(), 1);
+
+    h.tap_label("Touch feedback");
+    h.pump_until_shown("touch feedback off", |h| {
+        h.touch_state() == Some(Toggled::False)
+    });
+    assert_eq!(h.bell_state(), Some(Toggled::True), "the bell is its own");
+    feedback::use_recording_feedback_for_tests();
+    feedback::tick();
+    assert!(feedback::recorded_feedback_for_tests().is_empty());
+
+    let reloaded =
+        AppSettingsController::new(expect_preferences_repository(), expect_theme_selection());
+    block_on_theme(reloaded.refresh());
+    assert!(!reloaded.poll_untracked().touch_feedback);
+    assert!(reloaded.poll_untracked().bell_notifications);
+
+    h.tap_label("Touch feedback");
+    h.pump_until_shown("touch feedback on", |h| {
+        h.touch_state() == Some(Toggled::True)
+    });
+    feedback::tick();
+    assert_eq!(feedback::recorded_feedback_for_tests().len(), 1);
+    assert_eq!(h.depth(), 1, "the row pushes nothing");
+}
+
+#[test]
+fn a_store_without_the_touch_key_loads_as_on_and_keeps_a_saved_off() {
+    let store = SharedPreferences::in_memory();
+    store
+        .set_bool("pref_bell_notifications", false)
+        .expect("an in-memory write");
+    let repository = PrefsRepository::over_store_for_tests(store.clone());
+
+    let loaded = block_on_theme(repository.load_preferences()).expect("loads");
+    assert!(loaded.poll.touch_feedback);
+    assert!(!loaded.poll.bell_notifications);
+    assert_eq!(repository.stored_feedback(), (true, false));
+
+    block_on_theme(repository.save_poll_prefs(PollPrefs {
+        touch_feedback: false,
+        ..loaded.poll
+    }))
+    .expect("saves");
+    let deadline = Instant::now() + PUMP_DEADLINE;
+    while store.get_bool("pref_touch_feedback") != Some(false) {
+        assert!(
+            Instant::now() < deadline,
+            "the choice never reached the store"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let reopened = PrefsRepository::over_store_for_tests(store);
+    let again = block_on_theme(reopened.load_preferences()).expect("loads");
+    assert!(!again.poll.touch_feedback);
+}
+
+#[test]
 fn disconnect_confirms_first_then_deauthenticates_and_lands_on_connect() {
     let _g = serial();
     let _ambient = setup();
@@ -6181,6 +6265,7 @@ mod workbench_settings {
                     "5s",
                     "10s",
                     "bell notifications",
+                    "Touch feedback",
                 ],
             ),
             (app_at("pro"), &["plan", "Free", "Restore purchases"]),

@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 
 use clean_signals::{ControllerCore, NoParams, RunOptions};
-use frust::{GetUntracked, RwSignal, Set, WithUntracked};
+use frust::{GetUntracked, RwSignal, Set, Update, WithUntracked};
 use tokio::sync::broadcast::error::TryRecvError;
 use tokio::sync::{Notify, broadcast};
 
@@ -14,6 +15,7 @@ use crate::failure::AppFailure;
 use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::servers::di::{LastSeenHandle, use_last_seen};
 use crate::features::servers::domain::entities::{PageSnapshot, SeenServer, SessionGlimpse};
+use crate::features::sessions::di::{SharedRecencyRepository, recency_repository};
 use crate::features::sessions::domain::entities::{
     CreateSessionParams, RenameRequest, Session, SessionAgent, SessionBackend, SessionClient,
 };
@@ -51,6 +53,24 @@ pub fn snapshots_built_for_tests() -> usize {
     super::widgets::snapshots_built()
 }
 
+/// Whose entries [`SessionsController::recency`] holds.
+#[derive(Default)]
+struct RecencyScope {
+    endpoint: Option<String>,
+    /// The store's entries are merged into the map; `false` while the read is still out.
+    loaded: bool,
+    /// Bumped when entries go or move: a read started before that is out of date.
+    epoch: u64,
+}
+
+impl RecencyScope {
+    fn reset(&mut self, endpoint: Option<String>) {
+        self.endpoint = endpoint;
+        self.loaded = false;
+        self.epoch += 1;
+    }
+}
+
 /// Releases a single-flight claim when dropped, however the claimed work ends.
 struct ReleaseClaim<'a>(&'a AtomicBool);
 
@@ -75,6 +95,10 @@ pub struct SessionsController {
     pub agents: RwSignal<Vec<SessionAgent>>,
     /// The session [`Self::agents`] belongs to, written with it; `None` while the list is empty.
     pub agents_of: RwSignal<Option<String>>,
+    /// When this device last opened each session of the current server (id to epoch ms).
+    pub recency: RwSignal<HashMap<String, u64>>,
+    recency_store: Option<(SharedRecencyRepository, Arc<ConnectionController>)>,
+    recency_scope: Mutex<RecencyScope>,
     repository: Arc<dyn SessionsRepository + Send + Sync>,
     glimpse_sink: Option<(LastSeenHandle, Arc<ConnectionController>)>,
     detail_visible: AtomicBool,
@@ -120,6 +144,10 @@ impl SessionsController {
             selected: RwSignal::new(None),
             agents: RwSignal::new(Vec::new()),
             agents_of: RwSignal::new(None),
+            recency: RwSignal::new(HashMap::new()),
+            recency_store: recency_repository()
+                .zip(frust::use_context::<Arc<ConnectionController>>()),
+            recency_scope: Mutex::new(RecencyScope::default()),
             repository,
             glimpse_sink: use_last_seen().zip(frust::use_context::<Arc<ConnectionController>>()),
             detail_visible: AtomicBool::new(false),
@@ -156,6 +184,7 @@ impl SessionsController {
     async fn refresh_with(&self, background: bool) -> Option<Result<(), AppFailure>> {
         let my_generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let source = self.glimpse_source();
+        let recency_endpoint = self.recency_endpoint();
         let result = self
             .core
             .run(
@@ -191,6 +220,11 @@ impl SessionsController {
             Err(failure) => Err(failure),
         };
         self.first_load_settled.set(true);
+        if outcome.is_ok()
+            && let Some(endpoint) = recency_endpoint
+        {
+            self.load_recency(&endpoint).await;
+        }
         Some(outcome)
     }
 
@@ -221,6 +255,139 @@ impl SessionsController {
         connection.server_info.get_untracked()
     }
 
+    /// Captured like [`Self::glimpse_source`], before an await a server switch could land in.
+    pub(in crate::features::sessions) fn recency_endpoint(&self) -> Option<String> {
+        let (_, connection) = self.recency_store.as_ref()?;
+        connection
+            .server_info
+            .get_untracked()
+            .map(|info| info.endpoint)
+    }
+
+    fn recency_scope(&self) -> std::sync::MutexGuard<'_, RecencyScope> {
+        self.recency_scope
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Makes `recency` belong to `endpoint`, emptying it when it held another server's entries.
+    fn scope_recency(&self, endpoint: &str) {
+        {
+            let mut scope = self.recency_scope();
+            if scope.endpoint.as_deref() == Some(endpoint) {
+                return;
+            }
+            scope.reset(Some(endpoint.to_string()));
+        }
+        self.recency.set(HashMap::new());
+    }
+
+    fn clear_recency(&self) {
+        self.recency_scope().reset(None);
+        self.recency.set(HashMap::new());
+    }
+
+    /// Reads the store once per server, keeping any newer open noted meanwhile.
+    async fn load_recency(&self, endpoint: &str) {
+        let Some((repository, _)) = &self.recency_store else {
+            return;
+        };
+        self.scope_recency(endpoint);
+        let epoch = {
+            let scope = self.recency_scope();
+            if scope.loaded {
+                return;
+            }
+            scope.epoch
+        };
+        let entries = repository.load(endpoint).await;
+        if !self.alive() || self.recency_scope().epoch != epoch {
+            return;
+        }
+        if !entries.is_empty() {
+            self.recency.update(|recency| {
+                for entry in entries {
+                    let opened = recency.entry(entry.session_id).or_default();
+                    *opened = entry.opened_at_ms.max(*opened);
+                }
+            });
+        }
+        self.recency_scope().loaded = true;
+    }
+
+    /// The read a controller carried over still owes when its predecessor's never landed.
+    pub async fn load_missing_recency(&self) {
+        if let Some(endpoint) = self.recency_endpoint() {
+            self.load_recency(&endpoint).await;
+        }
+    }
+
+    fn holds_recency_of(&self, endpoint: &str) -> bool {
+        self.alive() && self.recency_scope().endpoint.as_deref() == Some(endpoint)
+    }
+
+    /// The map's half of `di::note_session_opened`; another server's open is not this map's.
+    pub(in crate::features::sessions) fn note_opened(
+        &self,
+        endpoint: &str,
+        session_id: &str,
+        now_ms: u64,
+    ) {
+        if !self.alive() || self.recency_endpoint().as_deref() != Some(endpoint) {
+            return;
+        }
+        self.scope_recency(endpoint);
+        self.recency.update(|recency| {
+            recency.insert(session_id.to_string(), now_ms);
+        });
+    }
+
+    /// The map's half of a store purge: `endpoint`'s entries, or whatever it holds for `None`.
+    pub(in crate::features::sessions) fn purge_recency(&self, endpoint: Option<&str>) {
+        if self.alive() && endpoint.is_none_or(|endpoint| self.holds_recency_of(endpoint)) {
+            self.clear_recency();
+        }
+    }
+
+    async fn forget_opened(&self, endpoint: &str, ids: &[String]) {
+        let Some((repository, _)) = &self.recency_store else {
+            return;
+        };
+        if self.holds_recency_of(endpoint) {
+            self.recency_scope().epoch += 1;
+            let held = self
+                .recency
+                .with_untracked(|recency| ids.iter().any(|id| recency.contains_key(id)));
+            if held {
+                self.recency
+                    .update(|recency| recency.retain(|id, _| !ids.contains(id)));
+            }
+        }
+        for id in ids {
+            repository.forget(endpoint, id).await;
+        }
+    }
+
+    async fn move_opened(&self, endpoint: &str, from: &str, to: &str) {
+        let Some((repository, _)) = &self.recency_store else {
+            return;
+        };
+        if self.holds_recency_of(endpoint) {
+            self.recency_scope().epoch += 1;
+            let moved = self
+                .recency
+                .with_untracked(|recency| recency.get(from).copied());
+            if let Some(moved) = moved {
+                self.recency.update(|recency| {
+                    recency.remove(from);
+                    let opened = recency.entry(to.to_string()).or_default();
+                    *opened = moved.max(*opened);
+                });
+            }
+        }
+        repository.rename(endpoint, from, to).await;
+    }
+
     /// Replaces the list with a cached snapshot without ever emptying it; a reply in flight from the
     /// previous server is dropped and a selection the snapshot lacks is forgotten.
     pub fn seed_from(&self, page: &PageSnapshot) {
@@ -229,6 +396,7 @@ impl SessionsController {
         self.poll_in_flight.store(false, Ordering::SeqCst);
         self.agents_in_flight.store(false, Ordering::SeqCst);
         self.forget_vanished_selection(&page.sessions);
+        self.clear_recency();
         self.sessions.set(page.sessions.clone());
         self.loaded.set(true);
         self.first_load_settled.set(true);
@@ -249,6 +417,14 @@ impl SessionsController {
         self.selected
             .set(previous.selected.try_get_untracked().flatten());
         self.sessions.set(sessions);
+        if let Some(recency) = previous.recency.try_get_untracked() {
+            let previous = previous.recency_scope();
+            let mut scope = self.recency_scope();
+            scope.reset(previous.endpoint.clone());
+            scope.loaded = previous.loaded;
+            drop(scope);
+            self.recency.set(recency);
+        }
         self.loaded.set(true);
         self.first_load_settled.set(true);
         self.retarget_agents();
@@ -279,6 +455,7 @@ impl SessionsController {
         self.loaded.set(false);
         self.first_load_settled.set(false);
         self.selected.set(None);
+        self.clear_recency();
         self.poll_in_flight.store(false, Ordering::SeqCst);
         self.agents_in_flight.store(false, Ordering::SeqCst);
         self.retarget_agents();
@@ -551,6 +728,7 @@ impl SessionsController {
     pub async fn rename(&self, id: String, name: String) {
         let was_selected = self.selected.get_untracked().as_deref() == Some(id.as_str());
         let old_id = id.clone();
+        let endpoint = self.recency_endpoint();
         let renamed = self
             .core
             .run(
@@ -564,19 +742,28 @@ impl SessionsController {
             // still holds the old id (or a refresh cleared it); one the user moved elsewhere stays put.
             let current = self.selected.get_untracked();
             if was_selected && (current.is_none() || current.as_deref() == Some(old_id.as_str())) {
-                self.selected.set(Some(renamed.id));
+                self.selected.set(Some(renamed.id.clone()));
+            }
+            if let Some(endpoint) = endpoint
+                && renamed.id != old_id
+            {
+                self.move_opened(&endpoint, &old_id, &renamed.id).await;
             }
             self.refresh().await;
         }
     }
 
     pub async fn kill(&self, id: String) {
+        let endpoint = self.recency_endpoint();
         if self
             .core
-            .run(&self.kill, id, RunOptions::default())
+            .run(&self.kill, id.clone(), RunOptions::default())
             .await
             .is_ok()
         {
+            if let Some(endpoint) = endpoint {
+                self.forget_opened(&endpoint, &[id]).await;
+            }
             self.refresh().await;
         }
     }

@@ -3,15 +3,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use frust::{Owner, provide_context, use_context};
+use frust::{Owner, provide_context, spawn_local, use_context};
 
 use crate::connection::{ConnectionController, expect_connection_controller};
+use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::sessions::data::repositories::{
-    GrpcSessionsRepository, MockGroupCollapseRepository, MockSessionsRepository,
-    PrefsGroupCollapseRepository,
+    GrpcSessionsRepository, MockGroupCollapseRepository, MockRecencyRepository,
+    MockSessionsRepository, PrefsGroupCollapseRepository, PrefsRecencyRepository,
 };
 use crate::features::sessions::domain::repositories::{
-    GroupCollapseRepository, SessionsRepository,
+    GroupCollapseRepository, RecencyRepository, SessionsRepository,
 };
 pub use crate::features::sessions::presentation::controllers::SessionsController;
 pub use crate::features::sessions::presentation::pages::{NavigatorActions, start_shell_sessions};
@@ -20,6 +21,8 @@ use crate::ui::SheetHandle;
 pub type SharedSessionsRepository = Arc<dyn SessionsRepository + Send + Sync>;
 
 pub type SharedGroupCollapseRepository = Arc<dyn GroupCollapseRepository>;
+
+pub type SharedRecencyRepository = Arc<dyn RecencyRepository>;
 
 static USE_MOCK_SESSIONS_FOR_TESTS: AtomicBool = AtomicBool::new(false);
 
@@ -35,9 +38,89 @@ pub fn use_mock_group_collapse_for_tests() {
     USE_MOCK_GROUP_COLLAPSE_FOR_TESTS.store(true, Ordering::Relaxed);
 }
 
+static USE_MOCK_RECENCY_FOR_TESTS: AtomicBool = AtomicBool::new(false);
+
+/// Must run before `provide`; every harness then starts with nothing opened and nothing persisted.
+pub fn use_mock_recency_for_tests() {
+    USE_MOCK_RECENCY_FOR_TESTS.store(true, Ordering::Relaxed);
+}
+
 pub fn provide() {
     provide_context(platform_sessions_repository());
     provide_context(platform_group_collapse_repository());
+    let recency = platform_recency_repository();
+    RECENCY.with(|cell| *cell.borrow_mut() = Some(recency));
+}
+
+thread_local! {
+    /// Not a context value: opens and purges also come from futures, which have no owner.
+    static RECENCY: RefCell<Option<SharedRecencyRepository>> = const { RefCell::new(None) };
+}
+
+fn platform_recency_repository() -> SharedRecencyRepository {
+    if USE_MOCK_RECENCY_FOR_TESTS.load(Ordering::Relaxed) {
+        let mock = Arc::new(MockRecencyRepository::new());
+        provide_context(Arc::clone(&mock));
+        return mock;
+    }
+    match PrefsRecencyRepository::standard() {
+        Ok(repository) => Arc::new(repository),
+        Err(err) => {
+            // Falls back to in-memory, so nothing persists.
+            log::warn!("sessions: falling back to the in-memory recency store: {err}");
+            Arc::new(MockRecencyRepository::new())
+        }
+    }
+}
+
+/// `None` before `provide` has run.
+pub fn recency_repository() -> Option<SharedRecencyRepository> {
+    RECENCY.with(|cell| cell.borrow().clone())
+}
+
+pub fn note_session_opened(endpoint: &str, session_id: &str) {
+    let now_ms = u64::try_from(epoch_millis()).unwrap_or(0);
+    for controller in slot_controllers() {
+        controller.note_opened(endpoint, session_id, now_ms);
+    }
+    let Some(repository) = recency_repository() else {
+        return;
+    };
+    let (endpoint, id) = (endpoint.to_string(), session_id.to_string());
+    spawn_local(async move { repository.touch(&endpoint, &id, now_ms).await });
+}
+
+pub fn forget_server_recency(endpoint: &str) {
+    purge_recency(Some(endpoint.to_string()));
+}
+
+pub fn clear_recency() {
+    purge_recency(None);
+}
+
+/// Spawned like the touches, so an open noted earlier is stored first; the signals wait for the
+/// task because a purge may start inside a build.
+fn purge_recency(endpoint: Option<String>) {
+    let Some(repository) = recency_repository() else {
+        return;
+    };
+    spawn_local(async move {
+        for controller in slot_controllers() {
+            controller.purge_recency(endpoint.as_deref());
+        }
+        match endpoint {
+            Some(endpoint) => repository.remove(&endpoint).await,
+            None => repository.clear().await,
+        }
+    });
+}
+
+/// Panics unless `provide` ran on the mock.
+pub fn expect_mock_recency_repository() -> Arc<MockRecencyRepository> {
+    use_context::<Arc<MockRecencyRepository>>().expect(
+        "expect_mock_recency_repository: provide() must run on the mock \
+         (use_mock_recency_for_tests)",
+    )
 }
 
 fn platform_group_collapse_repository() -> SharedGroupCollapseRepository {
@@ -135,6 +218,17 @@ pub struct ShellSessionsHolders {
 
 thread_local! {
     static SHARED: RefCell<Option<Shared>> = const { RefCell::new(None) };
+}
+
+/// The shared controller and the one waiting to succeed it.
+fn slot_controllers() -> Vec<Arc<SessionsController>> {
+    SHARED.with(|slot| {
+        slot.borrow()
+            .iter()
+            .flat_map(|shared| std::iter::once(&shared.sessions).chain(&shared.successor))
+            .map(|sessions| Arc::clone(&sessions.controller))
+            .collect()
+    })
 }
 
 /// `None` while nothing is shared.

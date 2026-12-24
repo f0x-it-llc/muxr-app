@@ -1,4 +1,4 @@
-//! A tab's panes drawn at their reported places, the focused one in amber, and the tab chip that picks
+//! A tab's panes drawn at their reported places, the focused one filled, and the tab chip that picks
 //! the tab; panes with no place are counted in a caption under the map, and a tab with no geometry at
 //! all falls back to one row.
 
@@ -308,9 +308,9 @@ fn tile<S: 'static>(
 ) -> impl View<S> + use<S> {
     let theme = active_theme();
     let (fill, border, ink) = if pane.focused {
-        (colors.amber_faint, colors.amber_border, colors.amber)
+        (colors.selected, colors.selected_border, colors.on_selected)
     } else {
-        (colors.raised, colors.outline, colors.fg)
+        (colors.raised, colors.outline, colors.fg_muted)
     };
     let shows_text = frame.w >= MIN_TEXT_WIDTH && frame.h >= MIN_TEXT_HEIGHT;
     let tall = frame.h >= MIN_CWD_HEIGHT;
@@ -393,7 +393,7 @@ pub(super) fn chip_rows(tabs: &[TabSummary], width: f64, gap: f64) -> usize {
     rows
 }
 
-/// One tab as a chip: its 1-based position badge and its name, amber while `on`; a tap runs `choose`.
+/// One tab as a chip: its 1-based position badge and its name, filled while `on`; a tap runs `choose`.
 pub(super) fn tab_chip<S: 'static, F: Fn(&mut S) + 'static>(
     tab: &TabSummary,
     on: bool,
@@ -402,13 +402,12 @@ pub(super) fn tab_chip<S: 'static, F: Fn(&mut S) + 'static>(
 ) -> impl View<S> + use<S, F> {
     let theme = active_theme();
     let (fill, border, index_fill, index_ink, name_ink) = if on {
-        let on_amber = theme.scheme().on_primary;
         (
-            colors.amber_wash,
-            colors.amber_border,
-            colors.amber,
-            on_amber,
-            colors.fg,
+            colors.selected,
+            colors.selected_border,
+            colors.on_selected,
+            colors.selected,
+            colors.on_selected,
         )
     } else {
         (
@@ -464,6 +463,12 @@ pub(super) fn tab_chip<S: 'static, F: Fn(&mut S) + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::themes::theme_for;
+    use frust::FrameTime;
+    use frust::authoring::text::TextContext;
+    use frust::authoring::{Point, Size};
+    use frust_core::RenderRoot;
+    use std::any::Any;
 
     fn pane(title: &str, rect: Option<(f32, f32, f32, f32)>, floating: bool) -> PaneSummary {
         PaneSummary {
@@ -577,6 +582,66 @@ mod tests {
         let frames = tile_frames(&old, 100.0, 50.0);
         assert_eq!(frames.iter().map(|f| f.pane).collect::<Vec<_>>(), [0]);
         assert_eq!(hidden_caption(&old).as_deref(), Some("+1 floating"));
+    }
+
+    #[derive(Default)]
+    struct Fills(Vec<frust::authoring::Color>);
+
+    impl frust::authoring::PaintScene for Fills {
+        fn fill_rect(&mut self, _o: Point, _s: Size, c: frust::authoring::Color) {
+            self.0.push(c);
+        }
+        fn fill_rounded_rect(&mut self, _o: Point, _s: Size, _r: f64, c: frust::authoring::Color) {
+            self.0.push(c);
+        }
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+    }
+
+    fn fills<V: View<()>>(build: impl Fn() -> V) -> Vec<frust::authoring::Color> {
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut |_: &mut ()| build(), &mut ());
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(300.0, 100.0), &mut tcx as &mut dyn Any);
+        let mut scene = Fills::default();
+        root.paint(&mut scene, FrameTime::ZERO);
+        scene.0
+    }
+
+    #[test]
+    fn a_focused_tile_and_a_chosen_chip_fill_with_the_neutral_selection_in_both_muxr_themes() {
+        let owner = reactive_graph::owner::Owner::new();
+        owner.set();
+        for id in ["muxr-dark", "muxr-light"] {
+            let theme = theme_for(id, frust_glyph::baseline());
+            frust::provide_context(theme.clone());
+            let colors = Palette::from_theme(&theme);
+            let frame = Frame {
+                pane: 0,
+                x: 0.0,
+                y: 0.0,
+                w: 200.0,
+                h: 100.0,
+            };
+            let painted = |focused: bool| {
+                let pane = pane("btop", None, false);
+                let pane = PaneSummary { focused, ..pane };
+                fills(|| tile::<()>(&pane, frame, None, &colors))
+            };
+            assert_eq!(painted(true), [colors.selected], "{id}");
+            assert_eq!(painted(false), [colors.raised], "{id}");
+            assert_ne!(colors.selected, colors.raised, "{id}");
+
+            let tab = TabSummary {
+                index: 0,
+                name: "main".to_string(),
+                focused: false,
+                has_bell: false,
+                panes: Vec::new(),
+            };
+            let chip = |on: bool| fills(|| tab_chip::<(), _>(&tab, on, |_| {}, &colors));
+            assert_eq!(chip(true), [colors.selected, colors.on_selected], "{id}");
+            assert_eq!(chip(false), [colors.base, colors.raised], "{id}");
+        }
     }
 
     #[test]

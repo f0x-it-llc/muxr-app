@@ -14,7 +14,7 @@ use crate::routes::{
     APP_SETTINGS_ROUTE, Nav, SETTINGS_ROUTE, TOKENS_ROUTE, settings_section_location,
 };
 use crate::stage_host::NavigatorToggle;
-use crate::ui::list_row::{SelectedTone, list_row};
+use crate::ui::list_row::list_row;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
@@ -219,7 +219,7 @@ pub(in super::super) fn two_pane<S: 'static>(
 }
 
 /// The grouped section list: a caption per group and one row per section, the selected one
-/// washed in the accent.
+/// filled.
 fn section_list<S: 'static>(
     sections: &[(Section, String)],
     selected: Option<usize>,
@@ -238,7 +238,6 @@ fn section_list<S: 'static>(
         list = list.child(
             list_row::<S>(section.title())
                 .selected(selected == Some(index))
-                .tone(SelectedTone::Accent)
                 .height(LIST_ROW_HEIGHT)
                 .title_size(LIST_ROW_TITLE_SIZE)
                 .on_press(move |_: &mut S| select(index)),

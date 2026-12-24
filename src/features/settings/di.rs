@@ -24,6 +24,7 @@ pub use crate::features::settings::presentation::widgets::{
 pub use crate::features::settings::presentation::workbench_prefs::{
     WorkbenchPrefsHandle, workbench_prefs, workbench_prefs_handle,
 };
+use crate::ui::feedback;
 
 static USE_MOCK_AUTH_TOKENS_FOR_TESTS: AtomicBool = AtomicBool::new(false);
 
@@ -45,6 +46,7 @@ pub type SharedPreferencesRepository = Arc<dyn PreferencesRepository + Send + Sy
 pub fn provide() {
     provide_context(platform_auth_tokens_repository());
     provide_context(platform_preferences_repository());
+    publish_stored_feedback();
     // A phone window never reads the preference, so its load starts here, not on the first
     // tablet-class build: an unfold then finds the stored value already published.
     workbench_prefs_handle();
@@ -68,6 +70,18 @@ fn stored_theme_id_at_launch() -> String {
             Preferences::defaults().appearance.theme_id
         }
     }
+}
+
+/// The switches apply from launch, whether or not settings is ever opened.
+fn publish_stored_feedback() {
+    let defaults = Preferences::defaults().poll;
+    let fallback = (defaults.touch_feedback, defaults.bell_notifications);
+    let (touch, bell) = if USE_MOCK_PREFERENCES_FOR_TESTS.load(Ordering::Relaxed) {
+        fallback
+    } else {
+        PrefsRepository::standard().map_or(fallback, |repository| repository.stored_feedback())
+    };
+    feedback::set_feedback(touch, bell);
 }
 
 fn platform_auth_tokens_repository() -> SharedAuthTokensRepository {

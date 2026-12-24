@@ -17,7 +17,9 @@ use crate::ui::spacing;
 use crate::ui::topbar::icon_button;
 
 use super::super::pages::{self, SessionsState};
-use super::backend_group::{BUTTON_BOX, BUTTON_PAD_RIGHT, BUTTON_RADIUS, agents_button, amber_dot};
+use super::backend_group::{
+    BUTTON_BOX, BUTTON_PAD_RIGHT, BUTTON_RADIUS, agents_button, current_dot,
+};
 use super::{active_theme, centered_row, h_gap};
 
 /// Design constants (Penpot 12 · Cockpit `group` rows and `infoBtn`).
@@ -35,7 +37,6 @@ const DOT_GAP: f64 = spacing::TIGHT;
 const INFO_GAP: f64 = spacing::TIGHT;
 const INFO_ICON: f64 = 18.0;
 const SELECTED_BAR: f64 = 2.0;
-const SELECTED_WASH_ALPHA: f32 = 0.08;
 const BELL_ICON: f64 = 14.0;
 
 const INFO_LABEL: &str = "Info";
@@ -150,7 +151,7 @@ fn tap_row(state: &mut SessionsState, mode: RowMode, id: &str) {
     }
 }
 
-/// The amber wash and leading bar of the selected row; an unselected row keeps the bar's slot so
+/// The selection fill and leading bar of the selected row; an unselected row keeps the bar's slot so
 /// its content never shifts.
 fn selectable(
     row: FlexView<SessionsState>,
@@ -158,7 +159,7 @@ fn selectable(
     colors: &Palette,
 ) -> impl View<SessionsState> {
     let bar = if selected {
-        colors.amber
+        colors.on_selected
     } else {
         Color::TRANSPARENT
     };
@@ -167,7 +168,7 @@ fn selectable(
         .fill(bar);
     let mut band = container(centered_row(vec![inflexible(edge), flexible(1, row)]));
     if selected {
-        band = band.fill(colors.amber.with_alpha(SELECTED_WASH_ALPHA));
+        band = band.fill(colors.selected);
     }
     band
 }
@@ -197,9 +198,9 @@ fn inline_words(session: &Session, colors: &Palette) -> Vec<FlexChild<SessionsSt
     if session.is_current {
         words.extend([
             h_gap(WORD_GAP),
-            inflexible(amber_dot(DOT_SIZE, colors)),
+            inflexible(current_dot(DOT_SIZE, colors)),
             h_gap(DOT_GAP),
-            inflexible(text(THIS_DEVICE).style(word(colors.amber))),
+            inflexible(text(THIS_DEVICE).style(word(colors.on_selected))),
         ]);
     }
     if !session.status.is_live() {

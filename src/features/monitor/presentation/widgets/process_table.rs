@@ -198,7 +198,7 @@ fn dim<S: 'static>(value: String, colors: &Palette) -> impl View<S> + use<S> {
         .overflow(TextOverflow::Ellipsis)
 }
 
-/// A selected row sits on the accent wash behind a leading accent mark.
+/// A selected row sits on the selection fill behind a leading mark.
 fn line<S: 'static>(
     process: &ProcessRow,
     selected: bool,
@@ -220,7 +220,7 @@ fn line<S: 'static>(
         .gap(CELL_GAP)
         .cross_axis(CrossAxisAlignment::Start);
     let (wash, mark) = if selected {
-        (colors.amber_wash, colors.amber)
+        (colors.selected, colors.on_selected)
     } else {
         (Color::TRANSPARENT, Color::TRANSPARENT)
     };

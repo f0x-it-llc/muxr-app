@@ -678,7 +678,7 @@ impl Component for TerminalScreen {
                             && intent == term::PinchIntent::ExitFullscreen
                             && pinch_opens_map(tab.as_ref())
                         {
-                            frust::perform_haptic(frust::HapticFeedback::Selection);
+                            crate::ui::feedback::tick();
                             crate::routes::open_map();
                             return;
                         }
@@ -696,7 +696,7 @@ impl Component for TerminalScreen {
                         else {
                             return;
                         };
-                        frust::perform_haptic(frust::HapticFeedback::Selection);
+                        crate::ui::feedback::tick();
                         let controller = Arc::clone(&controller);
                         spawn_local(async move {
                             controller
@@ -1139,7 +1139,7 @@ fn mirror_stage(
             })
             // Wired so a held press is not also a tap; the menu opens where it lifts.
             .on_long_press(|_state: &mut TerminalState| {
-                frust::perform_haptic(frust::HapticFeedback::Selection);
+                crate::ui::feedback::tick();
             })
             .on_long_press_end(move |_state: &mut TerminalState, end| {
                 held.open_pane_menu_for(end.global_position, &held_seam, pane_id);

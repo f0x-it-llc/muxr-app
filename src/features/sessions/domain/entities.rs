@@ -2,6 +2,13 @@ use std::time::Duration;
 
 use crate::ui::recency;
 
+/// When this device last opened a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionRecency {
+    pub session_id: String,
+    pub opened_at_ms: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
     /// Stable daemon key; every mutation addresses a session by this, not the name.

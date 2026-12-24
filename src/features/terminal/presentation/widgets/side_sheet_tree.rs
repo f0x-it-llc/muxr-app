@@ -25,6 +25,7 @@ use frust_glyph::{
 use crate::agents::AgentStatus;
 use crate::features::terminal::domain::entities::{PaneEntry, Space, TabEntry};
 use crate::ui::agent_marks::{kind_tile, status_dot};
+use crate::ui::feedback;
 use crate::ui::paint::{DASH_OFF, DASH_ON, HAIRLINE, RADIUS_FULL};
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::spacing;
@@ -310,7 +311,9 @@ pub(crate) fn tree_body<State: 'static>(
     } else {
         for tab in data.tabs {
             let expanded = data.expanded_tab == Some(tab.key.as_str());
-            children.push(any(tab_group(tab, None, true, expanded, &tones, actions)));
+            children.push(any(tab_group(
+                tab, tab.active, None, true, expanded, &tones, actions,
+            )));
             children.push(any(v_gap(GROUP_GAP)));
         }
         if let Some(mutations) = &actions.mutations {
@@ -396,6 +399,7 @@ fn space_group<State: 'static>(
                 let tab_expanded = expanded && data.expanded_tab == Some(tab.key.as_str());
                 kids.push(any(tab_group(
                     tab,
+                    space.selected && tab.active,
                     Some(space.id.as_str()),
                     false,
                     tab_expanded,
@@ -432,6 +436,7 @@ fn space_group<State: 'static>(
 /// `promoted` gives a zellij tab the card shape a space would wear.
 fn tab_group<State: 'static>(
     tab: &TabEntry,
+    current: bool,
     space_id: Option<&str>,
     promoted: bool,
     expanded: bool,
@@ -447,7 +452,7 @@ fn tab_group<State: 'static>(
     let mut kids: Vec<AnyView<State>> = tab // erasure: keep accumulator into Vec<AnyView>
         .panes
         .iter()
-        .map(|pane| any(pane_row(pane, &path, tones, actions)))
+        .map(|pane| any(pane_row(pane, &path, current, tones, actions)))
         .collect();
     if let Some(mutations) = &actions.mutations {
         let create = Rc::clone(&mutations.on_new_pane);
@@ -529,9 +534,8 @@ fn tab_row<State: 'static>(
     tones: &Tones<'_>,
     actions: &TreeActions<State>,
 ) -> impl View<State> {
-    // `Palette` has no on-accent colour, so the badge ink is the scheme's pair for the amber fill.
     let (badge_fill, badge_ink) = if tab.active {
-        (tones.colors.amber, tones.theme.scheme().on_primary)
+        (tones.colors.on_selected, tones.colors.surface)
     } else {
         (tones.colors.raised, tones.colors.fg_dim)
     };
@@ -553,12 +557,12 @@ fn tab_row<State: 'static>(
     } else {
         RowBox {
             fill: if tab.active {
-                tones.colors.amber_faint
+                tones.colors.selected
             } else {
                 tones.colors.surface
             },
             border: if tab.active {
-                tones.colors.amber_border
+                tones.colors.selected_border
             } else {
                 tones.colors.outline
             },
@@ -616,12 +620,13 @@ fn tab_row<State: 'static>(
 fn pane_row<State: 'static>(
     pane: &PaneEntry,
     path: &TabPath,
+    current: bool,
     tones: &Tones<'_>,
     actions: &TreeActions<State>,
 ) -> impl View<State> {
     let colors = &tones.colors;
     let (fill, border, mark) = if pane.focused {
-        (colors.amber_faint, colors.amber_border, colors.amber)
+        (colors.selected, colors.selected_border, colors.on_selected)
     } else {
         (colors.base, colors.outline, colors.raised)
     };
@@ -687,7 +692,7 @@ fn pane_row<State: 'static>(
         children.push(h_gap(ROW_GAP));
         children.push(inflexible(
             container(SizedBox::<State>(Some(FOCUS_DOT), Some(FOCUS_DOT)))
-                .fill(colors.amber)
+                .fill(colors.on_selected)
                 .radius(RADIUS_FULL),
         ));
     }
@@ -714,7 +719,12 @@ fn pane_row<State: 'static>(
     boxed_row(
         centered_row(children),
         boxed,
-        move |state: &mut State| commit(state, &target, id, is_plugin),
+        move |state: &mut State| {
+            if !current {
+                feedback::tick();
+            }
+            commit(state, &target, id, is_plugin)
+        },
         hold,
         overflow(menu_target, actions, tones),
     )
@@ -899,14 +909,14 @@ fn card_box(expanded: bool, active: bool, tones: &Tones<'_>) -> RowBox {
     let colors = &tones.colors;
     RowBox {
         fill: if active {
-            colors.amber_faint
+            colors.selected
         } else if expanded {
             colors.raised
         } else {
             colors.base
         },
         border: if expanded || active {
-            colors.amber_border
+            colors.selected_border
         } else {
             colors.outline
         },
@@ -1224,6 +1234,41 @@ mod tests {
         assert_eq!(rec.dashed_at(CARD_RADIUS).len(), 1, "+ new space");
         assert_eq!(rec.dashed_at(ADD_RADIUS).len(), 1, "+ new tab");
         assert_eq!(rec.dashed_at(RADIUS_FULL).len(), 1, "+ new pane");
+    }
+
+    #[test]
+    fn an_active_card_is_filled_apart_from_an_expanded_inactive_one_in_both_muxr_themes() {
+        let owner = reactive_graph::owner::Owner::new();
+        owner.set();
+        for id in ["muxr-dark", "muxr-light"] {
+            let theme = crate::ui::themes::theme_for(id, frust_glyph::baseline());
+            frust::provide_context(theme.clone());
+            let colors = Palette::from_theme(&theme);
+            let (tabs, acts) = (tabs(), actions(false));
+            let mut logic = |_state: &mut Log| {
+                tree_body(
+                    &TreeData {
+                        spaces: &[],
+                        tabs: &tabs,
+                        browsed: None,
+                        expanded_space: None,
+                        expanded_tab: Some("alpha"),
+                        has_spaces: false,
+                    },
+                    &acts,
+                    TreeMode::Sheet,
+                )
+            };
+            let rec = Rig::new().frame(&mut logic, 0.0);
+            let cards: Vec<Color> = rec
+                .rounded
+                .iter()
+                .filter(|(_, _, radius, _)| *radius == CARD_RADIUS)
+                .map(|(_, _, _, fill)| *fill)
+                .collect();
+            assert_eq!(cards, [colors.raised, colors.selected], "{id}");
+            assert_ne!(colors.raised, colors.selected, "{id}");
+        }
     }
 
     #[test]

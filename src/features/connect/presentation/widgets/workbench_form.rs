@@ -44,8 +44,6 @@ const ROW_HEIGHT: f64 = 44.0;
 const RING: f64 = 16.0;
 const RING_SELECTED: f64 = 5.0;
 const RING_IDLE: f64 = 1.5;
-const SELECTED_BORDER_ALPHA: f32 = 0.5;
-const SELECTED_WASH_ALPHA: f32 = 0.08;
 const ACTION_HEIGHT: f64 = 48.0;
 const QR_MARK: f64 = 18.0;
 const QR_INSET: f64 = spacing::XL;
@@ -262,9 +260,9 @@ fn trust_row<S: 'static>(
 ) -> impl View<S> + use<S> {
     let (fill, border, ring_ink, ring_width) = if selected {
         (
-            Some(colors.amber.with_alpha(SELECTED_WASH_ALPHA)),
-            colors.amber.with_alpha(SELECTED_BORDER_ALPHA),
-            colors.amber,
+            Some(colors.selected),
+            colors.selected_border,
+            colors.on_selected,
             RING_SELECTED,
         )
     } else {

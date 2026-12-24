@@ -1,30 +1,38 @@
-//! Headless coverage for the shared presentation substrate (dialogs, sheets, side sheets, toasts) over a bare navigator.
+//! Headless coverage for the shared presentation substrate (dialogs, sheets, popovers, toasts, notices, skeletons).
 //! Dialogs and sheets are pushed pages: push, [`support::settle`] past the input-blocking transition, then tap or type.
 //! Pushed pages have no semantics, so taps are addressed by painted geometry; toast tests use semantics.
 
 use frust::{
-    AnyView, Component, NavigatorController, NavigatorView, Theme, any, button, navigator, row,
-    spawn_local, text,
+    AnyView, Component, CrossAxisAlignment, HapticFeedback, NavigatorController, NavigatorView,
+    Theme, any, button, column, navigator, row, spawn_local, text,
 };
-use frust_core::{NamedKey, PointerPhase, RenderRoot};
+use frust_core::accesskit::Role;
+use frust_core::{NamedKey, PaintScene, PointerPhase, RenderRoot};
+use frust_scene::GlyphRun;
 use frust_text::TextContext;
-use kurbo::{Point, Size};
-use peniko::Color;
+use kurbo::{BezPath, Point, Rect, Shape, Size};
+use peniko::{Brush, Color};
 
 use muxr::agents::AgentSummary;
 use muxr::failure::AppFailure;
 use muxr::ui::agent_marks::{count_pills, kind_tile, kind_tiles};
 use muxr::ui::dialogs::{confirm_dialog, name_input_dialog};
+use muxr::ui::feedback;
+use muxr::ui::list_row::list_row;
+use muxr::ui::notice::{NoticeSpec, NoticeTone, notice, pick_notice};
+use muxr::ui::palette::{Palette, active_theme};
+use muxr::ui::popover::show_popover;
 use muxr::ui::sheet::{SCRIM_ALPHA, SheetHandle, show_sheet};
 use muxr::ui::side_sheet::show_side_sheet;
+use muxr::ui::skeleton::skeleton_rows;
 use muxr::ui::toasts::{app_toasts, toast_layer};
 use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
     EPSILON, RecScene, alpha_of, by_width, center, char_key, fills_at, frame, frame_at, largest,
-    ms, named_key, node_center_by_label, node_labels, pointer, pump_frames, serial, settle, setup,
-    smallest, tap,
+    ms, named_key, node_by_label, node_center_by_label, node_labels, node_roles, node_values,
+    pointer, pump_frames, serial, settle, setup, smallest, tap,
 };
 
 use std::cell::{Cell, RefCell};
@@ -1090,4 +1098,332 @@ fn kind_tile_falls_back_to_a_question_mark_for_an_unknown_kind() {
     assert!(labels.iter().any(|l| l == "?"), "{labels:?}");
     let labels = agent_mark_labels(|| any(kind_tile::<State>("pi", 22.0)));
     assert!(labels.iter().any(|l| l == "π"), "{labels:?}");
+}
+
+/// What [`RecScene`] leaves out: the ink of strokes and text, and gradient-filled boxes.
+#[derive(Default)]
+struct InkScene {
+    strokes: Vec<(Size, Brush)>,
+    text: Vec<Brush>,
+    washed: Vec<(Point, Size)>,
+}
+
+impl PaintScene for InkScene {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn draw_glyph_run(&mut self, run: GlyphRun) {
+        self.text.push(run.brush);
+    }
+    fn stroke_path(&mut self, _origin: Point, path: &BezPath, _width: f64, brush: &Brush) {
+        self.strokes
+            .push((path.bounding_box().size(), brush.clone()));
+    }
+    fn fill_rounded_rect_brush(&mut self, origin: Point, size: Size, _radius: f64, _brush: &Brush) {
+        self.washed.push((origin, size));
+    }
+}
+
+struct Plain {
+    root: RenderRoot<State, AnyView<State>>,
+    logic: ToastLogic,
+    state: State,
+    tcx: TextContext,
+}
+
+impl Plain {
+    fn mount(build: impl Fn() -> AnyView<State> + 'static) -> Self {
+        let mut plain = Plain {
+            root: RenderRoot::new(),
+            logic: Box::new(move |_state: &mut State| {
+                any(column()
+                    .child(build())
+                    .cross_axis(CrossAxisAlignment::Stretch))
+            }),
+            state: State::default(),
+            tcx: TextContext::new(),
+        };
+        plain.ink();
+        plain
+    }
+
+    fn ink(&mut self) -> InkScene {
+        frame(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+        );
+        let mut scene = InkScene::default();
+        self.root.paint(&mut scene, ms(0.0));
+        scene
+    }
+}
+
+fn full_notice(tone: NoticeTone) -> NoticeSpec<State> {
+    NoticeSpec::new(tone, "Connection is not verified")
+        .detail("Trust anyway is on for this server")
+        .action("Details", |state: &mut State| state.confirmed += 1)
+}
+
+#[test]
+fn a_notice_exposes_its_text_and_fires_its_action_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut plain = Plain::mount(|| any(notice(full_notice(NoticeTone::Danger))));
+
+    let values = node_values(&plain.root);
+    assert!(values.contains(&"Connection is not verified".to_string()));
+    assert!(values.contains(&"Trust anyway is on for this server".to_string()));
+    assert!(node_roles(&plain.root).contains(&Role::Status));
+    let action = node_by_label(&plain.root, "Details").expect("the action is a node");
+    assert_eq!(action.role(), Role::Button);
+
+    let point = node_center_by_label(&plain.root, "Details").expect("the action has bounds");
+    tap(&mut plain.root, &mut plain.state, point);
+    assert_eq!(plain.state.confirmed, 1);
+}
+
+#[test]
+fn a_one_line_notice_is_still_a_44px_row() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut plain = Plain::mount(|| any(notice(NoticeSpec::new(NoticeTone::Neutral, "View only"))));
+
+    let scene = plain.ink();
+    assert_eq!(scene.strokes.len(), 1, "one border");
+    assert!(
+        (scene.strokes[0].0.height + 1.0 - 44.0).abs() < EPSILON,
+        "the border is inset half a pixel a side: {:?}",
+        scene.strokes[0].0
+    );
+    assert!(node_by_label(&plain.root, "Details").is_none());
+}
+
+#[test]
+fn each_notice_tone_paints_its_palette_colour() {
+    let _g = serial();
+    let _ambient = setup();
+    let colors = Palette::from_theme(&active_theme());
+
+    for (tone, expected) in [
+        (NoticeTone::Link, colors.warning),
+        (NoticeTone::Danger, colors.error),
+        (NoticeTone::Info, colors.cyan),
+        (NoticeTone::Neutral, colors.fg),
+    ] {
+        let mut plain = Plain::mount(move || any(notice(NoticeSpec::new(tone, "Title"))));
+        let scene = plain.ink();
+        assert_eq!(
+            scene.strokes[0].1,
+            Brush::Solid(expected.with_alpha(0.35)),
+            "{tone:?} border"
+        );
+        assert_eq!(scene.text, vec![Brush::Solid(expected)], "{tone:?} title");
+    }
+}
+
+#[test]
+fn pick_notice_returns_the_first_candidate_present() {
+    let first: NoticeSpec<State> = NoticeSpec::new(NoticeTone::Info, "first");
+    let second = NoticeSpec::new(NoticeTone::Link, "second");
+
+    let picked = pick_notice(&[None, Some(first), Some(second)]).expect("one is present");
+    assert_eq!(picked.title, "first");
+    assert_eq!(picked.tone, NoticeTone::Info);
+    assert!(pick_notice::<State>(&[None, None]).is_none());
+    assert!(pick_notice::<State>(&[]).is_none());
+}
+
+const ANCHOR: Rect = Rect::new(8.0, 20.0, 120.0, 64.0);
+const OUTSIDE: Point = Point::new(700.0, 500.0);
+
+fn open_popover(h: &mut Harness) -> (SheetHandle, RecScene) {
+    let captured: Rc<RefCell<Option<SheetHandle>>> = Rc::new(RefCell::new(None));
+    let sink = Rc::clone(&captured);
+    let returned = show_popover(&h.controller, ANCHOR, move |popover| {
+        *sink.borrow_mut() = Some(popover.clone());
+        any(button("Lock", |state: &mut State| state.confirmed += 1))
+    });
+    let scene = h.settle();
+    assert!(captured.borrow().is_some(), "the body builder ran");
+    (returned, scene)
+}
+
+#[test]
+fn a_popover_shows_its_body_below_the_anchor_and_closes_once_through_its_handle() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount();
+    h.controller.push(|| any(text("under the popover")));
+    h.settle();
+
+    let (popover, scene) = open_popover(&mut h);
+    assert_eq!(h.depth(), 3, "the popover is pushed as its own page");
+
+    let (origin, size) = panel(&scene);
+    assert!((origin.x - ANCHOR.x0).abs() < EPSILON, "{origin:?}");
+    assert!(origin.y > ANCHOR.y1, "{origin:?}");
+    assert!((size.width - 340.0).abs() < EPSILON, "{size:?}");
+
+    let body = smallest(&scene.rounded).expect("the body's button paints a filled box");
+    h.tap(center(body));
+    h.flush();
+    assert_eq!(h.state.confirmed, 1, "the body is live");
+    assert_eq!(h.depth(), 3);
+
+    assert!(popover.close(), "the first close is the one that closes it");
+    assert!(!popover.close(), "…and the second is a no-op");
+    h.flush();
+    h.flush();
+    assert_eq!(h.depth(), 2, "exactly one page popped — the popover's own");
+}
+
+#[test]
+fn a_popover_closes_on_an_outside_tap_and_latches_its_handle() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount();
+    h.controller.push(|| any(text("under the popover")));
+    h.settle();
+
+    let (popover, _) = open_popover(&mut h);
+    let ran = Rc::new(Cell::new(false));
+    h.tap(OUTSIDE);
+    h.flush();
+    h.flush();
+    assert_eq!(h.depth(), 2, "the outside tap took the popover");
+
+    let ran_write = Rc::clone(&ran);
+    assert!(!popover.close_then(move || ran_write.set(true)));
+    h.flush();
+    assert_eq!(h.depth(), 2, "…so nothing else popped");
+    assert!(!ran.get());
+}
+
+#[test]
+fn a_popovers_close_then_runs_once_the_exit_lands() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount();
+
+    let (popover, _) = open_popover(&mut h);
+    let ran = Rc::new(Cell::new(0u32));
+    let counted = Rc::clone(&ran);
+    assert!(popover.close_then(move || counted.set(counted.get() + 1)));
+    assert_eq!(ran.get(), 0, "not before the exit");
+    h.flush();
+    h.flush();
+    assert_eq!(ran.get(), 1);
+    assert_eq!(h.depth(), 1);
+}
+
+#[test]
+fn skeleton_rows_builds_its_rows_at_the_list_row_height_under_one_loading_status() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut rows = Plain::mount(|| any(skeleton_rows(4)));
+
+    let boxes = rows.ink().washed;
+    let sizes: Vec<(f64, f64)> = boxes.iter().map(|(_, s)| (s.width, s.height)).collect();
+    assert_eq!(
+        sizes,
+        [
+            (90.0, 14.0),
+            (170.0, 10.0),
+            (120.0, 14.0),
+            (140.0, 10.0),
+            (70.0, 14.0),
+            (160.0, 10.0),
+            (110.0, 14.0),
+            (120.0, 10.0),
+        ]
+    );
+
+    let row = Plain::mount(|| any(list_row("a row")));
+    let height = row
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.bounds())
+        .map(|b| b.y1 - b.y0)
+        .find(|h| *h < support::H)
+        .expect("the list row publishes its bounds");
+    for pair in boxes.chunks(2).collect::<Vec<_>>().windows(2) {
+        assert!((pair[1][0].0.y - pair[0][0].0.y - height).abs() < EPSILON);
+    }
+
+    assert_eq!(node_labels(&rows.root), vec!["Loading".to_string()]);
+    assert!(node_values(&rows.root).is_empty());
+    assert!(node_roles(&rows.root).contains(&Role::Status));
+}
+
+fn recorded_after(effect: fn()) -> Vec<HapticFeedback> {
+    feedback::use_recording_feedback_for_tests();
+    effect();
+    feedback::recorded_feedback_for_tests()
+}
+
+#[test]
+fn touch_off_silences_every_touch_effect_and_leaves_the_bell() {
+    let _g = serial();
+    feedback::set_feedback(false, true);
+
+    assert!(recorded_after(feedback::tick).is_empty());
+    assert!(recorded_after(feedback::confirm).is_empty());
+    assert!(recorded_after(feedback::attention).is_empty());
+    assert_eq!(recorded_after(feedback::bell), [HapticFeedback::Warning]);
+    feedback::set_feedback(true, true);
+}
+
+#[test]
+fn threads_that_record_with_opposite_switches_do_not_affect_each_other() {
+    let _g = serial();
+    let felt = || {
+        (
+            recorded_after(feedback::tick).len(),
+            recorded_after(feedback::bell).len(),
+        )
+    };
+    let published = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let other = std::thread::spawn({
+        let published = std::sync::Arc::clone(&published);
+        move || {
+            feedback::set_feedback(true, false);
+            published.wait();
+            felt()
+        }
+    });
+    feedback::set_feedback(false, true);
+    published.wait();
+    let here = felt();
+    let there = other.join().expect("the other thread records");
+    feedback::set_feedback(true, true);
+
+    assert_eq!(here, (0, 1));
+    assert_eq!(there, (1, 0));
+}
+
+#[test]
+fn bell_off_silences_the_bell_alone() {
+    let _g = serial();
+    feedback::set_feedback(true, false);
+
+    assert!(recorded_after(feedback::bell).is_empty());
+    assert_eq!(recorded_after(feedback::tick).len(), 1);
+    feedback::set_feedback(true, true);
+}
+
+#[test]
+fn each_effect_is_recorded_once_with_both_switches_on() {
+    let _g = serial();
+    feedback::set_feedback(true, true);
+
+    assert_eq!(recorded_after(feedback::tick), [HapticFeedback::Selection]);
+    assert_eq!(recorded_after(feedback::confirm), [HapticFeedback::Light]);
+    assert_eq!(
+        recorded_after(feedback::attention),
+        [HapticFeedback::Warning]
+    );
+    assert_eq!(recorded_after(feedback::bell), [HapticFeedback::Warning]);
 }

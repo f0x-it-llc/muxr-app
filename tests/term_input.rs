@@ -37,6 +37,9 @@ use muxr::features::terminal::presentation::workbench_keybar::{
     BAR_HEIGHT, BarSpec, workbench_key_bar,
 };
 use muxr::responsive::WidthBand;
+use muxr::ui::feedback::{
+    recorded_feedback_for_tests, set_feedback, use_recording_feedback_for_tests,
+};
 use muxr::ui::palette::Palette;
 
 mod support;
@@ -982,7 +985,6 @@ fn a_ctrl_tap_cycles_off_once_locked_off_with_three_looks() {
     mounted.set_bar(true);
     mounted.drain();
     let colors = palette();
-    let on_amber = frust_glyph::baseline().scheme().on_primary;
     let key = mounted.bounds("Control");
     let in_key = |scene: &RecScene, color| {
         rounded_in(scene, color)
@@ -992,20 +994,24 @@ fn a_ctrl_tap_cycles_off_once_locked_off_with_three_looks() {
 
     let rest = mounted.scene();
     assert_eq!(mounted.toggled("Control"), Some(Toggled::False));
-    assert!(!in_key(&rest, colors.amber) && !in_key(&rest, colors.amber_faint));
+    assert!(!in_key(&rest, colors.selected) && !in_key(&rest, colors.on_selected));
 
     mounted.tap_cap("Control");
     let once = mounted.scene();
     assert_eq!(mounted.seam.latch().ctrl, LatchState::Once);
     assert_eq!(mounted.toggled("Control"), Some(Toggled::True));
-    assert!(in_key(&once, colors.amber_faint), "the one-shot wash");
+    assert!(in_key(&once, colors.selected), "the one-shot fill");
+    assert!(!in_key(&once, colors.on_selected));
+    assert!(!in_key(&once, colors.amber) && !in_key(&once, colors.amber_faint));
 
     mounted.tap_cap("Control");
     let locked = mounted.scene();
     assert_eq!(mounted.seam.latch().ctrl, LatchState::Locked);
     assert_eq!(mounted.toggled("Control"), Some(Toggled::Mixed));
-    assert!(in_key(&locked, colors.amber), "the solid lock");
-    let underline = rounded_in(&locked, on_amber)
+    assert!(in_key(&locked, colors.on_selected), "the solid lock");
+    assert!(!in_key(&locked, colors.selected));
+    assert!(!in_key(&locked, colors.amber));
+    let underline = rounded_in(&locked, colors.surface)
         .into_iter()
         .any(|(_, s, _)| (s.width - 16.0).abs() < EPSILON && (s.height - 2.0).abs() < EPSILON);
     assert!(underline, "the lock's underline");
@@ -2724,7 +2730,8 @@ impl Mounted {
 fn chips(scene: &RecScene) -> Vec<(Point, Size)> {
     rounded_in(scene, palette().raised)
         .into_iter()
-        .filter(|(_, s, _)| (s.height - CHIP_HEIGHT).abs() < EPSILON)
+        // A latched rail key is as tall as a chip; only its width tells them apart.
+        .filter(|(_, s, _)| (s.height - CHIP_HEIGHT).abs() < EPSILON && s.width > KEY_SIZE)
         .map(|(o, s, _)| (o, s))
         .collect()
 }
@@ -3346,4 +3353,104 @@ fn a_stage_narrower_than_the_bar_scrolls_it_sideways() {
         last.is_none_or(|rect| rect.x1 > 480.0),
         "the far end waits off screen: {last:?}"
     );
+}
+
+fn felt_by(mounted: &mut Mounted, act: impl FnOnce(&mut Mounted)) -> usize {
+    use_recording_feedback_for_tests();
+    act(mounted);
+    let felt = recorded_feedback_for_tests();
+    assert!(
+        felt.iter()
+            .all(|effect| *effect == frust::HapticFeedback::Selection),
+        "{felt:?}"
+    );
+    felt.len()
+}
+
+/// A drag that steers one way, repeats on the paint clock, turns and lifts.
+fn steer_and_turn(mounted: &mut Mounted) {
+    let from = mounted.nub();
+    drag(
+        &mut mounted.root,
+        &mut mounted.state,
+        from,
+        &[from + Vec2::new(30.0, 0.0)],
+    );
+    mounted.run_clock(0, 1000);
+    drag_on(mounted, from + Vec2::new(0.0, -30.0));
+    mounted.release(PointerPhase::Up, from + Vec2::new(0.0, -30.0));
+    mounted.frame();
+    assert!(mounted.drain().len() > 2 * ARROW_BYTES, "it did repeat");
+}
+
+#[test]
+fn a_rail_key_tap_and_a_latching_tap_are_each_felt_once() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+
+    assert_eq!(felt_by(&mut mounted, |m| m.tap_cap("Escape")), 1);
+    assert_eq!(
+        felt_by(&mut mounted, |m| m.tap_cap("Control")),
+        1,
+        "latching"
+    );
+}
+
+#[test]
+fn a_chord_chip_and_an_alternate_swipe_are_each_felt_once() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    mounted.tap_cap("Control");
+
+    assert_eq!(felt_by(&mut mounted, |m| m.tap_cap(CHORD_CHIPS[0])), 1);
+    assert_eq!(
+        felt_by(&mut mounted, |m| m.swipe("Alt", RISE, PointerPhase::Up)),
+        1,
+        "arming shift"
+    );
+    assert_eq!(
+        felt_by(&mut mounted, |m| m.swipe("Alt", RISE, PointerPhase::Up)),
+        0,
+        "already armed"
+    );
+    assert_eq!(felt_by(&mut mounted, |m| m.tap_cap(MUX_KEY)), 1);
+    assert_eq!(felt_by(&mut mounted, |m| m.type_text("q")), 0);
+}
+
+#[test]
+fn a_nub_gesture_is_felt_once_however_many_arrows_it_sends() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+
+    assert_eq!(felt_by(&mut mounted, steer_and_turn), 1);
+    assert_eq!(
+        felt_by(&mut mounted, steer_and_turn),
+        1,
+        "each gesture anew"
+    );
+    let nub = mounted.nub();
+    assert_eq!(
+        felt_by(&mut mounted, |m| m.tap(nub)),
+        0,
+        "a tap sends nothing"
+    );
+}
+
+#[test]
+fn with_touch_feedback_off_no_key_is_felt() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = rail_up();
+    set_feedback(false, true);
+
+    let felt = felt_by(&mut mounted, |m| {
+        m.tap_cap("Escape");
+        m.tap_cap("Control");
+        steer_and_turn(m);
+    });
+    set_feedback(true, true);
+    assert_eq!(felt, 0);
 }

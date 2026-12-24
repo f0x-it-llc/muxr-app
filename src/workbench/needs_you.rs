@@ -18,7 +18,7 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use crate::AppState;
 use crate::agents::{AgentStatus, AgentSummary};
 use crate::connection::CAP_PANE_TEXT;
-use crate::features::sessions::di::{SessionsController, ShellSessions};
+use crate::features::sessions::di::{SessionsController, ShellSessions, note_session_opened};
 use crate::features::sessions::domain::entities::{
     Session, SessionAgent, SessionBackend, TabSummary,
 };
@@ -36,7 +36,7 @@ use super::navigator::model::AttachedView;
 use super::navigator::source::NavigatorSource;
 use super::shell::WorkbenchUi;
 use super::switcher::model::{Row, Target};
-use super::switcher::view::{note_reply_refused, reply_refusals};
+use super::switcher::view::{live_endpoint, note_reply_refused, reply_refusals};
 
 pub const OPEN_LABEL: &str = "open pane";
 pub const SEND_LABEL: &str = "send 1 \u{b7} yes";
@@ -607,6 +607,9 @@ impl CardEnv {
 
 fn open_pane(blocked: &Blocked) {
     let agent = &blocked.agent;
+    if let Some(endpoint) = live_endpoint() {
+        note_session_opened(&endpoint, &blocked.session_id);
+    }
     let attached = NavigatorSource::current()
         .and_then(|source| source.attached.get_untracked())
         .is_some_and(|view| view.session_id == blocked.session_id);
