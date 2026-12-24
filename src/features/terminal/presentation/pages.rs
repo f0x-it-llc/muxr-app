@@ -1609,6 +1609,9 @@ impl Actions {
         let detaching = Rc::clone(&self.detaching);
         spawn_local(async move {
             if controller.detach().await {
+                if !controller.signals_alive() {
+                    return;
+                }
                 nav.pop();
                 app_toasts().show(DETACHED_TOAST);
             } else {

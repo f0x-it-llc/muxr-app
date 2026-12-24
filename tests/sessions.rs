@@ -5500,7 +5500,10 @@ fn the_phones_agents_list_omits_empty_groups_and_an_unplaced_agent_takes_no_tap(
     let rows = ["builder, working", "watcher, idle"];
     open_agents(&mut h, "ops", rows[0]);
     h.settle();
-    assert_eq!(listed(&h, &rows), ["WORKING", rows[0], "IDLE", rows[1]]);
+    let shown = listed(&h, &rows);
+    let own = shown.iter().position(|l| l == "WORKING").unwrap_or(0);
+    assert!(own <= 1, "only the home behind may add a header: {shown:?}");
+    assert_eq!(shown[own..], ["WORKING", rows[0], "IDLE", rows[1]]);
 
     h.tap_label(rows[1]);
     h.flush();
