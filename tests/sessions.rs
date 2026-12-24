@@ -18,7 +18,8 @@ use peniko::Color;
 
 use muxr::agents::{AgentStatus, AgentSummary};
 use muxr::connection::{
-    BackendVersion, ConnectTarget, ServerBackend, TrustMode, expect_connection_controller,
+    BackendVersion, ConnectTarget, HeldDial, ServerBackend, TrustMode,
+    expect_connection_controller, hold_next_mock_dials_for_tests,
     set_mock_latest_version_for_tests,
 };
 use muxr::connection::{CAP_ATTACH_VIEW_ONLY, CAP_HOST_VITALS};
@@ -49,7 +50,8 @@ use muxr::features::sessions::data::repositories::mock_sessions_repository::{
 use muxr::features::sessions::di::{
     NavigatorActions, SharedRecencyRepository, SharedSessionsRepository, clear_recency,
     expect_mock_recency_repository, expect_mock_sessions_repository, expect_sessions_repository,
-    forget_server_recency, note_session_opened, recency_repository, start_shell_sessions,
+    forget_server_recency, note_session_opened, recency_repository, request_goto,
+    start_shell_sessions,
 };
 use muxr::features::sessions::domain::entities::{
     CreateSessionParams, LayoutSummary, RenameRequest, Session, SessionAgent, SessionBackend,
@@ -71,7 +73,9 @@ use muxr::features::settings::domain::repositories::PreferencesRepository;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, hold_next_pane_write_for_tests, verb_log_for_tests,
 };
-use muxr::routes::{BarAction, BarTitle, MONITOR_ROUTE, app_nav, install_app_router};
+use muxr::routes::{
+    APP_SETTINGS_ROUTE, BarAction, BarTitle, MONITOR_ROUTE, app_nav, install_app_router,
+};
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
@@ -4134,9 +4138,7 @@ fn attached_session() -> Option<String> {
 }
 
 /// The saved server, last seen with one session the mock will also list.
-fn phone_with_a_session_elsewhere() -> (Shell, Arc<ProController>) {
-    let mut shell = Shell::mount(PHONE);
-    let pro = save_an_unlocked_peer(&mut shell);
+fn record_a_session_elsewhere() {
     let mut session = stub_session("faraway");
     session.id = SEEDED_DEV_ID.to_string();
     session.layout.tabs = 1;
@@ -4156,6 +4158,12 @@ fn phone_with_a_session_elsewhere() -> (Shell, Arc<ProController>) {
                 page: Some(Arc::new(page)),
             },
         );
+}
+
+fn phone_with_a_session_elsewhere() -> (Shell, Arc<ProController>) {
+    let mut shell = Shell::mount(PHONE);
+    let pro = save_an_unlocked_peer(&mut shell);
+    record_a_session_elsewhere();
     (shell, pro)
 }
 
@@ -4277,6 +4285,205 @@ fn go_to_closes_when_the_window_grows_to_a_tablet_whose_bar_has_no_search() {
     shell.settle();
     shell.pump_until("Go to to close", |s| s.state.overlays.depth() == rest);
     assert!(!shell_has(&shell, GOTO), "{:?}", node_labels(&shell.root));
+}
+
+/// Frames for whatever is still in flight to land, where nothing visible says it has.
+fn pump_shell(shell: &mut Shell, frames: usize) {
+    for _ in 0..frames {
+        pump_frames(
+            &mut shell.root,
+            &mut shell.logic,
+            &mut shell.state,
+            &mut shell.tcx,
+            1,
+        );
+        shell.settle();
+    }
+}
+
+fn titled(shell: &Shell, host: &str) -> Option<String> {
+    node_labels(&shell.root)
+        .into_iter()
+        .find(|l| l.starts_with(&format!("{host}, ")) && l.ends_with("Servers and settings"))
+}
+
+/// Picks the saved server's session in Go to while its dial is held, so the attach waits.
+fn wait_on_a_go_to_attach(shell: &mut Shell) -> HeldDial {
+    let held = hold_next_mock_dials_for_tests(1).remove(0);
+    open_goto(shell);
+    shell_tap(shell, FARAWAY);
+    shell.pump_until("the cached switch", |s| {
+        !shell_has(s, CANCEL) && titled(s, SAVED_HOST).is_some()
+    });
+    shell.settle();
+    held
+}
+
+/// Lets the dial through and waits for the home to show the new server's own list.
+fn land_the_held_switch(shell: &mut Shell, held: HeldDial) {
+    held.release(true);
+    shell.pump_until("the new server's list", |s| {
+        attached_session().is_some() || s.shows_seeded()
+    });
+    pump_shell(shell, 20);
+}
+
+/// A phone window's page alone, with Go to open over it; the shell's bar is not mounted here.
+fn open_goto_over_the_page(h: &mut Harness) {
+    request_goto();
+    h.pump_until("Go to", |h| {
+        let labels = node_labels(&h.root);
+        labels.iter().any(|l| l == CANCEL)
+            && labels
+                .iter()
+                .any(|l| l.starts_with("dev, ") || l == FARAWAY)
+    });
+    h.settle();
+}
+
+fn goto_phone_page() -> Harness {
+    let metrics = support::metrics_at(HOME_PHONE.0, HOME_PHONE.1);
+    let mut h = support::mount_with_metrics(Some(metrics), Harness::connected);
+    h.settle();
+    h
+}
+
+/// [`phone_with_a_session_elsewhere`] for the page alone, which a test can take away.
+fn goto_phone_page_with_a_session_elsewhere() -> Harness {
+    let mut h = goto_phone_page();
+    mock_entitlement()
+        .expect("tests/support opted this process into the mock")
+        .set_entitlement(Entitlement::Pro);
+    let pro = expect_pro_controller();
+    let refreshing = Arc::clone(&pro);
+    spawn_local(async move { refreshing.refresh().await });
+    h.pump_until("pro", |_| pro.is_pro_untracked());
+    save_server(SAVED_HOST, 50051, "Saved rig");
+    let mut keyring = Keyring::new();
+    keyring.insert(
+        SAVED_ENDPOINT,
+        zeroize::Zeroizing::new("s3cr3t".to_string()),
+    );
+    expect_keyring().publish(keyring);
+    record_a_session_elsewhere();
+    h.settle();
+    h
+}
+
+#[test]
+fn a_go_to_row_whose_action_lands_after_the_page_left_does_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = goto_phone_page();
+    open_goto_over_the_page(&mut h);
+    let row = node_labels(&h.root)
+        .into_iter()
+        .find(|l| l.starts_with("dev, "))
+        .expect("the connected server's row");
+
+    h.tap_label(&row);
+    drop_the_page(&mut h);
+    pump_for(&mut h, SHEET_CLOSE);
+    assert_eq!(h.depth(), 1);
+    assert_eq!(terminal_param("session"), None);
+}
+
+#[test]
+fn a_go_to_switch_that_completes_after_the_page_left_attaches_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = goto_phone_page_with_a_session_elsewhere();
+    open_goto_over_the_page(&mut h);
+    let held = hold_next_mock_dials_for_tests(1).remove(0);
+    h.tap_label(FARAWAY);
+    pump_for(&mut h, SHEET_CLOSE);
+    assert_eq!(h.depth(), 1);
+
+    drop_the_page(&mut h);
+    held.release(true);
+    h.pump_until("the switch to land", |_| {
+        live_endpoint().as_deref() == Some(SAVED_ENDPOINT)
+    });
+    pump_for(&mut h, SHEET_CLOSE);
+    assert_eq!(terminal_param("session"), None);
+}
+
+#[test]
+fn a_waiting_go_to_attach_is_dropped_by_opening_another_page() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut shell, _pro) = phone_with_a_session_elsewhere();
+    let held = wait_on_a_go_to_attach(&mut shell);
+    app_nav().push(APP_SETTINGS_ROUTE);
+    pump_shell(&mut shell, 20);
+    held.release(true);
+    pump_shell(&mut shell, 40);
+    assert_eq!(live_endpoint().as_deref(), Some(SAVED_ENDPOINT));
+    assert_eq!(attached_session(), None);
+    app_nav().pop();
+    pump_shell(&mut shell, 40);
+    assert_eq!(attached_session(), None);
+}
+
+#[test]
+fn a_waiting_go_to_attach_stays_dropped_after_leaving_and_coming_back() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut shell, _pro) = phone_with_a_session_elsewhere();
+    let held = wait_on_a_go_to_attach(&mut shell);
+    app_nav().push(APP_SETTINGS_ROUTE);
+    pump_shell(&mut shell, 20);
+    app_nav().pop();
+    shell.pump_until("the home again", |_| app_nav().on_sessions());
+    pump_shell(&mut shell, 20);
+    land_the_held_switch(&mut shell, held);
+    assert_eq!(live_endpoint().as_deref(), Some(SAVED_ENDPOINT));
+    assert_eq!(attached_session(), None);
+}
+
+#[test]
+fn a_waiting_go_to_attach_is_dropped_by_a_switch_from_the_server_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut shell, _pro) = phone_with_a_session_elsewhere();
+    save_server("third.example", 7001, "Third rig");
+    let mut keyring = Keyring::new();
+    for endpoint in [SAVED_ENDPOINT, "third.example:7001"] {
+        keyring.insert(endpoint, zeroize::Zeroizing::new("s3cr3t".to_string()));
+    }
+    expect_keyring().publish(keyring);
+    let held = wait_on_a_go_to_attach(&mut shell);
+
+    let title = titled(&shell, SAVED_HOST).expect("the cached switch shows its title");
+    shell_tap(&mut shell, &title);
+    shell.pump_until("the server sheet", |s| {
+        node_labels(&s.root)
+            .iter()
+            .any(|l| l.starts_with("Third rig, "))
+    });
+    let third = node_labels(&shell.root)
+        .into_iter()
+        .find(|l| l.starts_with("Third rig, "))
+        .expect("just seen");
+    shell_tap(&mut shell, &third);
+    shell.pump_until("the other switch", |_| {
+        live_endpoint().as_deref() == Some("third.example:7001")
+    });
+    pump_shell(&mut shell, 20);
+    assert_eq!(attached_session(), None);
+
+    // Back to the first pick by hand: its list arriving now must not attach.
+    expect_servers_controller().select_endpoint(
+        SAVED_ENDPOINT.to_string(),
+        &SwitchGate::standard(&shell.state.overlays, &expect_pro_controller(), &app_nav()),
+    );
+    shell.pump_until("the first server", |_| {
+        live_endpoint().as_deref() == Some(SAVED_ENDPOINT)
+    });
+    pump_shell(&mut shell, 40);
+    assert_eq!(attached_session(), None);
+    drop(held);
+    hold_next_mock_dials_for_tests(0);
 }
 
 #[test]
