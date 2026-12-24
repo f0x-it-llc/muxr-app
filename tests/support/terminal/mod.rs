@@ -9,7 +9,7 @@ use frust::{
     AnyView, Component, GetUntracked, NavigatorController, SizedBox, Stack, any, navigator,
     provide_context,
 };
-use frust_core::{InputEvent, PointerButton, PointerEvent, PointerPhase, RenderRoot};
+use frust_core::{PointerPhase, RenderRoot};
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
 use kurbo::{Point, Size};
@@ -195,20 +195,6 @@ impl Phone {
         self.frame();
         self.root
             .event(&mut self.state, &pointer(PointerPhase::Up, at));
-        self.settle();
-    }
-
-    pub fn secondary_tap(&mut self, at: Point) {
-        for phase in [PointerPhase::Down, PointerPhase::Up] {
-            self.root.event(
-                &mut self.state,
-                &InputEvent::Pointer(PointerEvent {
-                    phase,
-                    position: at,
-                    button: PointerButton::Secondary,
-                }),
-            );
-        }
         self.settle();
     }
 
