@@ -98,6 +98,7 @@ struct Candidate<'a> {
     target: Target,
     name: &'a str,
     hidden: Vec<&'a str>,
+    pane_titles: Vec<&'a str>,
     host: &'a str,
     title: String,
     sub: String,
@@ -107,15 +108,27 @@ struct Candidate<'a> {
 impl Candidate<'_> {
     fn row(self, query: &str) -> Option<Row> {
         let hit = |text: &str| !match_ranges(text, query).is_empty();
+        let pane_title = self.pane_titles.iter().copied().find(|text| hit(text));
         let kept = query.is_empty()
             || hit(self.name)
             || hit(self.host)
-            || self.hidden.iter().any(|text| hit(text));
+            || self.hidden.iter().any(|text| hit(text))
+            || pane_title.is_some()
+            || [&self.title, &self.sub, &self.trailing]
+                .into_iter()
+                .any(|text| hit(text));
         if !kept {
             return None;
         }
         // A hit neither line prints takes the sub line, so the row says why it is there.
-        let sub = match self.hidden.iter().find(|text| hit(text)) {
+        // A pane often carries the host's name, which the row's server already explains.
+        let unprinted = self
+            .hidden
+            .iter()
+            .copied()
+            .find(|text| hit(text))
+            .or_else(|| pane_title.filter(|_| !hit(self.host)));
+        let sub = match unprinted {
             Some(name) if !hit(&self.title) && !hit(&self.sub) => name.to_string(),
             _ => self.sub,
         };
@@ -208,6 +221,7 @@ fn waiting_candidate<'a>(item: &'a WaitingAgent, host: &'a str) -> Candidate<'a>
         },
         name: &item.session_name,
         hidden: vec![&item.tab_name, agent, &item.kind],
+        pane_titles: Vec::new(),
         host,
         title: item.title(),
         sub: item.ask(),
@@ -281,6 +295,12 @@ fn session_candidate<'a>(
         target,
         name: &session.name,
         hidden: tabs.chain(kinds).chain(named).collect(),
+        pane_titles: session
+            .layout
+            .tabs_detail
+            .iter()
+            .flat_map(|tab| tab.panes.iter().map(|pane| pane.title.as_str()))
+            .collect(),
         host,
         title: session.name.clone(),
         sub: tabs_line(session),
@@ -303,7 +323,7 @@ mod tests {
     use crate::agents::AgentSummary;
     use crate::features::attention::domain::entities::PanePreview;
     use crate::features::sessions::domain::entities::{
-        LayoutSummary, SessionBackend, SessionStatus, ThirdMetric,
+        LayoutSummary, PaneSummary, SessionBackend, SessionStatus, ThirdMetric,
     };
 
     fn ranges(one: Range<usize>) -> Vec<Range<usize>> {
@@ -335,6 +355,22 @@ mod tests {
             },
             agents: None,
         }
+    }
+
+    fn with_panes(mut session: Session, titles: &[&str]) -> Session {
+        session.layout.tabs_detail[0].panes = (0..)
+            .zip(titles)
+            .map(|(id, title)| PaneSummary {
+                id,
+                title: title.to_string(),
+                cwd: None,
+                focused: id == 0,
+                floating: false,
+                exited: false,
+                rect: None,
+            })
+            .collect();
+        session
     }
 
     fn waiting(session: &str, agent: &str) -> WaitingAgent {
@@ -473,5 +509,67 @@ mod tests {
         assert!(match_ranges("alpha", "").is_empty());
         let sections = build("ß", &[], &[session("a", "groß")], &[], &[]);
         assert_eq!(sections[0].rows[0].title.matches, ranges(3..5));
+    }
+
+    #[test]
+    fn a_pane_title_keeps_its_session_in_every_section_it_appears_in() {
+        let sessions = [
+            with_panes(session("a", "alpha"), &["htop", "cargo watch"]),
+            session("b", "beta"),
+        ];
+        let others = other(vec![
+            with_panes(session("c", "api"), &["cargo watch"]),
+            session("d", "web"),
+        ]);
+        let sections = build("Cargo Watch", &[], &sessions, &[("a", 1)], &others);
+        assert_eq!(
+            titles(&sections),
+            [RECENT_TITLE, "devbox.lan", "studio.lan"]
+        );
+        assert_eq!(row_titles(&sections[0]), ["alpha \u{b7} tab-a"]);
+        assert_eq!(row_titles(&sections[1]), ["alpha"]);
+        assert_eq!(row_titles(&sections[2]), ["api"]);
+        for section in &sections {
+            assert_eq!(section.rows[0].sub.text, "cargo watch");
+            assert_eq!(section.rows[0].sub.matches, ranges(0..11));
+        }
+    }
+
+    #[test]
+    fn the_text_printed_on_a_row_never_filters_it_out() {
+        let sessions = [
+            with_panes(session("a", "alpha"), &["nvim notes"]),
+            session("b", "beta"),
+        ];
+        let find = |query| build(query, &[], &sessions, &[("a", 2), ("b", 1)], &[]);
+        let by_pane = find("nvim notes");
+        assert_eq!(by_pane[0].title.text, RECENT_TITLE);
+        assert_eq!(by_pane[0].rows[0].sub.text, "nvim notes");
+        let by_count = find("1 tab");
+        assert_eq!(row_titles(&by_count[0]), ["beta \u{b7} tab-b"]);
+        assert_eq!(row_titles(&by_count[1]), ["alpha", "beta"]);
+        let by_joined = find("beta \u{b7} tab");
+        assert_eq!(row_titles(&by_joined[0]), ["beta \u{b7} tab-b"]);
+        let by_word = find("tmux");
+        assert_eq!(row_titles(&by_word[0]), ["alpha", "beta"]);
+    }
+
+    #[test]
+    fn a_multi_byte_pane_title_matches_on_character_boundaries() {
+        let sessions = [with_panes(session("a", "alpha"), &["\u{dc}ber 日本語"])];
+        let sections = build("日本", &[], &sessions, &[], &[]);
+        assert_eq!(sections[0].rows[0].sub.text, "\u{dc}ber 日本語");
+        assert_eq!(sections[0].rows[0].sub.matches, ranges(6..12));
+        let folded = build("\u{fc}ber", &[], &sessions, &[], &[]);
+        assert_eq!(folded[0].rows[0].sub.matches, ranges(0..5));
+    }
+
+    #[test]
+    fn a_host_query_keeps_the_sub_line_over_a_pane_title_naming_the_host() {
+        let sessions = [with_panes(session("a", "alpha"), &["zsh", "ed@devbox.lan"])];
+        let by_host = build("devbox", &[], &sessions, &[], &[]);
+        assert_eq!(by_host[0].rows[0].sub.text, "1 tab");
+        let by_pane = build("ed@devbox", &[], &sessions, &[], &[]);
+        assert_eq!(by_pane[0].rows[0].sub.text, "ed@devbox.lan");
     }
 }
