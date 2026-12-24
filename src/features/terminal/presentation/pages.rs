@@ -21,7 +21,7 @@ use frust_glyph::{show_glyph_dialog, show_glyph_menu};
 use crate::AppState;
 use crate::connection::{CAP_MOUSE_INPUT, ConnectionController, expect_connection_controller};
 use crate::failure::AppFailure;
-use crate::features::sessions::di::expect_sessions_repository;
+use crate::features::sessions::di::{SharedSessionsRepository, expect_sessions_repository};
 use crate::features::settings::di::{expect_preferences_repository, workbench_prefs};
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::di::{
@@ -67,6 +67,7 @@ use super::widgets::pane_menu::{
     PaneMenuChoice, PaneMenuFacts, pane_header, pane_menu, pane_menu_choice,
 };
 use super::widgets::rail::MiniActions;
+use super::widgets::session_sheet::show_session_sheet;
 use super::widgets::side_sheet_tree::{
     PressMenu, RowTarget, TabPath, TreeActions, TreeData, TreeMode, TreeMutations,
     auto_expand_after_cascade, tree_body,
@@ -182,6 +183,8 @@ pub struct Actions {
     pub app_nav: Nav,
     pub controller: Arc<TerminalController>,
     pub connection: Arc<ConnectionController>,
+    /// Resolved in `init`: a press handler has no owner to look it up from.
+    pub(super) sessions: SharedSessionsRepository,
     /// Shared by every clone, so one mount leaves `/terminal` at most once.
     detaching: Rc<Cell<bool>>,
     /// A shared cell: `Actions` is cloned into [`TERMINAL_CHROME`] before any `LiveSession` exists.
@@ -439,6 +442,13 @@ pub fn open_terminal_menu(_state: &mut AppState) {
     }
 }
 
+/// Opens the session sheet over the mounted terminal; a press with none mounted is ignored.
+pub fn open_session_sheet(_state: &mut AppState) {
+    if let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) {
+        show_session_sheet(&actions);
+    }
+}
+
 impl Component for TerminalScreen {
     type State = TerminalState;
 
@@ -514,6 +524,7 @@ impl Component for TerminalScreen {
             app_nav,
             controller,
             connection,
+            sessions: expect_sessions_repository(),
             detaching: Rc::new(Cell::new(false)),
             live_probe: Rc::new(RefCell::new(None)),
             grid_hooks: Rc::new(RefCell::new(None)),

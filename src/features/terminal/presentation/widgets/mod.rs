@@ -9,6 +9,8 @@ pub(crate) mod new_tab_dialog;
 pub(crate) mod pane_marks_view;
 pub(crate) mod pane_menu;
 pub(crate) mod rail;
+pub(crate) mod session_sheet;
+mod session_sheet_more;
 pub(crate) mod side_sheet_tree;
 pub(crate) mod status;
 pub(crate) mod util;

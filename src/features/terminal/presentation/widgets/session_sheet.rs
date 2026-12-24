@@ -1,0 +1,556 @@
+//! The session sheet: spaces, tabs, the current tab's panes and the pane actions.
+//! A root overlay page that can outlive the terminal, so every read and press checks it is alive.
+
+use std::sync::Arc;
+
+use frust::authoring::Color;
+use frust::authoring::text::{FontWeight, TextOverflow};
+use frust::{
+    AnyView, CrossAxisAlignment, GestureDetector, Get, GetUntracked, IconSource, RwSignal, Set,
+    SizedBox, any, column, container, icon, icons, row, semantics, spawn_local, text,
+};
+use frust_glyph::{BadgeVariant, section_header, status_dot, tab_chip, tab_chips};
+
+use crate::AppState;
+use crate::connection::host_of;
+use crate::features::sessions::domain::entities::SessionClient;
+use crate::features::terminal::domain::entities::{
+    AgentStatus, PaneEntry, SplitDirection, TabChip,
+};
+use crate::ui::agent_marks::{self, status_tone};
+use crate::ui::feedback;
+use crate::ui::list_row::list_row;
+use crate::ui::paint::HAIRLINE;
+use crate::ui::palette::{Palette, active_theme, inked};
+use crate::ui::sheet::{SheetHandle, show_scroll_sheet};
+use crate::ui::spacing;
+
+use super::super::pages::Actions;
+use super::session_sheet_more::{clients_page, more_page};
+use super::util::{sized, stretch_column};
+
+const CHIP_HEIGHT: f64 = 44.0;
+const PANE_ROW_HEIGHT: f64 = 52.0;
+const MORE_ROW_HEIGHT: f64 = 48.0;
+const CELL_HEIGHT: f64 = 60.0;
+const CELL_RADIUS: f64 = 12.0;
+const CELL_ICON: f64 = 18.0;
+const CELL_WORD: f32 = 11.0;
+const TRAILING_SIZE: f32 = 12.0;
+
+const SPACE_TITLE: &str = "Space";
+const TABS_TITLE: &str = "Tabs";
+const ACTIONS_TITLE: &str = "Actions";
+const ADD_SPACE_CHIP: &str = "+ space";
+const BELL_LABEL: &str = "bell";
+const SPLIT_RIGHT_WORD: &str = "split right";
+const SPLIT_DOWN_WORD: &str = "split down";
+const ZOOM_WORD: &str = "zoom";
+const NEW_TAB_WORD: &str = "new tab";
+const MORE_ROW: &str = "More: float, rename, detach, close, kill";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SheetPage {
+    Main,
+    More,
+    Clients,
+}
+
+/// What one open sheet holds: its handle, the page it shows and the clients fetched at open.
+#[derive(Clone)]
+pub(super) struct SheetView {
+    pub sheet: SheetHandle,
+    pub page: RwSignal<SheetPage>,
+    pub clients: RwSignal<Option<Vec<SessionClient>>>,
+}
+
+pub(super) struct PaneFacts {
+    pub id: u32,
+    pub is_plugin: bool,
+    pub title: String,
+    pub cwd: String,
+    pub agent: Option<AgentStatus>,
+    pub selected: bool,
+}
+
+pub(super) struct SheetFacts {
+    pub session_name: String,
+    pub backend: &'static str,
+    pub host: Option<String>,
+    pub clients: Option<Vec<SessionClient>>,
+    pub has_spaces: bool,
+    /// `(id, name, selected)`.
+    pub spaces: Vec<(String, String, bool)>,
+    pub tabs: Vec<TabChip>,
+    pub tab_keys: Vec<String>,
+    pub current_tab: Option<usize>,
+    pub tab_id: Option<u64>,
+    pub panes: Vec<PaneFacts>,
+    pub read_only: bool,
+    pub pane_attached: bool,
+    pub can_split: bool,
+}
+
+impl SheetFacts {
+    /// Tracked reads: a layout poll, an agent event or a capability change rebuilds the sheet.
+    fn read(actions: &Actions, view: &SheetView) -> Self {
+        let controller = &actions.controller;
+        let session = controller.session_id().unwrap_or_default();
+        let tabs = controller.tabs.get();
+        let active = controller.active_tab.get();
+        let current_tab = tabs.iter().position(|tab| tab.key == active);
+        let front = controller.pane_in_front();
+        let panes = current_tab.map_or_else(Vec::new, |at| {
+            tabs[at]
+                .panes
+                .iter()
+                .map(|pane| pane_facts(pane, front.as_ref()))
+                .collect()
+        });
+        let server = actions.connection.server_info.get();
+        SheetFacts {
+            session_name: controller
+                .session_name
+                .get()
+                .unwrap_or_else(|| session.clone()),
+            backend: backend_name(&session),
+            host: server
+                .as_ref()
+                .map(|info| host_of(&info.endpoint).to_string()),
+            clients: view.clients.try_get().flatten(),
+            has_spaces: controller.has_spaces(),
+            spaces: controller
+                .spaces
+                .get()
+                .into_iter()
+                .map(|space| (space.id, space.name, space.selected))
+                .collect(),
+            tabs: controller.tab_chips(),
+            tab_keys: tabs.iter().map(|tab| tab.key.clone()).collect(),
+            current_tab,
+            tab_id: current_tab.map(|at| tabs[at].tab_id),
+            panes,
+            read_only: actions.read_only(),
+            pane_attached: controller.is_pane_attached(),
+            can_split: controller.can_split(server.as_ref()),
+        }
+    }
+
+    pub fn current_tab_name(&self) -> Option<&str> {
+        self.current_tab
+            .and_then(|at| self.tabs.get(at))
+            .map(|tab| tab.name.as_str())
+    }
+
+    pub fn front_pane(&self) -> Option<&PaneFacts> {
+        self.panes.iter().find(|pane| pane.selected)
+    }
+
+    fn sub_line(&self) -> String {
+        let mut parts = vec![self.backend.to_string()];
+        parts.extend(self.host.clone());
+        parts.extend(self.clients.as_ref().map(|clients| match clients.len() {
+            1 => "1 client".to_string(),
+            n => format!("{n} clients"),
+        }));
+        parts.join(" \u{b7} ")
+    }
+}
+
+fn pane_facts(pane: &PaneEntry, front: Option<&PaneEntry>) -> PaneFacts {
+    PaneFacts {
+        id: pane.id,
+        is_plugin: pane.is_plugin,
+        title: pane.title.clone(),
+        cwd: pane.cwd.clone(),
+        agent: pane.agent.as_ref().map(|agent| agent.status),
+        selected: front.is_some_and(|f| f.id == pane.id && f.is_plugin == pane.is_plugin),
+    }
+}
+
+/// Read off the id's `<backend>:<name>` convention; a bare id is zellij's.
+fn backend_name(session: &str) -> &'static str {
+    match session.split_once(':').map(|(backend, _)| backend) {
+        Some("herdr") => "herdr",
+        Some("rex") => "rex",
+        Some("tmux") => "tmux",
+        _ => "zellij",
+    }
+}
+
+/// The last two components of a working directory; a shorter path is shown whole.
+fn cwd_tail(cwd: &str) -> String {
+    let parts: Vec<&str> = cwd.split('/').filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        [.., parent, last] if parts.len() > 2 => format!("\u{2026}/{parent}/{last}"),
+        _ => cwd.to_string(),
+    }
+}
+
+/// Opens the sheet over the terminal behind `actions`, refreshing the layout without waiting.
+pub(crate) fn show_session_sheet(actions: &Actions) {
+    let page = RwSignal::new(SheetPage::Main);
+    let clients: RwSignal<Option<Vec<SessionClient>>> = RwSignal::new(None);
+    let body_actions = actions.clone();
+    show_scroll_sheet(&actions.overlays, move |sheet| {
+        let view = SheetView {
+            sheet: sheet.clone(),
+            page,
+            clients,
+        };
+        sheet_page(&body_actions, &view)
+    });
+    if let Some(id) = actions.controller.session_id() {
+        let sessions = Arc::clone(&actions.sessions);
+        spawn_local(async move {
+            match sessions.list_clients(id).await {
+                Ok(list) => {
+                    let _ = clients.try_set(Some(list));
+                }
+                Err(failure) => log::debug!("session sheet: list_clients failed: {failure}"),
+            }
+        });
+    }
+    let controller = Arc::clone(&actions.controller);
+    spawn_local(async move { controller.reload_tabs().await });
+}
+
+fn sheet_page(actions: &Actions, view: &SheetView) -> AnyView<AppState> {
+    if !actions.controller.signals_alive() {
+        return any(stretch_column(Vec::new()));
+    }
+    let facts = SheetFacts::read(actions, view);
+    match view.page.try_get().unwrap_or(SheetPage::Main) {
+        SheetPage::Main => session_sheet_body(&facts, actions, view),
+        SheetPage::More => more_page(&facts, actions, view),
+        SheetPage::Clients => clients_page(&facts, view),
+    }
+}
+
+fn session_sheet_body(
+    facts: &SheetFacts,
+    actions: &Actions,
+    view: &SheetView,
+) -> AnyView<AppState> {
+    let colors = Palette::from_theme(&active_theme());
+    let mut parts = vec![any(header(facts, &colors))];
+    if facts.has_spaces {
+        parts.push(any(heading(SPACE_TITLE)));
+        parts.push(space_row(facts, actions, view));
+    }
+    parts.push(any(heading(TABS_TITLE)));
+    parts.push(tab_row(facts, actions));
+    if let Some(tab) = facts.current_tab_name() {
+        parts.push(any(heading(format!("Panes in {tab}"))));
+        parts.extend(pane_rows(facts, actions, view, &colors));
+    }
+    let cells = action_cells(facts, actions, view, &colors);
+    if !cells.is_empty() {
+        parts.push(any(heading(ACTIONS_TITLE)));
+        let mut grid = row().gap(spacing::SM);
+        for cell in cells {
+            grid = grid.flex(1, cell);
+        }
+        parts.push(any(grid));
+    }
+    let page = view.page;
+    parts.push(any(list_row(MORE_ROW)
+        .height(MORE_ROW_HEIGHT)
+        .dim(true)
+        .trailing(icon(icons::CHEVRON_RIGHT).color(colors.fg_dim))
+        .on_press(move |_app: &mut AppState| {
+            let _ = page.try_set(SheetPage::More);
+        })));
+    any(stretch_column(parts).gap(spacing::SM))
+}
+
+pub(super) fn heading(title: impl Into<String>) -> impl frust::View<AppState> {
+    section_header(title).padding_x(spacing::MD)
+}
+
+fn header(facts: &SheetFacts, colors: &Palette) -> impl frust::View<AppState> + use<> {
+    let theme = active_theme();
+    column()
+        .child(
+            text(facts.session_name.clone())
+                .style(
+                    inked(&theme.type_scale.title_medium, colors.fg).with_weight(FontWeight::BOLD),
+                )
+                .max_lines(1)
+                .overflow(TextOverflow::Ellipsis),
+        )
+        .child(
+            text(facts.sub_line())
+                .style(inked(&theme.type_scale.label_small, colors.fg_dim))
+                .max_lines(1)
+                .overflow(TextOverflow::Ellipsis),
+        )
+        .gap(spacing::TIGHT)
+        .cross_axis(CrossAxisAlignment::Start)
+}
+
+fn space_row(facts: &SheetFacts, actions: &Actions, view: &SheetView) -> AnyView<AppState> {
+    let mut items: Vec<_> = facts
+        .spaces
+        .iter()
+        .map(|(_, name, _)| tab_chip::<AppState>(name.clone()).closable(false))
+        .collect();
+    if !facts.read_only {
+        items.push(tab_chip::<AppState>(ADD_SPACE_CHIP).closable(false));
+    }
+    let ids: Vec<String> = facts.spaces.iter().map(|(id, _, _)| id.clone()).collect();
+    let selected = facts.spaces.iter().position(|(_, _, selected)| *selected);
+    let (actions, sheet) = (actions.clone(), view.sheet.clone());
+    any(tab_chips(items)
+        .selected(selected)
+        .height(CHIP_HEIGHT)
+        .on_select(move |_app: &mut AppState, at: usize| {
+            if !actions.controller.signals_alive() {
+                return;
+            }
+            let Some(id) = ids.get(at).cloned() else {
+                then_dialog(&actions, &sheet, Actions::open_create_space_dialog);
+                return;
+            };
+            if selected != Some(at) {
+                feedback::tick();
+            }
+            let controller = Arc::clone(&actions.controller);
+            spawn_local(async move {
+                controller.adopt_space(id).await;
+            });
+        }))
+}
+
+fn tab_row(facts: &SheetFacts, actions: &Actions) -> AnyView<AppState> {
+    let items: Vec<_> = facts
+        .tabs
+        .iter()
+        .map(|chip| {
+            let item = tab_chip::<AppState>(chip.name.clone()).closable(false);
+            match (chip.worst_agent_status, chip.has_bell) {
+                (Some(status), _) => item.status(
+                    semantics(agent_marks::status_dot::<AppState>(status)).label(status.label()),
+                ),
+                (None, true) => {
+                    item.status(semantics(status_dot(BadgeVariant::Warning)).label(BELL_LABEL))
+                }
+                (None, false) => item,
+            }
+        })
+        .collect();
+    let keys = facts.tab_keys.clone();
+    let selected = facts.current_tab;
+    let actions = actions.clone();
+    any(tab_chips(items)
+        .selected(selected)
+        .height(CHIP_HEIGHT)
+        .on_select(move |_app: &mut AppState, at: usize| {
+            if !actions.controller.signals_alive() {
+                return;
+            }
+            let Some(key) = keys.get(at).cloned() else {
+                return;
+            };
+            if selected != Some(at) {
+                feedback::tick();
+            }
+            go_to_tab(&actions, key);
+        }))
+}
+
+/// With no pane open a tab switch is dropped, so the tab's own pane is committed to revive.
+fn go_to_tab(actions: &Actions, key: String) {
+    let controller = Arc::clone(&actions.controller);
+    let revive = controller.is_pane_gone().then(|| {
+        let tabs = controller.tabs.get_untracked();
+        let tab = tabs.into_iter().find(|tab| tab.key == key)?;
+        let focused = tab.panes.iter().find(|pane| pane.focused);
+        let pane = focused.or_else(|| tab.panes.first())?;
+        Some((pane.id, pane.is_plugin))
+    });
+    spawn_local(async move {
+        match revive.flatten() {
+            Some((pane_id, is_plugin)) => {
+                controller.commit_pane(key, pane_id, is_plugin).await;
+            }
+            None => {
+                controller.switch_tab(key).await;
+            }
+        }
+    });
+}
+
+fn pane_rows(
+    facts: &SheetFacts,
+    actions: &Actions,
+    view: &SheetView,
+    colors: &Palette,
+) -> Vec<AnyView<AppState>> {
+    let Some(tab_key) = facts.current_tab.and_then(|at| facts.tab_keys.get(at)) else {
+        return Vec::new();
+    };
+    facts
+        .panes
+        .iter()
+        .map(|pane| {
+            let (word, ink): (String, Color) = match pane.agent {
+                Some(status) if status != AgentStatus::Unknown => {
+                    (status.label().to_string(), status_tone(colors, status))
+                }
+                _ => (cwd_tail(&pane.cwd), colors.fg_dim),
+            };
+            let theme = active_theme();
+            let trailing = text(word)
+                .style(sized(&theme.type_scale.label_medium, TRAILING_SIZE, ink))
+                .max_lines(1);
+            let (actions, sheet) = (actions.clone(), view.sheet.clone());
+            let (key, id, is_plugin) = (tab_key.clone(), pane.id, pane.is_plugin);
+            any(list_row(pane.title.clone())
+                .height(PANE_ROW_HEIGHT)
+                .selected(pane.selected)
+                .trailing(trailing)
+                .on_press(move |_app: &mut AppState| {
+                    if actions.controller.signals_alive() {
+                        actions.commit_pane(&sheet, &key, id, is_plugin);
+                    }
+                }))
+        })
+        .collect()
+}
+
+/// A cell the backend, the server or the credential would refuse is left out.
+fn action_cells(
+    facts: &SheetFacts,
+    actions: &Actions,
+    view: &SheetView,
+    colors: &Palette,
+) -> Vec<AnyView<AppState>> {
+    let mut cells = Vec::new();
+    if facts.read_only {
+        return cells;
+    }
+    if facts.can_split {
+        for (word, mark, direction) in [
+            (
+                SPLIT_RIGHT_WORD,
+                icons::ARROW_FORWARD,
+                SplitDirection::Right,
+            ),
+            (SPLIT_DOWN_WORD, icons::ARROW_DOWNWARD, SplitDirection::Down),
+        ] {
+            cells.push(cell(
+                word,
+                mark,
+                colors,
+                actions,
+                view,
+                move |actions, sheet| {
+                    sheet.close();
+                    let controller = Arc::clone(&actions.controller);
+                    spawn_local(async move {
+                        controller.split(direction).await;
+                    });
+                },
+            ));
+        }
+    }
+    if !facts.pane_attached {
+        cells.push(cell(
+            ZOOM_WORD,
+            icons::FULLSCREEN_EXPAND,
+            colors,
+            actions,
+            view,
+            |actions, sheet| {
+                sheet.close();
+                let controller = Arc::clone(&actions.controller);
+                spawn_local(async move {
+                    controller.zoom_focused_pane().await;
+                });
+            },
+        ));
+    }
+    cells.push(cell(
+        NEW_TAB_WORD,
+        icons::ADD,
+        colors,
+        actions,
+        view,
+        |actions, sheet| then_dialog(actions, sheet, Actions::open_new_tab_dialog),
+    ));
+    cells
+}
+
+fn cell(
+    word: &'static str,
+    mark: IconSource,
+    colors: &Palette,
+    actions: &Actions,
+    view: &SheetView,
+    fire: impl Fn(&Actions, &SheetHandle) + 'static,
+) -> AnyView<AppState> {
+    let theme = active_theme();
+    let face = column()
+        .child(icon(mark).size(CELL_ICON).color(colors.fg))
+        .child(
+            text(word)
+                .style(sized(&theme.type_scale.label_medium, CELL_WORD, colors.fg))
+                .max_lines(1),
+        )
+        .gap(spacing::XS)
+        .cross_axis(CrossAxisAlignment::Center);
+    let boxed = container(
+        SizedBox::<AppState>(Some(f64::INFINITY), Some(CELL_HEIGHT))
+            .child(frust::Align(frust::Alignment::CENTER, face)),
+    )
+    .fill(colors.surface)
+    .border(colors.hairline_strong, HAIRLINE)
+    .radius(CELL_RADIUS);
+    let (actions, sheet) = (actions.clone(), view.sheet.clone());
+    any(
+        semantics(GestureDetector(boxed).on_tap(move |_app: &mut AppState| {
+            if actions.controller.signals_alive() {
+                fire(&actions, &sheet);
+            }
+        }))
+        .label(word)
+        .button(),
+    )
+}
+
+/// A dialog pushed over a leaving sheet would be popped in its place, so it opens once the sheet
+/// is gone.
+pub(super) fn then_dialog(
+    actions: &Actions,
+    sheet: &SheetHandle,
+    open: impl FnOnce(&Actions) + 'static,
+) {
+    let actions = actions.clone();
+    sheet.close_then(move || {
+        if actions.controller.signals_alive() {
+            open(&actions);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_backend_is_read_off_the_session_id() {
+        assert_eq!(backend_name("herdr:work"), "herdr");
+        assert_eq!(backend_name("rex:6f1c"), "rex");
+        assert_eq!(backend_name("tmux:main"), "tmux");
+        assert_eq!(backend_name("dev"), "zellij");
+    }
+
+    #[test]
+    fn a_deep_working_directory_is_cut_to_its_tail() {
+        assert_eq!(cwd_tail("/srv/apps/muxr/api"), "\u{2026}/muxr/api");
+        assert_eq!(cwd_tail("/opt/demo"), "/opt/demo");
+        assert_eq!(cwd_tail("~/api"), "~/api");
+        assert_eq!(cwd_tail(""), "");
+    }
+}
