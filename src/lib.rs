@@ -173,6 +173,7 @@ impl Component for MuxrApp {
         features::servers::di::provide_controller();
         features::sessions::di::provide();
         features::terminal::di::provide();
+        features::attention::di::provide();
         features::settings::di::provide();
 
         // Resolved outside the future: its poller has no reactive owner, so a deferred lookup

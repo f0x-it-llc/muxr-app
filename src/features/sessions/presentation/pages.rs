@@ -1713,6 +1713,7 @@ mod tests {
             title: None,
             summary: None,
             change_seq: 1,
+            state_since_unix_s: None,
         };
         let loc = frust::Location::parse(&terminal_location_for_agent("herdr:h", &agent).unwrap());
         let query = |key: &str| loc.query.get(key).map(String::as_str);

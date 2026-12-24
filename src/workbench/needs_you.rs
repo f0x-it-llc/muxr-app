@@ -1,30 +1,25 @@
 //! The needs-you cards: a sticky notice at the stage's top right for each agent that blocks out of
-//! sight, over every session of the connected server. Rows are the polled attached session's plus
-//! one fetch per other session whose list summary reports a block; the card plan is framework-free.
+//! sight, over every session of the connected server. The card plan is framework-free; the agents
+//! come from the attention feature.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use frust::{
     Component, EdgeInsets, Get, GetUntracked, Owner, Padding, RwSignal, Set, Update, View,
-    component, spawn_local, text,
+    component, text,
 };
 use frust_glyph::{ToastAnchor, ToastDismiss, ToastSpec, toast_host_with, toast_spec};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use crate::AppState;
-use crate::agents::{AgentStatus, AgentSummary};
-use crate::connection::CAP_PANE_TEXT;
-use crate::features::sessions::di::{SessionsController, ShellSessions, note_session_opened};
-use crate::features::sessions::domain::entities::{
-    Session, SessionAgent, SessionBackend, TabSummary,
+use crate::features::attention::di::{
+    AttentionController, QuickReply, WaitingAgent, expect_attention_controller,
 };
-use crate::features::terminal::di::{
-    SharedTerminalRepository, TerminalCommand, expect_terminal_repository, run_terminal_command,
-};
+use crate::features::sessions::di::note_session_opened;
+use crate::features::sessions::domain::entities::{Session, TabSummary};
+use crate::features::terminal::di::{TerminalCommand, run_terminal_command};
 use crate::features::terminal::domain::feed::LinkStatus;
 use crate::routes::{
     Nav, TERMINAL_PANE_QUERY_KEY, TERMINAL_ROUTE, TERMINAL_SESSION_QUERY_KEY,
@@ -35,8 +30,7 @@ use super::mode::{StageMode, mode_of};
 use super::navigator::model::AttachedView;
 use super::navigator::source::NavigatorSource;
 use super::shell::WorkbenchUi;
-use super::switcher::model::{Row, Target};
-use super::switcher::view::{live_endpoint, note_reply_refused, reply_refusals};
+use super::switcher::view::live_endpoint;
 
 pub const OPEN_LABEL: &str = "open pane";
 pub const SEND_LABEL: &str = "send 1 \u{b7} yes";
@@ -44,25 +38,7 @@ pub const ESC_LABEL: &str = "esc";
 pub const SWITCHER_LABEL: &str = "open switcher";
 /// Cards shown at once; with more agents the oldest collapse into a `+N more` card.
 pub const MAX_CARDS: usize = 3;
-const LINE_CHARS: usize = 80;
-const PANE_LINES: u32 = 8;
 const MORE_KEY: &str = "needs-you-more";
-
-static FETCHES: AtomicUsize = AtomicUsize::new(0);
-
-/// How many other-session agent fetches were made.
-pub fn fetches_for_tests() -> usize {
-    FETCHES.load(Ordering::SeqCst)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Blocked {
-    pub key: String,
-    pub session_id: String,
-    pub session_name: String,
-    pub backend: SessionBackend,
-    pub agent: SessionAgent,
-}
 
 /// What the stage shows of the attached session: the terminal's front tab, and the focus the
 /// server lists for it. An agent in either place is in plain view.
@@ -76,7 +52,7 @@ pub struct Visible {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Plan {
-    Agent(Box<Blocked>),
+    Agent(Box<WaitingAgent>),
     More(usize),
 }
 
@@ -101,77 +77,39 @@ pub fn visible_focus(view: Option<&AttachedView>, sessions: &[Session]) -> Optio
 }
 
 impl Visible {
-    fn shows(&self, blocked: &Blocked) -> bool {
-        let agent = &blocked.agent;
-        if blocked.session_id != self.session_id {
+    fn shows(&self, waiting: &WaitingAgent) -> bool {
+        if waiting.session_id != self.session_id {
             return false;
         }
-        let in_front = agent
-            .tab_position
-            .is_none_or(|tab| tab as usize == self.tab)
-            && self.pane.is_none_or(|pane| pane == agent.pane_id);
+        let in_front = waiting.tab.is_none_or(|tab| tab as usize == self.tab)
+            && self.pane.is_none_or(|pane| pane == waiting.pane_id);
         let listed = self.listed.is_some_and(|(tab, pane)| {
-            agent.tab_position.is_some_and(|at| at as usize == tab) && agent.pane_id == pane
+            waiting.tab.is_some_and(|at| at as usize == tab) && waiting.pane_id == pane
         });
         in_front || listed
     }
 }
 
-pub fn agent_key(session_id: &str, agent: &SessionAgent) -> String {
-    format!(
-        "{session_id}#{}#{}#{}",
-        agent.space_id.as_deref().unwrap_or(""),
-        agent.tab_position.map_or(-1, i64::from),
-        agent.pane_id
-    )
-}
-
-/// Every blocked agent of the live sessions in `rows`, oldest block first.
-pub fn blocked_agents(
-    sessions: &[Session],
-    rows: &HashMap<String, Vec<SessionAgent>>,
-) -> Vec<Blocked> {
-    let mut found: Vec<Blocked> = sessions
-        .iter()
-        .filter(|session| session.status.is_live())
-        .flat_map(|session| {
-            rows.get(&session.id)
-                .into_iter()
-                .flatten()
-                .filter(|agent| agent.status == AgentStatus::Blocked)
-                .map(|agent| Blocked {
-                    key: agent_key(&session.id, agent),
-                    session_id: session.id.clone(),
-                    session_name: session.name.clone(),
-                    backend: session.backend,
-                    agent: agent.clone(),
-                })
-        })
-        .collect();
-    found.sort_by_key(|found| found.agent.change_seq);
-    found
-}
-
 /// Drops what is in plain view and what the user dismissed at this or a later change.
 pub fn raised(
-    blocked: Vec<Blocked>,
+    waiting: Vec<WaitingAgent>,
     visible: Option<&Visible>,
     dismissed: &HashMap<String, u64>,
-) -> Vec<Blocked> {
-    blocked
+) -> Vec<WaitingAgent> {
+    waiting
         .into_iter()
         .filter(|found| !visible.is_some_and(|visible| visible.shows(found)))
         .filter(|found| {
             dismissed
                 .get(&found.key)
-                .is_none_or(|seen| found.agent.change_seq > *seen)
+                .is_none_or(|seen| found.change_seq > *seen)
         })
         .collect()
 }
 
 /// Oldest first, the order the host takes: up to [`MAX_CARDS`] cards, else the two newest agents
 /// and a `+N more` card for the rest, unless that count was dismissed.
-pub fn plan(mut raised: Vec<Blocked>, more_dismissed: Option<usize>) -> Vec<Plan> {
+pub fn plan(mut raised: Vec<WaitingAgent>, more_dismissed: Option<usize>) -> Vec<Plan> {
     if raised.len() <= MAX_CARDS {
         return raised
             .into_iter()
@@ -188,40 +126,15 @@ pub fn plan(mut raised: Vec<Blocked>, more_dismissed: Option<usize>) -> Vec<Plan
     cards
 }
 
-fn clip(line: &str) -> String {
-    if line.chars().count() <= LINE_CHARS {
-        return line.to_string();
-    }
-    let head: String = line.chars().take(LINE_CHARS - 1).collect();
-    format!("{head}\u{2026}")
-}
-
-fn last_line(lines: &[String]) -> Option<String> {
-    lines
-        .iter()
-        .rev()
-        .map(|line| line.trim())
-        .find(|line| !line.is_empty())
-        .map(clip)
-}
-
-fn summary_line(agent: &SessionAgent) -> Option<String> {
-    agent
-        .summary
-        .as_deref()
-        .and_then(|summary| summary.lines().map(str::trim).find(|line| !line.is_empty()))
-        .map(clip)
-}
-
-fn location_for(session_id: &str, agent: &SessionAgent) -> String {
-    let id = utf8_percent_encode(session_id, NON_ALPHANUMERIC);
+fn location_for(waiting: &WaitingAgent) -> String {
+    let id = utf8_percent_encode(&waiting.session_id, NON_ALPHANUMERIC);
     let mut location = format!("{TERMINAL_ROUTE}?{TERMINAL_SESSION_QUERY_KEY}={id}");
-    if let Some(tab) = agent.tab_position {
+    if let Some(tab) = waiting.tab {
         location.push_str(&format!(
             "&{TERMINAL_TAB_QUERY_KEY}={tab}&{TERMINAL_PANE_QUERY_KEY}={}",
-            agent.pane_id
+            waiting.pane_id
         ));
-        if let Some(space) = &agent.space_id {
+        if let Some(space) = &waiting.space_id {
             let space = utf8_percent_encode(space, NON_ALPHANUMERIC);
             location.push_str(&format!("&{TERMINAL_SPACE_QUERY_KEY}={space}"));
         }
@@ -229,43 +142,15 @@ fn location_for(session_id: &str, agent: &SessionAgent) -> String {
     location
 }
 
-/// The switcher's quick-reply rule, asked of the same row type.
-fn replies_allowed(blocked: &Blocked, read_write: bool, refused: &[SessionBackend]) -> bool {
-    let agent = &blocked.agent;
-    let row = Row {
-        id: blocked.key.clone(),
-        target: Target::Agent {
-            session: blocked.session_id.clone(),
-            space: agent.space_id.clone(),
-            tab: agent.tab_position,
-            pane: Some(agent.pane_id),
-        },
-        primary: String::new(),
-        secondary: String::new(),
-        trailing: None,
-        group: String::new(),
-        status: Some(agent.status),
-        backend: Some(blocked.backend),
-        match_ranges: Vec::new(),
-    };
-    row.peek(read_write, refused)
-        .is_some_and(|peek| !peek.quick_replies.is_empty())
-}
-
-/// What outlives a frame build: dismissals, the other sessions' rows and the pane lines read.
-pub struct NeedsYou {
-    dismissed: RwSignal<HashMap<String, u64>>,
-    more_dismissed: RwSignal<Option<usize>>,
-    others: RwSignal<HashMap<String, Vec<SessionAgent>>>,
-    injected: RwSignal<HashMap<String, Vec<SessionAgent>>>,
-    lines: RwSignal<HashMap<String, (u64, Option<String>)>>,
-    fetched: RefCell<HashMap<String, AgentSummary>>,
-    in_flight: RefCell<HashSet<String>>,
-    reading: RefCell<HashSet<String>>,
+/// What the user waved away; outlives a frame build.
+#[derive(Clone, Copy)]
+struct Dismissals {
+    agents: RwSignal<HashMap<String, u64>>,
+    more: RwSignal<Option<usize>>,
 }
 
 thread_local! {
-    static CURRENT: RefCell<Option<Rc<NeedsYou>>> = const { RefCell::new(None) };
+    static CURRENT: Cell<Option<Dismissals>> = const { Cell::new(None) };
 }
 
 fn in_root_owner<T>(make: impl FnOnce() -> T) -> T {
@@ -278,132 +163,25 @@ fn in_root_owner<T>(make: impl FnOnce() -> T) -> T {
     owner.with(make)
 }
 
-impl NeedsYou {
-    pub fn ensure() -> Rc<NeedsYou> {
-        CURRENT.with(|cell| {
-            if let Some(current) = cell.borrow().as_ref()
-                && current.dismissed.try_get_untracked().is_some()
-            {
-                return Rc::clone(current);
-            }
-            let made = in_root_owner(|| {
-                Rc::new(NeedsYou {
-                    dismissed: RwSignal::new(HashMap::new()),
-                    more_dismissed: RwSignal::new(None),
-                    others: RwSignal::new(HashMap::new()),
-                    injected: RwSignal::new(HashMap::new()),
-                    lines: RwSignal::new(HashMap::new()),
-                    fetched: RefCell::new(HashMap::new()),
-                    in_flight: RefCell::new(HashSet::new()),
-                    reading: RefCell::new(HashSet::new()),
-                })
-            });
-            *cell.borrow_mut() = Some(Rc::clone(&made));
-            made
-        })
-    }
-
-    /// Adds rows to a listed session as if the server had reported them.
-    pub fn inject_for_tests(&self, session_id: &str, rows: Vec<SessionAgent>) {
-        self.injected.update(|map| {
-            map.insert(session_id.to_string(), rows);
+impl Dismissals {
+    fn ensure() -> Dismissals {
+        if let Some(current) = CURRENT.get()
+            && current.agents.try_get_untracked().is_some()
+        {
+            return current;
+        }
+        let made = in_root_owner(|| Dismissals {
+            agents: RwSignal::new(HashMap::new()),
+            more: RwSignal::new(None),
         });
+        CURRENT.set(Some(made));
+        made
     }
 
     fn dismiss(&self, key: &str, seq: u64) {
-        self.dismissed.update(|map| {
+        self.agents.update(|map| {
             map.insert(key.to_string(), seq);
         });
-    }
-
-    /// Fetches the agents of each other session whose summary reports a block and differs from
-    /// the one last fetched for; at most one fetch per session is out at a time.
-    fn sync_others(self: &Rc<Self>, controller: &Arc<SessionsController>) {
-        let (Some(attached), Some(sessions)) = (
-            controller.agents_of.try_get_untracked(),
-            controller.sessions.try_get_untracked(),
-        ) else {
-            return;
-        };
-        let wanted: Vec<(String, AgentSummary)> = sessions
-            .iter()
-            .filter(|session| session.status.is_live() && Some(&session.id) != attached.as_ref())
-            .filter_map(|session| {
-                let summary = session.agents.clone().filter(AgentSummary::has_blocked)?;
-                Some((session.id.clone(), summary))
-            })
-            .collect();
-        self.fetched
-            .borrow_mut()
-            .retain(|id, _| wanted.iter().any(|(wanted, _)| wanted == id));
-        for (id, summary) in wanted {
-            if self.fetched.borrow().get(&id) == Some(&summary)
-                || !self.in_flight.borrow_mut().insert(id.clone())
-            {
-                continue;
-            }
-            FETCHES.fetch_add(1, Ordering::SeqCst);
-            let (this, controller) = (Rc::clone(self), Arc::clone(controller));
-            spawn_local(async move {
-                let rows = controller.list_agents_of(&id).await;
-                this.in_flight.borrow_mut().remove(&id);
-                if let Some(rows) = rows {
-                    this.fetched.borrow_mut().insert(id.clone(), summary);
-                    this.others.update(|map| {
-                        map.insert(id, rows);
-                    });
-                    this.sync_others(&controller);
-                }
-            });
-        }
-    }
-
-    /// Reads the pane's last lines once per change of the agent.
-    fn read_line(self: &Rc<Self>, repo: &SharedTerminalRepository, blocked: &Blocked) {
-        let seq = blocked.agent.change_seq;
-        let marker = format!("{}@{seq}", blocked.key);
-        let known = self
-            .lines
-            .get_untracked()
-            .get(&blocked.key)
-            .is_some_and(|(read, _)| *read == seq);
-        if known || !self.reading.borrow_mut().insert(marker.clone()) {
-            return;
-        }
-        let (this, repo) = (Rc::clone(self), Arc::clone(repo));
-        let (key, session, pane) = (
-            blocked.key.clone(),
-            blocked.session_id.clone(),
-            blocked.agent.pane_id,
-        );
-        spawn_local(async move {
-            let answer = repo.pane_text_in(session, pane, false, PANE_LINES).await;
-            let line = answer.ok().and_then(|read| last_line(&read.lines));
-            this.reading.borrow_mut().remove(&marker);
-            this.lines.update(|map| {
-                map.insert(key, (seq, line));
-            });
-        });
-    }
-
-    fn rows(&self, controller: &SessionsController) -> HashMap<String, Vec<SessionAgent>> {
-        let sessions = controller.sessions.get();
-        let mut rows: HashMap<String, Vec<SessionAgent>> = HashMap::new();
-        if let Some(of) = controller.agents_of.get() {
-            rows.insert(of, controller.agents.get());
-        }
-        for (id, found) in self.others.get() {
-            let blocking = sessions.iter().any(|session| {
-                session.id == id && session.agents.as_ref().is_some_and(|a| a.has_blocked())
-            });
-            if blocking {
-                rows.entry(id).or_insert(found);
-            }
-        }
-        for (id, extra) in self.injected.get() {
-            rows.entry(id).or_default().extend(extra);
-        }
-        rows
     }
 }
 
@@ -441,7 +219,9 @@ pub fn needs_you_host(nav: &Nav, ui: WorkbenchUi, reserve: f64) -> impl View<App
     )
 }
 
-pub struct HostState;
+pub struct HostState {
+    attention: Arc<AttentionController>,
+}
 
 type Specs = Vec<ToastSpec<HostState>>;
 
@@ -449,215 +229,144 @@ impl Component for NeedsYouHost {
     type State = HostState;
 
     fn init(&self) -> HostState {
-        HostState
+        HostState {
+            attention: expect_attention_controller(),
+        }
     }
 
-    fn build(&self, _state: &mut HostState) -> impl View<HostState> {
-        toast_host_with(self.cards())
+    fn build(&self, state: &mut HostState) -> impl View<HostState> {
+        toast_host_with(self.cards(&state.attention))
             .anchor(ToastAnchor::TopRight)
             .max_visible(MAX_CARDS)
     }
 }
 
 impl NeedsYouHost {
-    fn cards(&self) -> Specs {
-        let needs = NeedsYou::ensure();
+    fn cards(&self, attention: &Arc<AttentionController>) -> Specs {
         let palette_open = self.ui.palette_open.get();
         let Some(source) = NavigatorSource::current() else {
             return Vec::new();
         };
-        let ShellSessions {
-            controller,
-            connection,
-        } = source.sessions();
-        let (info, connected) = (connection.server_info.get(), connection.connected.get());
-        let sync = (Rc::clone(&needs), Arc::clone(&controller));
-        spawn_local(async move { sync.0.sync_others(&sync.1) });
-        let (Some(info), false) = (info, palette_open || !connected || controller.is_offline())
-        else {
+        let sessions = source.sessions();
+        attention.refresh(&sessions.controller);
+        let waiting = attention.waiting(&sessions);
+        if palette_open || waiting.is_empty() {
             return Vec::new();
-        };
-        let sessions = controller.sessions.get();
+        }
         let staged = mode_of(&self.nav.route_observer().path()) == Some(StageMode::Session);
         let view = if staged { source.attached.get() } else { None };
-        let visible = visible_focus(view.as_ref(), &sessions);
-        let found = raised(
-            blocked_agents(&sessions, &needs.rows(&controller)),
-            visible.as_ref(),
-            &needs.dismissed.get(),
-        );
-        let cards = plan(found, needs.more_dismissed.get());
-        let env = CardEnv {
-            needs: Rc::clone(&needs),
-            ui: self.ui,
-            repo: expect_terminal_repository(),
-            pane_text: info.supports(CAP_PANE_TEXT),
-            read_write: !info.is_read_only,
-            refused: reply_refusals(),
-            lines: needs.lines.get(),
-        };
-        cards
+        let visible = visible_focus(view.as_ref(), &sessions.controller.sessions.get());
+        let dismissals = Dismissals::ensure();
+        let found = raised(waiting, visible.as_ref(), &dismissals.agents.get());
+        plan(found, dismissals.more.get())
             .iter()
             .map(|card| match card {
-                Plan::Agent(blocked) => env.agent_card(blocked),
-                Plan::More(rest) => env.more_card(*rest),
+                Plan::Agent(waiting) => agent_card(attention, dismissals, waiting),
+                Plan::More(rest) => more_card(self.ui, dismissals, *rest),
             })
             .collect()
     }
-}
-
-struct CardEnv {
-    needs: Rc<NeedsYou>,
-    ui: WorkbenchUi,
-    repo: SharedTerminalRepository,
-    pane_text: bool,
-    read_write: bool,
-    refused: Vec<SessionBackend>,
-    lines: HashMap<String, (u64, Option<String>)>,
 }
 
 fn dismissed_by_user(why: ToastDismiss) -> bool {
     matches!(why, ToastDismiss::User | ToastDismiss::Action)
 }
 
-impl CardEnv {
-    fn body_line(&self, blocked: &Blocked) -> Option<String> {
-        let agent = &blocked.agent;
-        if !self.pane_text {
-            return summary_line(agent);
+fn agent_card(
+    attention: &Arc<AttentionController>,
+    dismissals: Dismissals,
+    waiting: &WaitingAgent,
+) -> ToastSpec<HostState> {
+    attention.load_preview(waiting);
+    let (key, seq) = (waiting.key.clone(), waiting.change_seq);
+    let mut spec = toast_spec::<HostState>(format!(
+        "{} \u{203a} {}",
+        waiting.session_name, waiting.tab_name
+    ))
+    .title(format!("\u{25c6} {} needs you", waiting.kind))
+    .sticky()
+    .id(waiting.key.clone())
+    .on_dismiss(move |_, why| {
+        if dismissed_by_user(why) {
+            dismissals.dismiss(&key, seq);
         }
-        self.needs.read_line(&self.repo, blocked);
-        match self.lines.get(&blocked.key) {
-            Some((seq, line)) if *seq == agent.change_seq => {
-                line.clone().or_else(|| summary_line(agent))
-            }
-            _ => None,
-        }
+    });
+    if let Some(line) = waiting.line() {
+        spec = spec.body(text(line).size(12.0).themed_mono_family());
     }
-
-    fn agent_card(&self, blocked: &Blocked) -> ToastSpec<HostState> {
-        let agent = &blocked.agent;
-        let (needs, key, seq) = (
-            Rc::clone(&self.needs),
-            blocked.key.clone(),
-            agent.change_seq,
-        );
-        let mut spec = toast_spec::<HostState>(format!(
-            "{} \u{203a} {}",
-            blocked.session_name, agent.tab_name
-        ))
-        .title(format!("\u{25c6} {} needs you", agent.kind))
-        .sticky()
-        .id(blocked.key.clone())
-        .on_dismiss(move |_, why| {
-            if dismissed_by_user(why) {
-                needs.dismiss(&key, seq);
-            }
-        });
-        if let Some(line) = self.body_line(blocked) {
-            spec = spec.body(text(line).size(12.0).themed_mono_family());
-        }
-        let opened = blocked.clone();
-        spec = spec.action(OPEN_LABEL, move |_| open_pane(&opened));
-        if replies_allowed(blocked, self.read_write, &self.refused) {
-            let (yes, escape) = (self.sender(blocked, b'1'), self.sender(blocked, 0x1b));
-            spec = spec
-                .action(SEND_LABEL, move |_| yes())
-                .action(ESC_LABEL, move |_| escape());
-        }
-        spec
-    }
-
-    fn sender(&self, blocked: &Blocked, byte: u8) -> impl Fn() + use<> {
-        let repo = Arc::clone(&self.repo);
-        let (session, pane, backend) = (
-            blocked.session_id.clone(),
-            blocked.agent.pane_id,
-            blocked.backend,
-        );
-        move || {
-            let (repo, session) = (Arc::clone(&repo), session.clone());
-            spawn_local(async move {
-                if repo
-                    .write_to_pane(session, pane, false, vec![byte])
-                    .await
-                    .is_err()
-                {
-                    note_reply_refused(backend);
-                }
+    let opened = waiting.clone();
+    spec = spec.action(OPEN_LABEL, move |_| open_pane(&opened));
+    for (label, reply) in [(SEND_LABEL, QuickReply::ONE), (ESC_LABEL, QuickReply::ESC)] {
+        if waiting.replies.contains(&reply) {
+            let answered = waiting.clone();
+            spec = spec.action(label, move |state: &mut HostState| {
+                state.attention.reply(&answered, reply)
             });
         }
     }
-
-    fn more_card(&self, rest: usize) -> ToastSpec<HostState> {
-        let (needs, ui) = (Rc::clone(&self.needs), self.ui);
-        toast_spec::<HostState>("more agents need you")
-            .title(format!("+{rest} more"))
-            .sticky()
-            .id(MORE_KEY)
-            .keep_open_on_action()
-            .action(SWITCHER_LABEL, move |_| ui.palette_open.set(true))
-            .on_dismiss(move |_, why| {
-                if dismissed_by_user(why) {
-                    needs.more_dismissed.set(Some(rest));
-                }
-            })
-    }
+    spec
 }
 
-fn open_pane(blocked: &Blocked) {
-    let agent = &blocked.agent;
+fn more_card(ui: WorkbenchUi, dismissals: Dismissals, rest: usize) -> ToastSpec<HostState> {
+    toast_spec::<HostState>("more agents need you")
+        .title(format!("+{rest} more"))
+        .sticky()
+        .id(MORE_KEY)
+        .keep_open_on_action()
+        .action(SWITCHER_LABEL, move |_| ui.palette_open.set(true))
+        .on_dismiss(move |_, why| {
+            if dismissed_by_user(why) {
+                dismissals.more.set(Some(rest));
+            }
+        })
+}
+
+fn open_pane(waiting: &WaitingAgent) {
     if let Some(endpoint) = live_endpoint() {
-        note_session_opened(&endpoint, &blocked.session_id);
+        note_session_opened(&endpoint, &waiting.session_id);
     }
     let attached = NavigatorSource::current()
         .and_then(|source| source.attached.get_untracked())
-        .is_some_and(|view| view.session_id == blocked.session_id);
+        .is_some_and(|view| view.session_id == waiting.session_id);
     if attached
-        && let Some(tab) = agent.tab_position
+        && let Some(tab) = waiting.tab
         && run_terminal_command(TerminalCommand::FocusPane {
             tab,
-            pane: agent.pane_id,
+            pane: waiting.pane_id,
         })
     {
         return;
     }
-    app_nav().open_terminal(&location_for(&blocked.session_id, agent));
+    app_nav().open_terminal(&location_for(waiting));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::attention::di::PanePreview;
+    use crate::features::sessions::domain::entities::SessionBackend;
 
-    fn agent(pane: u32, seq: u64) -> SessionAgent {
-        SessionAgent {
-            pane_id: pane,
-            tab_position: Some(0),
-            space_id: None,
-            space_name: None,
-            tab_name: "work".to_string(),
-            kind: "claude".to_string(),
-            name: None,
-            display_kind: None,
-            status: AgentStatus::Blocked,
-            title: None,
-            summary: None,
-            change_seq: seq,
-        }
-    }
-
-    fn blocked(pane: u32, seq: u64) -> Blocked {
-        let agent = agent(pane, seq);
-        Blocked {
-            key: agent_key("s", &agent),
+    fn blocked(pane: u32, seq: u64) -> WaitingAgent {
+        WaitingAgent {
+            key: format!("s#{pane}"),
             session_id: "s".to_string(),
             session_name: "s".to_string(),
             backend: SessionBackend::Herdr,
-            agent,
+            space_id: None,
+            tab: Some(0),
+            tab_name: "work".to_string(),
+            pane_id: pane,
+            kind: "claude".to_string(),
+            agent_name: None,
+            summary: None,
+            change_seq: seq,
+            state_since_unix_s: None,
+            preview: PanePreview::Unsupported,
+            replies: Vec::new(),
         }
     }
 
-    fn many(count: u32) -> Vec<Blocked> {
+    fn many(count: u32) -> Vec<WaitingAgent> {
         (0..count).map(|n| blocked(n, u64::from(n) + 1)).collect()
     }
 
@@ -699,14 +408,6 @@ mod tests {
         };
         let found = raised(many(3), Some(&visible), &HashMap::new());
         assert_eq!(found.len(), 2);
-        assert!(found.iter().all(|f| f.agent.pane_id != 1));
-    }
-
-    #[test]
-    fn the_pane_line_is_the_last_non_empty_one_cut_to_80() {
-        let lines = ["a".to_string(), "b".repeat(100), "  ".to_string()];
-        let line = last_line(&lines).unwrap();
-        assert_eq!(line.chars().count(), 80);
-        assert!(last_line(&["".to_string()]).is_none());
+        assert!(found.iter().all(|f| f.pane_id != 1));
     }
 }

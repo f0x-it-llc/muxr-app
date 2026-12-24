@@ -182,6 +182,8 @@ pub struct SessionAgent {
     pub title: Option<String>,
     pub summary: Option<String>,
     pub change_seq: u64,
+    /// When the agent entered its status; `None` when the server does not know.
+    pub state_since_unix_s: Option<u64>,
 }
 
 /// One terminal attach on a session, as `ListSessionClients` reports it. The wire carries no token name.

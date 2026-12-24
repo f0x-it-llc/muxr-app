@@ -718,6 +718,7 @@ mod tests {
             title: None,
             summary: None,
             change_seq: 0,
+            state_since_unix_s: None,
         }
     }
 

@@ -1860,6 +1860,7 @@ fn session_agent(pane_id: u32, status: AgentStatus) -> SessionAgent {
         title: None,
         summary: None,
         change_seq: 1,
+        state_since_unix_s: None,
     }
 }
 
@@ -4351,6 +4352,7 @@ fn tmux_agent(pane_id: u32, name: &str, status: AgentStatus, tab: Option<u32>) -
         title: None,
         summary: Some("running cargo test".to_string()),
         change_seq: u64::from(pane_id),
+        state_since_unix_s: None,
     }
 }
 

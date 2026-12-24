@@ -295,6 +295,8 @@ fn map_agent(agent: AgentMsg, tab_position: Option<u32>) -> SessionAgent {
         title: non_empty(agent.title),
         summary: non_empty(agent.summary),
         change_seq: agent.change_seq,
+        // The wire's 0 is unknown.
+        state_since_unix_s: (agent.state_since_unix_s != 0).then_some(agent.state_since_unix_s),
     }
 }
 
@@ -675,6 +677,23 @@ mod tests {
                 (1, Some(0), Some("a"))
             ],
             "an unplaced agent keeps its row"
+        );
+    }
+
+    #[test]
+    fn map_agent_reads_a_zero_or_absent_state_since_as_unknown() {
+        let since = |state_since_unix_s| {
+            let wire = AgentMsg {
+                state_since_unix_s,
+                ..AgentMsg::default()
+            };
+            map_agent(wire, None).state_since_unix_s
+        };
+        assert_eq!(since(1_765_400_000), Some(1_765_400_000));
+        assert_eq!(since(0), None);
+        assert_eq!(
+            map_agent(AgentMsg::default(), None).state_since_unix_s,
+            None
         );
     }
 

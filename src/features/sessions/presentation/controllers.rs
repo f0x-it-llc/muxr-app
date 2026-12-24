@@ -28,6 +28,9 @@ use crate::net::wake::WakeReason;
 /// Sentinel `SessionsController::resume_at` holds while polling runs; no real navigator depth reaches it.
 const NOT_PAUSED: usize = usize::MAX;
 
+/// Source of [`SessionsController::list_stamp`]: process-wide, so no two controllers share a stamp.
+static LIST_STAMPS: AtomicU64 = AtomicU64::new(0);
+
 pub const POLL_PERIOD_SECS: u32 = 3;
 
 /// Consecutive `Network` failures of the poll and wake refreshes after which the screen reports
@@ -118,6 +121,7 @@ pub struct SessionsController {
     polls: AtomicU32,
     poll_in_flight: AtomicBool,
     generation: AtomicU64,
+    list_stamp: AtomicU64,
     failure_streak: AtomicU32,
     trouble: Mutex<Option<ConnectionTrouble>>,
 }
@@ -161,6 +165,7 @@ impl SessionsController {
             polls: AtomicU32::new(0),
             poll_in_flight: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            list_stamp: AtomicU64::new(0),
             failure_streak: AtomicU32::new(0),
             trouble: Mutex::new(None),
         }
@@ -168,6 +173,16 @@ impl SessionsController {
 
     pub fn core(&self) -> &ControllerCore<AppFailure> {
         &self.core
+    }
+
+    /// Changes with every update of the list, an equal one included.
+    pub fn list_stamp(&self) -> u64 {
+        self.list_stamp.load(Ordering::SeqCst)
+    }
+
+    fn stamp_list(&self) {
+        let stamp = LIST_STAMPS.fetch_add(1, Ordering::SeqCst) + 1;
+        self.list_stamp.store(stamp, Ordering::SeqCst);
     }
 
     pub async fn refresh(&self) {
@@ -212,6 +227,7 @@ impl SessionsController {
             Ok(sessions) => {
                 self.forget_vanished_selection(&sessions);
                 self.publish_glimpse(source, &sessions);
+                self.stamp_list();
                 self.sessions.set(sessions);
                 self.loaded.set(true);
                 self.retarget_agents();
@@ -397,6 +413,7 @@ impl SessionsController {
         self.agents_in_flight.store(false, Ordering::SeqCst);
         self.forget_vanished_selection(&page.sessions);
         self.clear_recency();
+        self.stamp_list();
         self.sessions.set(page.sessions.clone());
         self.loaded.set(true);
         self.first_load_settled.set(true);
@@ -416,6 +433,8 @@ impl SessionsController {
         self.set_offline(previous.is_offline());
         self.selected
             .set(previous.selected.try_get_untracked().flatten());
+        self.list_stamp
+            .store(previous.list_stamp(), Ordering::SeqCst);
         self.sessions.set(sessions);
         if let Some(recency) = previous.recency.try_get_untracked() {
             let previous = previous.recency_scope();
@@ -451,6 +470,7 @@ impl SessionsController {
         self.set_offline(false);
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.reset_streak();
+        self.stamp_list();
         self.sessions.set(Vec::new());
         self.loaded.set(false);
         self.first_load_settled.set(false);
@@ -1734,6 +1754,7 @@ mod tests {
             title: None,
             summary: None,
             change_seq: 1,
+            state_since_unix_s: None,
         }
     }
 

@@ -1,6 +1,7 @@
 //! The needs-you cards, through the whole app at a tablet window with the workbench on and the
 //! mock repositories: a block out of sight raises a sticky card at the stage's top right.
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,7 @@ use kurbo::Size;
 
 use muxr::agents::AgentStatus;
 use muxr::connection::{CAP_PANE_TEXT, ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::attention::di::{expect_attention_controller, fetches_for_tests};
 use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_HERDR_ID;
 use muxr::features::sessions::di::{expect_mock_sessions_repository, recency_repository};
 use muxr::features::sessions::domain::entities::SessionAgent;
@@ -22,9 +24,8 @@ use muxr::features::terminal::domain::entities::PaneText;
 use muxr::features::terminal::domain::feed::LinkStatus;
 use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
 use muxr::routes::{SETTINGS_ROUTE, app_nav};
-use muxr::workbench::needs_you::{
-    ESC_LABEL, NeedsYou, OPEN_LABEL, SEND_LABEL, SWITCHER_LABEL, fetches_for_tests,
-};
+use muxr::workbench::navigator::source::NavigatorSource;
+use muxr::workbench::needs_you::{ESC_LABEL, OPEN_LABEL, SEND_LABEL, SWITCHER_LABEL};
 use muxr::workbench::shell::WorkbenchUi;
 use muxr::{AppState, MuxrApp};
 
@@ -213,11 +214,12 @@ fn blocked(tab: u32, pane: u32, seq: u64) -> SessionAgent {
         title: None,
         summary: Some(format!("summary {pane}")),
         change_seq: seq,
+        state_since_unix_s: None,
     }
 }
 
 fn inject(rows: Vec<SessionAgent>) {
-    NeedsYou::ensure().inject_for_tests(HERDR, rows);
+    expect_attention_controller().inject_for_tests(HERDR, rows);
 }
 
 fn verbs(prefix: &str) -> Vec<String> {
@@ -246,7 +248,7 @@ fn cards(h: &Harness) -> usize {
 }
 
 #[test]
-fn a_block_in_another_session_fetches_its_agents_once_and_raises_a_card() {
+fn a_block_in_another_session_fetches_its_agents_once_per_list_update_and_raises_a_card() {
     let _g = serial();
     let _ambient = setup();
     let before = fetches_for_tests();
@@ -260,12 +262,28 @@ fn a_block_in_another_session_fetches_its_agents_once_and_raises_a_card() {
         assert!(h.shown(wanted), "no {wanted:?} in {:?}", labels(&h));
     }
     h.pump_until("the pane line", |h| h.shown("migrating"));
-    h.pump_for(Duration::from_millis(500));
-    assert_eq!(
-        fetches_for_tests() - before,
-        1,
-        "one fetch, not one per tick"
-    );
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    let controller = source.sessions().controller;
+    let mut fetched = fetches_for_tests();
+    assert!(fetched > before);
+    for _ in 0..2 {
+        let mut stamps = HashSet::from([controller.list_stamp()]);
+        controller.refresh_in_place();
+        let mut quiet_since = Instant::now();
+        while stamps.len() == 1 || quiet_since.elapsed() < Duration::from_millis(300) {
+            h.pump();
+            if stamps.insert(controller.list_stamp()) {
+                quiet_since = Instant::now();
+            }
+        }
+        let updates = stamps.len() - 1;
+        assert_eq!(
+            fetches_for_tests() - fetched,
+            updates,
+            "one fetch per list update, not one per build"
+        );
+        fetched = fetches_for_tests();
+    }
 }
 
 #[test]

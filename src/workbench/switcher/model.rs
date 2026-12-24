@@ -6,6 +6,7 @@ use std::ops::Range;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use crate::agents::AgentStatus;
+use crate::features::attention::di::{Peek, PeekRequest, quick_replies};
 use crate::features::sessions::domain::entities::SessionBackend;
 use crate::routes::{
     TERMINAL_PANE_QUERY_KEY, TERMINAL_ROUTE, TERMINAL_SESSION_QUERY_KEY, TERMINAL_SPACE_QUERY_KEY,
@@ -27,6 +28,8 @@ pub struct SwitcherAgent {
     pub pane_label: String,
     pub kind: String,
     pub status: AgentStatus,
+    /// Stamps the state the agent is in.
+    pub change_seq: u64,
     /// Time in state, already formatted.
     pub in_state: Option<String>,
     pub backend: SessionBackend,
@@ -114,6 +117,8 @@ pub struct Row {
     pub group: String,
     pub status: Option<AgentStatus>,
     pub backend: Option<SessionBackend>,
+    /// The block an agent row was made for; `None` unless its agent is blocked.
+    pub blocked_at: Option<u64>,
     /// Byte ranges into `primary`, on char boundaries.
     pub match_ranges: Vec<Range<usize>>,
 }
@@ -130,24 +135,6 @@ pub enum Activation {
     Navigate { location: String },
     SwitchServer { endpoint: String, location: String },
     Run(CommandId),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PeekRequest {
-    pub session: String,
-    pub pane: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum QuickReply {
-    Text(&'static str),
-    Esc,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Peek {
-    pub request: PeekRequest,
-    pub quick_replies: Vec<QuickReply>,
 }
 
 fn place(session: &str, tab: &str) -> String {
@@ -216,8 +203,7 @@ impl Row {
         }
     }
 
-    /// The highlighted row's peek, for an agent or pane target. Quick replies need a blocked
-    /// agent, a read-write credential and a backend that has not refused writes.
+    /// The highlighted row's peek, for an agent or pane target; only an agent takes replies.
     pub fn peek(&self, read_write: bool, replies_refused_for: &[SessionBackend]) -> Option<Peek> {
         let (session, pane) = match &self.target {
             Target::Agent {
@@ -228,23 +214,19 @@ impl Row {
             | Target::Pane { session, pane, .. } => (session.clone(), *pane),
             _ => return None,
         };
-        let replies = matches!(self.target, Target::Agent { .. })
-            && self.status == Some(AgentStatus::Blocked)
-            && read_write
-            && self
-                .backend
-                .is_none_or(|backend| !replies_refused_for.contains(&backend));
+        let replies = match (&self.target, self.status) {
+            (Target::Agent { .. }, Some(status)) => {
+                quick_replies(status, self.backend, read_write, replies_refused_for)
+            }
+            _ => Vec::new(),
+        };
         Some(Peek {
-            request: PeekRequest { session, pane },
-            quick_replies: if replies {
-                vec![
-                    QuickReply::Text("1"),
-                    QuickReply::Text("2"),
-                    QuickReply::Esc,
-                ]
-            } else {
-                Vec::new()
+            request: PeekRequest {
+                session,
+                pane,
+                change_seq: self.blocked_at,
             },
+            quick_replies: replies,
         })
     }
 }
@@ -271,6 +253,7 @@ fn candidate(
             group: group.to_string(),
             status: None,
             backend: None,
+            blocked_at: None,
             match_ranges: Vec::new(),
         },
     }
@@ -327,6 +310,8 @@ fn agent_rows(input: &SwitcherInput<'_>) -> Vec<Candidate> {
             );
             candidate.row.status = Some(agent.status);
             candidate.row.backend = Some(agent.backend);
+            candidate.row.blocked_at =
+                (agent.status == AgentStatus::Blocked).then_some(agent.change_seq);
             candidate
         })
         .collect()
@@ -591,6 +576,7 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::attention::di::QuickReply;
     use crate::workbench::mode::StageMode;
 
     fn pane(id: u32, label: &str) -> SwitcherPane {
@@ -627,6 +613,7 @@ mod tests {
             pane_label: "claude".to_string(),
             kind: "claude".to_string(),
             status,
+            change_seq: 9,
             in_state: Some("2m".to_string()),
             backend,
         }
@@ -889,16 +876,13 @@ mod tests {
             peek.request,
             PeekRequest {
                 session: "s1".to_string(),
-                pane: 5
+                pane: 5,
+                change_seq: Some(9),
             }
         );
         assert_eq!(
             peek.quick_replies,
-            [
-                QuickReply::Text("1"),
-                QuickReply::Text("2"),
-                QuickReply::Esc
-            ]
+            [QuickReply::ONE, QuickReply::TWO, QuickReply::ESC]
         );
         assert!(
             peek_of(blocked.clone(), false, &[])
@@ -919,12 +903,9 @@ mod tests {
                 .is_empty()
         );
         let working = agent(AgentStatus::Working, SessionBackend::Herdr, Some(5));
-        assert!(
-            peek_of(working, true, &[])
-                .unwrap()
-                .quick_replies
-                .is_empty()
-        );
+        let peek = peek_of(working, true, &[]).unwrap();
+        assert!(peek.quick_replies.is_empty());
+        assert_eq!(peek.request.change_seq, None);
         let paneless = agent(AgentStatus::Blocked, SessionBackend::Herdr, None);
         assert!(peek_of(paneless, true, &[]).is_none());
     }

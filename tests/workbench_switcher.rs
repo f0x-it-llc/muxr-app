@@ -19,14 +19,19 @@ use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::servers::di::use_last_seen;
 use muxr::features::servers::domain::entities::{PageSnapshot, SeenServer};
-use muxr::features::sessions::di::{expect_mock_sessions_repository, recency_repository};
+use muxr::features::sessions::di::{
+    SessionsController, expect_mock_sessions_repository, recency_repository,
+};
+use muxr::features::sessions::domain::entities::SessionAgent;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_pane_text_for_tests, clear_pane_text_in_calls_for_tests, clear_verb_log_for_tests,
     pane_text_in_calls_for_tests, refuse_pane_writes_for_tests, seed_pane_text_for_tests,
     verb_log_for_tests,
 };
+use muxr::features::terminal::di::FOCUS_MOVED_TOAST;
 use muxr::features::terminal::domain::entities::PaneText;
 use muxr::routes::{BarTitle, app_nav};
+use muxr::ui::toasts::app_toasts;
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::shell::WorkbenchUi;
 use muxr::workbench::switcher::view::{
@@ -510,12 +515,89 @@ fn send_one_writes_to_that_pane_and_stays_where_it_is() {
         before,
         "nothing navigated"
     );
+    h.pump_until("the buttons gone", |h| {
+        !h.shown("send 1") && !h.shown("send esc")
+    });
+    let controller = the_blocked_agent_blocks_again();
+    spawn_local(async move { controller.refresh_agents().await });
+    h.pump_until("the buttons back", |h| h.shown("send esc"));
     h.tap_label("send esc");
     h.pump_until("the escape", |_| verbs("write_to_pane").len() == 2);
     assert_eq!(
         verbs("write_to_pane")[1],
         "write_to_pane:herdr:herdr:0:false:1b"
     );
+}
+
+/// Moves the server's blocked agent to its next block; the rows on screen stay as they are.
+fn the_blocked_agent_blocks_again() -> Arc<SessionsController> {
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    let controller = source.sessions().controller;
+    let mut rows: Vec<SessionAgent> = controller.agents.get_untracked();
+    rows[0].change_seq += 10;
+    expect_mock_sessions_repository().seed_agent_rows_for_tests(HERDR, rows);
+    controller
+}
+
+#[test]
+fn a_pinned_agent_that_blocks_again_reads_its_pane_and_takes_a_reply() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    h.open();
+    h.pump_for(SETTLE);
+    let alt = Modifiers {
+        alt: true,
+        ..plain()
+    };
+    h.key(Key::Named(NamedKey::Enter), alt);
+    assert!(h.shown(UNPIN_LABEL), "pinned");
+    assert_eq!(pane_text_in_calls_for_tests(), 1);
+    app_toasts().clear();
+
+    let controller = the_blocked_agent_blocks_again();
+    spawn_local(async move { controller.refresh_agents().await });
+    h.pump_until("the new block's read", |_| {
+        pane_text_in_calls_for_tests() == 2
+    });
+    assert!(h.shown(UNPIN_LABEL), "still pinned");
+    h.tap_label("send 1");
+    h.pump_until("the write", |_| !verbs("write_to_pane").is_empty());
+    assert_eq!(
+        verbs("write_to_pane"),
+        ["write_to_pane:herdr:herdr:0:false:31"]
+    );
+    assert!(app_toasts().pending_untracked().is_empty(), "not refused");
+}
+
+#[test]
+fn a_reply_to_a_block_that_was_replaced_sends_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    h.open();
+    h.pump_for(SETTLE);
+    app_toasts().clear();
+    the_blocked_agent_blocks_again();
+    h.tap_label("send 1");
+    h.pump_until("the toast", |_| {
+        !app_toasts().pending_untracked().is_empty()
+    });
+    assert_eq!(app_toasts().pending_untracked(), [FOCUS_MOVED_TOAST]);
+    assert!(verbs("write_to_pane").is_empty());
+}
+
+#[test]
+fn a_new_block_reads_its_pane_again() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    h.open();
+    h.pump_for(SETTLE);
+    assert_eq!(pane_text_in_calls_for_tests(), 1);
+    let controller = the_blocked_agent_blocks_again();
+    spawn_local(async move { controller.refresh_agents().await });
+    h.pump_until("the second read", |_| pane_text_in_calls_for_tests() == 2);
 }
 
 #[test]
@@ -530,11 +612,7 @@ fn a_refused_write_hides_the_buttons_and_says_why_once() {
     h.pump_until("the buttons gone", |h| !h.shown("send 1"));
     refuse_pane_writes_for_tests(false);
     assert!(!h.shown("send 2") && !h.shown("send esc") && !h.shown(REPLY_CAPTION));
-    assert_eq!(
-        muxr::ui::toasts::app_toasts().pending_untracked().len(),
-        1,
-        "one toast"
-    );
+    assert_eq!(app_toasts().pending_untracked().len(), 1, "one toast");
 }
 
 #[test]
