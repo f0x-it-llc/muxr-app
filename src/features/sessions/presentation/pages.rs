@@ -1542,7 +1542,7 @@ impl Actions {
             return;
         }
         self.pause_for_push();
-        let controller = Arc::clone(&self.controller);
+        let (actions, controller) = (self.clone(), Arc::clone(&self.controller));
         let id = id.to_string();
         confirm_dialog(
             &self.overlays,
@@ -1552,7 +1552,9 @@ impl Actions {
             move |_app: &mut AppState| {
                 let handle = Arc::clone(&controller);
                 let id = id.clone();
-                spawn_local(async move { handle.kill(id).await });
+                if !actions.page_left() {
+                    spawn_local(async move { handle.kill(id).await });
+                }
             },
         );
     }
