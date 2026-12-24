@@ -6,6 +6,7 @@ use std::ops::Range;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use crate::agents::AgentStatus;
+use crate::features::attention::di::{Peek, PeekRequest, quick_replies};
 use crate::features::sessions::domain::entities::SessionBackend;
 use crate::routes::{
     TERMINAL_PANE_QUERY_KEY, TERMINAL_ROUTE, TERMINAL_SESSION_QUERY_KEY, TERMINAL_SPACE_QUERY_KEY,
@@ -132,24 +133,6 @@ pub enum Activation {
     Run(CommandId),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PeekRequest {
-    pub session: String,
-    pub pane: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum QuickReply {
-    Text(&'static str),
-    Esc,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Peek {
-    pub request: PeekRequest,
-    pub quick_replies: Vec<QuickReply>,
-}
-
 fn place(session: &str, tab: &str) -> String {
     format!("{session}{PLACE_SEPARATOR}{tab}")
 }
@@ -216,8 +199,7 @@ impl Row {
         }
     }
 
-    /// The highlighted row's peek, for an agent or pane target. Quick replies need a blocked
-    /// agent, a read-write credential and a backend that has not refused writes.
+    /// The highlighted row's peek, for an agent or pane target; only an agent takes replies.
     pub fn peek(&self, read_write: bool, replies_refused_for: &[SessionBackend]) -> Option<Peek> {
         let (session, pane) = match &self.target {
             Target::Agent {
@@ -228,23 +210,15 @@ impl Row {
             | Target::Pane { session, pane, .. } => (session.clone(), *pane),
             _ => return None,
         };
-        let replies = matches!(self.target, Target::Agent { .. })
-            && self.status == Some(AgentStatus::Blocked)
-            && read_write
-            && self
-                .backend
-                .is_none_or(|backend| !replies_refused_for.contains(&backend));
+        let replies = match (&self.target, self.status) {
+            (Target::Agent { .. }, Some(status)) => {
+                quick_replies(status, self.backend, read_write, replies_refused_for)
+            }
+            _ => Vec::new(),
+        };
         Some(Peek {
             request: PeekRequest { session, pane },
-            quick_replies: if replies {
-                vec![
-                    QuickReply::Text("1"),
-                    QuickReply::Text("2"),
-                    QuickReply::Esc,
-                ]
-            } else {
-                Vec::new()
-            },
+            quick_replies: replies,
         })
     }
 }
@@ -591,6 +565,7 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::attention::di::QuickReply;
     use crate::workbench::mode::StageMode;
 
     fn pane(id: u32, label: &str) -> SwitcherPane {
@@ -894,11 +869,7 @@ mod tests {
         );
         assert_eq!(
             peek.quick_replies,
-            [
-                QuickReply::Text("1"),
-                QuickReply::Text("2"),
-                QuickReply::Esc
-            ]
+            [QuickReply::ONE, QuickReply::TWO, QuickReply::ESC]
         );
         assert!(
             peek_of(blocked.clone(), false, &[])

@@ -375,6 +375,7 @@ pub fn setup() -> Owner {
     muxr::features::sessions::presentation::pages::set_loading_rain_for_tests(false);
     muxr::features::settings::di::use_mock_auth_tokens_for_tests();
     muxr::features::terminal::di::use_mock_terminal_for_tests();
+    muxr::features::attention::di::use_mock_attention_for_tests();
     muxr::features::connect::di::use_mock_saved_servers_for_tests();
     muxr::features::connect::di::use_mock_credentials_for_tests();
     muxr::features::servers::di::use_mock_last_seen_for_tests();

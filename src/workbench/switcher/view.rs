@@ -5,17 +5,21 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use frust::{
     AnyView, ButtonStyle, Chord, Component, CrossAxisAlignment, EdgeInsets, Get, GetUntracked,
-    Location, NavigatorController, Owner, Padding, PopResult, RwSignal, Set, SizedBox, Update,
-    View, any, button, column, row, scroll_view, spawn_local, text,
+    Location, NavigatorController, Owner, Padding, PopResult, RwSignal, Set, SizedBox, View, any,
+    button, column, row, scroll_view, spawn_local, text,
 };
 use frust_glyph::{PaletteItem, command_palette, glyph_kbd, show_command_palette};
 
 use crate::AppState;
 use crate::connection::{CAP_PANE_TEXT, ConnectionController};
+use crate::features::attention::di::{
+    AttentionController, Peek, PeekRequest, QuickReply, expect_attention_controller,
+};
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
 use crate::features::servers::di::{expect_servers_controller, strip_gate};
@@ -26,14 +30,13 @@ use crate::routes::{TERMINAL_SESSION_QUERY_KEY, app_nav};
 use crate::ui::agent_marks::status_glyph;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
-use crate::ui::toasts::app_toasts;
 use crate::workbench::commands::{CommandContext, Runner};
 use crate::workbench::navigator::source::NavigatorSource;
 use crate::workbench::shell::WorkbenchUi;
 
 use super::model::{
-    Activation, Peek, PeekRequest, QuickReply, Row, Section, SwitcherAgent, SwitcherAttached,
-    SwitcherInput, SwitcherPane, SwitcherServer, SwitcherSession, SwitcherTab, Target, build,
+    Activation, Row, Section, SwitcherAgent, SwitcherAttached, SwitcherInput, SwitcherPane,
+    SwitcherServer, SwitcherSession, SwitcherTab, Target, build,
 };
 use super::preview::{AFTER_REPLY, Preview, PreviewBody};
 
@@ -46,7 +49,6 @@ const PALETTE_WIDTH: f64 = 760.0;
 const PLACE: &str = " \u{203a} ";
 const SWITCH_WAIT: Duration = Duration::from_secs(30);
 const SWITCH_POLL: Duration = Duration::from_millis(50);
-const ESC: u8 = 0x1b;
 
 thread_local! {
     static UI: RefCell<Option<SwitcherUi>> = const { RefCell::new(None) };
@@ -76,8 +78,6 @@ struct SwitcherUi {
     query: RwSignal<String>,
     highlight: RwSignal<usize>,
     pinned: RwSignal<Option<Row>>,
-    /// Backends that refused a write: no reply buttons for them for the rest of the session.
-    refused: RwSignal<Vec<SessionBackend>>,
     preview: Preview,
 }
 
@@ -103,7 +103,6 @@ impl SwitcherUi {
                 query: RwSignal::new(String::new()),
                 highlight: RwSignal::new(0),
                 pinned: RwSignal::new(None),
-                refused: RwSignal::new(Vec::new()),
                 preview: Preview::new(),
             });
             *cell.borrow_mut() = Some(ui.clone());
@@ -155,6 +154,8 @@ impl Component for PaletteSync {
     }
 
     fn build(&self, _state: &mut PaletteGuard) -> impl View<PaletteGuard> {
+        // Made here: the task that opens the palette has no owner to look context up under.
+        SwitcherUi::ensure();
         let open = self.ui.palette_open.get();
         let (ui, runner) = (self.ui, Rc::clone(&self.runner));
         // A task: the push must not run inside a build.
@@ -388,7 +389,8 @@ fn palette(
     );
     let items = palette_items(&sections);
     let highlight = ui.highlight.get().min(rows.len().saturating_sub(1));
-    let refused = ui.refused.get();
+    let attention = expect_attention_controller();
+    let refused = attention.refused();
     let pinned = ui.pinned.get();
     let shown = pinned.clone().or_else(|| rows.get(highlight).cloned());
     let peek = shown
@@ -401,6 +403,7 @@ fn palette(
     let body = ui.preview.body.get();
     let pane = preview_view(
         ui,
+        &attention,
         shown.as_ref(),
         peek.as_ref(),
         &body,
@@ -473,6 +476,7 @@ fn place_of(row: &Row) -> String {
 
 fn preview_view(
     ui: &SwitcherUi,
+    attention: &Arc<AttentionController>,
     shown: Option<&Row>,
     peek: Option<&Peek>,
     body: &PreviewBody,
@@ -536,28 +540,27 @@ fn preview_view(
         .child(header)
         .flex(1, scroll_view(lines));
     if !peek.quick_replies.is_empty() {
-        pane = pane.child(replies(ui, item, peek, &small));
+        pane = pane.child(replies(ui, attention, item, peek, &small));
     }
     any(Padding(EdgeInsets::all(spacing::SM), pane))
 }
 
 fn replies(
     ui: &SwitcherUi,
+    attention: &Arc<AttentionController>,
     item: &Row,
     peek: &Peek,
     caption: &frust::authoring::text::TextStyle,
 ) -> impl View<AppState> + use<> {
     let mut buttons = row::<AppState>().cross_axis(CrossAxisAlignment::Center);
-    for reply in &peek.quick_replies {
-        let (label, bytes) = match reply {
-            QuickReply::Text(typed) => (format!("send {typed}"), typed.as_bytes().to_vec()),
-            QuickReply::Esc => ("send esc".to_string(), vec![ESC]),
-        };
-        let (ui, request, backend) = (ui.clone(), peek.request.clone(), item.backend);
+    for &reply in &peek.quick_replies {
+        let label = format!("send {}", reply.label);
+        let (ui, attention) = (ui.clone(), Arc::clone(attention));
+        let (request, backend) = (peek.request.clone(), item.backend);
         buttons = buttons
             .child(
                 button(label, move |_: &mut AppState| {
-                    send(&ui, request.clone(), backend, bytes.clone());
+                    send(&ui, &attention, request.clone(), backend, reply);
                 })
                 .style(ButtonStyle::Ghost)
                 .small(),
@@ -570,43 +573,20 @@ fn replies(
         .child(text(REPLY_CAPTION).style(caption.clone()))
 }
 
-/// Writes to the pane without leaving the palette; a refusal takes the buttons away for that
-/// backend and says why once.
-fn send(ui: &SwitcherUi, request: PeekRequest, backend: Option<SessionBackend>, bytes: Vec<u8>) {
-    let (ui, repository) = (ui.clone(), ui.preview.repository());
+/// Writes to the pane without leaving the palette.
+fn send(
+    ui: &SwitcherUi,
+    attention: &Arc<AttentionController>,
+    request: PeekRequest,
+    backend: Option<SessionBackend>,
+    reply: QuickReply,
+) {
+    let (ui, attention) = (ui.clone(), Arc::clone(attention));
     spawn_local(async move {
-        let sent = repository
-            .write_to_pane(request.session.clone(), request.pane, false, bytes)
-            .await;
-        match sent {
-            Ok(()) => ui.preview.refresh_after(request, AFTER_REPLY),
-            Err(_) => refuse(&ui, backend),
+        if attention.send(request.clone(), backend, reply).await {
+            ui.preview.refresh_after(request, AFTER_REPLY);
         }
     });
-}
-
-/// The backends that refused a write, shared with every other quick-reply surface. Tracked.
-pub fn reply_refusals() -> Vec<SessionBackend> {
-    SwitcherUi::ensure().refused.get()
-}
-
-/// Takes the reply buttons away for `backend` everywhere and says why once.
-pub fn note_reply_refused(backend: SessionBackend) {
-    refuse(&SwitcherUi::ensure(), Some(backend));
-}
-
-fn refuse(ui: &SwitcherUi, backend: Option<SessionBackend>) {
-    let Some(backend) = backend else {
-        return;
-    };
-    if ui.refused.get_untracked().contains(&backend) {
-        return;
-    }
-    ui.refused.update(|refused| refused.push(backend));
-    app_toasts().show(format!(
-        "{} takes no quick replies; open the pane to answer",
-        backend.label()
-    ));
 }
 
 /// The server the frame is connected to.

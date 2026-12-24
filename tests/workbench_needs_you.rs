@@ -11,6 +11,7 @@ use kurbo::Size;
 
 use muxr::agents::AgentStatus;
 use muxr::connection::{CAP_PANE_TEXT, ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::attention::di::{expect_attention_controller, fetches_for_tests};
 use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_HERDR_ID;
 use muxr::features::sessions::di::{expect_mock_sessions_repository, recency_repository};
 use muxr::features::sessions::domain::entities::SessionAgent;
@@ -22,9 +23,7 @@ use muxr::features::terminal::domain::entities::PaneText;
 use muxr::features::terminal::domain::feed::LinkStatus;
 use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
 use muxr::routes::{SETTINGS_ROUTE, app_nav};
-use muxr::workbench::needs_you::{
-    ESC_LABEL, NeedsYou, OPEN_LABEL, SEND_LABEL, SWITCHER_LABEL, fetches_for_tests,
-};
+use muxr::workbench::needs_you::{ESC_LABEL, OPEN_LABEL, SEND_LABEL, SWITCHER_LABEL};
 use muxr::workbench::shell::WorkbenchUi;
 use muxr::{AppState, MuxrApp};
 
@@ -217,7 +216,7 @@ fn blocked(tab: u32, pane: u32, seq: u64) -> SessionAgent {
 }
 
 fn inject(rows: Vec<SessionAgent>) {
-    NeedsYou::ensure().inject_for_tests(HERDR, rows);
+    expect_attention_controller().inject_for_tests(HERDR, rows);
 }
 
 fn verbs(prefix: &str) -> Vec<String> {
