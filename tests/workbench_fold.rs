@@ -74,7 +74,7 @@ const SESSION: &str = "zellij:dev";
 /// The third tab (position 2) and its second pane.
 const TERMINAL_AT: &str = "/terminal?session=zellij:dev&tab=2&pane=31";
 const DISCONNECT_TITLE: &str = "Disconnect from server?";
-const KILL_LABEL: &str = "Kill\u{2026}";
+const INFO_SHEET_MARK: &str = "LAYOUT";
 const TYPED: &str = "devbox.example:7777";
 
 fn mock_target() -> ConnectTarget {
@@ -730,11 +730,11 @@ fn an_open_palette_closes_and_an_inspector_becomes_the_info_sheet() {
     h.pump_for(Duration::from_millis(200));
     ui.inspector_open.set(true);
     h.settle();
-    assert!(!h.shown(KILL_LABEL) && !h.shows_value(KILL_LABEL));
+    assert!(!h.shown(INFO_SHEET_MARK) && !h.shows_value(INFO_SHEET_MARK));
 
     h.resize(PHONE);
     h.pump_until("the session info sheet", |h| {
-        h.shown(KILL_LABEL) || h.shows_value(KILL_LABEL)
+        h.shown(INFO_SHEET_MARK) || h.shows_value(INFO_SHEET_MARK)
     });
     assert!(!ui.inspector_open.get_untracked(), "the flag cleared");
     assert!(!take_info_sheet_reopen(), "taken once");
@@ -742,7 +742,7 @@ fn an_open_palette_closes_and_an_inspector_becomes_the_info_sheet() {
     let sheets = node_labels(&h.root)
         .iter()
         .chain(node_values(&h.root).iter())
-        .filter(|text| text.as_str() == KILL_LABEL)
+        .filter(|text| text.as_str() == INFO_SHEET_MARK)
         .count();
     assert_eq!(sheets, 1, "the sheet opened once");
     assert!(app_nav().on_sessions(), "nothing navigated");
@@ -871,15 +871,20 @@ fn info_sheets(h: &Harness) -> usize {
     node_labels(&h.root)
         .iter()
         .chain(node_values(&h.root).iter())
-        .filter(|text| text.as_str() == KILL_LABEL)
+        .filter(|text| text.as_str() == INFO_SHEET_MARK)
         .count()
 }
 
-/// Opens the info sheet from the phone sessions page by a long press on a row.
+/// Opens the info sheet from the phone sessions page through a row's manage sheet.
 fn open_phone_info_sheet(h: &mut Harness) {
     h.pump_until("the dev row", |h| node_center_labeled(h, "dev").is_some());
     let at = node_center_labeled(h, "dev").expect("the dev row");
     support::long_press(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, at);
+    h.pump_until("the manage sheet", |h| h.shown("Session info"));
+    h.settle();
+    let info = node_center_labeled(h, "Session info").expect("the info row");
+    support::tap(&mut h.root, &mut h.state, info);
+    h.settle();
     h.pump_until("the session info sheet", |h| info_sheets(h) > 0);
     h.pump_for(Duration::from_millis(300));
 }
