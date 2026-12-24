@@ -3,6 +3,7 @@
 //! loops re-resolve `layout_refresh_secs` before every sleep.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -10,10 +11,9 @@ use std::time::Duration;
 
 use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::{
-    Align, Alignment, AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf4,
-    FlexView, Get, GetUntracked, NavigatorController, Owner, Padding, RwSignal, Set, SizedBox,
-    Stack, View, WindowMetrics, any, component, flexible, inflexible, on_cleanup, safe_area,
-    scroll_view, spawn_local, use_context,
+    AnyView, Axis, Component, CrossAxisAlignment, EitherOf4, FlexView, Get, GetUntracked,
+    NavigatorController, Owner, RwSignal, Set, Stack, View, WindowMetrics, any, component,
+    flexible, inflexible, on_cleanup, scroll_view, spawn_local, use_context,
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::{Notify, broadcast};
@@ -21,6 +21,9 @@ use tokio::sync::{Notify, broadcast};
 use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller};
 use crate::failure::AppFailure;
+use crate::features::attention::di::{
+    AttentionController, WaitingAgent, expect_attention_controller,
+};
 use crate::features::connect::di::{KeyringHandle, expect_keyring};
 use crate::features::monitor::di::{VitalsSummaryController, expect_vitals_summary};
 use crate::features::pro::di::{
@@ -30,7 +33,7 @@ use crate::features::pro::domain::entities::ProFeature;
 use crate::features::pro::presentation::UpgradeContext;
 use crate::features::pro::presentation::controller::ProController;
 use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
-use crate::features::servers::di::{stage_settled, use_servers_controller};
+use crate::features::servers::di::{SwitchGate, stage_settled, strip_gate, use_servers_controller};
 use crate::features::servers::domain::entities::PageSnapshot;
 use crate::features::servers::presentation::controller::ServersSwitcherController;
 use crate::features::sessions::di::{
@@ -40,6 +43,7 @@ use crate::features::sessions::di::{
 };
 use crate::features::sessions::domain::entities::{Session, SessionAgent, SessionBackend};
 use crate::features::sessions::domain::groups::{BackendGroup, group_by_backend};
+use crate::features::sessions::domain::home::build_home;
 use crate::features::settings::di::{SharedPreferencesRepository, expect_preferences_repository};
 use crate::net::wake::WakeReason;
 use crate::responsive::Responsive;
@@ -50,13 +54,12 @@ use crate::routes::{
 };
 use crate::ui::dialogs::{confirm_dialog, name_input_dialog};
 use crate::ui::palette::Palette;
-use crate::ui::spacing;
 use crate::ui::splash::loading::loading_sequence;
 use crate::ui::toasts::app_toasts;
 
 use super::controllers::{ConnectionTrouble, POLL_PERIOD_SECS, SessionsController, each_wake};
 use super::heartbeat::{self, HeartbeatState};
-use super::widgets::{self, LiveVitals, LoadPhase};
+use super::widgets::{self, HomeList, LiveVitals, LoadPhase, NeedsYou};
 
 pub use super::widgets::{DISMISS_LABEL, STALE_SUFFIX, TEASER_TEXT, TEASER_VALUE, VITALS_LABEL};
 
@@ -68,14 +71,6 @@ const READ_ONLY_TOAST: &str =
 const DISCONNECT_TITLE: &str = "Disconnect from server?";
 const DISCONNECT_CONFIRM_LABEL: &str = "Disconnect";
 const DISCONNECT_UNKNOWN_HOST: &str = "this server";
-
-const LIST_PAD_X: f64 = spacing::XL;
-const LIST_PAD_Y: f64 = spacing::LG;
-const LIST_GAP: f64 = spacing::BASE;
-
-/// The scrolling list column's max width past [`WIDE_BREAKPOINT_PX`](crate::responsive::WIDE_BREAKPOINT_PX).
-/// The conn-row strip stays full-bleed.
-const SESSIONS_CLAMP_WIDTH: f64 = 640.0;
 
 /// Fixes the loading rain's whole field, so a replay paints the identical drops frame for frame.
 const LOADING_RAIN_SEED: u64 = 0x6D75_7872;
@@ -147,6 +142,8 @@ pub struct SessionsState {
     /// The server switcher, when the shell provided one: the poll pauses while its stage is open (the
     /// stage covers this screen without moving a navigator).
     switcher: Option<Arc<ServersSwitcherController>>,
+    switch_gate: SwitchGate,
+    attention: Arc<AttentionController>,
     pub(super) heartbeat: HeartbeatState,
     pub(super) back: BackConfirm,
     pub(super) loading_done: RwSignal<bool>,
@@ -171,7 +168,7 @@ pub struct SessionsState {
     tab_pick: RwSignal<Option<(String, u32)>>,
 }
 
-/// The collapsed backend groups the phone list and Tablet column share, loaded per server and
+/// The collapsed backend groups of the Tablet column, loaded per server and
 /// saved on every toggle.
 struct CollapseMemory {
     repository: SharedGroupCollapseRepository,
@@ -773,6 +770,8 @@ impl Component for SessionsScreen {
             },
             connection,
             switcher: use_servers_controller(),
+            switch_gate: strip_gate(&self.overlays, &app_nav()),
+            attention: expect_attention_controller(),
             heartbeat,
             back: BackConfirm::new(),
             loading_done: RwSignal::new(!rain),
@@ -900,10 +899,20 @@ impl Component for SessionsScreen {
         state
             .collapse
             .follow(info.as_ref().map(|info| info.endpoint.clone()));
+        let rule = Responsive::of(use_context::<WindowMetrics>());
         let rows = ListRows {
             available: widgets::available_backends(info.as_ref()),
             collapsed: state.collapse.collapsed.get(),
             read_only,
+            host: info
+                .as_ref()
+                .map(|info| widgets::host_of(&info.endpoint).to_string()),
+            recency: state.actions.controller.recency.get(),
+            needs_you: if rule.is_tablet() {
+                NeedsYou::default()
+            } else {
+                needs_you(state, offline)
+            },
         };
 
         let theme = widgets::active_theme();
@@ -914,7 +923,6 @@ impl Component for SessionsScreen {
             theme.motion.reduce_motion,
         );
 
-        let rule = Responsive::of(use_context::<WindowMetrics>());
         let selected = state.actions.controller.selected.get();
         let layout = if rule.is_tablet() {
             ListLayout::Tablet {
@@ -973,9 +981,8 @@ impl Component for SessionsScreen {
                     .get_or_insert_with(|| (sessions.clone(), loaded));
                 // The id ladder is the picture: a card that gained a pane or preview between polls stays the same
                 // card in the same slot, and telemetry churn must not hold input on the overlay.
-                let frozen_ids = frozen.0.iter().map(|session| &session.id);
-                let live_ids = sessions.iter().map(|session| &session.id);
-                let stale = frozen.1 != loaded || frozen_ids.ne(live_ids);
+                let stale = frozen.1 != loaded
+                    || row_ids(&frozen.0, &rows, &layout) != row_ids(&sessions, &rows, &layout);
                 (
                     list_pieces(&frozen.0, frozen.1, settled, &rows, &colors, &layout),
                     stale,
@@ -1114,10 +1121,38 @@ struct ListRows {
     available: Vec<SessionBackend>,
     collapsed: Vec<SessionBackend>,
     read_only: bool,
+    host: Option<String>,
+    recency: HashMap<String, u64>,
+    needs_you: NeedsYou,
 }
 
-/// The list's children in stagger order: the sections, whose rows select on Tablet and attach on
-/// the phone.
+/// What waits for the user, for the phone list; follows the poll this build follows.
+fn needs_you(state: &SessionsState, offline: bool) -> NeedsYou {
+    let sessions = ShellSessions {
+        controller: Arc::clone(&state.actions.controller),
+        connection: Arc::clone(&state.connection),
+    };
+    if !offline {
+        state.attention.refresh(&sessions.controller);
+    }
+    NeedsYou {
+        items: state.attention.waiting(&sessions),
+        elsewhere: state.attention.elsewhere(),
+    }
+}
+
+/// The session ids in the order `layout` draws them.
+fn row_ids(sessions: &[Session], rows: &ListRows, layout: &ListLayout) -> Vec<String> {
+    match layout {
+        ListLayout::Compact { .. } => build_home(sessions, &rows.recency)
+            .into_iter()
+            .map(|row| row.id)
+            .collect(),
+        ListLayout::Tablet { .. } => sessions.iter().map(|s| s.id.clone()).collect(),
+    }
+}
+
+/// The list's children in stagger order: the Tablet column's sections, or the phone's home list.
 fn list_pieces(
     sessions: &[Session],
     loaded: bool,
@@ -1139,14 +1174,16 @@ fn list_pieces(
             colors,
         );
     }
-    widgets::compact_list_pieces(
+    let home = HomeList {
         sessions,
-        &rows.available,
+        recency: &rows.recency,
+        needs_you: &rows.needs_you,
+        host: rows.host.as_deref(),
         phase,
-        rows.read_only,
-        &rows.collapsed,
-        colors,
-    )
+        read_only: rows.read_only,
+        creatable: default_backend(&rows.available).is_some(),
+    };
+    widgets::home_pieces(&home, colors)
 }
 
 fn list_view(
@@ -1155,39 +1192,17 @@ fn list_view(
     scroll: bool,
 ) -> impl View<SessionsState> + use<> {
     match (layout, scroll) {
-        (ListLayout::Compact { wide }, true) => {
-            EitherOf4::A(list_band(scroll_view(padded_list(pieces)), *wide))
-        }
+        (ListLayout::Compact { wide }, true) => EitherOf4::A(widgets::home_band(
+            scroll_view(widgets::home_column(pieces)),
+            *wide,
+        )),
         (ListLayout::Compact { wide }, false) => {
-            EitherOf4::B(list_band(padded_list(pieces), *wide))
+            EitherOf4::B(widgets::home_band(widgets::home_column(pieces), *wide))
         }
         (ListLayout::Tablet { .. }, true) => {
             EitherOf4::C(scroll_view(widgets::tablet_list(pieces)))
         }
         (ListLayout::Tablet { .. }, false) => EitherOf4::D(widgets::tablet_list(pieces)),
-    }
-}
-
-fn padded_list(pieces: Vec<AnyView<SessionsState>>) -> impl View<SessionsState> {
-    Padding(
-        EdgeInsets::symmetric(LIST_PAD_X, LIST_PAD_Y),
-        FlexView::new(Axis::Vertical, pieces.into_iter().map(inflexible).collect())
-            .gap(LIST_GAP)
-            .cross_axis(CrossAxisAlignment::Stretch),
-    )
-}
-
-/// The band `content` occupies: safe-area inset with its top edge off, clamped and centered past
-/// [`SESSIONS_CLAMP_WIDTH`] while the strip beside it stays full-bleed.
-fn list_band(content: impl View<SessionsState>, is_wide: bool) -> impl View<SessionsState> {
-    let band = safe_area(content).top(false);
-    if is_wide {
-        Either::Left(Align(
-            Alignment::CENTER,
-            SizedBox::<SessionsState>(Some(SESSIONS_CLAMP_WIDTH), None).child(band),
-        ))
-    } else {
-        Either::Right(band)
     }
 }
 
@@ -1281,6 +1296,24 @@ impl Actions {
         self.app_nav.open_terminal(&location);
     }
 
+    /// Attach to a waiting agent's session at its tab and pane, or just to the session for an agent
+    /// the layout could not place.
+    pub fn attach_waiting(&self, agent: &WaitingAgent) {
+        let Some(tab) = agent.tab else {
+            return self.attach(&agent.session_id);
+        };
+        if self.controller.is_offline() {
+            return;
+        }
+        self.note_opened(&agent.session_id);
+        self.pause_for_push();
+        self.app_nav.open_terminal(&terminal_agent_location(
+            &agent.session_id,
+            (tab, agent.pane_id),
+            agent.space_id.as_deref(),
+        ));
+    }
+
     /// Attach to `id` as a watcher for this attach alone.
     pub fn attach_view_only(&self, id: &str) {
         if self.controller.is_offline() {
@@ -1295,7 +1328,11 @@ impl Actions {
     /// that can create, and `Create & attach` lands on the new session's terminal. Nothing opens
     /// for a read-only credential.
     pub fn open_new_session_dialog(&self) {
-        let connection = expect_connection_controller();
+        self.open_new_session_dialog_on(&expect_connection_controller());
+    }
+
+    /// [`Self::open_new_session_dialog`] over a `connection` the caller holds.
+    pub fn open_new_session_dialog_on(&self, connection: &ConnectionController) {
         let info = connection.server_info.get_untracked();
         let read_only = connection.is_read_only.get_untracked()
             || info.as_ref().is_some_and(|info| info.is_read_only);
@@ -1562,6 +1599,22 @@ pub(super) fn select(state: &mut SessionsState, id: &str) {
     state.actions.controller.select_and_refresh_agents(id);
 }
 
+pub(super) fn attach_waiting(state: &mut SessionsState, agent: &WaitingAgent) {
+    state.actions.attach_waiting(agent);
+}
+
+/// Switches to another saved server as the strip does: the paywall, the add-server page and the
+/// keyring prompt apply.
+pub(super) fn switch_server(state: &mut SessionsState, endpoint: &str) {
+    if let Some(switcher) = &state.switcher {
+        switcher.select_endpoint(endpoint.to_string(), &state.switch_gate);
+    }
+}
+
+pub(super) fn open_new_session(state: &mut SessionsState) {
+    state.actions.open_new_session_dialog_on(&state.connection);
+}
+
 pub(super) fn attach_pane(state: &mut SessionsState, id: &str, tab: u32, pane: u32) {
     state.actions.attach_pane(id, tab, pane);
 }
@@ -1656,12 +1709,20 @@ fn terminal_tab_location(id: &str, tab: u32) -> String {
 /// (percent-encoded) when reported. `None` for an agent with no tab position.
 fn terminal_location_for_agent(id: &str, agent: &SessionAgent) -> Option<String> {
     let tab = agent.tab_position?;
-    let mut location = terminal_location(id, Some((tab, agent.pane_id)));
-    if let Some(space) = &agent.space_id {
+    Some(terminal_agent_location(
+        id,
+        (tab, agent.pane_id),
+        agent.space_id.as_deref(),
+    ))
+}
+
+fn terminal_agent_location(id: &str, pane: (u32, u32), space: Option<&str>) -> String {
+    let mut location = terminal_location(id, Some(pane));
+    if let Some(space) = space {
         let space = utf8_percent_encode(space, NON_ALPHANUMERIC);
         location.push_str(&format!("&{TERMINAL_SPACE_QUERY_KEY}={space}"));
     }
-    Some(location)
+    location
 }
 
 #[cfg(test)]

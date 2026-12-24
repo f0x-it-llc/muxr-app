@@ -10,6 +10,7 @@ use frust::{
     AnyView, Component, GetUntracked, NavigatorController, Set, SizedBox, Stack, WindowMetrics,
     any, navigator, provide_context, spawn_local,
 };
+use frust_core::accesskit::Role;
 use frust_core::{NamedKey, PointerPhase, RenderRoot};
 use frust_text::TextContext;
 use kurbo::{Point, Size};
@@ -66,18 +67,20 @@ use muxr::features::settings::di::SharedPreferencesRepository;
 use muxr::features::settings::domain::entities::{AppearancePrefs, PollPrefs, Preferences};
 use muxr::features::settings::domain::repositories::PreferencesRepository;
 use muxr::routes::{BarAction, MONITOR_ROUTE, app_nav, install_app_router};
+use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
 use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    EPSILON, RecScene, added, by_width, center, char_key, frame_at_sized, frame_sized, largest,
-    long_press, named_key, node_centers_by_label, node_centers_by_value, node_labels, node_values,
-    pointer, pump_frames, serial, settle_sized, setup, smallest, tap,
+    EPSILON, RecScene, added, by_width, center, char_key, frame_at_sized, frame_sized, home_rows,
+    largest, long_press, named_key, node_centers_by_label, node_centers_by_name,
+    node_centers_by_value, node_labels, node_values, pointer, pump_frames, serial, settle_sized,
+    setup, shown_names, smallest, tap,
 };
 
 const SCRIM_POINT: Point = Point::new(4.0, 4.0);
 const PANEL_PADDING: f64 = 20.0;
-const LIST_PAD_X: f64 = 16.0;
+const LIST_PAD_X: f64 = 12.0;
 /// How long a pumped wait may run before the test fails rather than hangs.
 const PUMP_DEADLINE: Duration = Duration::from_secs(5);
 const SESSIONS_CLAMP_WIDTH: f64 = 640.0;
@@ -90,10 +93,11 @@ const TABLET_COLUMN_PAD_X: f64 = 12.0;
 const ROW_HEIGHT: f64 = 52.0;
 
 const SEEDED: [&str; 5] = ["dev", "jumping-peach", "herdr", "ops", "api server"];
-/// Fits every seeded row plus one more on the phone list.
-const TALL_HEIGHT: f64 = 900.0;
 /// The seed's groups: zellij, herdr, tmux, rex.
 const SEEDED_GROUPS: usize = 4;
+const HOME_ROW_HEIGHT: f64 = 60.0;
+const NEW_SESSION: &str = "New session";
+const WAITING_ROW: &str = "Open herdr \u{b7} reviewer";
 const INFO: &str = "Info";
 const ATTACH: &str = "Attach";
 const RENAME: &str = "Rename\u{2026}";
@@ -202,15 +206,6 @@ impl Harness {
         harness
     }
 
-    /// [`connected`](Self::connected) over a surface tall enough to hold every seeded row and one
-    /// more.
-    fn connected_tall() -> Self {
-        let mut harness = Harness::mount_over(None, Size::new(support::W, TALL_HEIGHT));
-        expect_connection_controller().connect(mock_target(false));
-        harness.await_sessions();
-        harness
-    }
-
     fn frame(&mut self) -> RecScene {
         frame_sized(
             &mut self.root,
@@ -262,7 +257,7 @@ impl Harness {
     }
 
     fn pump_until_values(&mut self, what: &str, done: impl Fn(&[String]) -> bool) {
-        self.pump_until(what, move |h| done(&node_values(&h.root)));
+        self.pump_until(what, move |h| done(&shown_names(&h.root)));
     }
 
     fn await_sessions(&mut self) {
@@ -294,7 +289,7 @@ impl Harness {
     }
 
     fn center_of(&self, value: &str) -> Point {
-        node_centers_by_value(&self.root, value)
+        node_centers_by_name(&self.root, value)
             .first()
             .copied()
             .unwrap_or_else(|| {
@@ -305,12 +300,8 @@ impl Harness {
             })
     }
 
-    /// The last node printing `name`: a session named like its backend sits under its header.
     fn long_press_card(&mut self, name: &str) {
-        let point = node_centers_by_value(&self.root, name)
-            .last()
-            .copied()
-            .unwrap_or_else(|| panic!("nothing printing {name:?}"));
+        let point = row_center(&self.root, name);
         long_press(
             &mut self.root,
             &mut self.logic,
@@ -318,6 +309,12 @@ impl Harness {
             &mut self.tcx,
             point,
         );
+    }
+
+    /// The one text field of the dialog on top.
+    fn tap_name_field(&mut self) {
+        let field = support::node_center_by_role(&self.root, Role::TextInput);
+        self.tap(field.expect("a name field"));
     }
 
     fn type_text(&mut self, text: &str) {
@@ -330,13 +327,9 @@ impl Harness {
         self.root.event(&mut self.state, &named_key(key));
     }
 
-    /// Session rows on the phone list: each carries one info button.
     fn row_count(&mut self) -> usize {
         self.frame();
-        node_labels(&self.root)
-            .iter()
-            .filter(|l| *l == INFO)
-            .count()
+        home_rows(&self.root).len()
     }
 
     /// The navigator's page-stack depth (1 = only the harness's empty base
@@ -344,6 +337,18 @@ impl Harness {
     fn depth(&self) -> usize {
         self.nav.depth()
     }
+}
+
+/// A session's row. On the tablet it is the last node printing `name`: a session named like its
+/// backend sits under its header.
+fn row_center(root: &RenderRoot<AppState, AnyView<AppState>>, name: &str) -> Point {
+    let named = node_centers_by_name(root, name);
+    let row = if home_rows(root).iter().any(|(row, _)| row == name) {
+        named.first()
+    } else {
+        named.last()
+    };
+    *row.unwrap_or_else(|| panic!("no row named {name:?}: {:?}", node_labels(root)))
 }
 
 fn page_logic(nav: NavigatorController<AppState>) -> Logic {
@@ -362,7 +367,7 @@ fn page_logic(nav: NavigatorController<AppState>) -> Logic {
     })
 }
 
-/// The phone list's group cards: full list-column width, at the column's left edge.
+/// The tablet column's group cards: `width` wide, at the column's `left` edge.
 fn group_cards_in(scene: &RecScene, left: f64, width: f64) -> Vec<(Point, Size)> {
     scene
         .rounded
@@ -374,8 +379,10 @@ fn group_cards_in(scene: &RecScene, left: f64, width: f64) -> Vec<(Point, Size)>
         .collect()
 }
 
-fn group_cards(scene: &RecScene) -> Vec<(Point, Size)> {
-    group_cards_in(scene, LIST_PAD_X, support::W - 2.0 * LIST_PAD_X)
+fn tablet() -> Harness {
+    let mut h = sized(FULL_TABLET, None);
+    h.await_sessions();
+    h
 }
 
 /// Every server backend advertised, so each group exists whether or not it has sessions.
@@ -515,48 +522,168 @@ fn four_reported_backends_show_four_chips_in_server_order_beside_the_read_only_b
 }
 
 #[test]
-fn the_seeded_sessions_render_as_rows_in_their_backend_groups() {
+fn the_phone_lists_the_sessions_in_home_order_under_one_header() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
-    let scene = h.frame();
+    h.frame();
 
-    let values = node_values(&h.root);
-    for name in SEEDED {
-        assert!(
-            values.iter().any(|v| v == name),
-            "the seeded session {name:?} renders: {values:?}"
-        );
-    }
-    for wanted in ["MULTIPLEXERS", "5 sessions"] {
-        assert!(values.iter().any(|v| v == wanted), "{wanted}: {values:?}");
-    }
-    assert!(
-        !values
-            .iter()
-            .any(|v| v == "\u{25a3} 9 panes" || v == "btop"),
-        "a phone row prints no meta row and no pane previews: {values:?}"
-    );
-    assert_eq!(h.row_count(), SEEDED.len(), "one row per session");
+    let rows = home_rows(&h.root);
+    let rows: Vec<(&str, &str)> = rows.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
     assert_eq!(
-        group_cards(&scene).len(),
-        SEEDED_GROUPS,
-        "one card per group"
+        rows,
+        [
+            ("dev", "zellij \u{b7} 4 tabs \u{b7} open on this device"),
+            ("herdr", "herdr \u{b7} 2 tabs"),
+            ("ops", "tmux \u{b7} 2 tabs"),
+            ("api server", "rex \u{b7} 1 tab"),
+            ("jumping-peach", "zellij \u{b7} saved"),
+        ]
     );
-    let labels = node_labels(&h.root);
+    let shown = texts(&h);
+    assert!(shown.iter().any(|t| t == "SESSIONS"), "{shown:?}");
     for gone in [
+        "MULTIPLEXERS",
+        "5 sessions",
+        INFO,
         "Attach",
         "Rename",
         "Kill",
-        "Switch",
-        "running",
-        "resurrectible",
     ] {
-        assert!(
-            !labels.iter().any(|l| l == gone),
-            "the card's {gone:?} chrome is gone from the phone: {labels:?}"
-        );
+        assert!(!shown.iter().any(|t| t == gone), "{gone}: {shown:?}");
     }
+    assert!(
+        !shown.iter().any(|t| t.starts_with("Collapse ")),
+        "no groups: {shown:?}"
+    );
+    assert!(agent_pills(&h).is_empty(), "no agents button: {shown:?}");
+}
+
+#[test]
+fn a_phone_reopens_its_last_opened_session_nearer_the_top() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    h.tap_value("api server");
+    h.settle();
+    let sessions = expect_mock_sessions_repository().snapshot();
+    let api = sessions
+        .iter()
+        .find(|s| s.name == "api server")
+        .expect("rex");
+    await_opened(&mut h, &[&api.id]);
+    app_nav().pop();
+    h.settle();
+    let names: Vec<String> = home_rows(&h.root).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(
+        names,
+        ["dev", "api server", "herdr", "ops", "jumping-peach"]
+    );
+}
+
+#[test]
+fn a_ringing_row_carries_a_bell_mark() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    h.frame();
+    let bells = node_centers_by_label(&h.root, "Bell");
+    assert_eq!(bells.len(), 1, "only dev rings");
+    assert!((bells[0].y - h.center_of("dev").y).abs() < HOME_ROW_HEIGHT / 2.0);
+}
+
+#[test]
+fn a_home_row_counts_its_working_agents_only_while_none_waits() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = connected_with(|_| {});
+    h.frame();
+    assert!(
+        !texts(&h).iter().any(|t| t.ends_with(" working")),
+        "herdr's blocked agent speaks for it: {:?}",
+        texts(&h)
+    );
+
+    let mut h = connected_with(|repo| {
+        repo.seed_agents_for_tests(SEEDED_HERDR_ID, Some(summary(0, 1, 2, 0, &["claude"])));
+    });
+    h.frame();
+    assert!(has_label(&h, "2 agents working"), "{:?}", texts(&h));
+}
+
+/// Until the waiting agent's own rows are in.
+fn await_needs_you(h: &mut Harness) {
+    h.pump_until("the waiting agent", |h| has_label(h, WAITING_ROW));
+    h.settle();
+}
+
+#[test]
+fn a_blocked_agent_heads_the_phone_list_and_opens_at_its_own_pane() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    await_needs_you(&mut h);
+    let top = |label: &str| node_centers_by_label(&h.root, label)[0].y;
+    assert!(top("NEEDS YOU") < top(WAITING_ROW));
+    assert!(top(WAITING_ROW) < top("SESSIONS"));
+    assert!(top("SESSIONS") < h.center_of("dev").y);
+
+    use_recording_feedback_for_tests();
+    h.tap_label(WAITING_ROW);
+    h.settle();
+    assert_eq!(recorded_feedback_for_tests().len(), 1, "one tick");
+    assert_eq!(h.depth(), 2, "the terminal is up");
+    use muxr::routes::{
+        TERMINAL_PANE_QUERY_KEY, TERMINAL_SESSION_QUERY_KEY, TERMINAL_SPACE_QUERY_KEY,
+        TERMINAL_TAB_QUERY_KEY,
+    };
+    let at = [
+        TERMINAL_SESSION_QUERY_KEY,
+        TERMINAL_TAB_QUERY_KEY,
+        TERMINAL_PANE_QUERY_KEY,
+        TERMINAL_SPACE_QUERY_KEY,
+    ]
+    .map(|key| terminal_param(key).unwrap_or_default());
+    assert_eq!(at, [SEEDED_HERDR_ID, "0", "0", "home"]);
+    await_opened(&mut h, &[SEEDED_HERDR_ID]);
+}
+
+#[test]
+fn a_drag_that_starts_on_a_row_scrolls_the_list_and_attaches_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(Size::new(PHONE.width, 300.0), None);
+    h.await_sessions();
+    await_needs_you(&mut h);
+    let from = h.center_of("dev");
+    let path: Vec<Point> = (1..=8)
+        .map(|step| Point::new(from.x, from.y - f64::from(step) * 15.0))
+        .collect();
+    support::drag(&mut h.root, &mut h.state, from, &path);
+    h.root
+        .event(&mut h.state, &pointer(PointerPhase::Up, path[7]));
+    h.settle();
+    assert!(h.center_of("dev").y < from.y - 40.0, "the list moved");
+    assert_eq!(h.depth(), 1);
+}
+
+#[test]
+fn the_first_load_shows_skeleton_rows_and_names_the_server() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = Arc::new(SwitchableRepo {
+        names: Mutex::new(vec!["late".to_string()]),
+        gated: std::sync::atomic::AtomicBool::new(true),
+        release: tokio::sync::Notify::new(),
+    });
+    let mut h = Harness::mount_over(Some(repo), support::surface());
+    expect_connection_controller().connect(mock_target(false));
+    h.pump_until("the loading line", |h| {
+        has_value(h, "Loading sessions from mock.example")
+    });
+    assert!(has_label(&h, "SESSIONS"), "{:?}", texts(&h));
+    assert_eq!(h.row_count(), 0);
+    assert!(!has_label(&h, "No sessions"));
 }
 
 #[test]
@@ -591,7 +718,7 @@ fn the_tablet_master_column_renders_the_backend_groups_with_rows_and_no_info_but
 fn four_backends_render_four_groups_in_fixed_order_with_their_counts() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected();
+    let mut h = tablet();
     advertise(vec![
         ServerBackend::Rex,
         ServerBackend::Tmux,
@@ -625,10 +752,18 @@ fn four_backends_render_four_groups_in_fixed_order_with_their_counts() {
 fn a_resurrectible_row_reads_saved_and_this_device_marks_only_the_current_row() {
     let _g = serial();
     let _ambient = setup();
-    let h = Harness::connected();
+    let h = tablet();
 
     assert_eq!(count_values(&h, "saved"), 1, "jumping-peach is saved");
     assert_eq!(count_values(&h, "this device"), 1, "dev is this device");
+}
+
+fn tablet_with(seed: impl FnOnce(&MockSessionsRepository)) -> Harness {
+    let mock = Arc::new(MockSessionsRepository::seeded());
+    seed(&mock);
+    let mut h = sized(FULL_TABLET, Some(mock));
+    h.await_sessions();
+    h
 }
 
 fn connected_with(seed: impl FnOnce(&MockSessionsRepository)) -> Harness {
@@ -672,13 +807,13 @@ fn agent_pills(h: &Harness) -> Vec<String> {
 fn a_herdr_row_with_agents_shows_one_pill_with_the_roll_up() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = connected_with(|_| {});
+    let mut h = tablet_with(|_| {});
     h.frame();
 
     assert_eq!(agent_pills(&h), [HERDR_PILL], "only herdr reports agents");
     assert!(
         !node_labels(&h.root).iter().any(|l| l == "needs you"),
-        "the phone row carries no status chip"
+        "the row carries no status chip"
     );
 }
 
@@ -686,7 +821,7 @@ fn a_herdr_row_with_agents_shows_one_pill_with_the_roll_up() {
 fn a_working_only_roll_up_reads_as_working() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = connected_with(|repo| {
+    let mut h = tablet_with(|repo| {
         repo.seed_agents_for_tests(SEEDED_HERDR_ID, Some(summary(0, 0, 2, 0, &["claude"])));
     });
     h.frame();
@@ -698,7 +833,7 @@ fn a_working_only_roll_up_reads_as_working() {
 fn a_saved_session_shows_no_agents_pill() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = connected_with(|repo| {
+    let mut h = tablet_with(|repo| {
         let some = Some(summary(1, 0, 1, 0, &["claude", "codex"]));
         repo.seed_agents_for_tests("zellij:jumping-peach", some);
     });
@@ -711,14 +846,18 @@ fn a_saved_session_shows_no_agents_pill() {
 fn a_session_without_agents_shows_no_pill_and_keeps_its_row() {
     let _g = serial();
     let _ambient = setup();
-    let mut without = connected_with(|repo| repo.seed_agents_for_tests(SEEDED_HERDR_ID, None));
+    let without = tablet_with(|repo| repo.seed_agents_for_tests(SEEDED_HERDR_ID, None));
 
     assert!(
         agent_pills(&without).is_empty(),
         "{:?}",
         agent_pills(&without)
     );
-    assert_eq!(without.row_count(), SEEDED.len());
+    assert_eq!(
+        count_values(&without, "herdr"),
+        2,
+        "the group's header and the row"
+    );
 }
 
 fn tap_outcome(connected: bool) -> (usize, usize) {
@@ -775,7 +914,7 @@ fn a_long_press_opens_the_info_sheet_without_attaching() {
     h.flush();
     assert_eq!(h.depth(), 1, "a scrim tap dismisses it, and nothing else");
     assert!(
-        node_values(&h.root).iter().any(|v| v == SEEDED[0]),
+        shown_names(&h.root).iter().any(|v| v == SEEDED[0]),
         "…back to the list, not to the terminal"
     );
 }
@@ -806,7 +945,7 @@ fn the_sheets_rename_action_round_trips() {
     h.pump_until_values("the renamed card", |values| {
         values.iter().any(|v| v == "dev-2")
     });
-    let values = node_values(&h.root);
+    let values = shown_names(&h.root);
     assert!(
         !values.iter().any(|v| v == "dev"),
         "the old name is gone, not duplicated: {values:?}"
@@ -880,62 +1019,69 @@ fn kill_through_the_sheet(h: &mut Harness, name: &str, confirm: bool) {
 }
 
 #[test]
-fn the_plus_on_a_group_creates_a_session_in_that_backend() {
+fn new_session_creates_in_the_backend_the_dialog_picked() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected_tall();
-    assert_eq!(h.row_count(), SEEDED.len());
+    let (mut h, repo) = offering(PHONE, vec![ServerBackend::Zellij, ServerBackend::Tmux]);
 
-    let dialog = open_dialog_by_label(&mut h, "New tmux session");
+    open_dialog_by_label(&mut h, NEW_SESSION);
     assert_eq!(h.depth(), 2, "the dialog is pushed as its own page");
-    assert!(
-        has_value(&h, "New tmux session"),
-        "the dialog is titled for the group's backend: {:?}",
-        node_values(&h.root)
-    );
-    assert!(
-        !has_label(&h, "zellij") && !has_label(&h, "herdr"),
-        "no backend picker"
-    );
-
-    h.tap(center(dialog.content_child()));
+    assert!(has_value(&h, NEW_SESSION), "{:?}", node_values(&h.root));
+    // Every segment's node carries the whole control's bounds.
+    let picks = |h: &Harness| {
+        let tmux = support::node_by_label(&h.root, "tmux").expect("the tmux segment");
+        tmux.is_selected() == Some(true)
+    };
+    let tmux = support::node_by_label(&h.root, "tmux").and_then(|n| n.bounds());
+    let bar = tmux.expect("the backend picker");
+    let mut x = bar.x0 + 2.0;
+    while !picks(&h) && x < bar.x1 {
+        h.tap(Point::new(x, (bar.y0 + bar.y1) / 2.0));
+        h.settle();
+        x += 6.0;
+    }
+    assert!(picks(&h), "tmux is picked");
+    h.tap_name_field();
     h.type_text("staging");
-    h.settle();
-    h.tap_label("Create");
+    h.press(NamedKey::Enter);
     h.flush();
-
-    h.pump_until("the created session's row", |h| h.depth() == 1);
-    h.pump_until_values("the created session's row", |values| {
-        values.iter().any(|v| v == "staging")
+    h.pump_until("the created session", |_| {
+        !repo.created.lock().unwrap().is_empty()
     });
-    assert_eq!(h.depth(), 1, "the dialog closed behind it");
-    assert_eq!(
-        h.row_count(),
-        SEEDED.len() + 1,
-        "the new row joined the list rather than replacing one"
-    );
-    let created = muxr::features::sessions::di::expect_mock_sessions_repository()
-        .snapshot()
-        .into_iter()
-        .find(|session| session.name == "staging")
-        .expect("the mock holds the created session");
-    assert_eq!(created.backend, SessionBackend::Tmux);
-    assert!(
-        has_label(&h, "Collapse tmux"),
-        "the + never toggled its group"
-    );
+    let created = repo.created.lock().unwrap();
+    assert_eq!(created[0].name, "staging");
+    assert_eq!(created[0].backend, SessionBackend::Tmux);
+}
+
+#[test]
+fn the_phone_offers_no_new_session_a_server_would_refuse() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    assert!(has_label(&h, NEW_SESSION));
+    let last = h.center_of("jumping-peach").y;
+    assert!(node_centers_by_label(&h.root, NEW_SESSION)[0].y > last);
+
+    expect_connection_controller().is_read_only.set(true);
+    h.frame();
+    assert!(!has_label(&h, NEW_SESSION), "a read-only token");
+
+    expect_connection_controller().is_read_only.set(false);
+    advertise(vec![ServerBackend::Herdr]);
+    h.frame();
+    assert!(!has_label(&h, NEW_SESSION), "herdr has one session");
 }
 
 #[test]
 fn a_dead_space_down_blurs_the_focused_name_field_without_closing_the_dialog() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected_tall();
+    let mut h = Harness::connected();
 
-    let dialog = open_dialog_by_label(&mut h, "New zellij session");
+    let dialog = open_dialog_by_label(&mut h, NEW_SESSION);
     assert_eq!(h.depth(), 2, "the dialog is pushed as its own page");
 
-    h.tap(center(dialog.content_child()));
+    h.tap_name_field();
     assert!(
         h.root.ime_state().is_some(),
         "precondition: the field owns a live IME session"
@@ -951,7 +1097,7 @@ fn a_dead_space_down_blurs_the_focused_name_field_without_closing_the_dialog() {
     );
     assert_eq!(h.depth(), 2, "the dialog itself is still open");
 
-    h.tap(center(dialog.content_child()));
+    h.tap_name_field();
     assert!(
         h.root.ime_state().is_some(),
         "a second tap on the field re-engages it"
@@ -981,16 +1127,10 @@ fn kill_every_seeded_session(h: &mut Harness) {
 fn killing_every_session_keeps_the_available_groups_with_their_empty_rows() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected();
+    let mut h = tablet();
 
     kill_every_seeded_session(&mut h);
 
-    assert!(
-        !has_label(&h, "No sessions"),
-        "a server with a backend never shows the full-screen empty state: {:?}",
-        node_labels(&h.root)
-    );
-    assert_eq!(h.row_count(), 0, "…and no rows");
     assert!(has_value(&h, "0 sessions"), "{:?}", node_values(&h.root));
     assert!(
         has_value(&h, "no sessions \u{b7} tap + to start one"),
@@ -1010,26 +1150,25 @@ fn killing_every_session_keeps_the_available_groups_with_their_empty_rows() {
     h.pump_until_values("a session created from the empty group", |values| {
         values.iter().any(|v| v == "first")
     });
-    assert_eq!(h.row_count(), 1);
 }
 
 #[test]
-fn a_server_with_no_backend_and_no_session_keeps_the_empty_state_and_creates_from_it() {
+fn an_emptied_phone_list_shows_the_empty_state_and_creates_from_it() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
-    advertise(Vec::new());
     kill_every_seeded_session(&mut h);
 
     let labels = node_labels(&h.root);
     assert!(
         labels.iter().any(|l| l == "No sessions"),
-        "an emptied list with no backend shows the empty state: {labels:?}"
+        "an emptied list shows the empty state: {labels:?}"
     );
+    assert!(has_empty_hint(&h), "{labels:?} {:?}", node_values(&h.root));
     assert_eq!(h.row_count(), 0, "…and no rows");
 
-    let dialog = open_dialog_by_label(&mut h, "+ new session");
-    h.tap(center(dialog.content_child()));
+    open_dialog_by_label(&mut h, NEW_SESSION);
+    h.tap_name_field();
     h.type_text("first");
     h.press(NamedKey::Enter);
     h.flush();
@@ -1111,6 +1250,13 @@ fn this_screen_never_touches_the_pending_offer() {
     );
 }
 
+fn home_row_span(h: &Harness, name: &str) -> (f64, f64) {
+    let row = support::node_by_label(&h.root, name).expect("the row");
+    let bounds = row.bounds().expect("laid out");
+    assert!((bounds.height() - HOME_ROW_HEIGHT).abs() < EPSILON);
+    (bounds.x0, bounds.width())
+}
+
 #[test]
 fn wide_metrics_clamp_and_center_the_list_column_but_not_the_conn_row_strip() {
     let _g = serial();
@@ -1123,12 +1269,7 @@ fn wide_metrics_clamp_and_center_the_list_column_but_not_the_conn_row_strip() {
     let margin = (support::W - SESSIONS_CLAMP_WIDTH) / 2.0;
     let list_left = margin + LIST_PAD_X;
     let list_width = SESSIONS_CLAMP_WIDTH - 2.0 * LIST_PAD_X;
-    let groups = group_cards_in(&scene, list_left, list_width);
-    assert_eq!(
-        groups.len(),
-        SEEDED_GROUPS,
-        "every group still renders, just narrower and centered"
-    );
+    assert_eq!(home_row_span(&h, "dev"), (list_left, list_width));
 
     const STRIP_PAD_X: f64 = 16.0;
     const DOT: f64 = 7.0;
@@ -1153,19 +1294,19 @@ fn narrow_metrics_leave_the_list_column_unclamped_like_no_metrics_at_all() {
     expect_connection_controller().connect(mock_target(false));
     h.await_sessions();
 
-    let scene = h.frame();
+    h.frame();
     assert_eq!(
-        group_cards(&scene).len(),
-        SEEDED_GROUPS,
+        home_row_span(&h, "dev"),
+        (LIST_PAD_X, support::W - 2.0 * LIST_PAD_X),
         "narrow metrics take the same unclamped branch as no metrics at all"
     );
 }
 
 #[test]
-fn read_only_disables_create_and_drops_the_sheets_rename_and_kill() {
+fn read_only_on_tablet_offers_no_create_in_any_group() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected();
+    let mut h = tablet();
     expect_connection_controller().is_read_only.set(true);
     h.frame();
 
@@ -1187,6 +1328,15 @@ fn read_only_disables_create_and_drops_the_sheets_rename_and_kill() {
         4,
         "every group still renders: {labels:?}"
     );
+}
+
+#[test]
+fn read_only_drops_the_sheets_rename_and_kill() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    expect_connection_controller().is_read_only.set(true);
+    h.frame();
 
     open_info_sheet(&mut h, SEEDED[0]);
     let labels = node_labels(&h.root);
@@ -1214,7 +1364,6 @@ fn read_only_leaves_the_empty_states_own_create_action_disabled_too() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
-    advertise(Vec::new());
     kill_every_seeded_session(&mut h);
     assert!(
         node_labels(&h.root).iter().any(|l| l == "No sessions"),
@@ -1225,7 +1374,7 @@ fn read_only_leaves_the_empty_states_own_create_action_disabled_too() {
     h.frame();
 
     let before = h.frame();
-    h.tap_label("+ new session");
+    h.tap_label(NEW_SESSION);
     let after = h.settle();
     assert_eq!(h.depth(), 1, "a read-only tap opens no create dialog");
     assert!(added(&before.rounded, &after.rounded).is_empty());
@@ -1503,7 +1652,7 @@ fn set_names(repo: &SwitchableRepo, names: &[&str]) {
 }
 
 fn assert_only_beta(h: &mut Harness) {
-    let values = node_values(&h.root);
+    let values = shown_names(&h.root);
     assert!(
         !values.iter().any(|s| s.starts_with("alpha")),
         "host A's cards are gone: {values:?}"
@@ -1537,7 +1686,7 @@ fn switching_servers_across_frames_replaces_the_old_hosts_cards_and_selection() 
         h.frame();
     }
     assert!(
-        node_values(&h.root).iter().any(|s| s == "alpha-two"),
+        shown_names(&h.root).iter().any(|s| s == "alpha-two"),
         "the screen is still mounted, showing host A's last list"
     );
 
@@ -1550,7 +1699,7 @@ fn switching_servers_across_frames_replaces_the_old_hosts_cards_and_selection() 
     for _ in 0..2 {
         h.frame();
     }
-    let values = node_values(&h.root);
+    let values = shown_names(&h.root);
     assert!(
         !values.iter().any(|s| s.starts_with("alpha")),
         "host A's cards are gone as soon as host B is up, before its list lands: {values:?}"
@@ -2126,6 +2275,16 @@ fn count_values(h: &Harness, value: &str) -> usize {
     node_values(&h.root).iter().filter(|v| *v == value).count()
 }
 
+fn has_empty_hint(h: &Harness) -> bool {
+    let hint = "Create one to start working on this server.";
+    texts(h).iter().any(|t| t.contains(hint))
+        || h.root
+            .semantics()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.description().is_some_and(|d| d.contains(hint)))
+}
+
 fn has_label(h: &Harness, label: &str) -> bool {
     node_labels(&h.root).iter().any(|l| l == label)
 }
@@ -2659,16 +2818,11 @@ fn collapsing_the_selected_sessions_group_keeps_the_detail_on_it() {
 }
 
 #[test]
-fn resizing_phone_to_tablet_and_back_keeps_the_collapsed_groups_and_the_selection() {
+fn a_phone_round_trip_keeps_the_tablets_collapsed_groups_and_selection() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = sized(PHONE, None);
-    h.await_sessions();
+    let mut h = tablet();
     h.tap_label("Collapse tmux");
-    h.frame();
-
-    h.surface = FULL_TABLET;
-    support::reprovide_metrics(support::metrics_at(FULL_TABLET.width, FULL_TABLET.height));
     h.settle();
     assert!(has_label(&h, "Expand tmux"), "{:?}", node_labels(&h.root));
     assert!(has_label(&h, "Collapse zellij"));
@@ -2680,7 +2834,8 @@ fn resizing_phone_to_tablet_and_back_keeps_the_collapsed_groups_and_the_selectio
     h.surface = PHONE;
     support::reprovide_metrics(support::metrics_at(PHONE.width, PHONE.height));
     h.settle();
-    assert!(has_label(&h, "Expand tmux"), "{:?}", node_labels(&h.root));
+    assert_eq!(h.row_count(), SEEDED.len(), "a phone folds nothing away");
+    assert!(!has_label(&h, "Expand tmux"));
     assert!(!has_label(&h, "Select a session"), "no detail on a phone");
 
     h.surface = FULL_TABLET;
@@ -2794,7 +2949,9 @@ fn a_phone_card_tap_still_attaches_and_marks_this_device() {
         !has_label(&h, "Select a session"),
         "no detail pane on a phone"
     );
-    assert_eq!(count_values(&h, "this device"), 1);
+    let rows = home_rows(&h.root);
+    let here = rows.iter().filter(|(_, sub)| sub.contains("this device"));
+    assert_eq!(here.count(), 1, "{rows:?}");
 
     h.tap_value(SEEDED[0]);
     h.settle();
@@ -2860,7 +3017,10 @@ fn create_named(h: &mut Harness, dialog: &Chrome, name: &str) {
 fn an_advertised_backend_without_sessions_shows_its_empty_row_and_its_plus() {
     let _g = serial();
     let _ambient = setup();
-    let (mut h, repo) = offering(PHONE, vec![ServerBackend::Zellij, ServerBackend::Tmux]);
+    let (mut h, repo) = offering(
+        FULL_TABLET,
+        vec![ServerBackend::Zellij, ServerBackend::Tmux],
+    );
 
     assert!(
         has_value(&h, "no sessions \u{b7} tap + to start one"),
@@ -2880,7 +3040,10 @@ fn an_advertised_backend_without_sessions_shows_its_empty_row_and_its_plus() {
 fn herdr_offers_no_plus_and_reads_one_session_instead() {
     let _g = serial();
     let _ambient = setup();
-    let (h, _repo) = offering(PHONE, vec![ServerBackend::Zellij, ServerBackend::Herdr]);
+    let (h, _repo) = offering(
+        FULL_TABLET,
+        vec![ServerBackend::Zellij, ServerBackend::Herdr],
+    );
 
     assert!(has_value(&h, "one session"), "{:?}", node_values(&h.root));
     assert!(!has_label(&h, "New herdr session"));
@@ -2939,14 +3102,13 @@ fn a_blank_name_creates_nothing() {
 fn tapping_a_header_collapses_its_group_and_a_fresh_page_remembers_it() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected();
+    let mut h = tablet();
     assert!(has_value(&h, "ops"));
 
     h.tap_label("Collapse tmux");
     h.frame();
     assert!(!has_value(&h, "ops"), "the tmux rows are gone");
     assert!(has_label(&h, "Expand tmux"));
-    assert_eq!(h.row_count(), SEEDED.len() - 1);
     assert_eq!(
         muxr::features::sessions::di::expect_group_collapse_repository().load(MOCK_ENDPOINT),
         vec![SessionBackend::Tmux],
@@ -2977,11 +3139,11 @@ fn tapping_a_header_collapses_its_group_and_a_fresh_page_remembers_it() {
 fn a_collapsed_group_with_agents_keeps_the_roll_up_pill_on_its_header() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = connected_with(|_| {});
+    let mut h = tablet_with(|_| {});
 
     h.tap_label("Collapse herdr");
     h.frame();
-    assert_eq!(h.row_count(), SEEDED.len() - 1, "the herdr row is gone");
+    assert_eq!(count_values(&h, "herdr"), 1, "only the header is left");
     assert_eq!(
         agent_pills(&h),
         [HERDR_PILL],
@@ -2998,15 +3160,14 @@ fn a_collapsed_group_with_agents_keeps_the_roll_up_pill_on_its_header() {
 }
 
 #[test]
-fn the_info_button_opens_the_info_sheet_with_the_name_and_four_stats() {
+fn the_info_sheet_shows_the_name_and_four_stats() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
 
-    h.tap_label(INFO);
-    h.settle();
+    open_info_sheet(&mut h, SEEDED[0]);
     assert_eq!(h.depth(), 2, "the sheet is pushed as its own page");
-    assert_eq!(count_values(&h, "dev"), 2, "the row and the sheet's header");
+    assert_eq!(count_values(&h, "dev"), 1, "the sheet's header");
     assert!(has_value(&h, "zellij \u{b7} started 3 hours ago"));
     assert!(has_label(&h, "running"), "{:?}", node_labels(&h.root));
     let stats: Vec<Option<String>> = ["tabs", "panes", "clients", "bell"]
@@ -3025,7 +3186,7 @@ fn the_info_button_opens_the_info_sheet_with_the_name_and_four_stats() {
     for value in ["LAYOUT", "CLIENTS", "0 attached"] {
         assert!(has_value(&h, value), "{value}: {:?}", node_values(&h.root));
     }
-    assert_eq!(count_values(&h, "this device"), 2, "the row and the sheet");
+    assert_eq!(count_values(&h, "this device"), 1, "the sheet's client");
     assert!(!has_value(&h, "AGENTS"));
 }
 
@@ -3181,12 +3342,16 @@ fn the_sheet_closes_when_its_session_leaves_the_list() {
             .await
             .expect("the seeded tmux session exists");
     });
-    h.pump_until("the tmux group to leave the list", |h| {
-        !has_value(h, "tmux")
+    h.pump_until("the row to leave the list", |h| {
+        !home_rows(&h.root).iter().any(|(name, _)| name == "ops")
     });
     h.flush();
     assert_eq!(h.depth(), 1, "the sheet closed itself");
-    assert!(!has_value(&h, "ops"), "{:?}", node_values(&h.root));
+    assert!(
+        !shown_names(&h.root).iter().any(|v| v == "ops"),
+        "{:?}",
+        node_values(&h.root)
+    );
 }
 
 #[test]
@@ -3327,7 +3492,7 @@ impl Shell {
     }
 
     fn shows_seeded(&self) -> bool {
-        let values = node_values(&self.root);
+        let values = shown_names(&self.root);
         SEEDED.iter().all(|name| values.iter().any(|v| v == name))
     }
 
@@ -3476,6 +3641,22 @@ fn opening_the_switcher_on_a_phone_keeps_the_0_62_scale() {
     assert_eq!(open_card_scales(PHONE), (false, true));
 }
 
+fn save_server(host: &str, port: u16, label: &str) {
+    expect_saved_servers()
+        .save(SavedServer {
+            host: host.to_string(),
+            port,
+            trust_mode: TrustMode::System,
+            label: label.to_string(),
+            last_used_ms: epoch_millis(),
+            read_only: false,
+            has_credential: true,
+            token_name: None,
+            fingerprint: None,
+        })
+        .expect("the mock store never fails");
+}
+
 /// Pro, plus a saved server with an unlocked credential: a peer card on the stage.
 fn save_an_unlocked_peer(shell: &mut Shell) -> Arc<ProController> {
     mock_entitlement()
@@ -3485,19 +3666,7 @@ fn save_an_unlocked_peer(shell: &mut Shell) -> Arc<ProController> {
     let refreshing = Arc::clone(&pro);
     spawn_local(async move { refreshing.refresh().await });
     shell.pump_until("pro", |_| pro.is_pro_untracked());
-    expect_saved_servers()
-        .save(SavedServer {
-            host: SAVED_HOST.to_string(),
-            port: 50051,
-            trust_mode: TrustMode::System,
-            label: "Saved rig".to_string(),
-            last_used_ms: epoch_millis(),
-            read_only: false,
-            has_credential: true,
-            token_name: None,
-            fingerprint: None,
-        })
-        .expect("the mock store never fails");
+    save_server(SAVED_HOST, 50051, "Saved rig");
     let mut keyring = Keyring::new();
     keyring.insert(
         SAVED_ENDPOINT,
@@ -3534,6 +3703,72 @@ fn select_a_peer_at(size: Size) {
             .any(|l| l == "Select a session"),
         "{size:?}: the master-detail is up with nothing selected"
     );
+}
+
+const ELSEWHERE_ROW: &str = "Switch to Saved rig";
+
+/// A phone whose list names the saved server, last seen with an agent waiting.
+fn phone_with_a_server_waiting_elsewhere() -> (Shell, Arc<ProController>) {
+    let mut shell = Shell::mount(PHONE);
+    let pro = save_an_unlocked_peer(&mut shell);
+    let page = PageSnapshot {
+        sessions: expect_mock_sessions_repository().snapshot(),
+        info: None,
+        read_only: false,
+    };
+    use_last_seen()
+        .expect("the app provides the last-seen handle")
+        .record_seen(
+            SAVED_ENDPOINT,
+            SeenServer {
+                glimpses: Vec::new(),
+                seen_at_ms: epoch_millis(),
+                page: Some(Arc::new(page)),
+            },
+        );
+    shell.pump_until("the other server's row", |s| {
+        node_labels(&s.root).iter().any(|l| l == ELSEWHERE_ROW)
+    });
+    (shell, pro)
+}
+
+fn tap_elsewhere(shell: &mut Shell) {
+    let row = node_centers_by_label(&shell.root, ELSEWHERE_ROW)[0];
+    tap(&mut shell.root, &mut shell.state, row);
+    shell.settle();
+}
+
+fn live_endpoint() -> Option<String> {
+    let info = expect_connection_controller().server_info.get_untracked();
+    info.map(|info| info.endpoint)
+}
+
+#[test]
+fn a_row_waiting_elsewhere_switches_to_its_server() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut shell, _pro) = phone_with_a_server_waiting_elsewhere();
+    tap_elsewhere(&mut shell);
+    shell.pump_until("the switch to land", |_| {
+        live_endpoint().as_deref() == Some(SAVED_ENDPOINT)
+    });
+    shell.pump_until("the new server's list", |s| {
+        s.shows_seeded() && !node_labels(&s.root).iter().any(|l| l == ELSEWHERE_ROW)
+    });
+}
+
+#[test]
+fn a_free_install_meets_the_paywall_instead_of_the_other_server() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut shell, pro) = phone_with_a_server_waiting_elsewhere();
+    save_server("mock.example", 7777, "Mock rig");
+    pro.entitlement.set(Entitlement::Free);
+    shell.settle();
+    let pages = shell.state.overlays.depth();
+    tap_elsewhere(&mut shell);
+    shell.pump_until("the paywall", |s| s.state.overlays.depth() == pages + 1);
+    assert_eq!(live_endpoint().as_deref(), Some(MOCK_ENDPOINT));
 }
 
 #[test]
@@ -4088,7 +4323,10 @@ fn a_pro_row_shows_the_seeded_vitals_and_holds_one_stream_while_uncovered(layout
     assert_eq!(summary_opens(), 1, "{layout:?}");
     assert_eq!(mock.open_watches(), 1, "{layout:?}");
 
-    h.tap_label("New zellij session");
+    h.tap_label(match layout {
+        VitalsLayout::Compact => NEW_SESSION,
+        VitalsLayout::Tablet => "New zellij session",
+    });
     h.settle();
     assert_eq!(
         h.depth(),
@@ -4290,7 +4528,6 @@ fn a_stale_stream_keeps_the_last_values(layout: VitalsLayout) {
 
 vitals_layouts!(a_stale_stream_keeps_the_last_values);
 
-const TMUX_PILL: &str = "2 agents, working";
 const OPEN_SESSION: &str = "Open session";
 const CLOSE: &str = "Close";
 const SHOW_AGENTS: &str = "Show agents";
@@ -4408,10 +4645,16 @@ fn dialog_harness(repo: &Arc<DialogRepo>, fast_poll: bool) -> Harness {
     h
 }
 
-fn open_agents(h: &mut Harness, pill: &str, first_row: &str) {
-    h.tap_label(pill);
-    h.settle();
+/// Opens the agents dialog of the phone row `session` through its info sheet.
+fn open_agents(h: &mut Harness, session: &str, first_row: &str) {
+    request_agents(h, session);
     h.pump_until("the agent rows", |h| has_label(h, first_row));
+}
+
+fn request_agents(h: &mut Harness, session: &str) {
+    open_info_sheet(h, session);
+    h.tap_label(SHOW_AGENTS);
+    h.settle();
 }
 
 fn terminal_param(key: &str) -> Option<String> {
@@ -4419,14 +4662,12 @@ fn terminal_param(key: &str) -> Option<String> {
 }
 
 #[test]
-fn the_agents_pill_opens_the_dialog_with_its_rows_most_urgent_first_and_never_attaches() {
+fn the_agents_dialog_lists_its_rows_most_urgent_first_and_never_attaches() {
     let _g = serial();
     let _ambient = setup();
     let repo = DialogRepo::new(false);
     let mut h = dialog_harness(&repo, false);
-    assert_eq!(agent_pills(&h), [HERDR_PILL, TMUX_PILL], "zellij has none");
-
-    open_agents(&mut h, HERDR_PILL, HERDR_ROWS[0]);
+    open_agents(&mut h, "herdr", HERDR_ROWS[0]);
     assert_eq!(h.depth(), 2, "the dialog is its own page");
     assert!(has_value(&h, "Agents") && has_label(&h, OPEN_SESSION));
     let labels = node_labels(&h.root);
@@ -4452,7 +4693,7 @@ fn tapping_an_agent_row_closes_the_dialog_and_attaches_to_its_tab_and_pane() {
     let _ambient = setup();
     let repo = DialogRepo::new(false);
     let mut h = dialog_harness(&repo, false);
-    open_agents(&mut h, HERDR_PILL, HERDR_ROWS[1]);
+    open_agents(&mut h, "herdr", HERDR_ROWS[1]);
 
     h.tap_label(HERDR_ROWS[1]);
     h.flush();
@@ -4484,7 +4725,7 @@ fn a_read_only_tokens_open_session_attaches_to_the_session_itself() {
     let mut h = dialog_harness(&repo, false);
     expect_connection_controller().is_read_only.set(true);
     h.frame();
-    open_agents(&mut h, TMUX_PILL, "builder, working");
+    open_agents(&mut h, "ops", "builder, working");
 
     h.tap_label(OPEN_SESSION);
     h.flush();
@@ -4501,7 +4742,7 @@ fn an_agent_the_layout_cannot_place_is_listed_but_its_tap_does_nothing() {
     let _ambient = setup();
     let repo = DialogRepo::new(false);
     let mut h = dialog_harness(&repo, false);
-    open_agents(&mut h, TMUX_PILL, "watcher, idle");
+    open_agents(&mut h, "ops", "watcher, idle");
     let labels = node_labels(&h.root);
     assert!(position(&labels, "builder, working") < position(&labels, "watcher, idle"));
 
@@ -4512,25 +4753,23 @@ fn an_agent_the_layout_cannot_place_is_listed_but_its_tap_does_nothing() {
 }
 
 #[test]
-fn closing_the_dialog_hands_the_target_back_so_a_later_poll_reads_no_agents() {
+fn closing_the_dialog_hands_the_target_back_so_a_later_poll_leaves_its_session_alone() {
     let _g = serial();
     let _ambient = setup();
     let repo = DialogRepo::new(false);
     let mut h = dialog_harness(&repo, true);
-    let before = repo.reads().len();
-    open_agents(&mut h, HERDR_PILL, HERDR_ROWS[0]);
-    assert!(
-        repo.reads()[before..]
-            .iter()
-            .all(|id| id == SEEDED_HERDR_ID)
-    );
+    open_agents(&mut h, "ops", "builder, working");
 
     h.tap_label(CLOSE);
     h.flush();
     assert_eq!(h.depth(), 1);
     let (reads, lists) = (repo.reads().len(), repo.lists());
     h.pump_until("two polls", |_| repo.lists() >= lists + 2);
-    assert_eq!(repo.reads().len(), reads, "no ListAgents on a phone");
+    assert!(
+        repo.reads()[reads..].iter().all(|id| id == SEEDED_HERDR_ID),
+        "only the session with a blocked agent is read: {:?}",
+        repo.reads()
+    );
 }
 
 #[test]
@@ -4539,12 +4778,11 @@ fn opening_one_dialog_after_another_never_shows_the_first_sessions_rows() {
     let _ambient = setup();
     let repo = DialogRepo::new(false);
     let mut h = dialog_harness(&repo, false);
-    open_agents(&mut h, HERDR_PILL, HERDR_ROWS[0]);
+    open_agents(&mut h, "herdr", HERDR_ROWS[0]);
     h.tap_label(CLOSE);
     h.flush();
 
-    h.tap_label(TMUX_PILL);
-    h.settle();
+    request_agents(&mut h, "ops");
     h.pump_until("the tmux rows", |h| {
         assert!(!has_label(h, HERDR_ROWS[0]), "{:?}", node_labels(&h.root));
         has_label(h, "builder, working")
@@ -4559,8 +4797,7 @@ fn the_pills_show_at_once_and_the_rows_read_as_loading_until_the_first_read_land
     let mut h = dialog_harness(&repo, false);
     repo.hold.store(true, Ordering::SeqCst);
 
-    h.tap_label(HERDR_PILL);
-    h.settle();
+    request_agents(&mut h, "herdr");
     h.pump_until("the held read", |_| {
         repo.reads().last().map(String::as_str) == Some(SEEDED_HERDR_ID)
     });
@@ -4569,7 +4806,7 @@ fn the_pills_show_at_once_and_the_rows_read_as_loading_until_the_first_read_land
     assert!(has_label(&h, "1 needs you"));
 
     repo.hold.store(false, Ordering::SeqCst);
-    repo.release.notify_one();
+    repo.release.notify_waiters();
     h.pump_until("the rows", |h| has_label(h, HERDR_ROWS[0]));
     assert!(!has_value(&h, AGENTS_LOADING));
 }
@@ -4580,7 +4817,7 @@ fn the_dialog_closes_when_its_session_leaves_the_list() {
     let _ambient = setup();
     let repo = DialogRepo::new(false);
     let mut h = dialog_harness(&repo, true);
-    open_agents(&mut h, TMUX_PILL, "builder, working");
+    open_agents(&mut h, "ops", "builder, working");
 
     let killing = Arc::clone(&repo);
     spawn_local(async move {
@@ -4600,7 +4837,7 @@ fn a_transient_drop_of_the_agents_summary_keeps_the_dialog_open_until_they_retur
     let _ambient = setup();
     let repo = DialogRepo::new(false);
     let mut h = dialog_harness(&repo, true);
-    open_agents(&mut h, TMUX_PILL, "builder, working");
+    open_agents(&mut h, "ops", "builder, working");
 
     repo.inner.seed_agents_for_tests(SEEDED_TMUX_ID, None);
     h.pump_until("the quiet dialog", |h| has_value(h, "no agents right now"));
@@ -4616,25 +4853,15 @@ fn a_transient_drop_of_the_agents_summary_keeps_the_dialog_open_until_they_retur
 }
 
 #[test]
-fn the_collapsed_herdr_headers_pill_opens_the_herdr_dialog_without_expanding() {
-    let _g = serial();
-    let _ambient = setup();
-    let repo = DialogRepo::new(false);
-    let mut h = dialog_harness(&repo, false);
-    h.tap_label("Collapse herdr");
-    h.frame();
-
-    open_agents(&mut h, HERDR_PILL, HERDR_ROWS[0]);
-    assert!(has_label(&h, "Expand herdr"), "the header did not toggle");
-    assert_eq!(h.depth(), 2);
-}
-
-#[test]
 fn a_collapsed_group_with_two_agent_sessions_expands_from_its_pill() {
     let _g = serial();
     let _ambient = setup();
     let repo = DialogRepo::new(true);
-    let mut h = dialog_harness(&repo, false);
+    let mut h = sized(
+        FULL_TABLET,
+        Some(Arc::clone(&repo) as SharedSessionsRepository),
+    );
+    h.await_sessions();
     h.tap_label("Collapse tmux");
     h.frame();
     assert!(agent_pills(&h).iter().any(|l| l == "4 agents, working"));
@@ -4833,7 +5060,7 @@ fn attaching_from_an_agent_row_records_the_open() {
     let _ambient = setup();
     let repo = DialogRepo::new(false);
     let mut h = dialog_harness(&repo, false);
-    open_agents(&mut h, HERDR_PILL, HERDR_ROWS[1]);
+    open_agents(&mut h, "herdr", HERDR_ROWS[1]);
 
     h.tap_label(HERDR_ROWS[1]);
     h.flush();
