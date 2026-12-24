@@ -1,12 +1,13 @@
 //! Which agents wait for the user, over every session of the connected server: the polled
-//! session's rows plus one fetch per other session whose list summary reports a block.
+//! session's rows plus, on each list update, one fetch per other session whose summary reports a
+//! block.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use frust::{Get, GetUntracked, RwSignal, Update, spawn_local};
+use frust::{Get, GetUntracked, RwSignal, Update, WithUntracked, spawn_local};
 
 use crate::agents::{AgentStatus, AgentSummary};
 use crate::connection::{CAP_PANE_TEXT, ServerInfo};
@@ -32,6 +33,11 @@ pub fn fetches_for_tests() -> usize {
 }
 
 type Rows = HashMap<String, Vec<SessionAgent>>;
+type Pane = (String, u32);
+
+fn pane_of(request: &PeekRequest) -> Pane {
+    (request.session.clone(), request.pane)
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -62,16 +68,20 @@ fn merge_rows(
 pub struct AttentionController {
     terminal: SharedTerminalRepository,
     servers: Option<(LastSeenHandle, Arc<ServersSwitcherController>)>,
-    /// The list last asked about, re-read before a reply is written.
+    /// The list last asked about; a reply asks the server through it.
     list: Mutex<Weak<SessionsController>>,
     others: RwSignal<Rows>,
     injected: RwSignal<Rows>,
     /// By agent key, with the change the pane was read at.
     lines: RwSignal<HashMap<String, (u64, Vec<String>)>>,
     /// Panes whose last write failed, with the failure that hides their replies for a while.
-    failed: RwSignal<HashMap<PeekRequest, u64>>,
+    failed: RwSignal<HashMap<Pane, u64>>,
+    /// Blocks a reply was written for.
+    taken: RwSignal<HashSet<PeekRequest>>,
+    turns: Mutex<HashMap<Pane, Weak<tokio::sync::Mutex<()>>>>,
     failures: AtomicU64,
-    fetched: Mutex<HashMap<String, AgentSummary>>,
+    /// The list stamp each other session was last fetched at.
+    fetched: Mutex<HashMap<String, u64>>,
     in_flight: Mutex<HashSet<String>>,
     reading: Mutex<HashSet<String>>,
 }
@@ -90,6 +100,8 @@ impl AttentionController {
             injected: RwSignal::new(HashMap::new()),
             lines: RwSignal::new(HashMap::new()),
             failed: RwSignal::new(HashMap::new()),
+            taken: RwSignal::new(HashSet::new()),
+            turns: Mutex::new(HashMap::new()),
             failures: AtomicU64::new(0),
             fetched: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashSet::new()),
@@ -113,13 +125,16 @@ impl AttentionController {
             return Vec::new();
         };
         let pane_text = info.supports(CAP_PANE_TEXT);
-        let (lines, failed) = (self.lines.get(), self.failed.get());
+        let (lines, failed, taken) = (self.lines.get(), self.failed.get(), self.taken.get());
         let mut found = blocked_agents(&controller.sessions.get(), &self.rows(controller));
         for agent in &mut found {
+            let request = agent.peek_request();
             agent.replies = quick_replies(
                 AgentStatus::Blocked,
                 Some(agent.backend),
-                !info.is_read_only && !failed.contains_key(&agent.peek_request()),
+                !info.is_read_only
+                    && !failed.contains_key(&pane_of(&request))
+                    && !taken.contains(&request),
                 &[],
             );
             agent.preview = match lines.get(&agent.key) {
@@ -145,21 +160,28 @@ impl AttentionController {
         *lock(&self.list) = Arc::downgrade(controller);
     }
 
-    /// Whether the list, as it stands now, still has a blocked agent in that pane.
-    fn still_blocked(&self, request: &PeekRequest) -> bool {
-        let current = || {
-            let controller = lock(&self.list).upgrade()?;
-            let sessions = controller.sessions.try_get_untracked()?;
-            let own = controller.agents_of.try_get_untracked()?;
-            let rows = merge_rows(
-                &sessions,
-                own.zip(controller.agents.try_get_untracked()),
-                self.others.try_get_untracked()?,
-                self.injected.try_get_untracked()?,
-            );
-            Some(blocked_agents(&sessions, &rows))
+    /// [`Self::rows`] outside a build; `None` once either owner is gone.
+    fn rows_untracked(&self, controller: &SessionsController) -> Option<Rows> {
+        let own = controller.agents_of.try_get_untracked()?;
+        Some(merge_rows(
+            &controller.sessions.try_get_untracked()?,
+            own.zip(controller.agents.try_get_untracked()),
+            self.others.try_get_untracked()?,
+            self.injected.try_get_untracked()?,
+        ))
+    }
+
+    /// Asks the server whether the block `request` was offered for still stands.
+    async fn still_blocked(&self, request: &PeekRequest) -> bool {
+        let Some(controller) = lock(&self.list).upgrade() else {
+            return false;
         };
-        current().is_some_and(|found| found.iter().any(|agent| agent.peek_request() == *request))
+        let Some(mut rows) = controller.list_agents_of(&request.session).await else {
+            return false;
+        };
+        let injected = self.injected.try_get_untracked().unwrap_or_default();
+        rows.extend(injected.get(&request.session).cloned().unwrap_or_default());
+        rows.iter().any(|agent| request.is_block_of(agent))
     }
 
     /// How many agents wait on the connected server. Tracked.
@@ -198,8 +220,8 @@ impl AttentionController {
         spawn_local(async move { this.sync_others(&controller) });
     }
 
-    /// Fetches the agents of each other session whose summary reports a block and differs from
-    /// the one last fetched for; at most one fetch per session is out at a time.
+    /// Fetches the agents of each other session whose summary reports a block, once per update of
+    /// the list; at most one fetch per session is out at a time.
     fn sync_others(self: &Arc<Self>, controller: &Arc<SessionsController>) {
         let (Some(attached), Some(sessions)) = (
             controller.agents_of.try_get_untracked(),
@@ -207,34 +229,65 @@ impl AttentionController {
         ) else {
             return;
         };
-        let wanted: Vec<(String, AgentSummary)> = sessions
-            .iter()
-            .filter(|session| session.status.is_live() && Some(&session.id) != attached.as_ref())
-            .filter_map(|session| {
-                let summary = session.agents.clone().filter(AgentSummary::has_blocked)?;
-                Some((session.id.clone(), summary))
-            })
+        let blocking: HashSet<String> = sessions
+            .into_iter()
+            .filter(|session| session.status.is_live())
+            .filter(|session| session.agents.as_ref().is_some_and(|a| a.has_blocked()))
+            .map(|session| session.id)
             .collect();
-        lock(&self.fetched).retain(|id, _| wanted.iter().any(|(wanted, _)| wanted == id));
-        for (id, summary) in wanted {
-            if lock(&self.fetched).get(&id) == Some(&summary)
+        self.forget_gone(controller, &blocking);
+        let stamp = controller.list_stamp();
+        for id in blocking {
+            if Some(&id) == attached.as_ref()
+                || lock(&self.fetched).get(&id) == Some(&stamp)
                 || !lock(&self.in_flight).insert(id.clone())
             {
                 continue;
             }
+            lock(&self.fetched).insert(id.clone(), stamp);
             FETCHES.fetch_add(1, Ordering::SeqCst);
             let (this, controller) = (Arc::clone(self), Arc::clone(controller));
             spawn_local(async move {
                 let rows = controller.list_agents_of(&id).await;
                 lock(&this.in_flight).remove(&id);
                 if let Some(rows) = rows {
-                    lock(&this.fetched).insert(id.clone(), summary);
-                    this.others.update(|map| {
-                        map.insert(id, rows);
-                    });
-                    this.sync_others(&controller);
+                    this.keep_rows(id, rows);
                 }
+                this.sync_others(&controller);
             });
+        }
+    }
+
+    fn keep_rows(&self, id: String, rows: Vec<SessionAgent>) {
+        let news = self
+            .others
+            .try_with_untracked(|map| map.get(&id) != Some(&rows));
+        if news == Some(true) {
+            self.others.update(|map| {
+                map.insert(id, rows);
+            });
+        }
+    }
+
+    /// Drops what is held for sessions that no longer block and for blocks that left the list; a
+    /// session whose rows are not known yet keeps its taken replies.
+    fn forget_gone(&self, controller: &SessionsController, blocking: &HashSet<String>) {
+        lock(&self.fetched).retain(|id, _| blocking.contains(id));
+        let calm = |map: &Rows| map.keys().any(|id| !blocking.contains(id));
+        if self.others.try_with_untracked(calm) == Some(true) {
+            self.others
+                .update(|map| map.retain(|id, _| blocking.contains(id)));
+        }
+        let Some(rows) = self.rows_untracked(controller) else {
+            return;
+        };
+        let listed = |request: &PeekRequest| match rows.get(&request.session) {
+            Some(rows) => rows.iter().any(|agent| request.is_block_of(agent)),
+            None => blocking.contains(&request.session),
+        };
+        let stale = |taken: &HashSet<PeekRequest>| !taken.iter().all(listed);
+        if self.taken.try_with_untracked(stale) == Some(true) {
+            self.taken.update(|taken| taken.retain(listed));
         }
     }
 
@@ -271,15 +324,22 @@ impl AttentionController {
         });
     }
 
-    /// Writes `reply` to the pane while its agent still waits; a failed write hides that pane's
-    /// replies for a while and says why once. True when the write was taken.
+    /// Writes `reply` to the pane if the server still reports the block it was offered for, at
+    /// most once per block; a failed write hides that pane's replies for a while and says why
+    /// once. True when the write was taken.
     pub async fn send(
         self: &Arc<Self>,
         request: PeekRequest,
         backend: Option<SessionBackend>,
         reply: QuickReply,
     ) -> bool {
-        if !self.still_blocked(&request) {
+        let turn = self.turn(pane_of(&request));
+        let _mine = turn.lock().await;
+        let taken = |taken: &HashSet<PeekRequest>| taken.contains(&request);
+        if self.taken.try_with_untracked(taken) != Some(false) {
+            return false;
+        }
+        if !self.still_blocked(&request).await {
             app_toasts().show(FOCUS_MOVED_TOAST);
             return false;
         }
@@ -289,22 +349,40 @@ impl AttentionController {
             .write_to_pane(session, request.pane, false, bytes)
             .await
             .is_ok();
-        if !sent {
-            self.note_failed(request, backend);
+        if sent {
+            self.taken.try_update(|taken| taken.insert(request));
+        } else {
+            self.note_failed(pane_of(&request), backend);
         }
         sent
     }
 
-    /// Whether that pane's replies are hidden after a failed write. Tracked.
-    pub fn reply_failed(&self, request: &PeekRequest) -> bool {
-        self.failed.get().contains_key(request)
+    /// Replies to one pane go one after the other: the second sees what became of the first.
+    fn turn(&self, pane: Pane) -> Arc<tokio::sync::Mutex<()>> {
+        let mut turns = lock(&self.turns);
+        turns.retain(|_, turn| turn.strong_count() > 0);
+        turns.get(&pane).and_then(Weak::upgrade).unwrap_or_else(|| {
+            let turn = Arc::default();
+            turns.insert(pane, Arc::downgrade(&turn));
+            turn
+        })
     }
 
-    fn note_failed(self: &Arc<Self>, request: PeekRequest, backend: Option<SessionBackend>) {
+    /// Whether that very block was already answered. Tracked.
+    pub fn reply_taken(&self, request: &PeekRequest) -> bool {
+        self.taken.get().contains(request)
+    }
+
+    /// Whether that pane's replies are hidden after a failed write. Tracked.
+    pub fn reply_failed(&self, request: &PeekRequest) -> bool {
+        self.failed.get().contains_key(&pane_of(request))
+    }
+
+    fn note_failed(self: &Arc<Self>, pane: Pane, backend: Option<SessionBackend>) {
         let generation = self.failures.fetch_add(1, Ordering::SeqCst);
         let news = self
             .failed
-            .try_update(|failed| failed.insert(request.clone(), generation).is_none());
+            .try_update(|failed| failed.insert(pane.clone(), generation).is_none());
         if news == Some(true)
             && let Some(backend) = backend
         {
@@ -317,9 +395,9 @@ impl AttentionController {
         spawn_local(async move {
             clean_signals::time::sleep(Duration::from_millis(window)).await;
             let current = this.failed.try_get_untracked();
-            if current.is_some_and(|failed| failed.get(&request) == Some(&generation)) {
+            if current.is_some_and(|failed| failed.get(&pane) == Some(&generation)) {
                 this.failed.update(|failed| {
-                    failed.remove(&request);
+                    failed.remove(&pane);
                 });
             }
         });

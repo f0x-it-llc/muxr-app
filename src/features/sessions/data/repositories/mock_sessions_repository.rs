@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::agents::{AgentSummary, PREVIEW_AGENT_MARKS, agent_sort_key};
@@ -32,6 +32,8 @@ pub struct MockSessionsRepository {
     sessions: Mutex<Vec<Session>>,
     clients: Mutex<Vec<(String, Vec<SessionClient>)>>,
     state_since: Mutex<HashMap<u32, u64>>,
+    agent_rows: Mutex<HashMap<String, Vec<SessionAgent>>>,
+    refuse_agents: AtomicBool,
 }
 
 impl MockSessionsRepository {
@@ -40,6 +42,8 @@ impl MockSessionsRepository {
             sessions: Mutex::new(seed()),
             clients: Mutex::new(Vec::new()),
             state_since: Mutex::new(HashMap::new()),
+            agent_rows: Mutex::new(HashMap::new()),
+            refuse_agents: AtomicBool::new(false),
         }
     }
 
@@ -59,6 +63,19 @@ impl MockSessionsRepository {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(pane, unix_s);
+    }
+
+    /// Test seam: the rows `list_agents` reports for session `id`; its roll-up stays as it is.
+    pub fn seed_agent_rows_for_tests(&self, id: &str, rows: Vec<SessionAgent>) {
+        self.agent_rows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id.to_string(), rows);
+    }
+
+    /// Test seam: makes `list_agents` fail until cleared.
+    pub fn refuse_agents_for_tests(&self, refuse: bool) {
+        self.refuse_agents.store(refuse, Ordering::SeqCst);
     }
 
     pub fn snapshot(&self) -> Vec<Session> {
@@ -451,6 +468,18 @@ impl SessionsRepository for MockSessionsRepository {
 
     async fn list_agents(&self, session_id: String) -> Result<Vec<SessionAgent>, AppFailure> {
         clean_signals::time::sleep(MOCK_LATENCY).await;
+        if self.refuse_agents.load(Ordering::SeqCst) {
+            return Err(AppFailure::Network("list_agents refused".to_string()));
+        }
+        let seeded = self
+            .agent_rows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&session_id)
+            .cloned();
+        if let Some(rows) = seeded {
+            return Ok(rows);
+        }
         let agents = self
             .snapshot()
             .iter()

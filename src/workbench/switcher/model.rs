@@ -28,6 +28,8 @@ pub struct SwitcherAgent {
     pub pane_label: String,
     pub kind: String,
     pub status: AgentStatus,
+    /// Stamps the state the agent is in.
+    pub change_seq: u64,
     /// Time in state, already formatted.
     pub in_state: Option<String>,
     pub backend: SessionBackend,
@@ -115,6 +117,8 @@ pub struct Row {
     pub group: String,
     pub status: Option<AgentStatus>,
     pub backend: Option<SessionBackend>,
+    /// The block an agent row was made for; `None` unless its agent is blocked.
+    pub blocked_at: Option<u64>,
     /// Byte ranges into `primary`, on char boundaries.
     pub match_ranges: Vec<Range<usize>>,
 }
@@ -217,7 +221,11 @@ impl Row {
             _ => Vec::new(),
         };
         Some(Peek {
-            request: PeekRequest { session, pane },
+            request: PeekRequest {
+                session,
+                pane,
+                change_seq: self.blocked_at,
+            },
             quick_replies: replies,
         })
     }
@@ -245,6 +253,7 @@ fn candidate(
             group: group.to_string(),
             status: None,
             backend: None,
+            blocked_at: None,
             match_ranges: Vec::new(),
         },
     }
@@ -301,6 +310,8 @@ fn agent_rows(input: &SwitcherInput<'_>) -> Vec<Candidate> {
             );
             candidate.row.status = Some(agent.status);
             candidate.row.backend = Some(agent.backend);
+            candidate.row.blocked_at =
+                (agent.status == AgentStatus::Blocked).then_some(agent.change_seq);
             candidate
         })
         .collect()
@@ -602,6 +613,7 @@ mod tests {
             pane_label: "claude".to_string(),
             kind: "claude".to_string(),
             status,
+            change_seq: 9,
             in_state: Some("2m".to_string()),
             backend,
         }
@@ -864,7 +876,8 @@ mod tests {
             peek.request,
             PeekRequest {
                 session: "s1".to_string(),
-                pane: 5
+                pane: 5,
+                change_seq: Some(9),
             }
         );
         assert_eq!(
@@ -890,12 +903,9 @@ mod tests {
                 .is_empty()
         );
         let working = agent(AgentStatus::Working, SessionBackend::Herdr, Some(5));
-        assert!(
-            peek_of(working, true, &[])
-                .unwrap()
-                .quick_replies
-                .is_empty()
-        );
+        let peek = peek_of(working, true, &[]).unwrap();
+        assert!(peek.quick_replies.is_empty());
+        assert_eq!(peek.request.change_seq, None);
         let paneless = agent(AgentStatus::Blocked, SessionBackend::Herdr, None);
         assert!(peek_of(paneless, true, &[]).is_none());
     }

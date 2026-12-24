@@ -1,9 +1,11 @@
 use std::rc::Rc;
+use std::sync::Arc;
 
 use frust::{CrossAxisAlignment, EdgeInsets, Padding, View, row, text};
 
 use super::answer_key;
 use crate::features::attention::domain::entities::{QuickReply, WaitingAgent};
+use crate::features::attention::presentation::controller::AttentionController;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
@@ -14,6 +16,7 @@ const LABEL_SIZE: f32 = 11.0;
 /// the reply itself and then calls `on_reply`. It is refused unless the build that made `item`
 /// passed the current list through the controller's `waiting`.
 pub fn answer_row<S: 'static, F: Fn(&mut S, QuickReply) + 'static>(
+    attention: &Arc<AttentionController>,
     item: &WaitingAgent,
     on_reply: F,
 ) -> Option<impl View<S> + use<S, F>> {
@@ -28,7 +31,7 @@ pub fn answer_row<S: 'static, F: Fn(&mut S, QuickReply) + 'static>(
         .into_iter()
         .map(|reply| {
             let on_reply = Rc::clone(&on_reply);
-            answer_key(item, reply, move |state: &mut S, reply| {
+            answer_key(attention, item, reply, move |state: &mut S, reply| {
                 on_reply(state, reply)
             })
         })
