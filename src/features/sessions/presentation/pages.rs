@@ -1666,10 +1666,6 @@ pub(super) fn toggle_group(state: &mut SessionsState, backend: SessionBackend) {
     state.collapse.toggle(backend);
 }
 
-pub(super) fn open_agents(state: &mut SessionsState, id: &str) {
-    state.actions.open_agents_dialog(id);
-}
-
 /// Open the info sheet for `id`. Reads the read-only state untracked: a one-shot decision at open time.
 pub(super) fn open_info_sheet(state: &mut SessionsState, id: &str) {
     let read_only = state.connection.is_read_only.get_untracked();
