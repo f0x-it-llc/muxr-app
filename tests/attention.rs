@@ -725,3 +725,55 @@ fn elsewhere_lists_other_servers_last_seen_waiting_and_no_others() {
     see("busy.example:7777", sessions, 5_000);
     assert_eq!(found(&rig), busy("just now"));
 }
+
+#[test]
+fn another_server_with_the_same_session_id_inherits_nothing() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9), at(8, 9)]);
+    let (seventh, eighth) = (rig.waiting().remove(0), rig.waiting().remove(1));
+    rig.attention.load_preview(&seventh);
+    rig.pump_until("the pane lines", |rig| {
+        rig.waiting()[0].preview != PanePreview::Unread
+    });
+    rig.attention.reply(&seventh, QuickReply::ONE);
+    rig.pump_until("the reply taken", |rig| {
+        rig.attention.reply_taken(&seventh.peek_request())
+    });
+    refuse_pane_writes_for_tests(true);
+    rig.attention.reply(&eighth, QuickReply::ONE);
+    rig.pump_until("the failure", |rig| {
+        rig.attention.reply_failed(&eighth.peek_request())
+    });
+
+    let connection = &rig.sessions.connection;
+    let dial = |host: &str| {
+        connection.disconnect();
+        let target = ConnectTarget {
+            host: host.to_string(),
+            ..mock_target()
+        };
+        connection.connect(target);
+        rig.pump_until("the connection", |_| connection.connected.get_untracked());
+        connection
+            .server_info
+            .update(|info| with_pane_text(info.as_mut().expect("connected")));
+    };
+    expect_mock_sessions_repository().refuse_agents_for_tests(true);
+    dial("mock.example");
+    assert_eq!(places(&rig), [(7, 9), (8, 9)], "a redial keeps them");
+
+    dial("other.example");
+    rig.poll();
+    assert!(!places(&rig).contains(&(7, 9)), "{:?}", places(&rig));
+    assert!(!rig.attention.reply_taken(&seventh.peek_request()));
+    assert!(!rig.attention.reply_failed(&eighth.peek_request()));
+
+    expect_mock_sessions_repository().refuse_agents_for_tests(false);
+    rig.poll();
+    let found = rig.waiting();
+    assert_eq!(places(&rig), [(7, 9), (8, 9)], "its own rows");
+    for agent in &found {
+        assert_eq!(agent.preview, PanePreview::Unread);
+        assert_eq!(agent.replies, REPLIES);
+    }
+}
