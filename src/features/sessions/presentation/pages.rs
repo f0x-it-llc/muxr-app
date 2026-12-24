@@ -59,7 +59,7 @@ use crate::ui::toasts::app_toasts;
 
 use super::controllers::{ConnectionTrouble, POLL_PERIOD_SECS, SessionsController, each_wake};
 use super::heartbeat::{self, HeartbeatState};
-use super::widgets::{self, HomeList, LiveVitals, LoadPhase, NeedsYou};
+use super::widgets::{self, Access, HomeList, LiveVitals, LoadPhase, NeedsYou};
 
 pub use super::widgets::{DISMISS_LABEL, STALE_SUFFIX, TEASER_TEXT, TEASER_VALUE, VITALS_LABEL};
 
@@ -1430,21 +1430,44 @@ impl Actions {
             &self.overlays,
             widgets::BackendChoice::Pick(backends),
             move |_app: &mut AppState, name: String, backend: SessionBackend| {
-                let actions = actions.clone();
-                spawn_local(async move {
-                    actions.controller.create(name.clone(), backend).await;
-                    let made = actions
-                        .controller
-                        .sessions
-                        .get_untracked()
-                        .into_iter()
-                        .find(|session| session.name == name && session.backend == backend);
-                    if let Some(made) = made {
-                        actions.attach(&made.id);
-                    }
-                });
+                actions.create_and_attach(name, backend);
             },
         );
+    }
+
+    /// The phone's [`Self::open_new_session_dialog_on`]: a sheet that also names the backends whose
+    /// only session is running already.
+    fn open_new_session_sheet(&self, connection: &ConnectionController) {
+        if self.controller.is_offline() || Access::of(connection).read_only {
+            return;
+        }
+        let info = connection.server_info.get_untracked();
+        let served = widgets::available_backends(info.as_ref());
+        let sessions = self.controller.sessions.get_untracked();
+        self.pause_for_push();
+        let actions = self.clone();
+        widgets::open_new_session_sheet(
+            &self.overlays,
+            creatable_backends(&served),
+            widgets::taken_backends(&sessions, &served),
+            move |name, backend| actions.create_and_attach(name, backend),
+        );
+    }
+
+    fn create_and_attach(&self, name: String, backend: SessionBackend) {
+        let actions = self.clone();
+        spawn_local(async move {
+            actions.controller.create(name.clone(), backend).await;
+            let made = actions
+                .controller
+                .sessions
+                .get_untracked()
+                .into_iter()
+                .find(|session| session.name == name && session.backend == backend);
+            if let Some(made) = made {
+                actions.attach(&made.id);
+            }
+        });
     }
 
     pub fn open_create_dialog(&self, backend: SessionBackend) {
@@ -1547,6 +1570,37 @@ impl Actions {
             return;
         }
         widgets::open_agents_dialog(self, id);
+    }
+
+    /// What a long-press on a phone row offers. No poll pause: the sheet follows the session.
+    fn open_manage_sheet(&self, id: &str, access: Access) {
+        if self.controller.is_offline() || self.controller.session(id).is_none() {
+            return;
+        }
+        widgets::open_manage_sheet(self, id, access);
+    }
+
+    /// The phone's info sheet, whose manage sheet has the other actions.
+    pub(super) fn open_phone_info_sheet(&self, id: &str, access: Access) {
+        if self.controller.is_offline() || self.controller.session(id).is_none() {
+            return;
+        }
+        widgets::open_phone_info_sheet(self, id, access);
+    }
+
+    /// The phone's list of the agents in `id`, grouped by state.
+    pub fn open_agents_list(&self, id: &str) {
+        if self.controller.is_offline() || self.controller.session(id).is_none() {
+            return;
+        }
+        widgets::open_agents_list(self, id);
+    }
+
+    /// [`Self::open_agents_list`] over every live session.
+    pub fn open_all_agents(&self) {
+        if !self.controller.is_offline() {
+            widgets::open_all_agents(self);
+        }
     }
 }
 
@@ -1666,8 +1720,8 @@ fn open_carried_info_sheet(state: &SessionsState) {
         return;
     };
     let actions = state.actions.clone();
-    let read_only = state.connection.is_read_only.get_untracked();
-    spawn_local(async move { actions.open_info_sheet(&id, read_only) });
+    let access = Access::of(&state.connection);
+    spawn_local(async move { actions.open_phone_info_sheet(&id, access) });
 }
 
 pub(super) fn attach(state: &mut SessionsState, id: &str) {
@@ -1703,7 +1757,7 @@ pub(super) fn switch_server(state: &mut SessionsState, endpoint: &str) {
 }
 
 pub(super) fn open_new_session(state: &mut SessionsState) {
-    state.actions.open_new_session_dialog_on(&state.connection);
+    state.actions.open_new_session_sheet(&state.connection);
 }
 
 pub(super) fn attach_pane(state: &mut SessionsState, id: &str, tab: u32, pane: u32) {
@@ -1761,6 +1815,11 @@ pub(super) fn toggle_group(state: &mut SessionsState, backend: SessionBackend) {
 pub(super) fn open_info_sheet(state: &mut SessionsState, id: &str) {
     let read_only = state.connection.is_read_only.get_untracked();
     state.actions.open_info_sheet(id, read_only);
+}
+
+pub(super) fn open_manage_sheet(state: &mut SessionsState, id: &str) {
+    let access = Access::of(&state.connection);
+    state.actions.open_manage_sheet(id, access);
 }
 
 /// The `/terminal` location for `id`, optionally aimed at one `(tab index, pane id)`; the session

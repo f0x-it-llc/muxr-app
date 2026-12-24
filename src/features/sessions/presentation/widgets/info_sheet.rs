@@ -1,6 +1,6 @@
 //! The session info sheet: what a session is (counts, tabs and a pane map) over its actions. It re-reads
 //! the session by id on every build, so it follows the poll and closes once the session is gone.
-//! Every action, the agents line too, closes through [`SheetHandle::close_then`]: what it opens lands after the exit.
+//! Every action closes through [`SheetHandle::close_then`]: what it opens lands after the exit.
 
 use frust::GetUntracked;
 use frust::authoring::text::{FontWeight, TextOverflow, TextStyle};
@@ -8,9 +8,8 @@ use frust::authoring::{Color, DashPattern};
 use frust::icons::CHEVRON_RIGHT;
 use frust::{
     Align, Alignment, BorderStyle, ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, Either,
-    EitherOf3, GestureDetector, Padding, SizedBox, TextAlign, View, WindowMetrics, button,
-    colored_box, column, component, container, divider, icon, row, scroll_view, semantics, text,
-    use_context, wrap,
+    GestureDetector, Padding, SizedBox, TextAlign, View, WindowMetrics, button, colored_box,
+    column, component, container, divider, icon, row, semantics, text, use_context, wrap,
 };
 use frust_glyph::{BadgeVariant, avatar, badge};
 
@@ -21,14 +20,16 @@ use crate::features::sessions::domain::entities::{
 };
 use crate::ui::agent_marks::count_pills;
 use crate::ui::backend_mark::{MarkKind, backend_mark};
+use crate::ui::feedback;
 use crate::ui::paint::{DASH_OFF, DASH_ON, HAIRLINE, RADIUS_FULL};
 use crate::ui::palette::{Palette, active_theme, inked};
-use crate::ui::sheet::{SheetHandle, show_sheet};
+use crate::ui::sheet::{SheetHandle, show_scroll_sheet};
 use crate::ui::spacing;
 
 use super::super::pages::Actions;
 use super::backend_group::most_urgent;
-use super::pane_map::{CHIP_HEIGHT, chip_rows, pane_map, tab_chip};
+use super::manage_sheet::Access;
+use super::pane_map::{CHIP_HEIGHT, pane_map, tab_chip};
 
 /// Design constants (Penpot 12 · Cockpit `infoSheet`, `stats`, `tabChips`).
 const AVATAR_SIZE: f64 = 36.0;
@@ -64,12 +65,6 @@ const SHEET_GUTTER: f64 = spacing::XXL;
 /// The phone frame's content width, for a mount with no published window metrics.
 const FALLBACK_WIDTH: f64 = 362.0;
 const CENTER_LEFT: Alignment = Alignment { x: -1.0, y: 0.0 };
-/// The sheet's height around the body: Glyph's 44 px handle strip and `ui::sheet`'s 20 px foot padding.
-const SHEET_CHROME: f64 = 64.0;
-/// Measured line heights, rounded up: a small label, the agents pill line and a button.
-const LABEL_LINE: f64 = 14.0;
-const FOOT_LINE: f64 = 24.0;
-const BUTTON_HEIGHT: f64 = 36.0;
 
 const LAYOUT_LABEL: &str = "LAYOUT";
 const CLIENTS_LABEL: &str = "CLIENTS";
@@ -83,23 +78,46 @@ const RINGING: &str = "ringing";
 const EN_DASH: &str = "\u{2013}";
 const ATTACH: &str = "Attach";
 const ATTACH_VIEW_ONLY: &str = "Attach (view only)";
+const VIEW_ONLY: &str = "View only";
 const RENAME: &str = "Rename\u{2026}";
 const KILL: &str = "Kill\u{2026}";
+
+/// The actions under the session's facts.
+#[derive(Clone, Copy)]
+enum Offer {
+    /// Attach, rename and kill.
+    All { read_only: bool },
+    /// Attach alone, as a watcher too where `view_only`: the phone's manage sheet has the rest.
+    AttachOnly { view_only: bool },
+}
 
 pub(in crate::features::sessions::presentation) fn open_info_sheet(
     actions: &Actions,
     id: &str,
     read_only: bool,
 ) {
+    open_with(actions, id, Offer::All { read_only });
+}
+
+pub(in crate::features::sessions::presentation) fn open_phone_info_sheet(
+    actions: &Actions,
+    id: &str,
+    access: Access,
+) {
+    let view_only = access.view_only;
+    open_with(actions, id, Offer::AttachOnly { view_only });
+}
+
+fn open_with(actions: &Actions, id: &str, offer: Offer) {
     let (actions, id) = (actions.clone(), id.to_string());
-    show_sheet(&actions.overlays.clone(), move |sheet| {
+    show_scroll_sheet(&actions.overlays.clone(), move |sheet| {
         // So a Compact -> Tablet change can close it: the root overlay host outlives the swap.
         track_info_sheet(sheet.clone());
         component(InfoSheet {
             actions: actions.clone(),
             sheet: sheet.clone(),
             id: id.clone(),
-            read_only,
+            offer,
         })
     });
 }
@@ -108,7 +126,7 @@ struct InfoSheet {
     actions: Actions,
     sheet: SheetHandle,
     id: String,
-    read_only: bool,
+    offer: Offer,
 }
 
 struct InfoSheetState {
@@ -124,48 +142,35 @@ impl Component for InfoSheet {
     fn init(&self) -> InfoSheetState {
         InfoSheetState {
             chosen: None,
-            last: self.session_now(),
+            last: session_now(&self.actions, &self.id),
         }
     }
 
     fn build(&self, state: &mut InfoSheetState) -> impl View<InfoSheetState> {
-        match self.session_now() {
+        match session_now(&self.actions, &self.id) {
             Some(session) => state.last = Some(session),
             None => {
                 self.sheet.close();
             }
         }
-        let metrics = use_context::<WindowMetrics>();
-        let width = metrics.map_or(FALLBACK_WIDTH, |metrics| {
+        let width = use_context::<WindowMetrics>().map_or(FALLBACK_WIDTH, |metrics| {
             (metrics.size.width - 2.0 * SHEET_GUTTER).max(0.0)
         });
-        let Some(session) = state.last.clone() else {
-            return EitherOf3::C(SizedBox::<InfoSheetState>(None, None));
-        };
-        let mutable = mutable(&session, self.read_only);
-        let room = metrics.map(body_room);
-        let body = self.body(&session, state.chosen, width);
-        match room.filter(|room| body_height(&session, mutable, width) > *room) {
-            Some(room) => {
-                EitherOf3::A(SizedBox::<InfoSheetState>(None, Some(room)).child(scroll_view(body)))
-            }
-            None => EitherOf3::B(body),
+        match &state.last {
+            Some(session) => Either::Left(self.body(session, state.chosen, width)),
+            None => Either::Right(SizedBox::<InfoSheetState>(None, None)),
         }
     }
 }
 
-impl InfoSheet {
-    /// The session by id; `None` once it is gone, or once the page whose controller this is was
-    /// unmounted (a window crossing the size-class line), which the sheet then leaves for.
-    fn session_now(&self) -> Option<Session> {
-        self.actions
-            .controller
-            .sessions
-            .try_get_untracked()?
-            .into_iter()
-            .find(|session| session.id == self.id)
-    }
+/// The session by id; `None` once it is gone, or once the page whose controller this is was
+/// unmounted (a window crossing the size-class line), which a sheet then leaves for.
+pub(super) fn session_now(actions: &Actions, id: &str) -> Option<Session> {
+    let sessions = actions.controller.sessions.try_get_untracked()?;
+    sessions.into_iter().find(|session| session.id == id)
+}
 
+impl InfoSheet {
     fn body(
         &self,
         session: &Session,
@@ -190,17 +195,20 @@ impl InfoSheet {
 
     /// Choosing an action closes the sheet first, then runs it.
     fn actions_block(&self, session: &Session) -> impl View<InfoSheetState> + use<> {
-        let label = if self.read_only {
-            ATTACH_VIEW_ONLY
-        } else {
-            ATTACH
-        };
+        match self.offer {
+            Offer::All { read_only } => Either::Left(self.all_actions(session, read_only)),
+            Offer::AttachOnly { view_only } => Either::Right(self.attach_row(view_only)),
+        }
+    }
+
+    fn all_actions(&self, session: &Session, read_only: bool) -> impl View<InfoSheetState> + use<> {
+        let label = if read_only { ATTACH_VIEW_ONLY } else { ATTACH };
         let attach = self.closing_button(label, ButtonStyle::Primary, Actions::attach);
         let mut block = column::<InfoSheetState>()
             .child(attach)
             .gap(BUTTON_GAP)
             .cross_axis(CrossAxisAlignment::Stretch);
-        if mutable(session, self.read_only) {
+        if mutable(session, read_only) {
             let rename =
                 self.closing_button(RENAME, ButtonStyle::Secondary, Actions::open_rename_dialog);
             let kill = self.closing_button(KILL, ButtonStyle::Danger, Actions::open_kill_dialog);
@@ -209,11 +217,28 @@ impl InfoSheet {
         block
     }
 
+    fn attach_row(&self, view_only: bool) -> impl View<InfoSheetState> + use<> {
+        let mut actions = row::<InfoSheetState>().gap(BUTTON_GAP);
+        if view_only {
+            let watch =
+                self.closing_button(VIEW_ONLY, ButtonStyle::Secondary, Actions::attach_view_only);
+            actions = actions.flex(1, watch);
+        }
+        actions.flex(
+            1,
+            self.closing_button(ATTACH, ButtonStyle::Primary, Actions::attach),
+        )
+    }
+
     fn agents_tap(&self) -> impl Fn(&mut InfoSheetState) + 'static {
         let (actions, sheet, id) = (self.actions.clone(), self.sheet.clone(), self.id.clone());
+        let open: fn(&Actions, &str) = match self.offer {
+            Offer::All { .. } => Actions::open_agents_dialog,
+            Offer::AttachOnly { .. } => Actions::open_agents_list,
+        };
         move |_state: &mut InfoSheetState| {
             let (actions, id) = (actions.clone(), id.clone());
-            sheet.close_then(move || actions.open_agents_dialog(&id));
+            sheet.close_then(move || open(&actions, &id));
         }
     }
 
@@ -224,43 +249,15 @@ impl InfoSheet {
         then: fn(&Actions, &str),
     ) -> impl View<InfoSheetState> + use<> {
         let (actions, sheet, id) = (self.actions.clone(), self.sheet.clone(), self.id.clone());
+        let ticks = matches!(self.offer, Offer::AttachOnly { .. });
         button(label, move |_state: &mut InfoSheetState| {
             let (actions, id) = (actions.clone(), id.clone());
-            sheet.close_then(move || then(&actions, &id));
+            if sheet.close_then(move || then(&actions, &id)) && ticks {
+                feedback::tick();
+            }
         })
         .style(style)
     }
-}
-
-/// The height the sheet can give its body below the window's system bars.
-fn body_room(metrics: WindowMetrics) -> f64 {
-    let bars = metrics.insets.view_padding.top + metrics.insets.view_padding.bottom;
-    (metrics.size.height - bars - SHEET_CHROME).max(0.0)
-}
-
-/// The body's natural height, estimated a little high from its constants; past the room it scrolls.
-fn body_height(session: &Session, mutable: bool, width: f64) -> f64 {
-    let layout = if session.status.is_live() {
-        let rows = chip_rows(&session.layout.tabs_detail, width, CHIP_GAP).max(1) as f64;
-        let chips = rows * CHIP_HEIGHT + (rows - 1.0) * CHIP_GAP;
-        chips + MAP_GAP + MAP_HEIGHT + spacing::XS + LABEL_LINE
-    } else {
-        NOT_RUNNING_HEIGHT
-    };
-    let actions = if mutable {
-        2.0 * BUTTON_HEIGHT + BUTTON_GAP
-    } else {
-        BUTTON_HEIGHT
-    };
-    AVATAR_SIZE
-        + HEAD_TO_STATS
-        + STAT_HEIGHT
-        + 4.0 * BLOCK_GAP
-        + 2.0 * (LABEL_LINE + SECTION_GAP)
-        + layout
-        + FOOT_LINE
-        + HAIRLINE
-        + actions
 }
 
 /// The server refuses rename and kill for herdr, and a read-only token may not change anything.

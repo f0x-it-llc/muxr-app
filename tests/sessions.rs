@@ -17,11 +17,11 @@ use kurbo::{Point, Size};
 use peniko::Color;
 
 use muxr::agents::{AgentStatus, AgentSummary};
-use muxr::connection::CAP_HOST_VITALS;
 use muxr::connection::{
     BackendVersion, ConnectTarget, ServerBackend, TrustMode, expect_connection_controller,
     set_mock_latest_version_for_tests,
 };
+use muxr::connection::{CAP_ATTACH_VIEW_ONLY, CAP_HOST_VITALS};
 use muxr::failure::AppFailure;
 use muxr::features::connect::di::{expect_keyring, expect_saved_servers};
 use muxr::features::connect::domain::entities::{SavedServer, epoch_millis};
@@ -104,6 +104,10 @@ const INFO: &str = "Info";
 const ATTACH: &str = "Attach";
 const RENAME: &str = "Rename\u{2026}";
 const KILL: &str = "Kill\u{2026}";
+const PHONE_INFO: &str = "Session info";
+const PHONE_KILL: &str = "Kill session";
+const PHONE_VIEW_ONLY: &str = "Attach view only";
+const RESTORE: &str = "Restore and attach";
 const NOT_RUNNING: &str = "Not running. The layout comes back when you attach.";
 const MOCK_ENDPOINT: &str = "mock.example:7777";
 const OTHER_ENDPOINT: &str = "other.example:7777";
@@ -405,11 +409,42 @@ fn open_dialog_by_label(h: &mut Harness, label: &str) -> Chrome {
     Chrome::diff(&before, &after)
 }
 
-fn open_info_sheet(h: &mut Harness, name: &str) -> Chrome {
+fn allow_view_only_attach() {
+    let connection = expect_connection_controller();
+    let mut info = connection
+        .server_info
+        .get_untracked()
+        .expect("the mock connect published server info");
+    info.capabilities.insert(CAP_ATTACH_VIEW_ONLY.to_string());
+    connection.server_info.set(Some(info));
+}
+
+fn long_press_sheet(h: &mut Harness, name: &str) -> Chrome {
     let before = h.frame();
     h.long_press_card(name);
     let after = h.settle();
     Chrome::diff(&before, &after)
+}
+
+/// The phone's info sheet, reached through the manage sheet.
+fn open_info_sheet(h: &mut Harness, name: &str) {
+    long_press_sheet(h, name);
+    h.tap_label(PHONE_INFO);
+    h.settle();
+}
+
+/// The manage sheet's actions on screen, in order.
+fn manage_rows(h: &Harness) -> Vec<String> {
+    let known = [
+        ATTACH,
+        PHONE_VIEW_ONLY,
+        PHONE_INFO,
+        "Rename",
+        PHONE_KILL,
+        RESTORE,
+    ];
+    let labels = node_labels(&h.root).into_iter();
+    labels.filter(|l| known.contains(&l.as_str())).collect()
 }
 
 struct Chrome {
@@ -909,12 +944,12 @@ fn a_card_tap_pushes_the_terminal_route_and_the_guard_still_applies() {
 }
 
 #[test]
-fn a_long_press_opens_the_info_sheet_without_attaching() {
+fn a_long_press_opens_the_manage_sheet_without_attaching() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
 
-    let sheet = open_info_sheet(&mut h, SEEDED[0]);
+    let sheet = long_press_sheet(&mut h, SEEDED[0]);
     assert_eq!(h.depth(), 2, "the sheet is pushed as its own page");
 
     let (origin, size) = sheet.panel();
@@ -922,10 +957,11 @@ fn a_long_press_opens_the_info_sheet_without_attaching() {
         (origin.y + size.height - support::H).abs() < EPSILON,
         "a sheet, not a dialog: {origin:?}/{size:?}"
     );
-    let labels = node_labels(&h.root);
-    for action in [ATTACH, RENAME, KILL] {
-        assert!(labels.iter().any(|l| l == action), "{action}: {labels:?}");
-    }
+    assert_eq!(
+        manage_rows(&h),
+        [ATTACH, PHONE_INFO, "Rename", PHONE_KILL],
+        "no view-only row without the capability"
+    );
 
     h.tap(SCRIM_POINT);
     h.flush();
@@ -937,13 +973,113 @@ fn a_long_press_opens_the_info_sheet_without_attaching() {
 }
 
 #[test]
-fn the_sheets_rename_action_round_trips() {
+fn the_manage_sheet_offers_what_the_token_the_server_and_the_backend_allow() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    let rows = |h: &mut Harness, name: &str| {
+        long_press_sheet(h, name);
+        let rows = manage_rows(h);
+        h.tap(SCRIM_POINT);
+        h.flush();
+        assert_eq!(h.depth(), 1);
+        rows
+    };
+
+    assert_eq!(rows(&mut h, "herdr"), [ATTACH, PHONE_INFO]);
+    allow_view_only_attach();
+    h.frame();
+    assert_eq!(
+        rows(&mut h, SEEDED[0]),
+        [ATTACH, PHONE_VIEW_ONLY, PHONE_INFO, "Rename", PHONE_KILL]
+    );
+    assert_eq!(rows(&mut h, "herdr"), [ATTACH, PHONE_VIEW_ONLY, PHONE_INFO]);
+    assert_eq!(rows(&mut h, "jumping-peach"), [RESTORE]);
+
+    expect_connection_controller().is_read_only.set(true);
+    h.frame();
+    assert_eq!(rows(&mut h, SEEDED[0]), [ATTACH, PHONE_INFO]);
+}
+
+#[test]
+fn a_saved_session_is_restored_from_its_manage_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+
+    long_press_sheet(&mut h, "jumping-peach");
+    assert!(
+        has_value(&h, "Not running. Attaching brings it back."),
+        "{:?}",
+        node_values(&h.root)
+    );
+    h.tap_label(RESTORE);
+    h.flush();
+    h.settle();
+    assert_eq!(h.depth(), 2, "the terminal took the sheet's place");
+    let session = terminal_param(muxr::routes::TERMINAL_SESSION_QUERY_KEY);
+    assert!(session.is_some_and(|id| id.contains("jumping-peach")));
+}
+
+#[test]
+fn attach_view_only_opens_the_terminal_with_a_view_only_link() {
+    use muxr::routes::{TERMINAL_VIEW_ONLY, TERMINAL_VIEW_QUERY_KEY};
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    allow_view_only_attach();
+    h.frame();
+    use_recording_feedback_for_tests();
+
+    long_press_sheet(&mut h, SEEDED[0]);
+    let before = recorded_feedback_for_tests().len();
+    h.tap_label(PHONE_VIEW_ONLY);
+    h.flush();
+    h.settle();
+    assert_eq!(h.depth(), 2, "the terminal took the sheet's place");
+    assert_eq!(
+        terminal_param(TERMINAL_VIEW_QUERY_KEY).as_deref(),
+        Some(TERMINAL_VIEW_ONLY)
+    );
+    assert_eq!(recorded_feedback_for_tests().len(), before + 1, "one tick");
+}
+
+#[test]
+fn session_info_opens_the_info_sheet_whose_footer_only_attaches() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
 
     open_info_sheet(&mut h, SEEDED[0]);
-    let dialog = open_dialog_by_label(&mut h, RENAME);
+    assert_eq!(h.depth(), 2, "the info sheet took the manage sheet's place");
+    assert!(has_value(&h, "LAYOUT") && has_label(&h, ATTACH));
+    for gone in ["View only", RENAME, KILL, "Rename", PHONE_KILL] {
+        assert!(!has_label(&h, gone), "{gone}: {:?}", node_labels(&h.root));
+    }
+    h.tap(SCRIM_POINT);
+    h.flush();
+
+    allow_view_only_attach();
+    h.frame();
+    open_info_sheet(&mut h, SEEDED[0]);
+    let labels = node_labels(&h.root);
+    assert!(position(&labels, "View only") < position(&labels, ATTACH));
+    h.tap_label("View only");
+    h.flush();
+    h.settle();
+    assert_eq!(h.depth(), 2);
+    let view = terminal_param(muxr::routes::TERMINAL_VIEW_QUERY_KEY);
+    assert_eq!(view.as_deref(), Some(muxr::routes::TERMINAL_VIEW_ONLY));
+}
+
+#[test]
+fn the_sheets_rename_action_round_trips() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+
+    long_press_sheet(&mut h, SEEDED[0]);
+    let dialog = open_dialog_by_label(&mut h, "Rename");
     assert_eq!(
         h.depth(),
         2,
@@ -980,10 +1116,10 @@ fn the_rename_action_leaves_the_sheet_mounted_until_its_exit_completes_before_th
     let _ambient = setup();
     let mut h = Harness::connected();
 
-    open_info_sheet(&mut h, SEEDED[0]);
+    long_press_sheet(&mut h, SEEDED[0]);
     let sheet_depth = h.depth();
     let before = h.frame();
-    h.tap_label(RENAME);
+    h.tap_label("Rename");
 
     h.frame();
     assert_eq!(
@@ -1022,8 +1158,13 @@ fn the_sheets_kill_action_confirms_first_then_removes_the_row() {
 }
 
 fn kill_through_the_sheet(h: &mut Harness, name: &str, confirm: bool) {
-    open_info_sheet(h, name);
-    let dialog = open_dialog_by_label(h, KILL);
+    long_press_sheet(h, name);
+    let kill = if h.surface == FULL_TABLET {
+        KILL
+    } else {
+        PHONE_KILL
+    };
+    let dialog = open_dialog_by_label(h, kill);
 
     if confirm {
         let action = smallest(&dialog.strokes).expect("the danger action strokes its border");
@@ -1036,28 +1177,22 @@ fn kill_through_the_sheet(h: &mut Harness, name: &str, confirm: bool) {
 }
 
 #[test]
-fn new_session_creates_in_the_backend_the_dialog_picked() {
+fn new_session_creates_in_the_backend_the_sheet_picked() {
     let _g = serial();
     let _ambient = setup();
     let (mut h, repo) = offering(PHONE, vec![ServerBackend::Zellij, ServerBackend::Tmux]);
 
     open_dialog_by_label(&mut h, NEW_SESSION);
-    assert_eq!(h.depth(), 2, "the dialog is pushed as its own page");
-    assert!(has_value(&h, NEW_SESSION), "{:?}", node_values(&h.root));
-    // Every segment's node carries the whole control's bounds.
-    let picks = |h: &Harness| {
-        let tmux = support::node_by_label(&h.root, "tmux").expect("the tmux segment");
-        tmux.is_selected() == Some(true)
-    };
-    let tmux = support::node_by_label(&h.root, "tmux").and_then(|n| n.bounds());
-    let bar = tmux.expect("the backend picker");
-    let mut x = bar.x0 + 2.0;
-    while !picks(&h) && x < bar.x1 {
-        h.tap(Point::new(x, (bar.y0 + bar.y1) / 2.0));
-        h.settle();
-        x += 6.0;
+    assert_eq!(h.depth(), 2, "the sheet is pushed as its own page");
+    for label in ["NAME", "RUNS IN", "Cancel", "Create & attach"] {
+        assert!(shows(&h, label), "{label}: {:?}", node_labels(&h.root));
     }
-    assert!(picks(&h), "tmux is picked");
+    assert_eq!(backend_choices(&h), ["zellij", "tmux"]);
+    assert_eq!(picked_backend(&h).as_deref(), Some("zellij"), "the default");
+
+    h.tap_label("tmux");
+    h.settle();
+    assert_eq!(picked_backend(&h).as_deref(), Some("tmux"));
     h.tap_name_field();
     h.type_text("staging");
     h.press(NamedKey::Enter);
@@ -1068,6 +1203,93 @@ fn new_session_creates_in_the_backend_the_dialog_picked() {
     let created = repo.created.lock().unwrap();
     assert_eq!(created[0].name, "staging");
     assert_eq!(created[0].backend, SessionBackend::Tmux);
+}
+
+fn shows(h: &Harness, text: &str) -> bool {
+    has_label(h, text) || has_value(h, text)
+}
+
+fn radios(h: &Harness) -> Vec<(String, bool, bool)> {
+    let tree = h.root.semantics();
+    let nodes = tree.nodes.iter().map(|(_, node)| node);
+    nodes
+        .filter(|node| node.role() == Role::RadioButton)
+        .filter_map(|node| {
+            let picked = node.toggled() == Some(frust_core::accesskit::Toggled::True)
+                || node.is_selected() == Some(true);
+            Some((node.label()?.to_string(), picked, node.is_disabled()))
+        })
+        .collect()
+}
+
+fn backend_choices(h: &Harness) -> Vec<String> {
+    radios(h).into_iter().map(|(label, ..)| label).collect()
+}
+
+fn picked_backend(h: &Harness) -> Option<String> {
+    let picked = radios(h).into_iter().find(|(_, picked, _)| *picked);
+    picked.map(|(label, ..)| label)
+}
+
+#[test]
+fn a_server_with_one_backend_offers_no_choice_and_a_blank_name_creates_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, repo) = offering(PHONE, vec![ServerBackend::Zellij]);
+
+    open_dialog_by_label(&mut h, NEW_SESSION);
+    assert!(!shows(&h, "RUNS IN"));
+    assert!(backend_choices(&h).is_empty());
+
+    h.tap_name_field();
+    h.type_text("   ");
+    h.press(NamedKey::Enter);
+    h.tap_label("Create & attach");
+    h.flush();
+    assert_eq!(h.depth(), 2, "a blank name leaves the sheet open");
+    assert!(repo.created.lock().unwrap().is_empty());
+
+    h.tap_name_field();
+    h.type_text("solo");
+    h.settle();
+    h.tap_label("Create & attach");
+    h.flush();
+    h.pump_until("the terminal of the created session", |h| {
+        h.depth() == 2 && !has_value(h, "NAME") && !repo.created.lock().unwrap().is_empty()
+    });
+    assert_eq!(repo.created.lock().unwrap()[0].name, "solo");
+}
+
+#[test]
+fn a_running_herdr_is_shown_disabled_with_its_reason() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    advertise(vec![
+        ServerBackend::Zellij,
+        ServerBackend::Tmux,
+        ServerBackend::Herdr,
+    ]);
+    h.frame();
+
+    open_dialog_by_label(&mut h, NEW_SESSION);
+    assert!(has_value(
+        &h,
+        "herdr keeps a single session, and it is already running."
+    ));
+    let herdr = ("herdr".to_string(), false, true);
+    assert!(radios(&h).contains(&herdr), "{:?}", radios(&h));
+
+    let tree = h.root.semantics();
+    let mut nodes = tree.nodes.iter().map(|(_, node)| node);
+    let herdr = nodes.find(|n| n.role() == Role::RadioButton && n.label() == Some("herdr"));
+    let bounds = herdr.and_then(|n| n.bounds()).expect("the herdr choice");
+    h.tap(Point::new(
+        (bounds.x0 + bounds.x1) / 2.0,
+        (bounds.y0 + bounds.y1) / 2.0,
+    ));
+    h.settle();
+    assert_eq!(picked_backend(&h).as_deref(), Some("zellij"));
 }
 
 #[test]
@@ -1093,9 +1315,9 @@ fn the_phone_offers_no_new_session_a_server_would_refuse() {
 fn a_dead_space_down_blurs_the_focused_name_field_without_closing_the_dialog() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected();
+    let mut h = tablet();
 
-    let dialog = open_dialog_by_label(&mut h, NEW_SESSION);
+    let dialog = open_dialog_by_label(&mut h, "New zellij session");
     assert_eq!(h.depth(), 2, "the dialog is pushed as its own page");
 
     h.tap_name_field();
@@ -1121,15 +1343,19 @@ fn a_dead_space_down_blurs_the_focused_name_field_without_closing_the_dialog() {
     );
 }
 
-/// herdr's sheet offers no Kill, so its session goes through the repository and the next poll.
+/// herdr's sheet offers no kill, nor does a saved session's on the phone: those go through the
+/// repository and the next poll.
 fn kill_every_seeded_session(h: &mut Harness) {
     for name in SEEDED {
-        if name == "herdr" {
+        if name == "herdr" || (name == "jumping-peach" && h.surface != FULL_TABLET) {
             let repo = expect_mock_sessions_repository();
+            let sessions = repo.snapshot();
+            let id = sessions.into_iter().find(|s| s.name == name);
+            let id = id.expect("the seeded session").id;
             spawn_local(async move {
-                repo.kill_session(SEEDED_HERDR_ID.to_string())
+                repo.kill_session(id)
                     .await
-                    .expect("the seeded herdr session exists");
+                    .expect("the seeded session exists");
             });
         } else {
             kill_through_the_sheet(h, name, true);
@@ -1345,11 +1571,11 @@ fn read_only_on_tablet_offers_no_create_in_any_group() {
 fn read_only_drops_the_sheets_rename_and_kill() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected();
+    let mut h = tablet();
     expect_connection_controller().is_read_only.set(true);
     h.frame();
 
-    open_info_sheet(&mut h, SEEDED[0]);
+    long_press_sheet(&mut h, SEEDED[0]);
     let labels = node_labels(&h.root);
     assert!(
         labels.iter().any(|l| l == "Attach (view only)"),
@@ -3213,9 +3439,9 @@ fn a_tab_chip_switches_the_pane_map_to_that_tabs_panes() {
 fn a_saved_session_shows_the_sentence_instead_of_chips_and_map() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected();
+    let mut h = tablet();
 
-    open_info_sheet(&mut h, "jumping-peach");
+    long_press_sheet(&mut h, "jumping-peach");
     assert!(has_value(&h, NOT_RUNNING), "{:?}", node_values(&h.root));
     assert!(has_value(&h, "zellij \u{b7} saved"));
     assert!(
@@ -3278,8 +3504,8 @@ fn a_tall_phone_keeps_the_whole_info_sheet_in_view_without_scrolling() {
     let mut h = sized(PHONE, None);
     h.await_sessions();
     open_info_sheet(&mut h, SEEDED[0]);
-    let kill = node_centers_by_label(&h.root, KILL)[0];
-    assert!(kill.y < PHONE.height, "{kill:?}");
+    let attach = node_centers_by_label(&h.root, ATTACH)[0];
+    assert!(attach.y < PHONE.height, "{attach:?}");
     let sheet_top = node_centers_by_label(&h.root, "D")
         .last()
         .expect("the sheet's avatar")
@@ -3288,15 +3514,32 @@ fn a_tall_phone_keeps_the_whole_info_sheet_in_view_without_scrolling() {
         sheet_top > PHONE.height / 3.0,
         "the panel still fits its content: {sheet_top}"
     );
+
+    let x = PHONE.width / 2.0;
+    let path: Vec<Point> = (1..=8)
+        .map(|step| Point::new(x, 700.0 - f64::from(step) * 20.0))
+        .collect();
+    support::drag(&mut h.root, &mut h.state, Point::new(x, 700.0), &path);
+    h.root.event(
+        &mut h.state,
+        &pointer(PointerPhase::Up, path[path.len() - 1]),
+    );
+    h.settle();
+    h.settle();
+    let after = node_centers_by_label(&h.root, ATTACH)[0];
+    assert!(
+        (after.y - attach.y).abs() < EPSILON,
+        "a drag moves nothing for good: {attach:?} {after:?}"
+    );
 }
 
 #[test]
-fn a_herdr_sheet_has_no_rename_or_kill_and_shows_the_agents_line() {
+fn a_herdr_info_sheet_has_no_rename_or_kill_and_shows_the_agents_line() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected();
+    let mut h = tablet();
 
-    open_info_sheet(&mut h, "herdr");
+    long_press_sheet(&mut h, "herdr");
     let labels = node_labels(&h.root);
     assert!(labels.iter().any(|l| l == ATTACH), "{labels:?}");
     for gone in [RENAME, KILL] {
@@ -4924,24 +5167,36 @@ impl SessionsRepository for DialogRepo {
     }
 }
 
+/// A tablet, whose info sheet opens the agents dialog.
 fn dialog_harness(repo: &Arc<DialogRepo>, fast_poll: bool) -> Harness {
+    agents_harness(repo, fast_poll, FULL_TABLET)
+}
+
+fn agents_harness(repo: &Arc<DialogRepo>, fast_poll: bool, size: Size) -> Harness {
     let preferences: Option<SharedPreferencesRepository> =
         fast_poll.then(|| Arc::new(FastPollPreferences) as SharedPreferencesRepository);
     let repository = Some(Arc::clone(repo) as SharedSessionsRepository);
-    let mut h = Harness::mount_with(repository, preferences, support::surface());
+    let metrics = support::metrics_at(size.width, size.height);
+    let mut h = support::mount_with_metrics(Some(metrics), || {
+        Harness::mount_with(repository, preferences, size)
+    });
     expect_connection_controller().connect(mock_target(false));
     h.await_sessions();
     h
 }
 
-/// Opens the agents dialog of the phone row `session` through its info sheet.
+/// Opens the agents of the row `session` through its info sheet.
 fn open_agents(h: &mut Harness, session: &str, first_row: &str) {
     request_agents(h, session);
     h.pump_until("the agent rows", |h| has_label(h, first_row));
 }
 
 fn request_agents(h: &mut Harness, session: &str) {
-    open_info_sheet(h, session);
+    if h.surface == FULL_TABLET {
+        long_press_sheet(h, session);
+    } else {
+        open_info_sheet(h, session);
+    }
     h.tap_label(SHOW_AGENTS);
     h.settle();
 }
@@ -5168,7 +5423,7 @@ fn the_info_sheets_agents_line_closes_the_sheet_and_opens_the_dialog() {
     let _ambient = setup();
     let repo = DialogRepo::new(false);
     let mut h = dialog_harness(&repo, false);
-    open_info_sheet(&mut h, "herdr");
+    long_press_sheet(&mut h, "herdr");
     assert!(has_value(&h, "AGENTS"));
 
     h.tap_label(SHOW_AGENTS);
@@ -5177,6 +5432,144 @@ fn the_info_sheets_agents_line_closes_the_sheet_and_opens_the_dialog() {
     h.settle();
     assert_eq!(h.depth(), 2, "the dialog replaced the sheet");
     assert!(!has_value(&h, "LAYOUT"), "{:?}", node_values(&h.root));
+}
+
+const GROUPS: [&str; 4] = ["NEEDS YOU", "WORKING", "DONE", "IDLE"];
+
+/// The headers and rows on screen, in order; the phone page may have a NEEDS YOU of its own first.
+fn listed(h: &Harness, rows: &[&str]) -> Vec<String> {
+    let labels = node_labels(&h.root).into_iter();
+    labels
+        .filter(|l| GROUPS.contains(&l.as_str()) || rows.contains(&l.as_str()))
+        .collect()
+}
+
+#[test]
+fn the_phone_groups_a_sessions_agents_by_state_and_a_row_attaches_at_its_pane() {
+    use muxr::routes::{
+        TERMINAL_PANE_QUERY_KEY, TERMINAL_SESSION_QUERY_KEY, TERMINAL_TAB_QUERY_KEY,
+    };
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = agents_harness(&repo, false, PHONE);
+    open_agents(&mut h, "herdr", HERDR_ROWS[0]);
+    h.settle();
+    assert_eq!(h.depth(), 2, "the list replaced the info sheet");
+    assert!(shows(&h, "Agents") && has_value(&h, "4 in herdr"));
+    assert!(!has_value(&h, "LAYOUT") && !has_label(&h, OPEN_SESSION));
+    assert_eq!(
+        listed(&h, &HERDR_ROWS)[1..],
+        [
+            "NEEDS YOU",
+            HERDR_ROWS[0],
+            "WORKING",
+            HERDR_ROWS[2],
+            "DONE",
+            HERDR_ROWS[1],
+            "IDLE",
+            HERDR_ROWS[3],
+        ]
+    );
+
+    h.tap_label(HERDR_ROWS[1]);
+    h.flush();
+    h.settle();
+    assert_eq!(h.depth(), 2, "the terminal took the list's place");
+    let param = |key| terminal_param(key);
+    assert_eq!(
+        param(TERMINAL_SESSION_QUERY_KEY).as_deref(),
+        Some(SEEDED_HERDR_ID)
+    );
+    assert_eq!(param(TERMINAL_TAB_QUERY_KEY).as_deref(), Some("0"));
+    assert_eq!(param(TERMINAL_PANE_QUERY_KEY).as_deref(), Some("1"));
+}
+
+#[test]
+fn the_phones_agents_list_omits_empty_groups_and_an_unplaced_agent_takes_no_tap() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = agents_harness(&repo, true, PHONE);
+    let rows = ["builder, working", "watcher, idle"];
+    open_agents(&mut h, "ops", rows[0]);
+    h.settle();
+    assert_eq!(listed(&h, &rows), ["WORKING", rows[0], "IDLE", rows[1]]);
+
+    h.tap_label(rows[1]);
+    h.flush();
+    assert_eq!(h.depth(), 2, "still the list");
+    assert!(has_label(&h, rows[0]));
+
+    h.tap(SCRIM_POINT);
+    h.flush();
+    assert_eq!(h.depth(), 1);
+    let (reads, lists) = (repo.reads().len(), repo.lists());
+    h.pump_until("two polls", |_| repo.lists() >= lists + 2);
+    assert!(
+        repo.reads()[reads..].iter().all(|id| id == SEEDED_HERDR_ID),
+        "a closed list hands the agents target back: {:?}",
+        repo.reads()
+    );
+}
+
+#[test]
+fn the_phones_agents_list_closes_when_its_session_leaves() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = agents_harness(&repo, true, PHONE);
+    open_agents(&mut h, "ops", "builder, working");
+
+    let killing = Arc::clone(&repo);
+    spawn_local(async move {
+        let killed = killing.kill_session(SEEDED_TMUX_ID.to_string()).await;
+        killed.expect("the seeded tmux session exists");
+    });
+    h.pump_until("the list to close", |h| {
+        h.depth() == 1 || !has_label(h, "builder, working")
+    });
+    h.flush();
+    assert_eq!(h.depth(), 1);
+}
+
+#[test]
+fn the_list_of_all_agents_groups_every_live_sessions_and_attaches_in_the_right_one() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = DialogRepo::new(false);
+    let mut h = dialog_harness(&repo, false);
+    page_actions(&mut h).open_all_agents();
+    h.settle();
+    let rows = [
+        HERDR_ROWS[0],
+        HERDR_ROWS[1],
+        HERDR_ROWS[2],
+        HERDR_ROWS[3],
+        "builder, working",
+        "watcher, idle",
+    ];
+    h.pump_until("every session's agents", |h| {
+        rows.iter().all(|row| has_label(h, row))
+    });
+    assert!(
+        has_value(&h, "6 on mock.example"),
+        "{:?}",
+        node_values(&h.root)
+    );
+    let shown = listed(&h, &rows);
+    let headers: Vec<&String> = shown
+        .iter()
+        .filter(|l| GROUPS.contains(&l.as_str()))
+        .collect();
+    assert_eq!(headers, ["NEEDS YOU", "WORKING", "DONE", "IDLE"]);
+    assert!(position(&shown, "builder, working") < position(&shown, "DONE"));
+
+    h.tap_label("builder, working");
+    h.flush();
+    h.settle();
+    let session = terminal_param(muxr::routes::TERMINAL_SESSION_QUERY_KEY);
+    assert_eq!(session.as_deref(), Some(SEEDED_TMUX_ID));
 }
 
 #[test]
@@ -5330,15 +5723,15 @@ fn tapping_a_row_records_the_open_and_a_reload_returns_it() {
 }
 
 #[test]
-fn a_view_only_attach_records_the_open() {
+fn a_read_only_tokens_attach_records_the_open() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
     expect_connection_controller().is_read_only.set(true);
     h.frame();
 
-    open_info_sheet(&mut h, SEEDED[0]);
-    h.tap_label("Attach (view only)");
+    long_press_sheet(&mut h, SEEDED[0]);
+    h.tap_label(ATTACH);
     h.settle();
     await_opened(&mut h, &[SEEDED_DEV_ID]);
 }

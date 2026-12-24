@@ -187,10 +187,22 @@ fn section_header(colors: &Palette) -> impl View<SessionsState> + use<> {
     ))
 }
 
+fn row_sub_line(line: &str) -> String {
+    line.replace(MODEL_DEVICE, DEVICE)
+}
+
+/// The line under `session`'s name in the list.
+pub(super) fn session_sub_line(session: &Session) -> String {
+    build_home(std::slice::from_ref(session), &HashMap::new())
+        .first()
+        .map(|row| row_sub_line(&row.sub_line))
+        .unwrap_or_default()
+}
+
 fn home_row(row: HomeRow, colors: &Palette) -> ListRowView<SessionsState> {
     let (tap_id, press_id) = (row.id.clone(), row.id.clone());
     let view = list_row(row.name)
-        .sub(row.sub_line.replace(MODEL_DEVICE, DEVICE))
+        .sub(row_sub_line(&row.sub_line))
         .dim(row.status == HomeStatus::Saved)
         .height(ROW_HEIGHT)
         .title_size(TITLE_SIZE)
@@ -198,7 +210,7 @@ fn home_row(row: HomeRow, colors: &Palette) -> ListRowView<SessionsState> {
             feedback::tick();
             pages::attach(state, &tap_id);
         })
-        .on_long_press(move |state: &mut SessionsState| pages::open_info_sheet(state, &press_id));
+        .on_long_press(move |state: &mut SessionsState| pages::open_manage_sheet(state, &press_id));
     let working = row.agents.as_ref().map_or(0, shown_working);
     let mut marks = Vec::new();
     if working > 0 {
