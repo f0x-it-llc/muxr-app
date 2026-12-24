@@ -4,14 +4,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use frust::{GetUntracked, RwSignal, Set, spawn_local};
 
+use crate::features::attention::di::PeekRequest;
 use crate::features::terminal::di::{SharedTerminalRepository, expect_terminal_repository};
-
-use super::model::PeekRequest;
 
 /// The highlight must rest this long before its pane is read.
 pub const SETTLE: Duration = Duration::from_millis(150);
@@ -49,10 +47,6 @@ impl Preview {
             in_flight: Rc::new(Cell::new(false)),
             repository: expect_terminal_repository(),
         }
-    }
-
-    pub fn repository(&self) -> SharedTerminalRepository {
-        Arc::clone(&self.repository)
     }
 
     pub fn alive(&self) -> bool {
