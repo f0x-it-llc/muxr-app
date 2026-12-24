@@ -41,7 +41,7 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
 };
 use muxr::features::terminal::di::{SharedTerminalRepository, expect_terminal_repository};
 use muxr::features::terminal::domain::entities::{
-    AgentEntry, AgentEventEntry, AgentStatus, Space, TabEntry, TermLine,
+    AgentEntry, AgentEventEntry, AgentStatus, Space, TabEntry, TermLine, TerminalCommand,
 };
 use muxr::features::terminal::domain::feed::{LinkStatus, TerminalFeed};
 use muxr::features::terminal::domain::repositories::{Created, TerminalRepository, WatchEnd};
@@ -50,7 +50,7 @@ use muxr::features::terminal::presentation::controller::{
 };
 use muxr::features::terminal::presentation::pages::{
     debug_controller, debug_grid_hooks, debug_live_probe, open_tree_sheet_for_tests,
-    set_demo_copy_sink, terminal_page,
+    run_terminal_command, set_demo_copy_sink, terminal_page,
 };
 use muxr::features::terminal::presentation::term::CursorStyle as GridCursorStyle;
 use muxr::features::terminal::presentation::term::chip::{CHIP_H, CHIP_W};
@@ -81,7 +81,6 @@ const CLOSE_DELAY: Duration = Duration::from_millis(260);
 
 const SHEET_LABEL: &str = "panes & tabs";
 
-const EXPAND: &str = "Fullscreen";
 const COLLAPSE: &str = "Exit fullscreen";
 
 type Logic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
@@ -652,15 +651,15 @@ fn resize_reaches_the_feed_only_on_an_actual_cell_grid_delta() {
         "an unchanged box records nothing new"
     );
 
-    h.tap_label(EXPAND);
-    h.settle_motion(1_000.0);
-    let fullscreen = feed
+    publish_link(&mut h, Some(LinkStatus::Reconnecting));
+    h.settle();
+    let banded = feed
         .borrow()
         .last_resize()
-        .expect("fullscreen is a real resize");
-    assert_ne!(
-        fullscreen, windowed,
-        "fullscreen's box is a different cell grid"
+        .expect("the band over the grid is a real resize");
+    assert!(
+        banded.1 < windowed.1 && banded.0 == windowed.0,
+        "the band takes rows and no columns: {banded:?} from {windowed:?}"
     );
 }
 
@@ -672,7 +671,7 @@ fn fullscreen_with_the_live_pane_still_fills_the_screen() {
     h.enter_demo();
     h.frame();
 
-    h.tap_label(EXPAND);
+    enter_immersive();
     let scene = h.settle_motion(1_000.0);
     let (origin, size, radius) = card(&scene);
 
@@ -751,12 +750,19 @@ fn the_key_rail_mounts_only_while_live_and_the_keyboard_is_up() {
 
 // The link strip is driven through `TerminalController::link`, the signal a live feed writes.
 
-/// Transcribed from `presentation::pages`, where they are private.
-const LINK_RECONNECTING: &str = "reconnecting\u{2026}";
-const LINK_DISCONNECTED: &str = "disconnected";
-const LINK_CLOSED: &str = "session ended";
+/// Transcribed from `presentation::widgets::link_strip`, where they are private.
+const LINK_RECONNECTING: &str = "Reconnecting to mock.example";
+const LINK_DISCONNECTED: &str = "Disconnected from mock.example";
+const LINK_CLOSED: &str = "This session has ended";
+const LINK_DETAIL: &str = "the last frame stays readable";
+const LINK_CLOSED_DETAIL: &str = "It was closed on the server.";
 const LINK_RETRY: &str = "Retry";
 const LINK_LEAVE: &str = "Back to sessions";
+
+/// A phone enters immersive from the session sheet; this is that row's verb.
+fn enter_immersive() {
+    assert!(run_terminal_command(TerminalCommand::ToggleImmersive));
+}
 
 fn publish_link(h: &mut Harness, status: Option<LinkStatus>) {
     debug_controller()
@@ -800,10 +806,9 @@ fn a_reconnecting_link_says_so_and_offers_nothing_to_interrupt_it() {
     publish_link(&mut h, Some(LinkStatus::Reconnecting));
 
     let values = support::node_values(&h.root);
-    assert!(
-        values.iter().any(|value| value == LINK_RECONNECTING),
-        "{values:?}"
-    );
+    for text in [LINK_RECONNECTING, LINK_DETAIL] {
+        assert!(values.iter().any(|value| value == text), "{values:?}");
+    }
     assert!(
         !node_labels(&h.root)
             .iter()
@@ -844,11 +849,10 @@ fn a_closed_link_offers_the_only_thing_left_the_way_back_to_the_list() {
     h.enter_demo();
     publish_link(&mut h, Some(LinkStatus::Closed));
 
-    assert!(
-        support::node_values(&h.root)
-            .iter()
-            .any(|value| value == LINK_CLOSED)
-    );
+    let values = support::node_values(&h.root);
+    for text in [LINK_CLOSED, LINK_CLOSED_DETAIL] {
+        assert!(values.iter().any(|value| value == text), "{values:?}");
+    }
     assert!(node_labels(&h.root).iter().any(|label| label == LINK_LEAVE));
     assert!(
         !node_labels(&h.root).iter().any(|label| label == LINK_RETRY),
@@ -895,7 +899,7 @@ fn unmounting_drops_the_published_chrome_and_the_live_probe() {
     assert!(debug_live_probe().is_some());
 
     // Unmounting while fullscreen must not strand hidden OS bars on the screen that comes back.
-    h.tap_label(EXPAND);
+    enter_immersive();
     h.settle_motion(1_000.0);
     assert_eq!(current_system_ui_mode().1, SystemUiMode::ImmersiveSticky);
 
@@ -2815,7 +2819,7 @@ fn pinch_converge_restores_the_fullscreen_pane_and_is_a_no_op_without_one() {
 }
 
 const NO_PANE: &str = "No pane open";
-const PANES_BUTTON: &str = "Panes & tabs";
+const PANES_BUTTON: &str = "Pick a tab";
 const MORE_ROW: &str = "More: float, rename, detach, close, kill";
 const ENDED_ID: &str = "c-1";
 const FRESH_ID: &str = "c-2";

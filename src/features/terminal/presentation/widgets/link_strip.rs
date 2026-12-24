@@ -1,7 +1,12 @@
-//! The band between the status row and the body that says a live session is unhealthy, and the
-//! body that stands in for the grid while no pane is open.
+//! The bands that say a live session is unhealthy or view-only, and the body that stands in for
+//! the grid while no pane is open.
 
-use frust::{Align, Alignment, ButtonStyle, View, button};
+use frust::authoring::text::FontWeight;
+use frust::{
+    Align, Alignment, AnyView, ButtonStyle, CrossAxisAlignment, EdgeInsets, Padding, SizedBox,
+    View, any, button, column, container, row,
+};
+use frust::{Color, text};
 use frust_glyph::{AlertVariant, alert_with, empty_state};
 
 use crate::features::terminal::domain::feed::{LinkStatus, Reconnect};
@@ -11,7 +16,6 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use super::super::chrome::status_strip;
 use super::super::pages::TerminalState;
 use super::card::CardInk;
-use super::status::PANES_LABEL;
 
 const LINK_RECONNECTING: &str = "reconnecting\u{2026}";
 const LINK_DISCONNECTED: &str = "disconnected";
@@ -19,6 +23,20 @@ const LINK_CLOSED: &str = "session ended";
 const LINK_RETRY: &str = "Retry";
 const LINK_LEAVE: &str = "Back to sessions";
 
+const BAND_RECONNECTING: &str = "Reconnecting";
+const BAND_DISCONNECTED: &str = "Disconnected";
+const BAND_ENDED: &str = "This session has ended";
+const BAND_ENDED_LINE: &str = "It was closed on the server.";
+const BAND_TITLE_SIZE: f32 = 12.5;
+const BAND_DETAIL_SIZE: f32 = 11.5;
+const BAND_PAD_X: f64 = 16.0;
+const BAND_PAD_Y: f64 = 9.0;
+const BAND_GAP: f64 = 10.0;
+const BAND_LINE_GAP: f64 = 3.0;
+const BAND_WASH_ALPHA: f32 = 0.1;
+const BAND_RULE_ALPHA: f32 = 0.3;
+
+const PICK_TAB_LABEL: &str = "Pick a tab";
 const NO_PANE_TITLE: &str = "No pane open";
 const NO_PANE_LINE: &str = "Pick a pane to continue.";
 const EMPTY_STAGE_TITLE: &str = "No tab open";
@@ -51,6 +69,102 @@ pub(crate) fn link_strip(
     };
     let style = inked(&active_theme().type_scale.label_medium, colors.fg_muted);
     Some(status_strip(message, style, ink.head, action))
+}
+
+/// An edge-to-edge band: the title in `tone`, one detail line and at most one button.
+fn tone_band(
+    title: String,
+    detail: String,
+    tone: Color,
+    colors: &Palette,
+    action: Option<AnyView<TerminalState>>,
+) -> AnyView<TerminalState> {
+    let theme = active_theme();
+    let base = &theme.type_scale.body_medium;
+    let lines = column()
+        .child(
+            text(title).style(
+                inked(base, tone)
+                    .with_size(BAND_TITLE_SIZE)
+                    .with_weight(FontWeight::BOLD),
+            ),
+        )
+        .child(text(detail).style(inked(base, colors.fg_dim).with_size(BAND_DETAIL_SIZE)))
+        .gap(BAND_LINE_GAP)
+        .cross_axis(CrossAxisAlignment::Start);
+    let content = row()
+        .gap(BAND_GAP)
+        .flex(1, lines)
+        .children(action)
+        .cross_axis(CrossAxisAlignment::Center);
+    let face = container(Padding(
+        EdgeInsets::symmetric(BAND_PAD_X, BAND_PAD_Y),
+        content,
+    ))
+    .fill(tone.with_alpha(BAND_WASH_ALPHA));
+    let rule = container(SizedBox::<TerminalState>(Some(f64::INFINITY), Some(1.0)))
+        .fill(tone.with_alpha(BAND_RULE_ALPHA));
+    any(column()
+        .child(face)
+        .child(rule)
+        .cross_axis(CrossAxisAlignment::Stretch))
+}
+
+/// The phone's link band, directly under the bar; `host` is empty when no server is known.
+pub(crate) fn phone_link_band(
+    link: Option<LinkStatus>,
+    schedule: Option<Reconnect>,
+    host: &str,
+    colors: &Palette,
+) -> Option<AnyView<TerminalState>> {
+    let named = |lead: &str, preposition: &str| {
+        if host.is_empty() {
+            lead.to_string()
+        } else {
+            format!("{lead} {preposition} {host}")
+        }
+    };
+    let band = match link? {
+        LinkStatus::Idle | LinkStatus::Connected | LinkStatus::PaneGone => return None,
+        LinkStatus::Reconnecting => tone_band(
+            named(BAND_RECONNECTING, "to"),
+            reconnect_detail(schedule),
+            colors.warning,
+            colors,
+            None,
+        ),
+        LinkStatus::Disconnected => tone_band(
+            named(BAND_DISCONNECTED, "from"),
+            reconnect_detail(schedule),
+            colors.error,
+            colors,
+            Some(any(button(LINK_RETRY, |state: &mut TerminalState| {
+                if let Some(session) = state.live.as_ref() {
+                    session.retry();
+                }
+            }))),
+        ),
+        LinkStatus::Closed => tone_band(
+            BAND_ENDED.to_string(),
+            BAND_ENDED_LINE.to_string(),
+            colors.fg_muted,
+            colors,
+            Some(any(button(LINK_LEAVE, |state: &mut TerminalState| {
+                state.actions.app_nav.pop();
+            }))),
+        ),
+    };
+    Some(band)
+}
+
+pub(crate) fn phone_read_only_band(colors: &Palette) -> AnyView<TerminalState> {
+    tone_band(
+        READ_ONLY_TITLE.to_string(),
+        READ_ONLY_BANNER.to_string(),
+        colors.cyan,
+        colors,
+        None,
+    )
 }
 
 pub(crate) const READ_ONLY_BANNER: &str =
@@ -138,7 +252,7 @@ pub(crate) fn no_pane_body(open_tree: bool) -> impl View<TerminalState> {
     let mut state = empty_state(NO_PANE_TITLE, NO_PANE_LINE);
     if open_tree {
         state = state.action(
-            button(PANES_LABEL, |state: &mut TerminalState| {
+            button(PICK_TAB_LABEL, |state: &mut TerminalState| {
                 state.actions.open_sheet();
             })
             .style(ButtonStyle::Primary),
@@ -150,6 +264,7 @@ pub(crate) fn no_pane_body(open_tree: bool) -> impl View<TerminalState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::terminal::presentation::widgets::status::PANES_LABEL;
 
     #[test]
     fn the_reconnect_detail_reads_attempt_countdown_and_last_frame() {
@@ -169,6 +284,7 @@ mod tests {
     fn the_no_pane_state_reads_exactly_as_specified() {
         assert_eq!(NO_PANE_TITLE, "No pane open");
         assert_eq!(NO_PANE_LINE, "Pick a pane to continue.");
+        assert_eq!(PICK_TAB_LABEL, "Pick a tab");
         assert_eq!(PANES_LABEL, "Panes & tabs");
     }
 

@@ -11,9 +11,16 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use frust::{Either, Get, GetUntracked, RwSignal, Set, SizedBox, View, spawn_local};
+use frust::{
+    Either, Get, GetUntracked, RwSignal, Set, SizedBox, View, container, safe_area, semantics,
+    spawn_local,
+};
 
+use crate::ui::palette::active_theme;
 use crate::ui::{feedback, spacing};
+
+use super::chrome::dimmed;
+use super::widgets::card::CardInk;
 
 use super::pages::Actions;
 use super::term::{Emission, InputSeam, echo_label};
@@ -211,4 +218,20 @@ pub fn key_rail<State: 'static>(
         return Either::Left(SizedBox::<State>(None, Some(0.0)));
     }
     Either::Right(band::band(seam, rail))
+}
+
+const LOCKED_ALPHA: f32 = 0.4;
+
+/// The rail a read-only session sees: mounted with or without the keyboard, faded and inert. With
+/// the keyboard down it clears the home indicator itself.
+pub(super) fn locked_key_rail<State: 'static>(
+    seam: &InputSeam,
+    rail: &KeyRail,
+) -> impl View<State> + use<State> {
+    let ink = CardInk::from_theme(&active_theme());
+    let band = safe_area(key_rail(true, seam, rail))
+        .top(false)
+        .left(false)
+        .right(false);
+    semantics(dimmed(container(band).fill(ink.head), LOCKED_ALPHA, true)).disabled(true)
 }

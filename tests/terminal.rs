@@ -42,7 +42,7 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
 };
 use muxr::features::terminal::di::{SharedTerminalRepository, expect_terminal_repository};
 use muxr::features::terminal::domain::entities::{
-    AgentEntry, AgentStatus, Space, TabEntry, TermLine,
+    AgentEntry, AgentStatus, Space, TabEntry, TermLine, TerminalCommand,
 };
 use muxr::features::terminal::domain::feed::LinkStatus;
 use muxr::features::terminal::domain::repositories::{Created, TerminalRepository};
@@ -52,7 +52,7 @@ use muxr::features::terminal::presentation::controller::{
 use muxr::features::terminal::presentation::keyrail::CHORD_CHIP_MIN_WIDTH;
 use muxr::features::terminal::presentation::pages::{
     debug_controller, debug_grid_hooks, debug_live_probe, open_session_sheet, open_terminal_menu,
-    open_tree_sheet_for_tests, terminal_page,
+    open_tree_sheet_for_tests, run_terminal_command, terminal_page,
 };
 use muxr::routes::{BarAction, app_nav, install_app_router, route_meta};
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
@@ -96,7 +96,7 @@ const CELLS: [&str; 5] = ["new pane", "split right", "split down", "zoom", "new 
 const WRAP_PAD: f64 = 14.0;
 const CARD_RADIUS: f64 = 22.0;
 const WIDE_WRAP_PAD: f64 = 22.0;
-const PORTRAIT_TOP_GAP: f64 = WIDE_WRAP_PAD - WRAP_PAD;
+const WIDE_GUTTER_TOP: f64 = WIDE_WRAP_PAD - WRAP_PAD;
 const STATUS_ROW_H: f64 = 40.0;
 /// `.cur{width:7px;height:13px}`: the caret's box, how a frame is asked whether it is lit.
 const CARET: Size = Size::new(7.0, 13.0);
@@ -700,7 +700,7 @@ fn the_card_prints_the_active_tabs_title_and_every_one_of_its_lines() {
 fn the_card_paints_glyphs_terminal_ink_and_not_the_mocks_hexes() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     let scene = h.settle_motion(0.0);
 
     let ink = frust_glyph::baseline()
@@ -727,15 +727,19 @@ fn the_card_paints_glyphs_terminal_ink_and_not_the_mocks_hexes() {
 }
 
 #[test]
-fn the_card_sits_in_the_mocks_own_gutter_at_its_own_radius() {
+fn a_tablets_card_sits_in_the_wide_gutter_at_its_own_radius() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
     let (origin, size, radius) = card(&h.frame());
-    assert!((origin.x - WRAP_PAD).abs() < EPSILON, "{origin:?}");
     assert!(
-        (size.width - (SURFACE.width - 2.0 * WRAP_PAD)).abs() < EPSILON,
+        (origin.x + size.width - (SURFACE.width - WIDE_WRAP_PAD)).abs() < EPSILON,
+        "the wide gutter on the right, the rail on the left: {origin:?} {size:?}"
+    );
+    assert!((origin.y - WIDE_GUTTER_TOP).abs() < EPSILON, "{origin:?}");
+    assert!(
+        (origin.y + size.height - (SURFACE.height - WIDE_WRAP_PAD)).abs() < EPSILON,
         "{size:?}"
     );
     assert!((radius - CARD_RADIUS).abs() < EPSILON, "{radius}");
@@ -745,7 +749,7 @@ fn the_card_sits_in_the_mocks_own_gutter_at_its_own_radius() {
 fn the_status_row_is_as_short_as_the_expand_button_allows() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
     let (band_origin, band_size) = status_band(&h.frame());
     let (card_origin, card_size, _) = card(&h.frame());
@@ -765,7 +769,7 @@ fn the_status_row_is_as_short_as_the_expand_button_allows() {
 fn the_padding_band_above_the_expand_button_toggles_fullscreen_too() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
     // The 28px button sits in a 40px row; a press 2px below the card's top edge must still fire it.
     let (band_origin, _) = status_band(&h.frame());
@@ -783,6 +787,11 @@ fn the_padding_band_above_the_expand_button_toggles_fullscreen_too() {
     );
 }
 
+/// A phone enters immersive from the session sheet; this is that row's verb.
+fn enter_immersive() {
+    assert!(run_terminal_command(TerminalCommand::ToggleImmersive));
+}
+
 #[test]
 fn compact_fullscreen_adds_a_panes_button_left_of_the_exit_button() {
     let _g = serial();
@@ -793,7 +802,7 @@ fn compact_fullscreen_adds_a_panes_button_left_of_the_exit_button() {
         !node_labels(&h.root).iter().any(|l| l == PANES),
         "no panes control outside fullscreen"
     );
-    h.tap_label(EXPAND);
+    enter_immersive();
     h.settle_motion(1_000.0);
 
     let panes = h.label_point(PANES);
@@ -808,7 +817,7 @@ fn the_panes_button_opens_the_session_sheet_and_closing_it_keeps_fullscreen() {
     let _ambient = setup();
     let mut h = Harness::mount();
 
-    h.tap_label(EXPAND);
+    enter_immersive();
     h.settle_motion(2_000.0);
     assert_eq!(h.depth(), REST_DEPTH, "no sheet before the tap");
 
@@ -916,10 +925,10 @@ fn reduce_motion_freezes_the_caret_lit_rather_than_hiding_it() {
 }
 
 #[test]
-fn fullscreen_fills_the_screen_swaps_the_mark_and_hides_the_bar() {
+fn fullscreen_fills_the_page_swaps_the_mark_and_hides_the_bar() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
     assert!(!app_nav().bar().fullscreen, "the bar starts lit");
     h.tap_label(EXPAND);
@@ -927,13 +936,10 @@ fn fullscreen_fills_the_screen_swaps_the_mark_and_hides_the_bar() {
     let scene = h.settle_motion(1_000.0);
     let (origin, size, radius) = card(&scene);
 
+    assert!(origin.y.abs() < EPSILON, "{origin:?}");
     assert!(
-        origin.x.abs() < EPSILON,
-        "the wrap padding is gone: {origin:?}"
-    );
-    assert!(
-        (size.width - SURFACE.width).abs() < EPSILON,
-        "the card is the screen: {size:?}"
+        (origin.x + size.width - SURFACE.width).abs() < EPSILON,
+        "the gutter is gone: {origin:?} {size:?}"
     );
     assert!(radius < EPSILON, "…and square-cornered: {radius}");
     assert!(
@@ -955,7 +961,8 @@ fn fullscreen_fills_the_screen_swaps_the_mark_and_hides_the_bar() {
 fn leaving_fullscreen_reverses_every_one_of_those_three() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
+    let rest = card(&h.frame());
 
     h.tap_label(EXPAND);
     h.settle_motion(1_000.0);
@@ -963,8 +970,8 @@ fn leaving_fullscreen_reverses_every_one_of_those_three() {
     let scene = h.settle_motion(3_000.0);
 
     let (origin, size, radius) = card(&scene);
-    assert!((origin.x - WRAP_PAD).abs() < EPSILON, "{origin:?}");
-    assert!((size.width - (SURFACE.width - 2.0 * WRAP_PAD)).abs() < EPSILON);
+    assert!((origin.x - rest.0.x).abs() < EPSILON, "{origin:?}");
+    assert!((size.width - rest.1.width).abs() < EPSILON);
     assert!((radius - CARD_RADIUS).abs() < EPSILON, "{radius}");
     assert!(!app_nav().bar().fullscreen, "the bar comes back");
     assert!(node_labels(&h.root).iter().any(|l| l == EXPAND));
@@ -974,39 +981,39 @@ fn leaving_fullscreen_reverses_every_one_of_those_three() {
 fn the_transition_is_animated_rather_than_a_snap() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
     h.tap_label(EXPAND);
     // Partway through the 340ms `slow` transition; the third frame's layout moves the box.
     h.frame_at(0.0);
     h.frame_at(120.0);
-    let (origin, _, radius) = card(&h.frame_at(130.0));
+    let (_, _, radius) = card(&h.frame_at(130.0));
     assert!(
-        origin.x > 0.0 && origin.x < WRAP_PAD,
-        "mid-flight, not snapped: {origin:?}"
+        radius > 0.0 && radius < CARD_RADIUS,
+        "mid-flight, not snapped: {radius}"
     );
-    assert!(radius > 0.0 && radius < CARD_RADIUS, "{radius}");
 }
 
 #[test]
 fn reduce_motion_snaps_both_ends_of_the_transition() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::themed(reduced());
+    let metrics = support::metrics_at(TABLET_FULL.0, TABLET_FULL.1);
+    let mut h = support::mount_with_metrics(Some(metrics), || Harness::themed(reduced()));
 
     h.tap_label(EXPAND);
     // Two frames: nothing animates, so one layout pass turns the snapped value into a box.
     h.frame_at(1.0);
     let (origin, size, radius) = card(&h.frame_at(2.0));
-    assert!(origin.x.abs() < EPSILON, "already there: {origin:?}");
-    assert!((size.width - SURFACE.width).abs() < EPSILON);
+    assert!(origin.y.abs() < EPSILON, "already there: {origin:?}");
+    assert!((origin.x + size.width - SURFACE.width).abs() < EPSILON);
     assert!(radius < EPSILON);
 
     h.tap_label(COLLAPSE);
     h.frame_at(3.0);
     let (origin, _, radius) = card(&h.frame_at(4.0));
     assert!(
-        (origin.x - WRAP_PAD).abs() < EPSILON,
+        (origin.y - WIDE_GUTTER_TOP).abs() < EPSILON,
         "…and back: {origin:?}"
     );
     assert!((radius - CARD_RADIUS).abs() < EPSILON);
@@ -1018,7 +1025,7 @@ fn unmounting_in_fullscreen_gives_the_bar_back() {
     let _ambient = setup();
     let mut h = Harness::mount();
 
-    h.tap_label(EXPAND);
+    enter_immersive();
     h.settle_motion(1_000.0);
     assert!(app_nav().bar().fullscreen);
 
@@ -1034,7 +1041,7 @@ fn unmounting_in_fullscreen_gives_the_bar_back() {
 fn collapsing_visibly_leaves_the_edge_well_before_half_the_transition() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
     h.tap_label(EXPAND);
     h.settle_motion(1_000.0);
@@ -1043,10 +1050,10 @@ fn collapsing_visibly_leaves_the_edge_well_before_half_the_transition() {
     // 80ms into the 340ms stage, where `spatial` overshoots: easing the progress clears the edge.
     h.frame_at(3_000.0);
     h.frame_at(3_080.0);
-    let (origin, _, _) = card(&h.frame_at(3_081.0));
+    let (_, _, radius) = card(&h.frame_at(3_081.0));
     assert!(
-        origin.x > WRAP_PAD * 0.25,
-        "the card should have visibly left the fullscreen edge by 80ms: {origin:?}"
+        radius > CARD_RADIUS * 0.25,
+        "the card should have visibly left the fullscreen shape by 80ms: {radius}"
     );
 }
 
@@ -1054,24 +1061,24 @@ fn collapsing_visibly_leaves_the_edge_well_before_half_the_transition() {
 fn entering_fullscreen_moves_monotonically_and_stays_in_bounds() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
     h.tap_label(EXPAND);
     h.frame_at(0.0);
-    let mut pads = Vec::new();
+    let mut radii = Vec::new();
     for at_ms in [10.0, 40.0, 90.0, 150.0, 250.0, 400.0, 600.0] {
-        pads.push(card(&h.frame_at(at_ms)).0.x);
+        radii.push(card(&h.frame_at(at_ms)).2);
     }
-    for pair in pads.windows(2) {
+    for pair in radii.windows(2) {
         assert!(
             pair[1] <= pair[0] + EPSILON,
-            "the wrap padding should only shrink while entering fullscreen: {pads:?}"
+            "the corners should only shrink while entering fullscreen: {radii:?}"
         );
     }
-    for &pad in &pads {
+    for &radius in &radii {
         assert!(
-            (-EPSILON..=WRAP_PAD + EPSILON).contains(&pad),
-            "padding out of its own `[0, {WRAP_PAD}]` range: {pad} in {pads:?}"
+            (-EPSILON..=CARD_RADIUS + EPSILON).contains(&radius),
+            "radius out of its own `[0, {CARD_RADIUS}]` range: {radius} in {radii:?}"
         );
     }
 }
@@ -1080,12 +1087,12 @@ fn entering_fullscreen_moves_monotonically_and_stays_in_bounds() {
 fn interrupting_an_expand_with_a_collapse_never_lets_the_card_climb_back() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
     h.tap_label(EXPAND);
     h.frame_at(0.0);
     h.frame_at(60.0);
-    let mid_expand = card(&h.frame_at(61.0)).0.x;
+    let mid_expand = card(&h.frame_at(61.0)).2;
     assert!(
         mid_expand > EPSILON,
         "should still be off the fully-expanded edge: {mid_expand:?}"
@@ -1093,24 +1100,24 @@ fn interrupting_an_expand_with_a_collapse_never_lets_the_card_climb_back() {
 
     // Seeding the new stage from the painted, already-eased value would overshoot and snap back.
     h.tap_label(COLLAPSE);
-    let mut pads = vec![mid_expand];
+    let mut radii = vec![mid_expand];
     for at_ms in [
         1_000.0, 1_010.0, 1_040.0, 1_090.0, 1_150.0, 1_250.0, 1_400.0, 1_600.0,
     ] {
-        pads.push(card(&h.frame_at(at_ms)).0.x);
+        radii.push(card(&h.frame_at(at_ms)).2);
     }
-    for pair in pads.windows(2) {
+    for pair in radii.windows(2) {
         assert!(
             pair[1] + EPSILON >= pair[0],
-            "the wrap padding regressed after the interrupt (fullscreen \
+            "the corners sharpened again after the interrupt (fullscreen \
              progress climbed back up rather than only ever collapsing \
-             further): {pads:?}"
+             further): {radii:?}"
         );
     }
 
     let (origin, size, radius) = card(&h.settle_motion(3_000.0));
-    assert!((origin.x - WRAP_PAD).abs() < EPSILON, "{origin:?}");
-    assert!((size.width - (SURFACE.width - 2.0 * WRAP_PAD)).abs() < EPSILON);
+    assert!((origin.y - WIDE_GUTTER_TOP).abs() < EPSILON, "{origin:?}");
+    assert!((origin.x + size.width - (SURFACE.width - WIDE_WRAP_PAD)).abs() < EPSILON);
     assert!((radius - CARD_RADIUS).abs() < EPSILON, "{radius}");
 }
 
@@ -1999,7 +2006,7 @@ fn an_orphaned_sheets_footer_presses_are_quiet_no_ops() {
 fn every_affordance_on_this_screen_is_a_vector_and_announces_a_word() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     let scene = h.settle_motion(0.0);
 
     assert!(
@@ -2093,93 +2100,19 @@ fn a_frame_needs_no_settling_before_the_first_load_lands() {
 const PHONE_LANDSCAPE_H: f64 = 390.0;
 
 #[test]
-fn wide_metrics_grow_the_wrap_padding_but_keep_the_card_full_bleed() {
+fn a_phone_in_landscape_draws_no_card_and_insets_the_terminal_by_eight() {
     let _g = serial();
     let _ambient = setup();
     let mut h =
         Harness::mount_with_metrics(Some(support::metrics_at(SURFACE.width, PHONE_LANDSCAPE_H)));
-
-    let (origin, size, _) = card(&h.frame());
-    assert!(
-        (origin.x - WIDE_WRAP_PAD).abs() < EPSILON,
-        "the wrap padding grew to the wide target: {origin:?}"
-    );
-    assert!(
-        (size.width - (SURFACE.width - 2.0 * WIDE_WRAP_PAD)).abs() < EPSILON,
-        "…and the card narrowed by the same amount, not clamped to a fixed \
-         column: {size:?}"
-    );
-    // Mounted without the shell scaffold, the stage starts where the bar ends; the step-up is left.
-    assert!(
-        (origin.y - PORTRAIT_TOP_GAP).abs() < EPSILON,
-        "the same step-up on top, unchanged: {origin:?}"
-    );
-}
-
-#[test]
-fn fullscreen_stays_edge_to_edge_even_with_wide_metrics() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h =
-        Harness::mount_with_metrics(Some(support::metrics_at(SURFACE.width, PHONE_LANDSCAPE_H)));
-
-    h.tap_label(EXPAND);
-    // Mid-flight: the wide padding must change without rebuilding the stage, or the card snaps.
-    h.frame_at(0.0);
-    h.frame_at(120.0);
-    let (mid, _, _) = card(&h.frame_at(130.0));
-    assert!(
-        mid.x > 0.0 && mid.x < WIDE_WRAP_PAD,
-        "mid-flight, not snapped: {mid:?}"
-    );
-
-    let (origin, size, radius) = card(&h.settle_motion(1_000.0));
-
-    assert!(
-        origin.x.abs() < EPSILON,
-        "wide metrics never widen fullscreen's own zero pad: {origin:?}"
-    );
-    assert!(
-        (size.width - SURFACE.width).abs() < EPSILON,
-        "…still the full screen: {size:?}"
-    );
-    assert!(radius < EPSILON);
-}
-
-#[test]
-fn narrow_metrics_leave_the_wrap_padding_unchanged_like_no_metrics_at_all() {
-    let _g = serial();
-    let _ambient = setup();
-    // Narrow published metrics on a full-width paint surface: the branch keys on the published one.
-    let mut h = Harness::mount_with_metrics(Some(support::metrics_at(400.0, SURFACE.height)));
 
     let (origin, size, radius) = card(&h.frame());
     assert!(
-        (origin.x - WRAP_PAD).abs() < EPSILON,
-        "narrow metrics take the same unwidened branch as no metrics: {origin:?}"
+        origin.x.abs() < EPSILON && origin.y.abs() < EPSILON,
+        "{origin:?}"
     );
-    assert!((size.width - (SURFACE.width - 2.0 * WRAP_PAD)).abs() < EPSILON);
-    assert!((radius - CARD_RADIUS).abs() < EPSILON);
-}
-
-#[test]
-fn narrow_metrics_lift_the_card_off_the_bar_by_the_portrait_gap() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount_with_metrics(Some(support::metrics_at(400.0, SURFACE.height)));
-
-    let (origin, _, _) = card(&h.frame());
-    assert!(
-        (origin.y - PORTRAIT_TOP_GAP).abs() < EPSILON,
-        "the card breathes by the portrait step-up: {origin:?}"
-    );
-
-    h.tap_label(EXPAND);
-    let (origin, _, _) = card(&h.settle_motion(1_000.0));
-    assert!(
-        origin.y.abs() < EPSILON,
-        "fullscreen keeps the card flush against the top edge: {origin:?}"
-    );
+    assert!((size.width - SURFACE.width).abs() < EPSILON, "{size:?}");
+    assert!(radius < EPSILON);
 }
 
 // The create affordances: both rows open a dialog, only the space one keeps a non-blank guard,
@@ -2753,13 +2686,15 @@ fn the_collapsed_band_hides_the_crumbs() {
 }
 
 #[test]
-fn a_read_only_credential_shows_the_chip_in_the_status_row() {
+fn a_read_only_credential_shows_the_band_on_a_phone() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::mount_session(SESSION_ID);
-    assert!(!node_labels(&h.root).iter().any(|l| l == "read-only"));
+    assert!(!h.shows("view only"));
     make_read_only(&mut h);
-    assert!(node_labels(&h.root).iter().any(|l| l == "read-only"));
+    assert!(h.shows("view only"), "{:?}", h.values());
+    assert!(h.shows("Read-only session \u{2014} reconnect with a read-write token to change this"));
+    assert!(!node_labels(&h.root).iter().any(|l| l == "read-only"));
 }
 
 #[test]
@@ -3519,7 +3454,7 @@ fn the_immersive_panes_button_carries_the_attention_dot_while_an_agent_is_blocke
             .get_untracked()
             .is_empty()
     });
-    h.tap_label(EXPAND);
+    enter_immersive();
     let scene = h.settle_motion(0.0);
     assert!(node_labels(&h.root).iter().any(|l| l == PANES));
     assert_eq!(attention_dots(&scene), 1, "the dot rides the panes button");
@@ -3543,7 +3478,7 @@ fn the_immersive_panes_button_has_no_dot_while_nothing_is_blocked() {
             .get_untracked()
             .is_empty()
     });
-    h.tap_label(EXPAND);
+    enter_immersive();
     let scene = h.settle_motion(0.0);
     assert!(node_labels(&h.root).iter().any(|l| l == PANES));
     assert_eq!(attention_dots(&scene), 0, "nothing blocked, no dot");

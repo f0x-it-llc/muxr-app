@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use frust::{GetUntracked, HapticFeedback, Set, SizedBox, any, provide_context};
+use frust_core::PointerPhase;
+use kurbo::Point;
 
 use muxr::AppState;
 
@@ -19,19 +21,26 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     add_test_tab, clear_test_tabs, clear_verb_log_for_tests, verb_log_for_tests,
 };
 use muxr::features::terminal::di::{SharedTerminalRepository, expect_terminal_repository};
-use muxr::features::terminal::domain::entities::{Space, TabEntry, TermLine};
+use muxr::features::terminal::domain::entities::{Space, TabEntry, TermLine, TerminalCommand};
+use muxr::features::terminal::domain::feed::LinkStatus;
 use muxr::features::terminal::domain::repositories::{Created, TerminalRepository};
-use muxr::features::terminal::presentation::pages::{debug_controller, open_session_sheet};
+use muxr::features::terminal::presentation::pages::{
+    debug_controller, debug_live_probe, open_session_sheet, run_terminal_command,
+};
 use muxr::routes::app_nav;
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
 
 mod support;
 use support::terminal::Phone;
-use support::{metrics_at, node_by_label, reprovide_metrics, serial, setup};
+use support::{metrics_at, node_by_label, node_labels, pointer, reprovide_metrics, serial, setup};
 
 const HERDR: &str = "herdr:work";
 const REX: &str = "rex:6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b";
 
+const MUX_KEY: &str = "Panes and tabs";
+/// Columns and rows on [`support::terminal::PHONE`]; the card with its status row gave (51, 56).
+const LONE_PANE_GRID: (u16, u16) = (53, 59);
+const TWO_PANE_GRID: (u16, u16) = (53, 56);
 const MORE: &str = "More: float, rename, detach, close, kill";
 const MUTATING_CELLS: [&str; 4] = ["split right", "split down", "zoom", "new tab"];
 const MUTATING_ROWS: [&str; 7] = [
@@ -551,4 +560,148 @@ fn a_dialog_answered_after_the_page_left_does_nothing() {
 
     let log = verb_log_for_tests();
     assert!(!log.iter().any(|v| v.starts_with("rename")), "{log:?}");
+}
+
+const READ_ONLY_LINE: &str =
+    "Read-only session \u{2014} reconnect with a read-write token to change this";
+
+/// The session's live grid on the phone page, over the fixture replay.
+fn mount_live() -> Phone {
+    let mut phone = mount(SEEDED_DEV_ID);
+    debug_controller().expect("mounted").enter_live();
+    phone.pump_until("the live pane", |_| debug_live_probe().is_some());
+    phone.settle();
+    phone
+}
+
+/// Columns and rows the grid's last layout gave the emulator.
+fn grid() -> (u16, u16) {
+    let probe = debug_live_probe().expect("a live pane");
+    let emulator = probe.emulator.borrow();
+    let (rows, cols) = emulator.screen().size();
+    (cols, rows)
+}
+
+fn pane_lines(phone: &Phone) -> Vec<String> {
+    node_labels(&phone.root)
+        .into_iter()
+        .filter(|label| label.starts_with("Pane "))
+        .collect()
+}
+
+#[test]
+fn a_lone_pane_has_no_title_line_and_no_fullscreen_button() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = mount_live();
+
+    assert!(run_terminal_command(TerminalCommand::ClosePane));
+    phone.pump_until("the closed pane to leave", |p| pane_lines(p).is_empty());
+    phone.settle();
+
+    assert!(!phone.shows("Fullscreen"));
+    assert_eq!(grid(), LONE_PANE_GRID);
+}
+
+#[test]
+fn two_panes_get_a_title_line_each_and_the_focused_one_is_marked() {
+    let _g = serial();
+    let _ambient = setup();
+    let phone = mount_live();
+
+    let lines = pane_lines(&phone);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("Pane ed@devbox, focused"), "{lines:?}");
+    assert!(lines[1].starts_with("Pane ed@devbox zsh"), "{lines:?}");
+    assert!(!lines[1].contains("focused"), "{lines:?}");
+    assert!(!phone.shows("Fullscreen"));
+    assert_eq!(grid(), TWO_PANE_GRID);
+}
+
+#[test]
+fn each_link_state_shows_its_band_under_the_bar() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = mount_live();
+    let link = debug_controller().expect("mounted").link;
+
+    link.set(Some(LinkStatus::Reconnecting));
+    phone.settle();
+    assert!(phone.shows("Reconnecting to mock.example"));
+    assert!(phone.shows("the last frame stays readable"));
+    assert!(!phone.shows("Retry") && !phone.shows("Back to sessions"));
+
+    link.set(Some(LinkStatus::Disconnected));
+    phone.settle();
+    assert!(phone.shows("Disconnected from mock.example"));
+    assert!(phone.shows("Retry"));
+
+    link.set(Some(LinkStatus::Closed));
+    phone.settle();
+    assert!(phone.shows("This session has ended"));
+    assert!(phone.shows("Back to sessions"));
+    assert!(!phone.shows("Retry"));
+
+    link.set(Some(LinkStatus::Connected));
+    phone.settle();
+    assert!(!phone.shows("This session has ended"));
+    assert_eq!(grid(), TWO_PANE_GRID, "the band gave its rows back");
+}
+
+#[test]
+fn a_read_only_phone_shows_the_band_and_an_inert_key_rail() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = mount_live();
+    assert!(!phone.shows(MUX_KEY), "no rail with the keyboard down");
+
+    expect_connection_controller().is_read_only.set(true);
+    phone.settle();
+
+    assert!(phone.shows("view only"));
+    assert!(phone.shows(READ_ONLY_LINE));
+    let rest = phone.depth();
+    let swipe_from = phone.point(MUX_KEY);
+    let tab = debug_controller()
+        .expect("mounted")
+        .active_tab
+        .get_untracked();
+    phone.tap(MUX_KEY);
+    assert_eq!(phone.depth(), rest, "the mux key opens nothing");
+    for (phase, x) in [
+        (PointerPhase::Down, swipe_from.x),
+        (PointerPhase::Move, swipe_from.x - 60.0),
+        (PointerPhase::Up, swipe_from.x - 60.0),
+    ] {
+        phone.root.event(
+            &mut phone.state,
+            &pointer(phase, Point::new(x, swipe_from.y)),
+        );
+    }
+    phone.settle();
+    assert_eq!(
+        debug_controller()
+            .expect("mounted")
+            .active_tab
+            .get_untracked(),
+        tab,
+        "and swipes nowhere"
+    );
+}
+
+#[test]
+fn immersive_controls_sit_below_a_link_band_and_leave_its_button_free() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = mount_live();
+    assert!(run_terminal_command(TerminalCommand::ToggleImmersive));
+    debug_controller()
+        .expect("mounted")
+        .link
+        .set(Some(LinkStatus::Disconnected));
+    phone.settle();
+
+    let retry = phone.point("Retry");
+    let exit = phone.point("Exit fullscreen");
+    assert!(exit.y > retry.y + 22.0, "{exit:?} under {retry:?}");
 }
