@@ -1,16 +1,22 @@
-//! The terminal card's ink ([`CardInk`]) and its `.term-body` transcript. Canonical `GlyphInk`
-//! terminal tokens win over the mock's `--term-*` hex; the border and expand wash have no token
-//! and stay local constants.
+//! The terminal card's ink ([`CardInk`]), the phone's pane titles and the `.term-body`
+//! transcript. Canonical `GlyphInk` terminal tokens win over the mock's `--term-*` hex; the
+//! border and expand wash have no token and stay local constants.
 
 use frust::authoring::Color;
-use frust::{EdgeInsets, Padding, Theme, View, scroll_view};
+use frust::authoring::text::{FontWeight, TextOverflow};
+use frust::{
+    Align, Alignment, AnyView, CrossAxisAlignment, EdgeInsets, Padding, SizedBox, Theme, View, any,
+    column, container, row, scroll_view, semantics, text,
+};
 use frust_glyph::GlyphInk;
 
-use crate::features::terminal::domain::entities::TermLine;
-use crate::ui::palette::active_theme;
+use crate::features::terminal::domain::entities::{PaneEntry, TermLine};
+use crate::ui::agent_marks::status_tone;
+use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::themes::TerminalColors;
 
 use super::super::chrome::term_body;
+use super::pane_marks_view::chip_text;
 use super::util::line_styles;
 
 /// `.term-body{padding:18px 20px}`.
@@ -61,6 +67,86 @@ impl CardInk {
             expand_fill: hairline.with_alpha(EXPAND_FILL_ALPHA),
         }
     }
+}
+
+/// A pane's title line, its 2px hairline included.
+const PANE_LINE_HEIGHT: f64 = 24.0;
+const PANE_HAIRLINE: f64 = 2.0;
+const PANE_LINE_PAD_X: f64 = 12.0;
+const PANE_LINE_GAP: f64 = 8.0;
+const PANE_LINE_SIZE: f32 = 10.5;
+const PANE_RULE: f64 = 1.0;
+
+/// One 24px title line per pane, a 1px rule before every one but the first, or before all of them
+/// when they follow the grid (`rule_first`). `focused` is the pane in front.
+pub(crate) fn pane_lines<State: 'static>(
+    panes: &[PaneEntry],
+    focused: Option<(u32, bool)>,
+    rule_first: bool,
+    now_unix_s: u64,
+) -> impl View<State> + use<State> {
+    let theme = active_theme();
+    let colors = Palette::from_theme(&theme);
+    let ink = CardInk::from_theme(&theme);
+    let base = theme.type_scale.label_medium.clone();
+    let mut lines: Vec<AnyView<State>> = Vec::new();
+    for (at, pane) in panes.iter().enumerate() {
+        if rule_first || at > 0 {
+            lines.push(any(container(SizedBox::<State>(
+                Some(f64::INFINITY),
+                Some(PANE_RULE),
+            ))
+            .fill(colors.rule)));
+        }
+        let front = focused == Some((pane.id, pane.is_plugin));
+        let title_ink = if front { colors.fg } else { colors.fg_dim };
+        let title = text(pane.title.clone())
+            .style(inked(&base, title_ink).with_size(PANE_LINE_SIZE))
+            .max_lines(1)
+            .overflow(TextOverflow::Ellipsis);
+        let agent = pane.agent.as_ref().map(|agent| {
+            (
+                chip_text(agent, now_unix_s),
+                status_tone(&colors, agent.status),
+            )
+        });
+        let mut spoken = format!("Pane {}", pane.title);
+        if front {
+            spoken.push_str(", focused");
+        }
+        if let Some((state, _)) = &agent {
+            spoken.push_str(", ");
+            spoken.push_str(state);
+        }
+        let face = row()
+            .gap(PANE_LINE_GAP)
+            .flex(1, title)
+            .children(agent.map(|(state, tone)| {
+                text(state).style(
+                    inked(&base, tone)
+                        .with_size(PANE_LINE_SIZE)
+                        .with_weight(FontWeight::BOLD),
+                )
+            }))
+            .cross_axis(CrossAxisAlignment::Center);
+        let hairline = if front { colors.fg } else { Color::TRANSPARENT };
+        let line = column()
+            .child(
+                container(SizedBox::<State>(Some(f64::INFINITY), Some(PANE_HAIRLINE)))
+                    .fill(hairline),
+            )
+            .child(
+                SizedBox::<State>(None, Some(PANE_LINE_HEIGHT - PANE_HAIRLINE)).child(Align(
+                    Alignment { x: -1.0, y: 0.0 },
+                    Padding(EdgeInsets::symmetric(PANE_LINE_PAD_X, 0.0), face),
+                )),
+            )
+            .cross_axis(CrossAxisAlignment::Stretch);
+        lines.push(any(semantics(container(line).fill(ink.card)).label(spoken)));
+    }
+    column()
+        .children(lines)
+        .cross_axis(CrossAxisAlignment::Stretch)
 }
 
 /// A change to `epoch` (a tab switch) replays the reveal from the top.

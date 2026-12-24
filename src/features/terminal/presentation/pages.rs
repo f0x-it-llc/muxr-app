@@ -12,14 +12,17 @@ use frust::authoring::text::FontStyle;
 use frust::authoring::{Point, Rect, Size, WindowInsets};
 use frust::{
     AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3, FlexView,
-    GestureDetector, Get, GetUntracked, IconData, NavigatorController, Owner, PopResult, RwSignal,
-    Set, SystemUiMode, View, WindowMetrics, any, column, component, container, flexible, icons,
-    inflexible, on_cleanup, row, set_system_ui_mode, spawn_local, text, use_context,
+    GestureDetector, Get, GetUntracked, IconData, NavigatorController, Owner, Padding, PopResult,
+    RwSignal, Set, SizedBox, SystemUiMode, View, WindowMetrics, any, column, component, container,
+    flexible, icons, inflexible, on_cleanup, row, safe_area, set_system_ui_mode, spawn_local,
+    stack, text, use_context,
 };
 use frust_glyph::{show_glyph_dialog, show_glyph_menu};
 
 use crate::AppState;
-use crate::connection::{CAP_MOUSE_INPUT, ConnectionController, expect_connection_controller};
+use crate::connection::{
+    CAP_MOUSE_INPUT, ConnectionController, expect_connection_controller, host_of,
+};
 use crate::failure::AppFailure;
 use crate::features::attention::di::{AttentionController, expect_attention_controller};
 use crate::features::sessions::di::{
@@ -47,10 +50,10 @@ use crate::ui::toasts::app_toasts;
 use crate::ui::topbar::{BAR_HEIGHT, icon_button};
 
 use super::actions::{AfterCommit, rail_view};
-use super::chrome::WRAP_PAD;
+use super::chrome::{WRAP_PAD, dimmed, immersive_controls};
 use super::controller::{LiveSession, TerminalController, pinch_opens_map, tab_shows_fullscreen};
 use super::keybar;
-use super::keyrail::{KeyRail, key_rail};
+use super::keyrail::{KeyRail, key_rail, locked_key_rail};
 use super::mirrors::{HandOver, PaneMirrorSnapshot, PaneMirrors};
 use super::pane_marks::{AreaCells, PaneGap};
 use super::term;
@@ -61,9 +64,10 @@ use super::widgets::agents_section::{
     AgentsData, FocusedPane, PressAgent, agents_section, tree_split,
 };
 use super::widgets::attention_host;
-use super::widgets::card::{CardInk, card_body};
+use super::widgets::card::{CardInk, card_body, pane_lines};
 use super::widgets::link_strip::{
-    empty_stage_body, link_strip, no_pane_body, read_only_band, workbench_link_band,
+    empty_stage_body, link_strip, no_pane_body, phone_link_band, phone_read_only_band,
+    read_only_band, workbench_link_band,
 };
 use super::widgets::new_tab_dialog::new_tab_dialog;
 use super::widgets::pane_marks_view::{MarksInk, MarksSpec, PaneMarksView, now_unix_s};
@@ -118,13 +122,7 @@ pub(super) fn workbench_grid_insets(inset: PaneGap) -> EdgeInsets {
 /// A gutter the stage animates to zero with `WRAP_PAD`, not a wider `WRAP_PAD`.
 const WIDE_WRAP_PAD_PX: f64 = 22.0;
 
-/// Top-only; the sides keep [`WRAP_PAD`] and fullscreen takes neither.
-const PORTRAIT_TOP_GAP_PX: f64 = WIDE_WRAP_PAD_PX - WRAP_PAD;
-
-const _: () = {
-    assert!(WIDE_WRAP_PAD_PX > WRAP_PAD);
-    assert!(PORTRAIT_TOP_GAP_PX > 0.0);
-};
+const _: () = assert!(WIDE_WRAP_PAD_PX > WRAP_PAD);
 
 /// A `Component` under [`AppState`], so its `init` runs under a real reactive `Owner`.
 pub fn terminal_page(overlays: NavigatorController<AppState>) -> impl View<AppState> {
@@ -833,17 +831,6 @@ impl Component for TerminalScreen {
                 }
             });
         }
-        let gutters = if responsive.wide_clamp {
-            EdgeInsets::all(WIDE_WRAP_PAD_PX - WRAP_PAD)
-        } else {
-            EdgeInsets {
-                left: 0.0,
-                top: PORTRAIT_TOP_GAP_PX,
-                right: 0.0,
-                bottom: 0.0,
-            }
-        };
-
         let inset = if workbench {
             PaneGap::of(controller.pane_inset_px.get())
         } else {
@@ -915,7 +902,7 @@ impl Component for TerminalScreen {
                             spec,
                             placed: None,
                         };
-                        EitherOf3::A(any(frust::stack().child(surface).child(marks)))
+                        EitherOf3::A(any(stack().child(surface).child(marks)))
                     }
                 } else {
                     EitherOf3::A(surface)
@@ -948,6 +935,20 @@ impl Component for TerminalScreen {
                     .cross_axis(CrossAxisAlignment::Stretch),
             )
             .fill(colors.void))
+        } else if !tablet {
+            any(phone_page(
+                state,
+                PhoneSurface {
+                    body: any(body),
+                    title,
+                    link,
+                    read_only,
+                    fullscreen,
+                    pane_gone,
+                },
+                &colors,
+                &ink,
+            ))
         } else {
             let crumbs = if tablet && responsive.is_full() {
                 controller.crumb_labels()
@@ -975,6 +976,8 @@ impl Component for TerminalScreen {
             }
             card_children.push(flexible(1, body));
 
+            // A Tablet window is always past the wide clamp.
+            let gutters = EdgeInsets::all(WIDE_WRAP_PAD_PX - WRAP_PAD);
             let card = FlexView::new(Axis::Vertical, card_children)
                 .cross_axis(CrossAxisAlignment::Stretch);
 
@@ -983,17 +986,12 @@ impl Component for TerminalScreen {
 
             // Outside the stage, so the bar band never flashes the shell's clear colour.
             let page = container(stage).fill(colors.void);
-            let page: AnyView<TerminalState> = if tablet {
-                let mini = fullscreen || !responsive.is_full();
-                let rail = rail_view(&state.actions, mini, fullscreen, read_only, link);
-                any(row()
-                    .child(rail)
-                    .flex(1, page)
-                    .cross_axis(CrossAxisAlignment::Stretch))
-            } else {
-                any(page)
-            };
-            page
+            let mini = fullscreen || !responsive.is_full();
+            let rail = rail_view(&state.actions, mini, fullscreen, read_only, link);
+            any(row()
+                .child(rail)
+                .flex(1, page)
+                .cross_axis(CrossAxisAlignment::Stretch))
         };
 
         match state.live.as_ref() {
@@ -1034,11 +1032,17 @@ impl Component for TerminalScreen {
                     let answered = (!read_only && !pane_gone)
                         .then(|| attention_host::on_screen_agent(&state.actions))
                         .flatten();
+                    let locked = read_only && !pane_gone;
+                    let rail = if locked {
+                        Either::Left(locked_key_rail(&session.input, &state.rail))
+                    } else {
+                        Either::Right(key_rail(keyboard_up, &session.input, &state.rail))
+                    };
                     EitherOf3::C(attention_host::bottom_chrome(
                         &state.actions.attention,
                         answered,
-                        key_rail(keyboard_up, &session.input, &state.rail),
-                        keyboard_up,
+                        rail,
+                        keyboard_up || locked,
                         &ink,
                     ))
                 };
@@ -1055,6 +1059,129 @@ impl Component for TerminalScreen {
 }
 
 /// Deferred a tick, out of the build or layout that asked.
+/// The terminal's inset inside the phone page.
+const PHONE_GRID_PAD: f64 = 8.0;
+/// The terminal stays readable under a link band.
+const BANDED_ALPHA: f32 = 0.45;
+
+struct PhoneSurface {
+    body: AnyView<TerminalState>,
+    /// The active tab's pane title.
+    title: String,
+    link: Option<LinkStatus>,
+    read_only: bool,
+    fullscreen: bool,
+    pane_gone: bool,
+}
+
+/// The panes a phone titles: the tiled ones, and the floating ones while their layer shows. A lone
+/// pane gets no title.
+fn titled_panes(tab: &TabEntry) -> Vec<PaneEntry> {
+    let panes: Vec<PaneEntry> = tab
+        .panes
+        .iter()
+        .filter(|pane| !pane.is_plugin && (!pane.floating || tab.floating_panes_visible))
+        .cloned()
+        .collect();
+    if panes.len() < 2 { Vec::new() } else { panes }
+}
+
+/// The Compact page: bands under the bar, then the terminal edge to edge. Every slot is always
+/// mounted, so the grid keeps its place in the tree as bands and title lines come and go.
+fn phone_page(
+    state: &TerminalState,
+    surface: PhoneSurface,
+    colors: &Palette,
+    ink: &CardInk,
+) -> impl View<TerminalState> + use<> {
+    let PhoneSurface {
+        body,
+        title,
+        link,
+        read_only,
+        fullscreen,
+        pane_gone,
+    } = surface;
+    let controller = &state.actions.controller;
+    let host = state
+        .actions
+        .connection
+        .server_info
+        .get()
+        .map(|info| host_of(&info.endpoint).to_string())
+        .unwrap_or_default();
+    let band = phone_link_band(link, controller.reconnect.get(), &host, colors);
+    let alpha = if band.is_some() { BANDED_ALPHA } else { 1.0 };
+
+    let tabs = controller.tabs.get();
+    let active = controller.active_tab.get();
+    let panes = tabs
+        .iter()
+        .find(|tab| tab.key == active)
+        .filter(|_| !pane_gone)
+        .map(titled_panes)
+        .unwrap_or_default();
+    let front = controller
+        .pane_in_front()
+        .map(|pane| (pane.id, pane.is_plugin));
+    // One grid shows one pane on a pane-attached backend, so the titles after the one in front
+    // follow it; zellij draws the whole tab, so all of them head it.
+    let split = panes
+        .iter()
+        .position(|pane| front == Some((pane.id, pane.is_plugin)))
+        .filter(|_| controller.is_pane_attached())
+        .map_or(panes.len(), |at| at + 1);
+    let (above, below) = panes.split_at(split);
+    let now = now_unix_s();
+    let content = FlexView::new(
+        Axis::Vertical,
+        vec![
+            inflexible(pane_lines(above, front, false, now)),
+            // The pane's title stays readable to assistive tech though a lone pane draws no line.
+            flexible(
+                1,
+                Padding(
+                    EdgeInsets::all(PHONE_GRID_PAD),
+                    frust::semantics(body).value(title),
+                ),
+            ),
+            inflexible(pane_lines(below, front, true, now)),
+        ],
+    )
+    .cross_axis(CrossAxisAlignment::Stretch);
+
+    let controls = if fullscreen {
+        Either::Left(immersive_controls(
+            controller.has_blocked_agent(),
+            |state: &mut TerminalState| state.actions.open_sheet(),
+            toggle_fullscreen,
+        ))
+    } else {
+        Either::Right(SizedBox::<TerminalState>(Some(0.0), Some(0.0)))
+    };
+    let column = FlexView::new(
+        Axis::Vertical,
+        vec![
+            inflexible(if read_only {
+                phone_read_only_band(colors)
+            } else {
+                any(SizedBox::<TerminalState>(None, Some(0.0)))
+            }),
+            inflexible(band.unwrap_or_else(|| any(SizedBox::<TerminalState>(None, Some(0.0))))),
+            // Under the bands, so the floating controls never cover a band's button.
+            flexible(
+                1,
+                stack().child(dimmed(content, alpha, false)).child(controls),
+            ),
+        ],
+    )
+    .cross_axis(CrossAxisAlignment::Stretch);
+    // A locked rail below clears the home indicator itself.
+    let locked = read_only && !pane_gone && state.live.is_some();
+    let inset = safe_area(column).top(fullscreen).bottom(!locked);
+    container(inset).fill(ink.card)
+}
+
 fn bump(signal: RwSignal<u64>) {
     spawn_local(async move {
         if let Some(count) = signal.try_get_untracked() {
