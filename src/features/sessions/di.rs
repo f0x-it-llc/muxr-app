@@ -424,7 +424,13 @@ pub async fn refresh_covered_sessions(sessions: &ShellSessions) {
     {
         return;
     }
-    controller.refresh_from_poll().await;
+    // `refresh_from_poll` releases the poll claim whoever holds it, so take it as a poll would.
+    controller.set_poll_while_covered(true);
+    let claimed = controller.take_poll_tick();
+    controller.set_poll_while_covered(false);
+    if claimed {
+        controller.refresh_from_poll().await;
+    }
 }
 
 /// The grouped list of every session's agents on `overlays`. Call where an owner is ambient; the

@@ -68,8 +68,12 @@ use muxr::features::settings::data::repositories::MockPreferencesRepository;
 use muxr::features::settings::di::SharedPreferencesRepository;
 use muxr::features::settings::domain::entities::{AppearancePrefs, PollPrefs, Preferences};
 use muxr::features::settings::domain::repositories::PreferencesRepository;
+use muxr::features::terminal::data::repositories::mock_terminal_repository::{
+    clear_verb_log_for_tests, hold_next_pane_write_for_tests, verb_log_for_tests,
+};
 use muxr::routes::{BarAction, BarTitle, MONITOR_ROUTE, app_nav, install_app_router};
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
+use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -6100,4 +6104,117 @@ fn a_purge_empties_the_store_and_the_page_and_outlasts_a_racing_open() {
     assert!(controller.recency.get_untracked().is_empty());
     assert!(opened_ids(MOCK_ENDPOINT).is_empty());
     assert!(opened_ids(OTHER_ENDPOINT).is_empty());
+}
+
+const HOME_PHONE: (f64, f64) = (402.0, 874.0);
+const HOME_TABLET: (f64, f64) = (1200.0, 900.0);
+const SHEET_CLOSE: Duration = Duration::from_millis(600);
+
+/// The home on a phone window with its needs-you sheet up.
+fn home_with_the_needs_you_sheet() -> Harness {
+    let metrics = support::metrics_at(HOME_PHONE.0, HOME_PHONE.1);
+    let mut h = support::mount_with_metrics(Some(metrics), Harness::connected);
+    await_needs_you(&mut h);
+    h.tap_label(WAITING_ROW);
+    h.settle();
+    assert!(has_value(&h, SHEET_HINT));
+    h
+}
+
+fn pump_for(h: &mut Harness, span: Duration) {
+    let until = Instant::now() + span;
+    h.pump_until("the span to pass", |_| Instant::now() >= until);
+    h.flush();
+}
+
+/// Swaps the page out from under whatever is open over it.
+fn drop_the_page(h: &mut Harness) {
+    let nav = h.nav.clone();
+    h.logic = Box::new(move |_state: &mut AppState| {
+        any(Stack(vec![
+            any(SizedBox::<AppState>(
+                Some(f64::INFINITY),
+                Some(f64::INFINITY),
+            )),
+            any(navigator(&nav, || {
+                any(SizedBox::<AppState>(
+                    Some(f64::INFINITY),
+                    Some(f64::INFINITY),
+                ))
+            })),
+        ]))
+    });
+    h.frame();
+}
+
+#[test]
+fn the_homes_needs_you_sheet_closes_when_the_window_grows_to_a_tablet() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = home_with_the_needs_you_sheet();
+    assert_eq!(h.depth(), 2);
+
+    support::reprovide_metrics(support::metrics_at(HOME_TABLET.0, HOME_TABLET.1));
+    h.settle();
+    pump_for(&mut h, SHEET_CLOSE);
+    assert_eq!(h.depth(), 1, "labels: {:?}", node_labels(&h.root));
+    assert!(!has_value(&h, SHEET_HINT));
+}
+
+#[test]
+fn a_reply_from_the_homes_sheet_that_lands_after_the_page_left_does_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = home_with_the_needs_you_sheet();
+    clear_verb_log_for_tests();
+    let release = hold_next_pane_write_for_tests();
+    h.tap_label("Send 1");
+    h.pump_until("the write", |_| !pane_writes().is_empty());
+
+    drop_the_page(&mut h);
+    app_toasts().clear();
+    release.send(()).expect("the write is waiting");
+    pump_for(&mut h, SHEET_CLOSE);
+    assert_eq!(pane_writes().len(), 1);
+    assert_eq!(terminal_param("session"), None);
+    assert_eq!(app_toasts().pending_untracked(), Vec::<String>::new());
+}
+
+#[test]
+fn an_open_from_the_homes_sheet_that_lands_after_the_page_left_attaches_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = home_with_the_needs_you_sheet();
+    let open = *node_centers_by_label(&h.root, WAITING_ROW)
+        .last()
+        .expect("the card's Open");
+
+    h.tap(open);
+    drop_the_page(&mut h);
+    pump_for(&mut h, SHEET_CLOSE);
+    assert_eq!(h.depth(), 1);
+    assert_eq!(terminal_param("session"), None);
+}
+
+#[test]
+fn the_working_row_of_the_homes_sheet_after_the_page_left_opens_no_list() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = home_with_the_needs_you_sheet();
+    let working = node_labels(&h.root)
+        .into_iter()
+        .find(|label| label.ends_with("working, show all agents"))
+        .expect("the working row");
+
+    h.tap_label(&working);
+    drop_the_page(&mut h);
+    pump_for(&mut h, SHEET_CLOSE);
+    assert_eq!(h.depth(), 1, "labels: {:?}", node_labels(&h.root));
+}
+
+fn pane_writes() -> Vec<String> {
+    verb_log_for_tests()
+        .into_iter()
+        .filter(|verb| verb.starts_with("write_to_pane"))
+        .collect()
 }

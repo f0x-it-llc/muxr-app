@@ -27,14 +27,18 @@ use muxr::failure::AppFailure;
 use muxr::features::sessions::data::repositories::mock_sessions_repository::{
     SEEDED_DEV_ID, SEEDED_HERDR_ID,
 };
-use muxr::features::sessions::di::{expect_mock_sessions_repository, expect_sessions_repository};
+use muxr::features::sessions::di::{
+    expect_mock_sessions_repository, expect_sessions_repository, refresh_covered_sessions,
+    shell_sessions,
+};
 use muxr::features::sessions::domain::entities::SessionAgent;
 use muxr::features::settings::di::expect_preferences_repository;
 use muxr::features::terminal::data::feeds::grpc_feed::ResumeTarget;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     TEST_FLOATING_PANE_ID, TEST_FLOATING_PANE_TITLE, clear_test_agents, clear_test_tabs,
     clear_verb_log_for_tests, delay_next_list_agents_for_tests, fail_next_list_agents_for_tests,
-    seed_agents, seed_test_floating_overlay, seed_test_union_focus, verb_log_for_tests,
+    hold_next_pane_write_for_tests, seed_agents, seed_test_floating_overlay, seed_test_union_focus,
+    verb_log_for_tests,
 };
 use muxr::features::terminal::di::{SharedTerminalRepository, expect_terminal_repository};
 use muxr::features::terminal::domain::entities::{
@@ -54,12 +58,13 @@ use muxr::routes::{BarAction, app_nav, install_app_router, route_meta};
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
+use tokio::sync::oneshot;
 
 mod support;
 use support::{
     EPSILON, RecScene, added, by_width, center, char_key, drag, frame, frame_at_sized, largest, ms,
-    named_key, node_centers_by_label, node_centers_by_value, node_labels, node_values, pointer,
-    pump_frames, rounded_in, same, serial, setup, tap,
+    named_key, node_centers_by_label, node_centers_by_name, node_centers_by_value, node_labels,
+    node_values, pointer, pump_frames, rounded_in, same, serial, setup, tap,
 };
 
 /// Taller than the default 800×600 so the sheet's own rows never fall below the fold.
@@ -232,8 +237,9 @@ impl Harness {
     }
 
     /// [`Self::in_app`] as a user arrives: the sessions list is up before the terminal covers it.
-    fn over_sessions(session: &str) -> Self {
+    fn over_sessions(session: &str, seed: impl FnOnce()) -> Self {
         let state = MuxrApp.init();
+        seed();
         expect_connection_controller().connect(mock_target());
         app_nav().push("/sessions");
         // A one second list poll, so a test sees the next refresh well inside its deadline.
@@ -259,12 +265,33 @@ impl Harness {
         };
         harness.settle();
         harness.pump_until("the sessions list", |h| {
-            node_labels(&h.root).iter().any(|l| l == OPEN_REVIEWER)
+            node_labels(&h.root).iter().any(|l| l == SESSION_NAME)
         });
-        app_nav().push(&format!("/terminal?session={session}"));
+        // Past the other sessions' agent reads, which move the rows down when they land.
+        harness.pump_for(Duration::from_millis(500));
         harness.settle();
+        harness.attach_from_list(session);
         harness.await_load();
         harness
+    }
+
+    /// Taps the session's row, so the list poll is paused under the terminal as on a phone.
+    fn attach_from_list(&mut self, session: &str) {
+        let name = expect_mock_sessions_repository()
+            .snapshot()
+            .into_iter()
+            .find(|listed| listed.id == session)
+            .expect("a listed session")
+            .name;
+        let row = node_centers_by_name(&self.root, &name)[0];
+        self.tap(row);
+        self.flush();
+        self.pump_until("the terminal", |_| {
+            param("session").as_deref() == Some(session)
+        });
+        self.settle();
+        let list = shell_sessions().expect("the shared list").controller;
+        assert!(!list.list_may_poll(), "the terminal covers the list");
     }
 
     fn frame(&mut self) -> RecScene {
@@ -4293,8 +4320,13 @@ const OPEN_REVIEWER: &str = "Open herdr \u{b7} reviewer";
 const PHONE_WINDOW: (f64, f64) = (402.0, 874.0);
 
 fn phone_terminal() -> Harness {
+    phone_terminal_on(SESSION_ID, || {})
+}
+
+fn phone_terminal_on(session: &str, seed: impl FnOnce()) -> Harness {
     let metrics = support::metrics_at(PHONE_WINDOW.0, PHONE_WINDOW.1);
-    let mut h = support::mount_with_metrics(Some(metrics), || Harness::over_sessions(SESSION_ID));
+    let mut h =
+        support::mount_with_metrics(Some(metrics), || Harness::over_sessions(session, seed));
     // The answer row sits in the live page's bottom chrome.
     h.enter_live();
     h
@@ -4476,10 +4508,7 @@ fn the_working_row_of_the_terminals_sheet_opens_the_grouped_agents_list() {
     h.settle();
     h.pump_until("the sheet", |h| has_label(h, OPEN_REVIEWER));
     h.settle();
-    let working = node_labels(&h.root)
-        .into_iter()
-        .find(|label| label.ends_with("working, show all agents"))
-        .expect("the working row");
+    let working = working_row(&h);
 
     h.tap_label(&working);
     h.flush();
@@ -4523,4 +4552,207 @@ fn open_on_a_card_of_this_session_goes_to_its_tab_and_pane_in_place() {
     });
     assert_eq!(controller.pane_in_front().map(|front| front.id), Some(pane));
     assert_eq!(param("session").as_deref(), Some(SESSION_ID));
+}
+
+/// A phone terminal attached from a list on which no agent waits.
+fn calm_phone_terminal() -> Harness {
+    phone_terminal_on(SESSION_ID, || {
+        expect_mock_sessions_repository().seed_agents_for_tests(SEEDED_HERDR_ID, None);
+    })
+}
+
+fn block_the_herdr_agent() {
+    expect_mock_sessions_repository().seed_agents_for_tests(SEEDED_HERDR_ID, Some(one_blocked()));
+}
+
+#[test]
+fn an_agent_that_blocks_while_the_list_is_covered_gets_the_pill_and_loses_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = calm_phone_terminal();
+    h.pump_for(Duration::from_millis(300));
+    assert!(!has_label(&h, PILL));
+
+    block_the_herdr_agent();
+    h.pump_until("the pill", |h| has_label(h, PILL));
+
+    expect_mock_sessions_repository().seed_agents_for_tests(SEEDED_HERDR_ID, None);
+    h.pump_until("the pill to leave", |h| !has_label(h, PILL));
+}
+
+#[test]
+fn an_answer_row_comes_and_goes_with_its_agent_while_the_list_is_covered() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = calm_phone_terminal();
+    h.pump_for(Duration::from_millis(300));
+    assert!(!has_label(&h, "Send 1"));
+
+    block_the_pane_on_screen();
+    h.pump_until("the answer row", |h| has_label(h, "Send 1"));
+
+    let sessions = expect_mock_sessions_repository();
+    sessions.seed_agent_rows_for_tests(SESSION_ID, Vec::new());
+    sessions.seed_agents_for_tests(SESSION_ID, None);
+    h.pump_until("the row to leave", |h| !has_label(h, "Send 1"));
+}
+
+#[test]
+fn a_covered_refresh_leaves_a_list_poll_in_flight_its_claim() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = phone_terminal();
+    let list = shell_sessions().expect("the shared list");
+    let claim = |list: &muxr::features::sessions::di::ShellSessions| {
+        list.controller.set_poll_while_covered(true);
+        let claimed = list.controller.take_poll_tick();
+        list.controller.set_poll_while_covered(false);
+        claimed
+    };
+    h.pump_until("the gate to be free", |_| claim(&list));
+
+    current_thread().block_on(refresh_covered_sessions(&list));
+    h.pump_for(Duration::from_millis(1_500));
+    assert!(!claim(&list), "the claim is still held");
+}
+
+/// Away from the page, as a redirect takes it, whatever is open over it.
+fn leave_the_terminal(h: &mut Harness) {
+    app_nav().go("/sessions");
+    h.flush();
+    assert!(
+        app_nav().on_sessions(),
+        "{:?}",
+        app_nav().inner_stack_for_tests()
+    );
+}
+
+/// A pane write on its way when the terminal is left.
+fn leave_with_the_write_held(h: &mut Harness, release: oneshot::Sender<()>) {
+    h.pump_until("the write", |_| !pane_writes().is_empty());
+    leave_the_terminal(h);
+    let depth = h.depth();
+    app_toasts().clear();
+    release.send(()).expect("the write is waiting");
+    h.pump_for(Duration::from_millis(500));
+    assert_eq!(pane_writes().len(), 1);
+    assert_eq!(h.depth(), depth, "nothing opened");
+    assert!(app_nav().on_sessions());
+    assert_eq!(app_toasts().pending_untracked(), Vec::<String>::new());
+}
+
+#[test]
+fn an_answer_row_reply_that_lands_after_the_terminal_left_does_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = phone_terminal();
+    block_the_pane_on_screen();
+    h.pump_until("the answer row", |h| has_label(h, "Send 1"));
+    clear_verb_log_for_tests();
+    let release = hold_next_pane_write_for_tests();
+    h.tap_label("Send 1");
+    leave_with_the_write_held(&mut h, release);
+}
+
+fn open_needs_you(h: &mut Harness) {
+    h.pump_until("the pill", |h| has_label(h, PILL));
+    h.tap_label(PILL);
+    h.settle();
+    h.pump_until("the sheet", |h| has_label(h, OPEN_REVIEWER));
+    h.settle();
+}
+
+#[test]
+fn a_sheet_reply_that_lands_after_the_terminal_left_does_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = phone_terminal();
+    open_needs_you(&mut h);
+    clear_verb_log_for_tests();
+    let release = hold_next_pane_write_for_tests();
+    h.tap_label("Send 1");
+    leave_with_the_write_held(&mut h, release);
+    assert!(!h.shows(SHEET_HINT), "the sheet left with its page");
+}
+
+/// Taps `label` on the sheet and leaves the terminal before the sheet has finished closing.
+fn tap_then_leave(h: &mut Harness, label: &str) {
+    h.tap_label(label);
+    leave_the_terminal(h);
+    h.pump_for(2 * CLOSE_DELAY);
+    h.flush();
+}
+
+#[test]
+fn an_open_that_lands_after_the_terminal_left_does_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = phone_terminal();
+    let rest = h.depth();
+    open_needs_you(&mut h);
+    tap_then_leave(&mut h, OPEN_REVIEWER);
+    assert!(app_nav().on_sessions(), "no terminal opened");
+    assert_eq!(h.depth(), rest);
+    assert!(!h.shows(SHEET_HINT));
+}
+
+#[test]
+fn a_working_row_that_lands_after_the_terminal_left_opens_no_list() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = phone_terminal();
+    let rest = h.depth();
+    open_needs_you(&mut h);
+    let working = working_row(&h);
+    tap_then_leave(&mut h, &working);
+    assert_eq!(h.depth(), rest, "labels: {:?}", node_labels(&h.root));
+    assert!(!h.shows(SHEET_HINT));
+}
+
+fn working_row(h: &Harness) -> String {
+    node_labels(&h.root)
+        .into_iter()
+        .find(|label| label.ends_with("working, show all agents"))
+        .expect("the working row")
+}
+
+#[test]
+fn open_on_an_agent_in_another_space_attaches_at_its_space_tab_and_pane() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = phone_terminal_on(SEEDED_HERDR_ID, || {});
+    let shown = |controller: &TerminalController| {
+        let spaces = controller.spaces.get_untracked();
+        spaces
+            .into_iter()
+            .find(|space| space.selected)
+            .map(|s| s.id)
+    };
+    let first = debug_controller().expect("mounted");
+    assert_eq!(shown(&first).as_deref(), Some("forgekit"));
+    // The mock has no lines for `worker`, so the landing tab is `logs`; its second pane is the
+    // one a plain switch to the space would not focus.
+    let mut row = blocked_row(11, 0);
+    row.space_id = Some("zelli_mobile".to_string());
+    row.space_name = Some("zelli_mobile".to_string());
+    row.tab_name = "logs".to_string();
+    expect_mock_sessions_repository().seed_agent_rows_for_tests(SEEDED_HERDR_ID, vec![row]);
+
+    let open = "Open herdr \u{b7} logs";
+    h.pump_for(Duration::from_millis(2_000));
+    h.tap_label(PILL);
+    h.settle();
+    h.pump_until("the card", |h| has_label(h, open));
+    h.settle();
+    h.tap_label(open);
+    h.flush();
+    h.pump_until("the other space's tab", |_| {
+        debug_controller().is_some_and(|controller| {
+            shown(&controller).as_deref() == Some("zelli_mobile")
+                && controller.active_tab.get_untracked() == "logs"
+                && controller.pane_in_front().map(|pane| pane.id) == Some(11)
+        })
+    });
+    assert_eq!(param("session").as_deref(), Some(SEEDED_HERDR_ID));
+    assert_eq!(param("space").as_deref(), Some("zelli_mobile"));
 }
