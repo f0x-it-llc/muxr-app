@@ -270,7 +270,7 @@ impl AttentionController {
     }
 
     /// Drops what is held for sessions that no longer block and for blocks that left the list; a
-    /// session whose rows are not known yet keeps its taken replies.
+    /// session whose rows are not known yet, or are older than the reply, keeps its taken replies.
     fn forget_gone(&self, controller: &SessionsController, blocking: &HashSet<String>) {
         lock(&self.fetched).retain(|id, _| blocking.contains(id));
         let calm = |map: &Rows| map.keys().any(|id| !blocking.contains(id));
@@ -282,7 +282,7 @@ impl AttentionController {
             return;
         };
         let listed = |request: &PeekRequest| match rows.get(&request.session) {
-            Some(rows) => rows.iter().any(|agent| request.is_block_of(agent)),
+            Some(rows) => rows.iter().any(|agent| request.is_or_precedes(agent)),
             None => blocking.contains(&request.session),
         };
         let stale = |taken: &HashSet<PeekRequest>| !taken.iter().all(listed);

@@ -365,6 +365,19 @@ fn palette_items(sections: &[Section]) -> Vec<PaletteItem> {
         .collect()
 }
 
+/// The pinned row as the list has it now, so a pin follows its agent into a new block; `None`
+/// once nothing lists it.
+fn current_row(input: &SwitcherInput<'_>, rows: &[Row], pin: &Row) -> Option<Row> {
+    let same = |row: &&Row| row.target == pin.target;
+    rows.iter().find(same).cloned().or_else(|| {
+        let all = build(input, "");
+        all.iter()
+            .flat_map(|section| section.rows.iter())
+            .find(same)
+            .cloned()
+    })
+}
+
 fn palette(
     ui: &SwitcherUi,
     runner: &Rc<Runner>,
@@ -392,12 +405,20 @@ fn palette(
     let highlight = ui.highlight.get().min(rows.len().saturating_sub(1));
     let attention = expect_attention_controller();
     let pinned = ui.pinned.get();
-    let shown = pinned.clone().or_else(|| rows.get(highlight).cloned());
+    let current = pinned
+        .as_ref()
+        .and_then(|pin| current_row(&input, &rows, pin));
+    let unlisted = pinned.is_some() && current.is_none();
+    let shown = current
+        .or_else(|| pinned.clone())
+        .or_else(|| rows.get(highlight).cloned());
     let mut peek = shown
         .as_ref()
         .and_then(|row| row.peek(data.read_write, &[]));
     if let Some(peek) = &mut peek
-        && (attention.reply_failed(&peek.request) || attention.reply_taken(&peek.request))
+        && (unlisted
+            || attention.reply_failed(&peek.request)
+            || attention.reply_taken(&peek.request))
     {
         peek.quick_replies.clear();
     }

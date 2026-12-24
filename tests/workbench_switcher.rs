@@ -540,6 +540,37 @@ fn the_blocked_agent_blocks_again() -> Arc<SessionsController> {
 }
 
 #[test]
+fn a_pinned_agent_that_blocks_again_reads_its_pane_and_takes_a_reply() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    h.open();
+    h.pump_for(SETTLE);
+    let alt = Modifiers {
+        alt: true,
+        ..plain()
+    };
+    h.key(Key::Named(NamedKey::Enter), alt);
+    assert!(h.shown(UNPIN_LABEL), "pinned");
+    assert_eq!(pane_text_in_calls_for_tests(), 1);
+    app_toasts().clear();
+
+    let controller = the_blocked_agent_blocks_again();
+    spawn_local(async move { controller.refresh_agents().await });
+    h.pump_until("the new block's read", |_| {
+        pane_text_in_calls_for_tests() == 2
+    });
+    assert!(h.shown(UNPIN_LABEL), "still pinned");
+    h.tap_label("send 1");
+    h.pump_until("the write", |_| !verbs("write_to_pane").is_empty());
+    assert_eq!(
+        verbs("write_to_pane"),
+        ["write_to_pane:herdr:herdr:0:false:31"]
+    );
+    assert!(app_toasts().pending_untracked().is_empty(), "not refused");
+}
+
+#[test]
 fn a_reply_to_a_block_that_was_replaced_sends_nothing() {
     let _g = serial();
     let _ambient = setup();

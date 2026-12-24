@@ -26,6 +26,13 @@ impl PeekRequest {
             && agent.status == AgentStatus::Blocked
             && Some(agent.change_seq) == self.change_seq
     }
+
+    /// Whether `agent` is in this block, or is a row from before it: neither says the block ended.
+    pub fn is_or_precedes(&self, agent: &SessionAgent) -> bool {
+        self.is_block_of(agent)
+            || (agent.pane_id == self.pane
+                && self.change_seq.is_some_and(|seq| agent.change_seq < seq))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

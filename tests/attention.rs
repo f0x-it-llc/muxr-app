@@ -462,6 +462,31 @@ fn a_taken_reply_is_forgotten_with_its_block() {
 }
 
 #[test]
+fn rows_older_than_a_taken_reply_do_not_forget_it() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9)]);
+    let request = rig.waiting()[0].peek_request();
+    rig.attention.reply(&rig.waiting()[0], QuickReply::ONE);
+    rig.pump_until("the reply taken", |rig| rig.attention.reply_taken(&request));
+    serve(vec![at(7, 8)]);
+    rig.poll();
+    rig.pump_for(Duration::from_millis(50));
+    rig.attention.refresh(&rig.sessions.controller);
+    rig.pump_for(Duration::from_millis(200));
+    assert!(
+        rig.attention.reply_taken(&request),
+        "an older row is no news"
+    );
+    serve(vec![at(7, 10)]);
+    rig.poll();
+    rig.pump_for(Duration::from_millis(50));
+    rig.attention.refresh(&rig.sessions.controller);
+    rig.pump_until("the block forgotten", |rig| {
+        !rig.attention.reply_taken(&request)
+    });
+}
+
+#[test]
 fn a_failed_write_leaves_its_block_answerable_after_the_window() {
     let _g = serial();
     let rig = serving(vec![at(7, 9)]);
