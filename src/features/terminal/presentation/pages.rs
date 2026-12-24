@@ -1058,7 +1058,6 @@ impl Component for TerminalScreen {
     }
 }
 
-/// Deferred a tick, out of the build or layout that asked.
 /// The terminal's inset inside the phone page.
 const PHONE_GRID_PAD: f64 = 8.0;
 /// The terminal stays readable under a link band.
@@ -1182,6 +1181,7 @@ fn phone_page(
     container(inset).fill(ink.card)
 }
 
+/// Deferred a tick, out of the build or layout that asked.
 fn bump(signal: RwSignal<u64>) {
     spawn_local(async move {
         if let Some(count) = signal.try_get_untracked() {
