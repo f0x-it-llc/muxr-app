@@ -20,7 +20,9 @@ use muxr::connection::CAP_SIGNALS_EXTENDED;
 use muxr::connection::{CAP_HOST_VITALS, ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::failure::AppFailure;
 use muxr::features::monitor::di::{docked_process, stage_host};
-use muxr::features::monitor::di::{expect_mock_monitor_repository, expect_monitor_controller};
+use muxr::features::monitor::di::{
+    expect_mock_monitor_repository, expect_monitor_controller, expect_vitals_summary,
+};
 use muxr::features::monitor::domain::entities::{
     DiskVolume, HistoryRange, HostInfo, LoadAverage, Memory, NetInterface, ProcessQuery,
     ProcessRow, ProcessSignal, ProcessSnapshot, ProcessSort, ProcessState, Temperature,
@@ -71,7 +73,7 @@ use support::set_workbench;
 use support::{
     char_key, metrics_at, node_by_label, node_center_by_label, node_center_by_role,
     node_centers_by_label, node_centers_by_value, node_labels, node_roles, node_values, serial,
-    settle_sized, setup, tap,
+    server_title, settle_sized, setup, tap,
 };
 
 const HOST: &str = "mock.example";
@@ -252,6 +254,15 @@ impl Harness {
         }
     }
 
+    /// Told by Sessions' own bar: the phone's server button, the tablet's brand.
+    fn on_sessions(&self) -> bool {
+        if self.size.width < 600.0 {
+            self.shows(&server_title(HOST))
+        } else {
+            self.shows(BRAND)
+        }
+    }
+
     fn texts(&self) -> Vec<String> {
         let mut texts = node_labels(&self.root);
         texts.extend(node_values(&self.root));
@@ -340,7 +351,7 @@ fn a_free_mount_lands_on_sessions_with_the_upgrade_sheet_and_opens_no_stream(lay
     h.tap("Not now");
 
     assert!(
-        h.shows(BRAND),
+        h.on_sessions(),
         "{layout:?}: Sessions is underneath: {:?}",
         h.texts()
     );
@@ -745,7 +756,7 @@ fn a_retry_that_answers_free_redirects_once(layout: Layout) {
     assert_eq!(sheets, 1, "{layout:?}: one sheet");
     h.tap("Not now");
 
-    assert!(h.shows(BRAND), "{layout:?}: Sessions is underneath");
+    assert!(h.on_sessions(), "{layout:?}: Sessions is underneath");
     assert!(!h.shows(BACK), "{layout:?}");
     assert!(!h.shows(SHEET_TITLE), "{layout:?}");
     assert_eq!(full_opens(), 0, "{layout:?}");
@@ -768,7 +779,7 @@ fn a_revocation_while_mounted_redirects_to_sessions(layout: Layout) {
     h.tap("Not now");
 
     assert!(
-        h.shows(BRAND),
+        h.on_sessions(),
         "{layout:?}: Sessions is underneath: {:?}",
         h.texts()
     );
@@ -797,10 +808,78 @@ fn leaving_while_deciding_never_redirects_later(layout: Layout) {
 
     assert!(!h.shows(SHEET_TITLE), "{layout:?}: {:?}", h.texts());
     assert!(!h.shows(UNVERIFIED_TITLE), "{layout:?}");
-    assert!(h.shows(BRAND), "{layout:?}");
+    assert!(h.on_sessions(), "{layout:?}");
 }
 
 both_layouts!(leaving_while_deciding_never_redirects_later);
+
+/// A sample at `disk`, `memory` and `cpu` percent, the disk on `/data`.
+fn loaded_sample(disk: u64, memory: u64, cpu: f32) -> VitalsSample {
+    VitalsSample {
+        cpu_percent: cpu,
+        memory: Memory {
+            total: 100 * GIB,
+            used: memory * GIB,
+            ..Memory::default()
+        },
+        disks: vec![
+            DiskVolume {
+                mount: "/".to_string(),
+                total_bytes: 100 * GIB,
+                used_bytes: 40 * GIB,
+                ..DiskVolume::default()
+            },
+            DiskVolume {
+                mount: "/data".to_string(),
+                total_bytes: 100 * GIB,
+                used_bytes: disk * GIB,
+                ..DiskVolume::default()
+            },
+        ],
+        ..VitalsSample::default()
+    }
+}
+
+fn a_critical_summary_names_the_disk_then_the_memory_then_the_cpu(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(layout);
+    let summary = expect_vitals_summary();
+    h.until("the seeded summary", |_| {
+        summary.summary.get_untracked().is_some()
+    });
+    let titles = ["/data is 87% full", "Memory is 85% used", "CPU is at 97%"];
+
+    for (disk, memory, cpu, wanted) in [
+        (87, 91, 97.0, Some(titles[0])),
+        (84, 85, 97.0, Some(titles[1])),
+        (84, 84, 97.0, Some(titles[2])),
+        (84, 84, 84.0, None),
+    ] {
+        expect_mock_monitor_repository().push_sample(loaded_sample(disk, memory, cpu));
+        h.until("the pushed sample", |_| {
+            let summary = summary.summary.get_untracked();
+            summary.is_some_and(|summary| {
+                summary.cpu_percent == cpu && summary.memory_used_fraction == memory as f32 / 100.0
+            })
+        });
+        h.settle();
+        let shown: Vec<_> = titles.into_iter().filter(|t| h.shows(t)).collect();
+        let row = format!("cpu {cpu:.0} percent, memory {memory} percent, disk {disk} percent");
+        match layout {
+            Layout::Compact => {
+                assert_eq!(shown, Vec::from_iter(wanted), "{:?}", h.texts());
+                assert!(!h.shows("Server vitals"), "{:?}", h.texts());
+            }
+            _ => {
+                assert!(shown.is_empty(), "{shown:?}");
+                assert!(h.shows("Server vitals") && h.shows(&row), "{:?}", h.texts());
+            }
+        }
+    }
+}
+
+both_layouts!(a_critical_summary_names_the_disk_then_the_memory_then_the_cpu);
 
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
@@ -1137,7 +1216,7 @@ fn the_row_stream_runs_only_while_the_overview_is_on_top() {
 
     let drops = mock.watch_drops();
     h.tap(BACK);
-    h.until("sessions", |h| h.shows(BRAND));
+    h.until("sessions", Harness::on_sessions);
     assert_eq!(mock.watch_drops(), drops + 2, "the vitals and the rows");
     assert_eq!(mock.process_opens().len(), 2, "nothing reopened");
     assert!(mock.open_watches() <= 1, "at most the sessions summary");
@@ -1314,7 +1393,7 @@ fn the_cpu_route_shares_one_full_stream_its_interval_and_its_pause_with_the_over
     h.until("the resume", |h| h.shows(LIVE_5S));
     let resumed = full_opens();
     h.tap(BACK);
-    h.until("sessions", |h| h.shows(BRAND));
+    h.until("sessions", Harness::on_sessions);
     assert!(mock.open_watches() <= 1, "at most the sessions summary");
     assert_eq!(full_opens(), resumed, "nothing reopened after leaving");
 }
@@ -2344,7 +2423,7 @@ fn leaving_every_monitor_route_closes_every_monitor_stream(layout: Layout) {
     let (screens, lists) = (full_opens(), mock.process_opens().len());
 
     h.tap(BACK);
-    h.until("sessions", |h| h.shows(BRAND));
+    h.until("sessions", Harness::on_sessions);
     h.until("only the sessions streams", |_| {
         expect_mock_monitor_repository().open_watches() == sessions
     });
@@ -3025,4 +3104,29 @@ fn a_docked_process_becomes_the_sheet_on_the_phone_and_docks_again_on_the_way_ba
         !h.shows_prefix("pid 48213 \u{b7} parent"),
         "the sheet is gone"
     );
+}
+
+#[test]
+fn the_server_sheets_monitor_row_summarises_a_sample_and_opens_the_monitor() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(Layout::Compact);
+    h.until("a sample", |_| {
+        muxr::features::monitor::di::expect_vitals_summary()
+            .summary
+            .get_untracked()
+            .is_some()
+    });
+    h.tap(&server_title(HOST));
+    let row = h
+        .texts()
+        .into_iter()
+        .find(|t| t.starts_with("Monitor, "))
+        .unwrap_or_else(|| panic!("{:?}", h.texts()));
+    for part in ["cpu ", " \u{b7} mem ", " \u{b7} disk "] {
+        assert!(row.contains(part) && row.ends_with('%'), "{row:?}");
+    }
+    h.tap(&row);
+    h.until("the monitor", |h| h.shows(MENU_BUTTON));
+    assert!(h.shows(BACK) && !h.shows(&row), "{:?}", h.texts());
 }

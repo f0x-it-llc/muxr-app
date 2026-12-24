@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use frust::{
-    CrossAxisAlignment, EdgeInsets, NavigatorController, Padding, PopResult, View, column,
-    request_repaint, safe_area,
+    ConstrainedBox, CrossAxisAlignment, EdgeInsets, NavigatorController, Padding, PopResult,
+    SizedBox, View, WindowMetrics, column, request_repaint, safe_area, scroll_view, use_context,
 };
 use frust_glyph::{GlyphSheetHandle, glyph_sheet, show_glyph_sheet};
 
@@ -11,10 +11,28 @@ pub use super::SheetHandle;
 
 pub const SCRIM_ALPHA: f32 = 0.6;
 const PANEL_PAD: f64 = 20.0;
+/// Glyph's drag-handle strip above the content, which its sheet does not count against the status bar.
+const HANDLE_STRIP: f64 = 44.0;
 
 pub fn show_sheet<State: 'static, V: View<State>>(
     nav: &NavigatorController<State>,
     build_body: impl Fn(&SheetHandle) -> V + 'static,
+) {
+    show_padded(nav, move |sheet| sheet_content(build_body(sheet)));
+}
+
+/// [`show_sheet`] for a body of any height: the sheet is as tall as the body, and the body scrolls
+/// once it outgrows the room between the status bar and the keyboard.
+pub fn show_scroll_sheet<State: 'static, V: View<State>>(
+    nav: &NavigatorController<State>,
+    build_body: impl Fn(&SheetHandle) -> V + 'static,
+) {
+    show_padded(nav, move |sheet| scroll_content(build_body(sheet)));
+}
+
+fn show_padded<State: 'static, V: View<State>>(
+    nav: &NavigatorController<State>,
+    build_content: impl Fn(&SheetHandle) -> V + 'static,
 ) {
     let glyph_handle: Rc<RefCell<Option<GlyphSheetHandle>>> = Rc::new(RefCell::new(None));
     let close_cell = Rc::clone(&glyph_handle);
@@ -31,7 +49,7 @@ pub fn show_sheet<State: 'static, V: View<State>>(
     let handle = show_glyph_sheet(
         nav,
         move || {
-            glyph_sheet(sheet_content(build_body(&body_sheet))).on_close({
+            glyph_sheet(build_content(&body_sheet)).on_close({
                 let sheet = close_then_sheet.clone();
                 move || sheet.run_pending()
             })
@@ -41,14 +59,30 @@ pub fn show_sheet<State: 'static, V: View<State>>(
     *glyph_handle.borrow_mut() = Some(handle);
 }
 
+const PANEL_INSETS: EdgeInsets = EdgeInsets {
+    left: PANEL_PAD,
+    top: 0.0,
+    right: PANEL_PAD,
+    bottom: PANEL_PAD,
+};
+
+fn scroll_content<State: 'static, V: View<State>>(body: V) -> impl View<State> {
+    let room = use_context::<WindowMetrics>().map_or(f64::INFINITY, |metrics| {
+        (metrics.size.height - metrics.insets.view_padding.top - HANDLE_STRIP).max(0.0)
+    });
+    let scroller =
+        SizedBox::<State>(Some(f64::INFINITY), None).child(scroll_view(body).shrink_wrap(true));
+    let padded = safe_area(Padding(PANEL_INSETS, scroller))
+        .top(false)
+        .left(false)
+        .right(false)
+        .keyboard(true);
+    ConstrainedBox().max_height(room).child(padded)
+}
+
 fn sheet_content<State: 'static, V: View<State>>(body: V) -> impl View<State> {
     safe_area(Padding(
-        EdgeInsets {
-            left: PANEL_PAD,
-            top: 0.0,
-            right: PANEL_PAD,
-            bottom: PANEL_PAD,
-        },
+        PANEL_INSETS,
         column().child(body).cross_axis(CrossAxisAlignment::Stretch),
     ))
     .top(false)

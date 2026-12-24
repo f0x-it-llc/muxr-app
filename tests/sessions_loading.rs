@@ -32,8 +32,8 @@ use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    char_key, node_centers_by_value, node_labels, node_values, pointer, pump_frames, serial, setup,
-    surface, tap,
+    char_key, node_centers_by_name, node_labels, node_values, pointer, pump_frames, serial, setup,
+    shown_names, surface, tap,
 };
 
 const SURFACE: Size = Size::new(340.0, 650.0);
@@ -628,14 +628,14 @@ fn a_settle_inside_the_offset_window_measures_the_landing_from_the_gate() {
 }
 
 const SEEDED: [&str; 5] = ["dev", "jumping-peach", "herdr", "ops", "api server"];
-const BAND_COPIES: [usize; 5] = [1, 1, 2, 1, 1];
+const BAND_COPIES: [usize; 5] = [1; 5];
 const PUMP_DEADLINE: Duration = Duration::from_secs(5);
-const BAND_PIECES: usize = SEEDED.len() + 1;
+const BAND_PIECES: usize = 1;
 const BAND_LANDED_MS: f64 =
     MIN_DENSE_MS + ASSEMBLY_OFFSET_MS + PIECE_DELAYS_MS[BAND_PIECES - 1] + PIECE_IN_MS;
 const FOURTH_NAME: &str = "late-arrival";
 /// A churned session's roll-up: a field the overlay is not keyed on, visible on a phone row.
-const CHURNED_AGENTS: &str = "1 agent, working";
+const CHURNED_AGENTS: &str = "1 agent working";
 const CHURNED_ID: &str = "tmux:ops";
 
 /// The glyph ids a session row's name paints: colour and size change no id, so the theme's
@@ -819,7 +819,7 @@ impl Band {
     }
 
     fn showing_seeded_names(&self) -> bool {
-        let values = node_values(&self.root);
+        let values = shown_names(&self.root);
         SEEDED.iter().all(|name| values.iter().any(|v| v == name))
     }
 
@@ -842,7 +842,7 @@ impl Band {
     }
 
     fn center_of(&self, value: &str) -> Point {
-        node_centers_by_value(&self.root, value)
+        node_centers_by_name(&self.root, value)
             .first()
             .copied()
             .unwrap_or_else(|| {

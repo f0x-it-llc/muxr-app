@@ -15,11 +15,10 @@ use muxr::routes::{app_nav, sessions_back_signal};
 use muxr::{AppState, MuxrApp};
 
 mod support;
-use support::{node_labels, node_roles, node_values, serial, settle, setup};
+use support::{node_labels, node_roles, serial, server_title, settle, setup};
 
 const HOST: &str = "mock.example";
 const PORT: u16 = 7777;
-const BRAND: &str = "muxr";
 const BACK: &str = "Back";
 
 fn mock_target() -> ConnectTarget {
@@ -109,10 +108,6 @@ impl Harness {
     fn labels(&self) -> Vec<String> {
         node_labels(&self.root)
     }
-
-    fn values(&self) -> Vec<String> {
-        node_values(&self.root)
-    }
 }
 
 fn connected() -> bool {
@@ -142,14 +137,9 @@ fn assert_landed_fresh(h: &Harness) {
     assert_eq!(h.depth(), 2, "the shell page is on the outer stack");
     assert!(h.has_bar(), "…with its bar: {:?}", node_roles(&h.root));
     assert!(
-        h.labels().iter().any(|l| l == HOST),
+        h.labels().contains(&server_title(HOST)),
         "…titled with the connected host: {:?}",
         h.labels()
-    );
-    assert!(
-        h.values().iter().any(|v| v == BRAND),
-        "…wearing the brand: {:?}",
-        h.values()
     );
     assert!(
         !h.labels().iter().any(|l| l == BACK),

@@ -16,7 +16,9 @@ use super::data::{MockLastSeenStore, PrefsLastSeenStore};
 use super::domain::entities::{LastSeen, SeenServer, ServerFace, SessionGlimpse, faces_for};
 use super::domain::repositories::LastSeenStore;
 use super::presentation::controller::install_landing;
-pub use super::presentation::controller::{ServersSwitcherController, SwitchGate};
+pub use super::presentation::controller::{
+    ReconnectBanner, ServersSwitcherController, SwitchGate, update_notice_text,
+};
 pub use super::presentation::widgets::faces::last_seen_label;
 pub use super::presentation::widgets::strip_tile::{STRIP_WIDTH, strip_tile, strip_tile_label};
 use crate::AppState;
@@ -436,6 +438,19 @@ pub fn strip_gate(
     nav: &crate::routes::Nav,
 ) -> SwitchGate {
     SwitchGate::standard(overlays, &expect_pro_controller(), nav)
+}
+
+/// [`strip_gate`] for the phone home's list and server sheet, which are no stage: an unlock's
+/// retry runs while `/sessions` is still the phone's page.
+pub fn phone_gate(
+    overlays: &NavigatorController<AppState>,
+    nav: &crate::routes::Nav,
+) -> SwitchGate {
+    let home = nav.clone();
+    SwitchGate {
+        home_here: Some(Rc::new(move || home.on_sessions())),
+        ..strip_gate(overlays, nav)
+    }
 }
 
 /// The free tier's Monitor mode opens the same upgrade sheet the vitals teaser does.

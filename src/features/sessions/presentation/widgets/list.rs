@@ -1,12 +1,12 @@
-//! The list's sections of backend groups, shared by the phone list and the Tablet master column,
-//! the empty state's create entry point, the failed-load Retry and the [`master_detail`] row.
+//! The Tablet master column's sections of backend groups and the [`master_detail`] row, with the
+//! empty and failed-load states the phone's home list shares.
 
 use frust::{
     Align, Alignment, AnyView, Axis, ButtonStyle, CrossAxisAlignment, EdgeInsets, FlexView,
     Padding, SizedBox, View, any, button, colored_box, container, flexible, inflexible, row,
     safe_area, text,
 };
-use frust_glyph::empty_state;
+use frust_glyph::{EmptyStateView, empty_state};
 
 use crate::features::sessions::domain::entities::{Session, SessionBackend};
 use crate::features::sessions::domain::groups::group_by_backend;
@@ -33,9 +33,7 @@ const COLUMN_PAD_Y: f64 = spacing::LG;
 const COLUMN_GAP: f64 = spacing::SM;
 
 /// One muted line under the list until the first load settles; nothing here is pressable.
-pub(in crate::features::sessions::presentation) fn loading_view(
-    colors: &Palette,
-) -> impl View<SessionsState> {
+fn loading_view(colors: &Palette) -> impl View<SessionsState> {
     let theme = active_theme();
     Padding(
         EdgeInsets::all(LOADING_PAD),
@@ -61,30 +59,9 @@ fn sessions_summary(count: usize) -> String {
     }
 }
 
-/// The phone list's pieces in stagger order: one per section, then [`loading_view`] until the first
-/// load settles. A server with no backend and no session keeps the full-screen [`empty_view`]; a failed
-/// first load is the Retry state instead.
-pub(in crate::features::sessions::presentation) fn compact_list_pieces(
-    sessions: &[Session],
-    available: &[SessionBackend],
-    phase: LoadPhase,
-    read_only: bool,
-    collapsed: &[SessionBackend],
-    colors: &Palette,
-) -> Vec<AnyView<SessionsState>> // erasure: keep accumulator into Vec<AnyView>
-{
-    grouped_pieces(
-        sessions,
-        available,
-        phase,
-        read_only,
-        collapsed,
-        ListMode::Phone,
-        colors,
-    )
-}
-
-/// The phone list's pieces with rows that select instead of attaching, `selected` marked.
+/// The Tablet column's pieces in stagger order: one per section, then [`loading_view`] until the
+/// first load settles; `selected` marks its row. A server with no backend and no session keeps the
+/// full-screen [`empty_view`]; a failed first load is the Retry state instead.
 pub(in crate::features::sessions::presentation) fn tablet_list_pieces(
     sessions: &[Session],
     available: &[SessionBackend],
@@ -92,27 +69,6 @@ pub(in crate::features::sessions::presentation) fn tablet_list_pieces(
     read_only: bool,
     collapsed: &[SessionBackend],
     selected: Option<&str>,
-    colors: &Palette,
-) -> Vec<AnyView<SessionsState>> // erasure: keep accumulator into Vec<AnyView>
-{
-    grouped_pieces(
-        sessions,
-        available,
-        phase,
-        read_only,
-        collapsed,
-        ListMode::Tablet { selected },
-        colors,
-    )
-}
-
-fn grouped_pieces(
-    sessions: &[Session],
-    available: &[SessionBackend],
-    phase: LoadPhase,
-    read_only: bool,
-    collapsed: &[SessionBackend],
-    mode: ListMode<'_>,
     colors: &Palette,
 ) -> Vec<AnyView<SessionsState>> // erasure: keep accumulator into Vec<AnyView>
 {
@@ -124,12 +80,16 @@ fn grouped_pieces(
             return vec![any(loading_view(colors))];
         }
         if available.is_empty() {
-            let creatable = pages::default_backend(available).is_some();
-            return vec![any(empty_view(read_only, creatable))];
+            return vec![any(empty_view(read_only))];
         }
     }
     let sections = [multiplexers(
-        sessions, available, read_only, collapsed, mode, colors,
+        sessions,
+        available,
+        read_only,
+        collapsed,
+        ListMode::Tablet { selected },
+        colors,
     )];
     let mut pieces: Vec<AnyView<SessionsState>> = sections
         .into_iter()
@@ -222,7 +182,7 @@ pub(in crate::features::sessions::presentation) fn master_detail(
     safe_area(body).top(false)
 }
 
-fn failed_view() -> impl View<SessionsState> {
+pub(super) fn failed_view() -> impl View<SessionsState> {
     empty_state(
         "Couldn't load sessions",
         "Connection problem \u{2014} please try again.",
@@ -236,33 +196,35 @@ fn failed_view() -> impl View<SessionsState> {
     )
 }
 
-/// `read_only` turns the action ghost and inert; with no group behind it, a create takes the page's
-/// default backend, and with no creatable backend there is no action.
-pub(in crate::features::sessions::presentation) fn empty_view(
+fn empty_view(read_only: bool) -> impl View<SessionsState> {
+    no_sessions().action(create_button(
+        format!("{NEW_SESSION_PLUS} {NEW_SESSION_LABEL}"),
+        read_only,
+        pages::open_create_dialog,
+    ))
+}
+
+pub(super) fn no_sessions() -> EmptyStateView<SessionsState> {
+    empty_state("No sessions", "Create one to start working on this server.").glyph("\u{25a3}")
+}
+
+/// The empty state's action; `read_only` turns it ghost and inert.
+pub(super) fn create_button(
+    label: impl Into<String>,
     read_only: bool,
-    creatable: bool,
+    on_create: fn(&mut SessionsState),
 ) -> impl View<SessionsState> {
     let style = if read_only {
         ButtonStyle::Ghost
     } else {
         ButtonStyle::Primary
     };
-    let empty =
-        empty_state("No sessions", "Create one to start working on this server.").glyph("\u{25a3}");
-    if !creatable {
-        return empty;
-    }
-    empty.action(
-        button(
-            format!("{NEW_SESSION_PLUS} {NEW_SESSION_LABEL}"),
-            move |state: &mut SessionsState| {
-                if !read_only {
-                    pages::open_create_dialog(state);
-                }
-            },
-        )
-        .style(style),
-    )
+    button(label.into(), move |state: &mut SessionsState| {
+        if !read_only {
+            on_create(state);
+        }
+    })
+    .style(style)
 }
 
 #[cfg(test)]

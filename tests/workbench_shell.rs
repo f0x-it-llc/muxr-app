@@ -341,9 +341,12 @@ fn assert_frameless(h: &Harness) {
 
 fn assert_shell_tree(h: &Harness) {
     assert!(h.has_bar(), "the app bar: {:?}", node_roles(&h.root));
-    assert!(
-        h.has_label(SWITCHER_FAB_LABEL),
-        "the switcher FAB on /sessions: {:?}",
+    let phone = h.size.width <= PHONE.width;
+    let title = support::server_title("mock.example");
+    assert_eq!(
+        (h.has_label(SWITCHER_FAB_LABEL), h.has_label(&title)),
+        (!phone, phone),
+        "the switcher FAB on a tablet, the server title on a phone: {:?}",
         h.labels()
     );
     assert!(

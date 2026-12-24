@@ -1,8 +1,9 @@
-//! The agents dialog: one session's agents, most urgent first, under its roll-up pills; it stays open
-//! while the session is live and closes once it is gone. While open that session is the agents target;
-//! every way it closes hands the target back. A choice pops with a result, so the attach runs after.
+//! The agents: the tablet's dialog over one session's, and the phone's sheet, which groups one
+//! session's or every session's by state. Over one session they close once it is gone, and while open
+//! it is the agents target; every way they close hands the target back.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -10,22 +11,27 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use frust::authoring::text::{FontWeight, TextOverflow, TextStyle};
 use frust::{
     Align, Alignment, ButtonStyle, Component, ConstrainedBox, CrossAxisAlignment, Either,
-    EitherOf3, GestureDetector, Get, NavigatorController, PopResult, SizedBox, View, WindowMetrics,
-    button, column, component, divider, on_cleanup, row, scroll_view, semantics, text, use_context,
-    wrap,
+    EitherOf3, GestureDetector, Get, NavigatorController, PopResult, RwSignal, SizedBox, Update,
+    View, WindowMetrics, WithUntracked, button, column, component, divider, on_cleanup, row,
+    scroll_view, semantics, spawn_local, text, use_context, wrap,
 };
-use frust_glyph::{BadgeVariant, badge, glyph_dialog, show_glyph_dialog};
+use frust_glyph::{BadgeVariant, badge, glyph_dialog, section_header, show_glyph_dialog};
 
 use crate::AppState;
 use crate::agents::{AgentStatus, AgentSummary};
+use crate::connection::host_of;
 use crate::features::sessions::domain::entities::{Session, SessionAgent};
-use crate::ui::agent_marks::{kind_tile, status_dot};
+use crate::ui::agent_marks::{kind_tile, status_dot, status_tone};
 use crate::ui::backend_mark::{MarkKind, backend_mark};
+use crate::ui::feedback;
+use crate::ui::list_row::list_row;
 use crate::ui::palette::{Palette, active_theme, inked};
+use crate::ui::sheet::{SheetHandle, show_scroll_sheet};
 use crate::ui::spacing;
 
 use super::super::controllers::SessionsController;
 use super::super::pages::Actions;
+use super::{sheet_title, shell_responsive};
 
 /// Design constants (Penpot 12 · Cockpit `agentPills`, `agentRows` and the dialog's title row).
 const TITLE_SIZE: f32 = 15.0;
@@ -54,6 +60,11 @@ const WINDOW_SHARE: f64 = 0.6;
 const DIALOG_CHROME: f64 = 150.0;
 /// A phone's height, for a mount with no published window metrics.
 const FALLBACK_HEIGHT: f64 = 844.0;
+const LIST_ROW_HEIGHT: f64 = 60.0;
+const LIST_NAME_SIZE: f32 = 14.0;
+const STATE_SIZE: f32 = 11.5;
+/// Leaves a long tab name less than half of a phone's row.
+const PLACE_MAX_WIDTH: f64 = 130.0;
 const CENTER_LEFT: Alignment = Alignment { x: -1.0, y: 0.0 };
 
 const TITLE: &str = "Agents";
@@ -78,6 +89,16 @@ struct Watch {
 }
 
 impl Watch {
+    fn start(controller: &Arc<SessionsController>, id: &str) -> Arc<Self> {
+        let generation = OPENED.fetch_add(1, Ordering::SeqCst) + 1;
+        controller.watch_agents_for(Some(id.to_string()));
+        Arc::new(Self {
+            controller: Arc::clone(controller),
+            generation,
+            released: AtomicBool::new(false),
+        })
+    }
+
     fn release(&self) {
         if !self.released.swap(true, Ordering::SeqCst)
             && OPENED.load(Ordering::SeqCst) == self.generation
@@ -107,13 +128,7 @@ impl Closer {
 }
 
 pub(in crate::features::sessions::presentation) fn open_agents_dialog(actions: &Actions, id: &str) {
-    let generation = OPENED.fetch_add(1, Ordering::SeqCst) + 1;
-    actions.controller.watch_agents_for(Some(id.to_string()));
-    let watch = Arc::new(Watch {
-        controller: Arc::clone(&actions.controller),
-        generation,
-        released: AtomicBool::new(false),
-    });
+    let watch = Watch::start(&actions.controller, id);
     let closer = Closer {
         nav: actions.overlays.clone(),
         closed: Rc::new(Cell::new(false)),
@@ -282,9 +297,9 @@ fn roll_up_pills(summary: &AgentSummary) -> impl View<()> {
     pills
 }
 
-fn quiet_line(line: &'static str, colors: &Palette) -> impl View<()> {
+fn quiet_line<S: 'static>(line: &'static str, colors: &Palette) -> impl View<S> + use<S> {
     let theme = active_theme();
-    SizedBox::<()>(None, Some(LOADING_HEIGHT)).child(Align(
+    SizedBox::<S>(None, Some(LOADING_HEIGHT)).child(Align(
         CENTER_LEFT,
         text(line).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
     ))
@@ -358,9 +373,323 @@ fn agent_row(agent: &SessionAgent, closer: &Closer, colors: &Palette) -> impl Vi
     Either::Left(semantics(pressable).button().merged(false).label(label))
 }
 
+/// Whose agents the phone's list holds.
+#[derive(Clone)]
+enum Scope {
+    Session { id: String, watch: Arc<Watch> },
+    Server,
+}
+
+/// The phone's list over the session `id`.
+pub(in crate::features::sessions::presentation) fn open_agents_list(actions: &Actions, id: &str) {
+    let watch = Watch::start(&actions.controller, id);
+    let id = id.to_string();
+    open_list(actions, Scope::Session { id, watch });
+}
+
+/// The phone's list over every live session of the server.
+pub(in crate::features::sessions::presentation) fn open_all_agents(actions: &Actions) {
+    open_list(actions, Scope::Server);
+}
+
+fn open_list(actions: &Actions, scope: Scope) {
+    let actions = actions.clone();
+    show_scroll_sheet(&actions.overlays.clone(), move |sheet| {
+        component(AgentsList {
+            actions: actions.clone(),
+            sheet: sheet.clone(),
+            scope: scope.clone(),
+        })
+    });
+}
+
+struct AgentsList {
+    actions: Actions,
+    sheet: SheetHandle,
+    scope: Scope,
+}
+
+/// Each session's agents under the list stamp they were asked for at, so a late answer loses.
+type Found = BTreeMap<String, (u64, Vec<SessionAgent>)>;
+
+struct AgentsListState {
+    found: RwSignal<Found>,
+    asked: Option<u64>,
+}
+
+/// An agent and the session it runs in.
+struct Placed {
+    session_id: String,
+    place: String,
+    agent: SessionAgent,
+}
+
+impl Component for AgentsList {
+    type State = AgentsListState;
+
+    fn init(&self) -> AgentsListState {
+        if let Scope::Session { watch, .. } = &self.scope {
+            let watch = Arc::clone(watch);
+            on_cleanup(move || watch.release());
+        }
+        AgentsListState {
+            found: RwSignal::new(Found::new()),
+            asked: None,
+        }
+    }
+
+    fn build(&self, state: &mut AgentsListState) -> impl View<AgentsListState> {
+        // The other window class lists a session's agents on its own surfaces.
+        if shell_responsive().is_tablet() {
+            self.sheet.close();
+        }
+        let Some(sessions) = self.sessions() else {
+            self.sheet.close();
+            return Either::Right(SizedBox::<AgentsListState>(None, None));
+        };
+        let total: u32 = sessions
+            .iter()
+            .filter_map(|session| session.agents.as_ref())
+            .map(|agents| agents.total)
+            .sum();
+        let agents = if total == 0 {
+            Vec::new()
+        } else {
+            self.placed(&sessions, state)
+        };
+        let title = sheet_title(TITLE, self.count_line(&sessions, total));
+        let colors = Palette::from_theme(&active_theme());
+        let body = if agents.is_empty() {
+            let line = if total == 0 { NO_AGENTS } else { LOADING };
+            Either::Left(quiet_line(line, &colors))
+        } else {
+            Either::Right(self.groups(agents, &colors))
+        };
+        Either::Left(
+            column()
+                .child(title)
+                .child(body)
+                .gap(spacing::SM)
+                .cross_axis(CrossAxisAlignment::Stretch),
+        )
+    }
+}
+
+impl AgentsList {
+    /// The live sessions in scope; `None` once there is nothing left to list.
+    fn sessions(&self) -> Option<Vec<Session>> {
+        let controller = &self.actions.controller;
+        if controller.core().is_disposed() {
+            return None;
+        }
+        let live = controller.sessions.get().into_iter();
+        let live = live.filter(|session| session.status.is_live());
+        match &self.scope {
+            Scope::Session { id, .. } => {
+                let shown: Vec<Session> = live.filter(|session| session.id == *id).collect();
+                (!shown.is_empty()).then_some(shown)
+            }
+            Scope::Server => Some(live.collect()),
+        }
+    }
+
+    fn count_line(&self, sessions: &[Session], total: u32) -> Option<String> {
+        match &self.scope {
+            Scope::Session { .. } => {
+                let session = sessions.first()?;
+                Some(format!("{total} in {}", session.name))
+            }
+            Scope::Server => {
+                let endpoint = self.actions.controller.recency_endpoint()?;
+                Some(format!("{total} on {}", host_of(&endpoint)))
+            }
+        }
+    }
+
+    /// Empty while the first read is in flight.
+    fn placed(&self, sessions: &[Session], state: &mut AgentsListState) -> Vec<Placed> {
+        let controller = &self.actions.controller;
+        let found = match &self.scope {
+            Scope::Session { id, .. } => Found::from([(id.clone(), (0, controller.agents.get()))]),
+            Scope::Server => {
+                self.ask(sessions, state);
+                state.found.get()
+            }
+        };
+        sessions
+            .iter()
+            .filter_map(|session| Some((session, found.get(&session.id)?)))
+            .flat_map(|(session, (_, agents))| {
+                agents.iter().map(|agent| Placed {
+                    session_id: session.id.clone(),
+                    place: place(session, agent),
+                    agent: agent.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Reads the agents of each session that reports some, once per update of the list.
+    fn ask(&self, sessions: &[Session], state: &mut AgentsListState) {
+        let stamp = self.actions.controller.list_stamp();
+        if state.asked.replace(stamp) == Some(stamp) {
+            return;
+        }
+        let found = state.found;
+        let reporting = |session: &&Session| session.agents.as_ref().is_some_and(|a| !a.is_empty());
+        for session in sessions.iter().filter(reporting) {
+            let (controller, id) = (Arc::clone(&self.actions.controller), session.id.clone());
+            spawn_local(async move {
+                let Some(agents) = controller.list_agents_of(&id).await else {
+                    return;
+                };
+                let late = |found: &Found| found.get(&id).is_some_and(|(at, _)| *at > stamp);
+                if found.try_with_untracked(late) == Some(false) {
+                    found.try_update(|found| found.insert(id, (stamp, agents)));
+                }
+            });
+        }
+    }
+
+    fn groups(&self, agents: Vec<Placed>, colors: &Palette) -> impl View<AgentsListState> + use<> {
+        let mut agents: Vec<(Group, Placed)> = agents
+            .into_iter()
+            .map(|placed| (Group::of(placed.agent.status), placed))
+            .collect();
+        agents.sort_by_key(|(group, _)| *group);
+        let mut list = column().cross_axis(CrossAxisAlignment::Stretch);
+        let mut shown = None;
+        for (group, placed) in agents {
+            if shown.replace(group) != Some(group) {
+                list = list.child(section_header::<AgentsListState>(group.title()).padding_x(0.0));
+            }
+            list = list.child(self.list_row(placed, colors));
+        }
+        list
+    }
+
+    /// An agent the layout could not place is drawn dim and takes no tap.
+    fn list_row(&self, placed: Placed, colors: &Palette) -> impl View<AgentsListState> + use<> {
+        let agent = placed.agent;
+        let reachable = agent.tab_position.is_some();
+        let label = row_label(&agent);
+        let hint = match agent.subtitle() {
+            Some(subtitle) => format!("{subtitle}, {}", placed.place),
+            None => placed.place.clone(),
+        };
+        let mut row = list_row(name_and_kind(&agent))
+            .leading(kind_tile::<AgentsListState>(&agent.kind, TILE_SIZE))
+            .trailing(state_and_place(&agent, placed.place, colors))
+            .dim(!reachable)
+            .height(LIST_ROW_HEIGHT)
+            .title_size(LIST_NAME_SIZE);
+        if let Some(subtitle) = agent.subtitle() {
+            row = row.sub(subtitle);
+        }
+        if !reachable {
+            let row = semantics(row).merged(true).label(label).hint(hint);
+            return Either::Right(row);
+        }
+        let (actions, sheet) = (self.actions.clone(), self.sheet.clone());
+        let (session_id, agent) = (placed.session_id, Rc::new(agent));
+        let row = row.on_press(move |_: &mut AgentsListState| {
+            let (actions, id, agent) = (actions.clone(), session_id.clone(), Rc::clone(&agent));
+            if sheet.close_then(move || {
+                if !actions.page_left() {
+                    actions.attach_agent(&id, &agent);
+                }
+            }) {
+                feedback::tick();
+            }
+        });
+        Either::Left(semantics(row).button().merged(true).label(label).hint(hint))
+    }
+}
+
+/// The phone list's sections, in the order they are drawn; an agent of unknown state sits idle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    NeedsYou,
+    Working,
+    Done,
+    Idle,
+}
+
+impl Group {
+    fn of(status: AgentStatus) -> Self {
+        match status {
+            AgentStatus::Blocked => Group::NeedsYou,
+            AgentStatus::Working => Group::Working,
+            AgentStatus::Done => Group::Done,
+            AgentStatus::Idle | AgentStatus::Unknown => Group::Idle,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Group::NeedsYou => "NEEDS YOU",
+            Group::Working => "WORKING",
+            Group::Done => "DONE",
+            Group::Idle => "IDLE",
+        }
+    }
+}
+
+fn name_and_kind(agent: &SessionAgent) -> String {
+    match agent.name.as_deref() {
+        Some(name) => {
+            let kind = agent.display_kind.as_deref().unwrap_or(&agent.kind);
+            format!("{name} \u{b7} {kind}")
+        }
+        None => agent.display_name().to_string(),
+    }
+}
+
+/// The agent's space, or its session where there are none, and its tab.
+fn place(session: &Session, agent: &SessionAgent) -> String {
+    let home = agent.space_name.as_deref().unwrap_or(&session.name);
+    format!("{home} \u{b7} {}", agent.tab_name)
+}
+
+fn state_and_place(
+    agent: &SessionAgent,
+    place: String,
+    colors: &Palette,
+) -> impl View<AgentsListState> + use<> {
+    let theme = active_theme();
+    let base = &theme.type_scale.label_small;
+    let tone = status_tone(colors, agent.status);
+    let place = text(place)
+        .style(sized_style(base, colors.fg_dim, STATE_SIZE))
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis);
+    column::<AgentsListState>()
+        .child(text(agent.status.label()).style(sized_style(base, tone, STATE_SIZE)))
+        .child(ConstrainedBox().max_width(PLACE_MAX_WIDTH).child(place))
+        .gap(LINE_GAP)
+        .cross_axis(CrossAxisAlignment::Start)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_groups_run_from_the_most_urgent_and_an_unknown_state_sits_idle() {
+        let titles = [
+            AgentStatus::Blocked,
+            AgentStatus::Working,
+            AgentStatus::Done,
+            AgentStatus::Unknown,
+        ]
+        .map(Group::of);
+        assert!(titles.is_sorted());
+        assert_eq!(
+            titles.map(Group::title),
+            ["NEEDS YOU", "WORKING", "DONE", "IDLE"]
+        );
+        assert_eq!(Group::of(AgentStatus::Idle), Group::Idle);
+    }
 
     #[test]
     fn six_rows_fit_a_phone_and_a_seventh_scrolls() {

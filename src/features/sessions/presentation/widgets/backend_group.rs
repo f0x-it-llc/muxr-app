@@ -128,9 +128,7 @@ pub(in crate::features::sessions::presentation) fn backend_group(
     colors: &Palette,
 ) -> impl View<SessionsState> {
     let can_create = group.can_create() && !read_only;
-    let mut parts = vec![inflexible(header(
-        group, collapsed, read_only, mode, colors,
-    ))];
+    let mut parts = vec![inflexible(header(group, collapsed, read_only, colors))];
     if !collapsed {
         parts.push(inflexible(divider(colors.rule)));
         if group.sessions.is_empty() {
@@ -158,12 +156,11 @@ pub(in crate::features::sessions::presentation) fn backend_group(
 }
 
 /// Everything left of the roll-up and the `+` toggles; both sit beside the toggle so a tap on one
-/// never also collapses. On Tablet the roll-up selects where the phone opens the agents dialog.
+/// never also collapses. The roll-up selects its one reporting session, else it expands the group.
 fn header(
     group: &BackendGroup,
     collapsed: bool,
     read_only: bool,
-    mode: ListMode<'_>,
     colors: &Palette,
 ) -> impl View<SessionsState> {
     let theme = active_theme();
@@ -208,14 +205,12 @@ fn header(
     let mut children = vec![flexible(1, toggle)];
     if collapsed && let Some(agents) = group.agents.as_ref().filter(|a| !a.is_empty()) {
         let only = sole_agents_session(group);
-        let tablet = matches!(mode, ListMode::Tablet { .. });
         children.push(inflexible(agents_button(
             agents,
             colors,
-            move |state: &mut SessionsState| match (&only, tablet) {
-                (Some(id), false) => pages::open_agents(state, id),
-                (Some(id), true) => pages::select(state, id),
-                (None, _) => pages::toggle_group(state, backend),
+            move |state: &mut SessionsState| match &only {
+                Some(id) => pages::select(state, id),
+                None => pages::toggle_group(state, backend),
             },
         )));
     }

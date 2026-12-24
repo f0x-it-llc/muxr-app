@@ -34,7 +34,7 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, SETTLE_MS, frame_at_sized, metrics_at, ms, node_centers_by_label, node_labels,
-    reprovide_metrics, serial, set_workbench, setup, tap,
+    node_values, reprovide_metrics, serial, set_workbench, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
@@ -45,7 +45,7 @@ const DEADLINE: Duration = Duration::from_secs(5);
 const TERMINAL_AT: &str = "/terminal?session=zellij:dev&tab=2&pane=31";
 const OPS_ACTIONS: &str = "ops actions";
 const INFO: &str = "Info";
-const PHONE_SHEET_ONLY: &str = "Rename\u{2026}";
+const PHONE_SHEET_ONLY: &str = "LAYOUT";
 
 fn mock_target() -> ConnectTarget {
     ConnectTarget {
@@ -529,5 +529,7 @@ fn shrinking_to_a_phone_with_the_panel_open_opens_the_info_sheet() {
     h.resize(PHONE);
 
     assert!(!open());
-    h.wait_for(PHONE_SHEET_ONLY);
+    h.pump_until(PHONE_SHEET_ONLY, |h| {
+        node_values(&h.root).iter().any(|v| v == PHONE_SHEET_ONLY)
+    });
 }

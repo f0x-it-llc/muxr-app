@@ -72,6 +72,9 @@ pub type Retry = Rc<dyn Fn()>;
 pub struct SwitchGate {
     pub paywall: Rc<dyn Fn(Retry)>,
     pub add_server: Rc<dyn Fn(String)>,
+    /// Set by a gate the phone home raises: whether its route is still the one on screen.
+    /// `None` belongs to the tablet's stage or the workbench strip.
+    pub home_here: Option<Rc<dyn Fn() -> bool>>,
 }
 
 impl SwitchGate {
@@ -95,6 +98,7 @@ impl SwitchGate {
                 );
             }),
             add_server: Rc::new(move |endpoint| nav.push(&add_server_location(Some(&endpoint)))),
+            home_here: None,
         }
     }
 }
@@ -219,9 +223,15 @@ pub struct ServersSwitcherController {
     pending: Mutex<Option<PendingReconnect>>,
     /// Bumped by every retry and cancel: a backoff timer fires only if it still holds.
     retry_generation: AtomicU64,
+    /// Whether `pending` holds a reconnect, for a build to track.
+    retrying: RwSignal<bool>,
+    /// Counts the switches that failed with no saved page to show for them.
+    pub held_failures: RwSignal<u64>,
     trouble: AtomicBool,
     /// The workbench strip is mounted: a paywall raised from it is retried although no stage is open.
     strip_mounted: AtomicBool,
+    /// The window is a phone's: a paywall raised from its home may be retried.
+    phone_shell: AtomicBool,
     update_notice: Mutex<UpdateNotice>,
     /// Bumped when a notice's time is up, so the bar that read it rebuilds.
     pub update_notice_tick: RwSignal<u64>,
@@ -265,8 +275,11 @@ impl ServersSwitcherController {
             bg: Mutex::new(None),
             pending: Mutex::new(None),
             retry_generation: AtomicU64::new(0),
+            retrying: RwSignal::new(false),
+            held_failures: RwSignal::new(0),
             trouble: AtomicBool::new(false),
             strip_mounted: AtomicBool::new(false),
+            phone_shell: AtomicBool::new(false),
             update_notice: Mutex::new(UpdateNotice::default()),
             update_notice_tick: RwSignal::new(0),
         }
@@ -341,8 +354,23 @@ impl ServersSwitcherController {
         self.strip_mounted.store(mounted, Ordering::SeqCst);
     }
 
+    /// Which window class the shell draws: set by the shell on every build.
+    pub fn set_phone_shell(&self, phone: bool) {
+        self.phone_shell.store(phone, Ordering::SeqCst);
+    }
+
     fn stage_live(&self) -> bool {
         self.open.get_untracked() || self.strip_mounted.load(Ordering::SeqCst)
+    }
+
+    /// Whether an unlock may still run the retry of the paywall `gate` raised at `epoch`: only
+    /// while the surface that raised it is on screen.
+    fn may_retry(&self, gate: &SwitchGate, epoch: u64) -> bool {
+        self.stage_epoch.load(Ordering::SeqCst) == epoch
+            && match &gate.home_here {
+                Some(here) => self.phone_shell.load(Ordering::SeqCst) && here(),
+                None => self.stage_live(),
+            }
     }
 
     /// Ends the live connection but keeps the keyring unlocked, then lands on Connect.
@@ -498,6 +526,14 @@ impl ServersSwitcherController {
         (!self.connection.connected.get()).then(|| seed.host.clone())
     }
 
+    /// Whether something is under way to bring the link back: a dial, a scheduled retry, or the
+    /// channel rebuild of a live connection in trouble. Tracked.
+    pub fn reconnecting(&self) -> bool {
+        let rebuilding = self.connection.connected.get()
+            && matches!(self.banner.get(), Some(ReconnectBanner::Connecting { .. }));
+        self.connection.connecting.get() || self.retrying.get() || rebuilding
+    }
+
     fn active_endpoint(&self) -> Option<String> {
         if let Some(bg) = self.bg().as_ref() {
             return Some(bg.endpoint.clone());
@@ -617,12 +653,9 @@ impl ServersSwitcherController {
             let retry_endpoint = endpoint.clone();
             // The retry belongs to the stage that raised the paywall.
             (gate.paywall)(Rc::new(move || {
-                if controller.stage_epoch.load(Ordering::SeqCst) != epoch
-                    || !controller.stage_live()
-                {
-                    return;
+                if controller.may_retry(&retry_gate, epoch) {
+                    controller.select_endpoint(retry_endpoint.clone(), &retry_gate);
                 }
-                controller.select_endpoint(retry_endpoint.clone(), &retry_gate);
             }));
             return;
         }
@@ -880,6 +913,7 @@ impl ServersSwitcherController {
                 attempt,
                 renewal: dial.renewal,
             });
+            self.note_retrying(true);
             self.schedule_retry(attempt);
             return;
         }
@@ -902,7 +936,15 @@ impl ServersSwitcherController {
 
     fn cancel_pending(&self) -> bool {
         self.retry_generation.fetch_add(1, Ordering::SeqCst);
-        self.pending().take().is_some()
+        let held = self.pending().take().is_some();
+        self.note_retrying(false);
+        held
+    }
+
+    fn note_retrying(&self, retrying: bool) {
+        if self.retrying.try_get_untracked() == Some(!retrying) {
+            self.retrying.set(retrying);
+        }
     }
 
     /// Redials after `retry_backoff(attempt)` unless a retry or cancel came first.
@@ -1114,6 +1156,8 @@ impl ServersSwitcherController {
         let mut failures = self.failures.get_untracked();
         failures.insert(endpoint.to_string(), message);
         self.failures.set(failures);
+        self.held_failures
+            .set(self.held_failures.get_untracked() + 1);
         *self.claim() = None;
         self.busy.set(None);
         if self.stage_epoch.load(Ordering::SeqCst) == epoch {
@@ -1145,22 +1189,20 @@ impl ServersSwitcherController {
     /// A blocked add raises the paywall in place and leaves the stage open; otherwise closes the stage and pushes.
     pub fn add(self: &Arc<Self>, gate: &SwitchGate, nav: &Nav) {
         let nav = nav.clone();
-        self.add_with(&gate.paywall, Rc::new(move |location| nav.push(location)));
+        self.add_with(gate, Rc::new(move |location| nav.push(location)));
     }
 
-    pub fn add_with(self: &Arc<Self>, paywall: &Rc<dyn Fn(Retry)>, push: Rc<dyn Fn(&str)>) {
+    pub fn add_with(self: &Arc<Self>, gate: &SwitchGate, push: Rc<dyn Fn(&str)>) {
         let saved = self.saved_servers.list().unwrap_or_default();
         if let ServerLimitVerdict::Blocked { .. } = self.pro.new_server_verdict(&saved) {
             let epoch = self.stage_epoch.load(Ordering::SeqCst);
             let controller = Arc::clone(self);
             // The retry belongs to the stage that raised the paywall.
-            paywall(Rc::new(move || {
-                if controller.stage_epoch.load(Ordering::SeqCst) != epoch
-                    || !controller.stage_live()
-                {
-                    return;
+            let retry_gate = gate.clone();
+            (gate.paywall)(Rc::new(move || {
+                if controller.may_retry(&retry_gate, epoch) {
+                    controller.open_add_page(&*push);
                 }
-                controller.open_add_page(&*push);
             }));
             return;
         }
@@ -1366,6 +1408,7 @@ mod tests {
                 let added = Rc::clone(&added);
                 Rc::new(move |endpoint| added.borrow_mut().push(endpoint))
             },
+            home_here: None,
         };
         Probe {
             gate,
@@ -1518,10 +1561,11 @@ mod tests {
         assert!(!rig.connection.connected.get_untracked());
 
         let pushed = Rc::new(RefCell::new(None));
-        let paywall: Rc<dyn Fn(Retry)> = Rc::new(|_| panic!("a Pro add never meets the paywall"));
+        let mut gate = probe().gate;
+        gate.paywall = Rc::new(|_| panic!("a Pro add never meets the paywall"));
         let sink = Rc::clone(&pushed);
         rig.controller.add_with(
-            &paywall,
+            &gate,
             Rc::new(move |to| *sink.borrow_mut() = Some(to.to_string())),
         );
         assert_eq!(pushed.borrow().as_deref(), Some("/?mode=add"));
@@ -1794,6 +1838,83 @@ mod tests {
         assert_eq!(rig.controller.expanding.get_untracked(), None);
     }
 
+    #[test]
+    fn a_phone_home_retry_follows_its_own_surface_and_leaves_the_strip_alone() {
+        for strip in [false, true] {
+            let rig = rig(vec![server("a", 20, true), server("b", 10, true)], false);
+            connect_to(&rig, "a");
+            let raise = |home_here: Option<Rc<dyn Fn() -> bool>>| {
+                let raised: Rc<RefCell<Option<Retry>>> = Rc::default();
+                let sink = Rc::clone(&raised);
+                let mut gate = probe().gate;
+                gate.paywall = Rc::new(move |retry| *sink.borrow_mut() = Some(retry));
+                gate.home_here = home_here;
+                let pushes = Rc::new(Cell::new(0));
+                let counted = Rc::clone(&pushes);
+                rig.controller
+                    .add_with(&gate, Rc::new(move |_| counted.set(counted.get() + 1)));
+                let retry = raised.borrow_mut().take().expect("a paywall");
+                move || {
+                    retry();
+                    pushes.replace(0) == 1
+                }
+            };
+            let strip_mounted = || rig.controller.strip_mounted.load(Ordering::SeqCst);
+            rig.controller.set_strip_mounted(strip);
+            let on_home = Rc::new(Cell::new(true));
+            let here = Rc::clone(&on_home);
+            let home = raise(Some(Rc::new(move || here.get())));
+            assert!(!home(), "a tablet window");
+            rig.controller.set_phone_shell(true);
+            on_home.set(false);
+            assert!(!home(), "the home is covered");
+            assert_eq!(strip_mounted(), strip);
+            on_home.set(true);
+            assert!(home());
+            assert_eq!(strip_mounted(), strip);
+            assert_eq!(raise(None)(), strip, "the strip's own retry");
+        }
+    }
+
+    struct RefusingBackend(AppFailure);
+
+    impl ConnectionBackend for RefusingBackend {
+        fn begin_connect(&self, _target: ConnectTarget) -> ConnectRun {
+            ConnectRun::Ready(Err(self.0.clone()))
+        }
+
+        fn disconnect(&self) {}
+    }
+
+    #[test]
+    fn only_a_retryable_failure_leaves_a_reconnect_under_way() {
+        frust_reactive::ReactiveRuntime::init(Arc::new(|| {}));
+        for (failure, retried) in [
+            (AppFailure::Network("refused".to_string()), true),
+            (AppFailure::Auth("expired".to_string()), false),
+            (AppFailure::Internal("certificate".to_string()), false),
+        ] {
+            let backend = Arc::new(RefusingBackend(failure));
+            let rig = rig_with(backend, vec![server("a", 20, true)], true);
+            unlocked(&rig, &[("a:7777", "ta")]);
+            let page = Arc::new(PageSnapshot {
+                sessions: Vec::new(),
+                info: None,
+                read_only: false,
+            });
+            rig.controller.commit_cached("a:7777", page);
+            assert_eq!(rig.controller.pending_reconnect().is_some(), retried);
+            assert_eq!(rig.controller.reconnecting(), retried);
+            assert_eq!(rig.controller.offline_host().as_deref(), Some("a"));
+            assert_eq!(rig.controller.held_failures.get_untracked(), 0);
+
+            rig.controller.cancel_pending();
+            assert!(!rig.controller.reconnecting());
+            rig.connection.connecting.set(true);
+            assert!(rig.controller.reconnecting(), "a dial is in flight");
+        }
+    }
+
     #[tokio::test]
     async fn a_credential_forgotten_during_the_unlock_goes_to_the_add_page() {
         let (rig, release) = gated_rig(vec![server("a", 20, true), server("b", 10, true)]);
@@ -1984,8 +2105,9 @@ mod tests {
         let rig = rig(vec![server("a", 20, true)], true);
         connect_to(&rig, "a");
         rig.controller.open();
-        let paywall: Rc<dyn Fn(Retry)> = Rc::new(|_| panic!("a Pro add never meets the paywall"));
-        rig.controller.add_with(&paywall, Rc::new(|_| {}));
+        let mut gate = probe().gate;
+        gate.paywall = Rc::new(|_| panic!("a Pro add never meets the paywall"));
+        rig.controller.add_with(&gate, Rc::new(|_| {}));
         assert!(!rig.controller.open.get_untracked());
     }
 }

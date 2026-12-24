@@ -25,7 +25,8 @@ use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::sessions::data::repositories::mock_sessions_repository::MockSessionsRepository;
 use muxr::features::sessions::di::{
-    SharedSessionsRepository, expect_mock_sessions_repository, request_info_sheet_reopen,
+    SessionsController, SharedSessionsRepository, enter_frame_sessions,
+    expect_mock_sessions_repository, leave_frame_sessions, request_info_sheet_reopen,
     take_info_sheet_reopen,
 };
 use muxr::features::sessions::domain::entities::{
@@ -74,7 +75,7 @@ const SESSION: &str = "zellij:dev";
 /// The third tab (position 2) and its second pane.
 const TERMINAL_AT: &str = "/terminal?session=zellij:dev&tab=2&pane=31";
 const DISCONNECT_TITLE: &str = "Disconnect from server?";
-const KILL_LABEL: &str = "Kill\u{2026}";
+const INFO_SHEET_MARK: &str = "LAYOUT";
 const TYPED: &str = "devbox.example:7777";
 
 fn mock_target() -> ConnectTarget {
@@ -730,11 +731,11 @@ fn an_open_palette_closes_and_an_inspector_becomes_the_info_sheet() {
     h.pump_for(Duration::from_millis(200));
     ui.inspector_open.set(true);
     h.settle();
-    assert!(!h.shown(KILL_LABEL) && !h.shows_value(KILL_LABEL));
+    assert!(!h.shown(INFO_SHEET_MARK) && !h.shows_value(INFO_SHEET_MARK));
 
     h.resize(PHONE);
     h.pump_until("the session info sheet", |h| {
-        h.shown(KILL_LABEL) || h.shows_value(KILL_LABEL)
+        h.shown(INFO_SHEET_MARK) || h.shows_value(INFO_SHEET_MARK)
     });
     assert!(!ui.inspector_open.get_untracked(), "the flag cleared");
     assert!(!take_info_sheet_reopen(), "taken once");
@@ -742,7 +743,7 @@ fn an_open_palette_closes_and_an_inspector_becomes_the_info_sheet() {
     let sheets = node_labels(&h.root)
         .iter()
         .chain(node_values(&h.root).iter())
-        .filter(|text| text.as_str() == KILL_LABEL)
+        .filter(|text| text.as_str() == INFO_SHEET_MARK)
         .count();
     assert_eq!(sheets, 1, "the sheet opened once");
     assert!(app_nav().on_sessions(), "nothing navigated");
@@ -871,17 +872,28 @@ fn info_sheets(h: &Harness) -> usize {
     node_labels(&h.root)
         .iter()
         .chain(node_values(&h.root).iter())
-        .filter(|text| text.as_str() == KILL_LABEL)
+        .filter(|text| text.as_str() == INFO_SHEET_MARK)
         .count()
 }
 
-/// Opens the info sheet from the phone sessions page by tapping a row's info button.
+/// Opens the info sheet from the phone sessions page through a row's manage sheet.
 fn open_phone_info_sheet(h: &mut Harness) {
-    h.pump_until("the Info button", |h| {
-        node_center_labeled(h, "Info").is_some()
-    });
-    let at = node_center_labeled(h, "Info").expect("an info button");
-    tap(&mut h.root, &mut h.state, at);
+    open_phone_info_sheet_of(h, "dev");
+}
+
+fn open_phone_manage_sheet(h: &mut Harness, name: &str) {
+    h.pump_until("the row", |h| node_center_labeled(h, name).is_some());
+    let at = node_center_labeled(h, name).expect("the row");
+    support::long_press(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, at);
+    h.pump_until("the manage sheet", |h| h.shown("Session info"));
+    h.settle();
+}
+
+fn open_phone_info_sheet_of(h: &mut Harness, name: &str) {
+    open_phone_manage_sheet(h, name);
+    let info = node_center_labeled(h, "Session info").expect("the info row");
+    support::tap(&mut h.root, &mut h.state, info);
+    h.settle();
     h.pump_until("the session info sheet", |h| info_sheets(h) > 0);
     h.pump_for(Duration::from_millis(300));
 }
@@ -904,6 +916,120 @@ fn an_info_sheet_open_at_compact_closes_into_the_docked_flag_on_unfold() {
     assert!(ui.inspector_open.get_untracked(), "the inspector took over");
     assert!(app_nav().on_sessions(), "nothing navigated");
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
+}
+
+const CREATE: &str = "Create & attach";
+const MADE: &str = "staging";
+
+/// The controller the mounted phone page polls through, read by a frame that comes and goes.
+fn page_controller() -> Arc<SessionsController> {
+    let sessions = enter_frame_sessions(|_| panic!("a page shares its controller"), |_| {});
+    leave_frame_sessions(&sessions.controller);
+    sessions.controller
+}
+
+fn assert_page_swapped(h: &Harness, page: &SessionsController) {
+    assert!(h.workbench_mounted());
+    assert!(page.core().is_disposed(), "the phone page left");
+}
+
+fn type_name(h: &mut Harness, name: &str) {
+    let field = node_center(h, Role::TextInput).expect("a name field");
+    tap(&mut h.root, &mut h.state, field);
+    for c in name.chars() {
+        h.root.event(&mut h.state, &char_key(&c.to_string()));
+    }
+    h.settle();
+}
+
+fn is_listed(name: &str) -> bool {
+    let sessions = expect_mock_sessions_repository().snapshot();
+    sessions.iter().any(|session| session.name == name)
+}
+
+#[test]
+fn an_open_new_session_sheet_leaves_on_unfold() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(PHONE, &["/sessions"]);
+    let page = page_controller();
+    let rest = h.state.overlays.depth();
+    h.pump_until("the New session row", |h| h.shown("New session"));
+    h.tap_label("New session");
+    assert!(h.shown(CREATE));
+    type_name(&mut h, MADE);
+
+    h.resize(TABLET);
+    h.pump_for(Duration::from_millis(500));
+    assert_page_swapped(&h, &page);
+    assert!(!h.shown(CREATE), "{:?}", h.texts());
+    assert_eq!(h.state.overlays.depth(), rest);
+    assert!(!is_listed(MADE));
+}
+
+#[test]
+fn a_create_answered_after_an_unfold_makes_the_session_and_attaches_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(PHONE, &["/sessions"]);
+    let page = page_controller();
+    h.pump_until("the New session row", |h| h.shown("New session"));
+    h.tap_label("New session");
+    type_name(&mut h, MADE);
+    let release = expect_mock_sessions_repository().hold_next_create_for_tests();
+    h.tap_label(CREATE);
+    h.pump_until("the create to go out", |_| is_listed(MADE));
+
+    h.resize(TABLET);
+    assert_page_swapped(&h, &page);
+    let before = stack();
+    release.send(()).expect("the create is still out");
+    h.pump_for(Duration::from_millis(500));
+    assert_eq!(stack(), before);
+}
+
+#[test]
+fn an_open_agents_list_leaves_on_unfold() {
+    const HEADER: &str = "NEEDS YOU";
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(PHONE, &["/sessions"]);
+    let page = page_controller();
+    let rest = h.state.overlays.depth();
+    open_phone_info_sheet_of(&mut h, "herdr");
+    h.tap_label("Show agents");
+    h.pump_until("the agents list", |h| {
+        h.reads("4 in herdr") && h.reads(HEADER)
+    });
+
+    h.resize(TABLET);
+    h.pump_for(Duration::from_millis(500));
+    assert_page_swapped(&h, &page);
+    assert!(!h.reads("4 in herdr"), "{:?}", h.texts());
+    assert_eq!(h.state.overlays.depth(), rest);
+}
+
+#[test]
+fn a_rename_confirmed_after_an_unfold_touches_no_disposed_page() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::at(PHONE, &["/sessions"]);
+    let page = page_controller();
+    let rest = h.state.overlays.depth();
+    open_phone_manage_sheet(&mut h, "dev");
+    h.tap_label("Rename");
+    h.pump_until("the dialog", |h| node_center(h, Role::TextInput).is_some());
+
+    h.resize(TABLET);
+    assert!(page.core().is_disposed(), "the phone page left");
+    assert_eq!(h.state.overlays.depth(), rest + 1, "the dialog stays");
+    type_name(&mut h, MADE);
+    let enter = support::named_key(frust::authoring::NamedKey::Enter);
+    h.root.event(&mut h.state, &enter);
+    h.settle();
+    h.pump_for(Duration::from_millis(300));
+    assert_eq!(h.state.overlays.depth(), rest);
+    assert!(is_listed("dev"));
 }
 
 #[test]
@@ -947,9 +1073,13 @@ fn crossing_the_line_navigates_nowhere_while_the_workbench_is_off() {
     h.settle();
     let outer = app_nav().outer_generation_for_tests();
     let before = stack();
-    h.resize(PHONE);
-    h.resize(TABLET);
-    assert_eq!(stack(), before);
+    let drawn = |h: &Harness| h.texts().iter().any(|t| t == "Lock & disconnect");
+    assert!(drawn(&h), "{:?}", h.texts());
+    for size in [PHONE, TABLET] {
+        h.resize(size);
+        assert_eq!(stack(), before);
+        assert!(drawn(&h), "{size:?}: {:?}", h.texts());
+    }
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
 }
 

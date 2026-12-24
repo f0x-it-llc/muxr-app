@@ -1,4 +1,4 @@
-//! The Sessions screen as a picture: [`sessions_snapshot`] re-renders a server's last
+//! The Tablet Sessions screen as a picture: [`sessions_snapshot`] re-renders a server's last
 //! [`PageSnapshot`] with the live page's widgets inside [`Inert`], which forwards no events. Needs
 //! no state value, controller, poll or rain; assumes the loaded phase and a heartbeat at rest.
 
@@ -10,8 +10,7 @@ use frust::authoring::{
     PaintCtx, PaintScene, SemanticsCtx, Size, Widget, build_child, rebuild_child, teardown_child,
 };
 use frust::{
-    Align, Alignment, Axis, CrossAxisAlignment, EdgeInsets, Either, FlexView, Padding, SizedBox,
-    View, flexible, icons, inflexible, safe_area, scroll_view, use_context,
+    Axis, CrossAxisAlignment, FlexView, View, flexible, icons, inflexible, scroll_view, use_context,
 };
 use frust_glyph::{TitleDirection, TitlePosition, app_bar};
 
@@ -21,22 +20,17 @@ use crate::features::sessions::di::SharedGroupCollapseRepository;
 use crate::features::sessions::domain::entities::SessionBackend;
 use crate::responsive::Responsive;
 use crate::ui::palette::{Palette, active_theme};
-use crate::ui::spacing;
 use crate::ui::topbar::{bar_icon, brand_leading};
 
 use super::super::heartbeat::HeartbeatVisual;
 use super::super::pages::SessionsState;
 use super::{
-    LoadPhase, available_backends, compact_list_pieces, detail_pane, gapped_column, host_of,
-    master_detail, page_tone, server_strip, tablet_list, tablet_list_pieces,
+    LoadPhase, available_backends, detail_pane, host_of, master_detail, page_tone, server_strip,
+    tablet_list, tablet_list_pieces,
 };
 
 const FALLBACK_TITLE: &str = "muxrd";
 const SETTINGS_LABEL: &str = "Settings";
-const LIST_PAD_X: f64 = spacing::XL;
-const LIST_PAD_Y: f64 = spacing::LG;
-const LIST_GAP: f64 = spacing::BASE;
-const CLAMP_WIDTH: f64 = 640.0;
 
 /// Snapshots built in this process: what a suite reads to prove a closed stage builds none.
 static BUILT: AtomicUsize = AtomicUsize::new(0);
@@ -89,61 +83,34 @@ fn body<'a>(
     collapsed: &[SessionBackend],
     colors: &'a Palette,
 ) -> impl View<SessionsState> + use<'a> {
+    let available = available_backends(page.info.as_ref());
     let strip = server_strip(
         page.info.as_ref(),
         at_rest(page.info.as_ref()),
         page.read_only,
         colors,
     );
-    let available = available_backends(page.info.as_ref());
-    if rule.is_tablet() {
-        let full = rule.is_full();
-        let pieces = tablet_list_pieces(
-            &page.sessions,
-            &available,
-            LoadPhase::Loaded,
-            page.read_only,
-            collapsed,
-            None,
-            colors,
-        );
-        let list = scroll_view(tablet_list(pieces));
-        let detail = detail_pane(
-            &page.sessions,
-            (None, &[]),
-            (None, None),
-            LoadPhase::Loaded,
-            page.read_only,
-            full,
-            colors,
-        );
-        let body = master_detail(strip, list, detail, full, colors);
-        return Either::Left(page_tone(body, colors));
-    }
-    let pieces = compact_list_pieces(
+    let full = rule.is_full();
+    let pieces = tablet_list_pieces(
         &page.sessions,
         &available,
         LoadPhase::Loaded,
         page.read_only,
         collapsed,
+        None,
         colors,
     );
-    let list = Padding(
-        EdgeInsets::symmetric(LIST_PAD_X, LIST_PAD_Y),
-        gapped_column(pieces, LIST_GAP),
+    let list = scroll_view(tablet_list(pieces));
+    let detail = detail_pane(
+        &page.sessions,
+        (None, &[]),
+        (None, None),
+        LoadPhase::Loaded,
+        page.read_only,
+        full,
+        colors,
     );
-    let band = safe_area(scroll_view(list)).top(false);
-    let band = if rule.wide_clamp {
-        Either::Left(Align(
-            Alignment::CENTER,
-            SizedBox::<SessionsState>(Some(CLAMP_WIDTH), None).child(band),
-        ))
-    } else {
-        Either::Right(band)
-    };
-    let screen = FlexView::new(Axis::Vertical, vec![inflexible(strip), flexible(1, band)])
-        .cross_axis(CrossAxisAlignment::Stretch);
-    Either::Right(page_tone(screen, colors))
+    page_tone(master_detail(strip, list, detail, full, colors), colors)
 }
 
 fn at_rest(info: Option<&ServerInfo>) -> HeartbeatVisual {
@@ -274,19 +241,6 @@ mod tests {
     }
 
     #[test]
-    fn a_compact_snapshot_prints_the_sessions_names_in_their_backend_group() {
-        let root = mounted(
-            &page(&["alpha", "beta"]),
-            rule_at(390.0, 844.0),
-            Size::new(390.0, 844.0),
-        );
-        let values = values(&root);
-        for wanted in ["alpha", "beta", "zellij", "MULTIPLEXERS", "2 sessions"] {
-            assert!(values.iter().any(|v| v == wanted), "{wanted}: {values:?}");
-        }
-    }
-
-    #[test]
     fn a_tablet_snapshot_prints_the_grouped_master_column_beside_the_unselected_detail() {
         let root = mounted(
             &page(&["alpha"]),
@@ -301,8 +255,8 @@ mod tests {
 
     #[test]
     fn a_tap_on_the_snapshot_is_ignored_wherever_it_lands() {
-        let size = Size::new(390.0, 844.0);
-        let mut root = mounted(&page(&["alpha"]), rule_at(390.0, 844.0), size);
+        let size = Size::new(1024.0, 720.0);
+        let mut root = mounted(&page(&["alpha"]), rule_at(1024.0, 720.0), size);
         let mut tap = |x: f64, y: f64| {
             let mut redraw = false;
             for phase in [PointerPhase::Down, PointerPhase::Up] {

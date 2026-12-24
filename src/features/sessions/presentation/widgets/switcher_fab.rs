@@ -1,4 +1,4 @@
-//! The Sessions screen's switcher FAB in the shell scaffold's `fab` slot. The framework's FAB is
+//! The Tablet Sessions screen's switcher FAB in the shell scaffold's `fab` slot. The framework's FAB is
 //! pointer-only (named for assistive technology through its tooltip, no keyboard activation).
 
 use std::sync::Arc;

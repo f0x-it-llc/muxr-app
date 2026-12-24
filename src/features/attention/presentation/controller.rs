@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use frust::{Get, GetUntracked, RwSignal, Update, WithUntracked, spawn_local};
+use frust::{Get, GetUntracked, RwSignal, Set, Update, WithUntracked, spawn_local};
 
 use crate::agents::{AgentStatus, AgentSummary};
-use crate::connection::{CAP_PANE_TEXT, ServerInfo};
+use crate::connection::{CAP_PANE_TEXT, ConnectionController, ServerInfo};
 use crate::features::attention::di::reply_failure_window_ms;
 use crate::features::attention::domain::entities::{
     PanePreview, PeekRequest, QuickReply, WaitingAgent, WaitingElsewhere, blocked_agents,
@@ -65,7 +65,22 @@ fn merge_rows(
     rows
 }
 
+/// The server the caches belong to, and how many servers they have belonged to.
+#[derive(Default)]
+struct Scope {
+    endpoint: Option<String>,
+    serial: u64,
+}
+
+fn reset<T: Default + PartialEq + Send + Sync + 'static>(signal: &RwSignal<T>) {
+    if signal.try_with_untracked(|held| *held != T::default()) == Some(true) {
+        signal.set(T::default());
+    }
+}
+
 pub struct AttentionController {
+    connection: Option<Arc<ConnectionController>>,
+    scope: Mutex<Scope>,
     terminal: SharedTerminalRepository,
     servers: Option<(LastSeenHandle, Arc<ServersSwitcherController>)>,
     /// The list last asked about; a reply asks the server through it.
@@ -89,10 +104,13 @@ pub struct AttentionController {
 impl AttentionController {
     /// Call under the owner that should keep the signals alive.
     pub fn new(
+        connection: Option<Arc<ConnectionController>>,
         terminal: SharedTerminalRepository,
         servers: Option<(LastSeenHandle, Arc<ServersSwitcherController>)>,
     ) -> AttentionController {
         AttentionController {
+            connection,
+            scope: Mutex::new(Scope::default()),
             terminal,
             servers,
             list: Mutex::new(Weak::new()),
@@ -107,6 +125,32 @@ impl AttentionController {
             in_flight: Mutex::new(HashSet::new()),
             reading: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// The serial of the connected server, dropping what is cached of any other: a session id
+    /// says nothing about which server it came from. An answer that outlives its serial is
+    /// dropped too. Without a connection the caches stay, for a redial of the same server.
+    fn scope(&self) -> u64 {
+        let connection = self.connection.as_ref();
+        let info = connection.and_then(|c| c.server_info.try_get_untracked().flatten());
+        let serial = {
+            let mut scope = lock(&self.scope);
+            let Some(info) = info.filter(|i| scope.endpoint.as_ref() != Some(&i.endpoint)) else {
+                return scope.serial;
+            };
+            scope.endpoint = Some(info.endpoint);
+            scope.serial += 1;
+            scope.serial
+        };
+        lock(&self.fetched).clear();
+        lock(&self.in_flight).clear();
+        lock(&self.reading).clear();
+        lock(&self.turns).clear();
+        reset(&self.others);
+        reset(&self.lines);
+        reset(&self.failed);
+        reset(&self.taken);
+        serial
     }
 
     /// Adds rows to a listed session as if the server had reported them.
@@ -124,6 +168,7 @@ impl AttentionController {
         let Some(info) = reachable(sessions) else {
             return Vec::new();
         };
+        self.scope();
         let pane_text = info.supports(CAP_PANE_TEXT);
         let (lines, failed, taken) = (self.lines.get(), self.failed.get(), self.taken.get());
         let mut found = blocked_agents(&controller.sessions.get(), &self.rows(controller));
@@ -223,6 +268,7 @@ impl AttentionController {
     /// Fetches the agents of each other session whose summary reports a block, once per update of
     /// the list; at most one fetch per session is out at a time.
     fn sync_others(self: &Arc<Self>, controller: &Arc<SessionsController>) {
+        let scope = self.scope();
         let (Some(attached), Some(sessions)) = (
             controller.agents_of.try_get_untracked(),
             controller.sessions.try_get_untracked(),
@@ -249,6 +295,9 @@ impl AttentionController {
             let (this, controller) = (Arc::clone(self), Arc::clone(controller));
             spawn_local(async move {
                 let rows = controller.list_agents_of(&id).await;
+                if this.scope() != scope {
+                    return;
+                }
                 lock(&this.in_flight).remove(&id);
                 if let Some(rows) = rows {
                     this.keep_rows(id, rows);
@@ -294,6 +343,7 @@ impl AttentionController {
     /// Reads the last lines of a [`PanePreview::Unread`] pane, once per change of the agent; a
     /// surface asks only for the agents it shows.
     pub fn load_preview(self: &Arc<Self>, agent: &WaitingAgent) {
+        let scope = self.scope();
         let seq = agent.change_seq;
         let marker = format!("{}@{seq}", agent.key);
         if agent.preview != PanePreview::Unread || !lock(&self.reading).insert(marker.clone()) {
@@ -305,6 +355,9 @@ impl AttentionController {
                 .terminal
                 .pane_text_in(request.session, request.pane, false, PANE_LINES)
                 .await;
+            if this.scope() != scope {
+                return;
+            }
             let lines = answer.map(|read| read.lines).unwrap_or_default();
             lock(&this.reading).remove(&marker);
             this.lines.update(|map| {
@@ -319,8 +372,9 @@ impl AttentionController {
             return;
         }
         let (this, request, backend) = (Arc::clone(self), agent.peek_request(), agent.backend);
+        let scope = self.scope();
         spawn_local(async move {
-            this.send(request, Some(backend), reply).await;
+            this.send_in(scope, request, Some(backend), reply).await;
         });
     }
 
@@ -333,13 +387,28 @@ impl AttentionController {
         backend: Option<SessionBackend>,
         reply: QuickReply,
     ) -> bool {
+        self.send_in(self.scope(), request, backend, reply).await
+    }
+
+    /// [`Self::send`] for a block of the server `scope` names; nothing is written to another.
+    async fn send_in(
+        self: &Arc<Self>,
+        scope: u64,
+        request: PeekRequest,
+        backend: Option<SessionBackend>,
+        reply: QuickReply,
+    ) -> bool {
         let turn = self.turn(pane_of(&request));
         let _mine = turn.lock().await;
         let taken = |taken: &HashSet<PeekRequest>| taken.contains(&request);
-        if self.taken.try_with_untracked(taken) != Some(false) {
+        if self.scope() != scope || self.taken.try_with_untracked(taken) != Some(false) {
             return false;
         }
-        if !self.still_blocked(&request).await {
+        let blocked = self.still_blocked(&request).await;
+        if self.scope() != scope {
+            return false;
+        }
+        if !blocked {
             app_toasts().show(FOCUS_MOVED_TOAST);
             return false;
         }
@@ -349,6 +418,9 @@ impl AttentionController {
             .write_to_pane(session, request.pane, false, bytes)
             .await
             .is_ok();
+        if self.scope() != scope {
+            return sent;
+        }
         if sent {
             self.taken.try_update(|taken| taken.insert(request));
         } else {
@@ -370,11 +442,13 @@ impl AttentionController {
 
     /// Whether that very block was already answered. Tracked.
     pub fn reply_taken(&self, request: &PeekRequest) -> bool {
+        self.scope();
         self.taken.get().contains(request)
     }
 
     /// Whether that pane's replies are hidden after a failed write. Tracked.
     pub fn reply_failed(&self, request: &PeekRequest) -> bool {
+        self.scope();
         self.failed.get().contains_key(&pane_of(request))
     }
 

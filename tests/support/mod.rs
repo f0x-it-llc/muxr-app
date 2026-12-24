@@ -236,6 +236,11 @@ pub fn settle_sized<S: 'static, V: View<S>>(
     frame_at_sized(root, logic, state, tcx, size, ms(SETTLE_MS))
 }
 
+/// The phone home's server button while `host` is connected.
+pub fn server_title(host: &str) -> String {
+    format!("{host}, connected. Servers and settings")
+}
+
 pub fn ms(ms: f64) -> FrameTime {
     FrameTime::from_nanos((ms * 1_000_000.0) as u64)
 }
@@ -344,6 +349,41 @@ pub fn node_centers_by_value<S: 'static, V: View<S>>(
         .filter(|(_, node)| node.value() == Some(value))
         .filter_map(|(_, node): &(_, Node)| node.bounds())
         .map(|b| Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0))
+        .collect()
+}
+
+/// The phone home list's session rows, top to bottom, as `(name, sub line)`.
+pub fn home_rows<S: 'static, V: View<S>>(root: &RenderRoot<S, V>) -> Vec<(String, String)> {
+    let nodes = root.semantics().nodes;
+    let rows = nodes.iter().filter(|(_, node)| is_home_row(node));
+    rows.map(|(_, node)| {
+        let text = |t: Option<&str>| t.unwrap_or_default().to_string();
+        (text(node.label()), text(node.description()))
+    })
+    .collect()
+}
+
+fn is_home_row(node: &Node) -> bool {
+    let sub = node.description().unwrap_or_default();
+    let backend = sub.split(" \u{b7} ").next().unwrap_or_default();
+    node.role() == Role::Button && ["zellij", "herdr", "tmux", "rex"].contains(&backend)
+}
+
+/// The session names on screen: a phone row's label, or whatever a tablet row prints.
+pub fn shown_names<S: 'static, V: View<S>>(root: &RenderRoot<S, V>) -> Vec<String> {
+    let mut names = node_values(root);
+    names.extend(home_rows(root).into_iter().map(|(name, _)| name));
+    names
+}
+
+/// Every node showing `text`: the phone rows named so first, then the nodes printing it.
+pub fn node_centers_by_name<S: 'static, V: View<S>>(
+    root: &RenderRoot<S, V>,
+    text: &str,
+) -> Vec<Point> {
+    let row = node_center(root, |n| is_home_row(n) && n.label() == Some(text));
+    row.into_iter()
+        .chain(node_centers_by_value(root, text))
         .collect()
 }
 

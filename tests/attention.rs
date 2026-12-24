@@ -25,8 +25,9 @@ use muxr::features::sessions::di::{
 };
 use muxr::features::sessions::domain::entities::{Session, SessionAgent};
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
-    clear_pane_text_for_tests, clear_verb_log_for_tests, refuse_pane_writes_for_tests,
-    seed_pane_text_for_tests, verb_log_for_tests,
+    clear_pane_text_for_tests, clear_verb_log_for_tests, hold_next_pane_read_for_tests,
+    hold_next_pane_write_for_tests, refuse_pane_writes_for_tests, seed_pane_text_for_tests,
+    verb_log_for_tests,
 };
 use muxr::features::terminal::di::FOCUS_MOVED_TOAST;
 use muxr::features::terminal::domain::entities::PaneText;
@@ -98,6 +99,20 @@ impl Rig {
             .update(|info| server(info.as_mut().expect("connected")));
         rig.poll();
         rig
+    }
+
+    /// Drops the connection and connects to `host`.
+    fn dial(&self, host: &str) {
+        let connection = &self.sessions.connection;
+        connection.disconnect();
+        connection.connect(ConnectTarget {
+            host: host.to_string(),
+            ..mock_target()
+        });
+        self.pump_until("the connection", |_| connection.connected.get_untracked());
+        connection
+            .server_info
+            .update(|info| with_pane_text(info.as_mut().expect("connected")));
     }
 
     fn waiting(&self) -> Vec<WaitingAgent> {
@@ -724,4 +739,190 @@ fn elsewhere_lists_other_servers_last_seen_waiting_and_no_others() {
     assert_eq!(found(&rig), busy("2h ago"));
     see("busy.example:7777", sessions, 5_000);
     assert_eq!(found(&rig), busy("just now"));
+}
+
+#[test]
+fn another_server_with_the_same_session_id_inherits_nothing() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9), at(8, 9)]);
+    let (seventh, eighth) = (rig.waiting().remove(0), rig.waiting().remove(1));
+    rig.attention.load_preview(&seventh);
+    rig.pump_until("the pane lines", |rig| {
+        rig.waiting()[0].preview != PanePreview::Unread
+    });
+    rig.attention.reply(&seventh, QuickReply::ONE);
+    rig.pump_until("the reply taken", |rig| {
+        rig.attention.reply_taken(&seventh.peek_request())
+    });
+    refuse_pane_writes_for_tests(true);
+    rig.attention.reply(&eighth, QuickReply::ONE);
+    rig.pump_until("the failure", |rig| {
+        rig.attention.reply_failed(&eighth.peek_request())
+    });
+
+    expect_mock_sessions_repository().refuse_agents_for_tests(true);
+    rig.dial("mock.example");
+    assert_eq!(places(&rig), [(7, 9), (8, 9)], "a redial keeps them");
+
+    rig.dial("other.example");
+    rig.poll();
+    assert!(!places(&rig).contains(&(7, 9)), "{:?}", places(&rig));
+    assert!(!rig.attention.reply_taken(&seventh.peek_request()));
+    assert!(!rig.attention.reply_failed(&eighth.peek_request()));
+
+    expect_mock_sessions_repository().refuse_agents_for_tests(false);
+    rig.poll();
+    let found = rig.waiting();
+    assert_eq!(places(&rig), [(7, 9), (8, 9)], "its own rows");
+    for agent in &found {
+        assert_eq!(agent.preview, PanePreview::Unread);
+        assert_eq!(agent.replies, REPLIES);
+    }
+}
+
+const OTHER_HOST: &str = "other.example";
+
+/// The other server, listing the same blocks under the same ids as the first one did.
+fn switch_to_a_twin(rig: &Rig) {
+    rig.dial(OTHER_HOST);
+    rig.poll();
+    assert_eq!(places(rig), [(7, 9)], "the twin's own rows");
+}
+
+/// The twin shows its block as nobody has read or answered it, and was written nothing.
+fn assert_twin_untouched(rig: &Rig, agent: &WaitingAgent) {
+    let request = agent.peek_request();
+    assert!(!rig.attention.reply_taken(&request), "taken");
+    assert!(!rig.attention.reply_failed(&request), "failed");
+    let twin = rig.waiting().remove(0);
+    assert_eq!(twin.preview, PanePreview::Unread, "lines");
+    assert_eq!(twin.replies, REPLIES);
+    assert!(verbs("write_to_pane").is_empty(), "a write went out");
+    assert!(app_toasts().pending_untracked().is_empty());
+}
+
+#[test]
+fn a_write_answered_after_a_switch_marks_nothing_on_the_new_server() {
+    let _g = serial();
+    for refused in [false, true] {
+        let rig = serving(vec![at(7, 9)]);
+        let agent = rig.waiting().remove(0);
+        let release = hold_next_pane_write_for_tests();
+        rig.attention.reply(&agent, QuickReply::ONE);
+        rig.pump_until("the held write", |_| verbs("write_to_pane").len() == 1);
+
+        switch_to_a_twin(&rig);
+        clear_verb_log_for_tests();
+        refuse_pane_writes_for_tests(refused);
+        release.send(()).expect("the write is still out");
+        rig.pump_for(Duration::from_millis(100));
+        assert_twin_untouched(&rig, &agent);
+    }
+}
+
+#[test]
+fn a_reply_queued_behind_a_held_write_never_reaches_the_new_server() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9)]);
+    let agent = rig.waiting().remove(0);
+    let release = hold_next_pane_write_for_tests();
+    rig.attention.reply(&agent, QuickReply::ONE);
+    rig.attention.reply(&agent, QuickReply::TWO);
+    rig.pump_until("the held write", |_| verbs("write_to_pane").len() == 1);
+
+    switch_to_a_twin(&rig);
+    clear_verb_log_for_tests();
+    let reads = expect_mock_sessions_repository().agent_reads_for_tests();
+    release.send(()).expect("the write is still out");
+    rig.pump_for(Duration::from_millis(150));
+    assert_twin_untouched(&rig, &agent);
+    assert_eq!(
+        expect_mock_sessions_repository().agent_reads_for_tests(),
+        reads,
+        "the new server is not even asked"
+    );
+}
+
+#[test]
+fn a_reply_tapped_just_before_a_switch_never_reaches_the_new_server() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9)]);
+    let agent = rig.waiting().remove(0);
+    let reads = expect_mock_sessions_repository().agent_reads_for_tests();
+    rig.attention.reply(&agent, QuickReply::ONE);
+    rig.dial(OTHER_HOST);
+    rig.pump_for(Duration::from_millis(150));
+    assert_eq!(
+        expect_mock_sessions_repository().agent_reads_for_tests(),
+        reads
+    );
+    rig.poll();
+    assert_twin_untouched(&rig, &agent);
+}
+
+#[test]
+fn a_check_answered_after_a_switch_neither_writes_nor_says_anything() {
+    let _g = serial();
+    for stands in [true, false] {
+        let rig = serving(vec![at(7, 9)]);
+        let agent = rig.waiting().remove(0);
+        let repository = expect_mock_sessions_repository();
+        if !stands {
+            serve(vec![at(7, 10)]);
+        }
+        let reads = repository.agent_reads_for_tests();
+        let release = repository.hold_next_agents_for_tests();
+        rig.attention.reply(&agent, QuickReply::ONE);
+        rig.pump_until("the check", |_| repository.agent_reads_for_tests() > reads);
+        rig.pump_for(Duration::from_millis(50));
+
+        serve(vec![at(7, 9)]);
+        switch_to_a_twin(&rig);
+        release.send(()).expect("the check is still out");
+        rig.pump_for(Duration::from_millis(100));
+        assert_twin_untouched(&rig, &agent);
+    }
+}
+
+#[test]
+fn pane_lines_read_before_a_switch_are_not_shown_on_the_new_server() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9)]);
+    let agent = rig.waiting().remove(0);
+    let release = hold_next_pane_read_for_tests();
+    rig.attention.load_preview(&agent);
+    rig.pump_until("the held read", |_| verbs("pane_text_in").len() == 1);
+
+    switch_to_a_twin(&rig);
+    release.send(()).expect("the read is still out");
+    rig.pump_for(Duration::from_millis(100));
+    assert_twin_untouched(&rig, &agent);
+
+    rig.attention.load_preview(&rig.waiting()[0]);
+    rig.pump_until("the twin's own lines", |rig| {
+        rig.waiting()[0].preview != PanePreview::Unread
+    });
+}
+
+#[test]
+fn rows_fetched_before_a_switch_are_not_listed_on_the_new_server() {
+    let _g = serial();
+    let rig = serving(vec![at(7, 9)]);
+    serve(vec![at(8, 11)]);
+    let repository = expect_mock_sessions_repository();
+    let release = repository.hold_next_agents_for_tests();
+    let reads = repository.agent_reads_for_tests();
+    rig.poll();
+    assert_eq!(repository.agent_reads_for_tests(), reads + 1, "held");
+
+    rig.dial(OTHER_HOST);
+    assert!(rig.waiting().is_empty(), "{:?}", places(&rig));
+    release.send(()).expect("the fetch is still out");
+    rig.pump_for(Duration::from_millis(100));
+    assert!(rig.waiting().is_empty(), "{:?}", places(&rig));
+    assert_eq!(repository.agent_reads_for_tests(), reads + 1);
+
+    serve(vec![at(7, 9)]);
+    rig.poll();
+    assert_eq!(places(&rig), [(7, 9)], "its own fetch is not blocked");
 }

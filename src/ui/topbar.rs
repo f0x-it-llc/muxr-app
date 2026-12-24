@@ -3,15 +3,20 @@
 use std::rc::Rc;
 
 use frust::authoring::text::LineHeight;
+use frust::authoring::text::{FontWeight, TextOverflow};
 use frust::authoring::{
     Action, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color, ErasedCallback, EventCtx,
     EventResult, InputEvent, LayoutCtx, PRESSED_OPACITY, PaintCtx, PaintScene, Point, PointerPhase,
     Role, SemanticsCtx, Size, View, Widget, build_child, erase_callback, rebuild_child,
     teardown_child,
 };
-use frust::{CrossAxisAlignment, IconData, SizedBox, Theme, icon, row, text};
+use frust::{
+    ConstrainedBox, CrossAxisAlignment, EdgeInsets, GestureDetector, IconData, IconSource, Padding,
+    SizedBox, Theme, WindowMetrics, icon, row, semantics, text,
+};
 
-use crate::ui::palette::active_theme;
+use crate::ui::palette::{Palette, active_theme, inked};
+use crate::ui::spacing;
 
 /// Glyph's compact app bar content height (`.appbar{height:52px}`), excluding the top window
 /// inset; the terminal chrome locates the bar's trailing slot with it.
@@ -30,6 +35,21 @@ const BAR_ICON_SIZE: f64 = 20.0;
 const ICON_DESIGN_BOX: f64 = 24.0;
 
 const BRAND: &str = "muxr";
+
+/// Glyph's `.appbar{padding:0 6px}`.
+const BAR_PAD_X: f64 = 6.0;
+const TITLE_HEIGHT: f64 = 44.0;
+const TITLE_SIZE: f32 = 17.0;
+const TITLE_MARK_SLOT: f64 = 8.0;
+const TITLE_CHEVRON: f64 = 16.0;
+const TITLE_GAP: f64 = spacing::SM;
+/// The widest title before the window's own width is known.
+const TITLE_FALLBACK: f64 = 240.0;
+
+const CHEVRON_DOWN: IconSource = IconSource {
+    d: "M 12 15.4 L 6 9.4 L 7.4 8 L 12 12.6 L 16.6 8 L 18 9.4 Z",
+    design: ICON_DESIGN_BOX,
+};
 
 pub const BACK_LABEL: &str = "Back";
 
@@ -60,6 +80,58 @@ pub fn bar_icon<State: 'static, F: Fn(&mut State) + 'static>(
         .icon_size(BAR_ICON_SIZE)
         .box_size(Size::new(BAR_ICON_SLOT, BAR_ICON_SLOT))
         .radius(theme.shape.small)
+}
+
+/// A bar title that is one button, `mark` before it and a chevron after. It sits in the bar's
+/// leading slot, since Glyph's title takes no press, and that slot is unbounded: the title is cut
+/// to what `metrics` leaves it.
+pub fn title_button<State: 'static, F: Fn(&mut State) + 'static>(
+    mark: impl View<State>,
+    title: impl Into<String>,
+    label: impl Into<String>,
+    metrics: Option<WindowMetrics>,
+    on_press: F,
+) -> impl View<State> {
+    let theme = active_theme();
+    let colors = Palette::from_theme(&theme);
+    let style = inked(&theme.type_scale.title_medium, colors.fg)
+        .with_size(TITLE_SIZE)
+        .with_weight(FontWeight::BOLD);
+    let face = row()
+        .child(mark)
+        .child(
+            ConstrainedBox().max_width(title_room(metrics)).child(
+                text(title.into())
+                    .style(style)
+                    .max_lines(1)
+                    .overflow(TextOverflow::Ellipsis),
+            ),
+        )
+        .child(
+            icon(CHEVRON_DOWN)
+                .size(TITLE_CHEVRON)
+                .color(colors.fg_muted),
+        )
+        .gap(TITLE_GAP)
+        .cross_axis(CrossAxisAlignment::Center);
+    semantics(
+        GestureDetector(
+            SizedBox::<State>(None, Some(TITLE_HEIGHT))
+                .child(Padding(EdgeInsets::symmetric(spacing::BASE, 0.0), face)),
+        )
+        .on_tap(on_press),
+    )
+    .merged(true)
+    .button()
+    .label(label)
+}
+
+fn title_room(metrics: Option<WindowMetrics>) -> f64 {
+    metrics.map_or(TITLE_FALLBACK, |metrics| {
+        let sides = metrics.insets.view_padding.left + metrics.insets.view_padding.right;
+        let taken = 2.0 * (BAR_PAD_X + spacing::BASE + TITLE_GAP) + TITLE_MARK_SLOT + TITLE_CHEVRON;
+        (metrics.size.width - sides - taken).max(0.0)
+    })
 }
 
 /// `.brand-mark`: four cells on a 2×2 grid in a 16×16 box.
