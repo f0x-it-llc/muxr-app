@@ -875,13 +875,11 @@ fn info_sheets(h: &Harness) -> usize {
         .count()
 }
 
-/// Opens the info sheet from the phone sessions page by tapping a row's info button.
+/// Opens the info sheet from the phone sessions page by a long press on a row.
 fn open_phone_info_sheet(h: &mut Harness) {
-    h.pump_until("the Info button", |h| {
-        node_center_labeled(h, "Info").is_some()
-    });
-    let at = node_center_labeled(h, "Info").expect("an info button");
-    tap(&mut h.root, &mut h.state, at);
+    h.pump_until("the dev row", |h| node_center_labeled(h, "dev").is_some());
+    let at = node_center_labeled(h, "dev").expect("the dev row");
+    support::long_press(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, at);
     h.pump_until("the session info sheet", |h| info_sheets(h) > 0);
     h.pump_for(Duration::from_millis(300));
 }
