@@ -11,7 +11,6 @@ mod list;
 mod manage_sheet;
 mod new_session_dialog;
 mod notice_slot;
-#[cfg_attr(not(test), expect(dead_code, reason = "`chip_rows` has no caller"))]
 mod pane_map;
 mod server_sheet;
 mod server_strip;

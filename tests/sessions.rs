@@ -994,11 +994,12 @@ fn the_manage_sheet_offers_what_the_token_the_server_and_the_backend_allow() {
         [ATTACH, PHONE_VIEW_ONLY, PHONE_INFO, "Rename", PHONE_KILL]
     );
     assert_eq!(rows(&mut h, "herdr"), [ATTACH, PHONE_VIEW_ONLY, PHONE_INFO]);
-    assert_eq!(rows(&mut h, "jumping-peach"), [RESTORE]);
+    assert_eq!(rows(&mut h, "jumping-peach"), [RESTORE, PHONE_KILL]);
 
     expect_connection_controller().is_read_only.set(true);
     h.frame();
     assert_eq!(rows(&mut h, SEEDED[0]), [ATTACH, PHONE_INFO]);
+    assert_eq!(rows(&mut h, "jumping-peach"), [RESTORE]);
 }
 
 #[test]
@@ -1012,6 +1013,11 @@ fn a_saved_session_is_restored_from_its_manage_sheet() {
         has_value(&h, "Not running. Attaching brings it back."),
         "{:?}",
         node_values(&h.root)
+    );
+    assert!(
+        node_labels(&h.root).iter().any(|l| l == PHONE_KILL),
+        "a saved session can still be removed: {:?}",
+        node_labels(&h.root)
     );
     h.tap_label(RESTORE);
     h.flush();

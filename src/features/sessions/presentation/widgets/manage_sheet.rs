@@ -159,12 +159,16 @@ impl ManageSheet {
         let colors = Palette::from_theme(&theme);
         let line =
             text(saved_line(session)).style(inked(&theme.type_scale.body_small, colors.fg_muted));
+        let mutable = mutable(session, self.access.read_only);
         column()
             .child(Padding(
                 EdgeInsets::symmetric(spacing::MD, spacing::SM),
                 line,
             ))
             .child(button(RESTORE, self.closing(Actions::attach)).style(ButtonStyle::Primary))
+            .children(
+                mutable.then(|| self.row(KILL, Some(colors.error), Actions::open_kill_dialog)),
+            )
             .gap(spacing::SM)
             .cross_axis(CrossAxisAlignment::Stretch)
     }
