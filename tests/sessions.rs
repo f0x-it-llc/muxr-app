@@ -11,7 +11,7 @@ use frust::{
     any, navigator, provide_context, spawn_local,
 };
 use frust_core::accesskit::Role;
-use frust_core::{NamedKey, PointerPhase, RenderRoot};
+use frust_core::{InputEvent, NamedKey, PointerPhase, RenderRoot, ScrollDelta};
 use frust_text::TextContext;
 use kurbo::{Point, Size};
 use peniko::Color;
@@ -20,21 +20,23 @@ use muxr::agents::{AgentStatus, AgentSummary};
 use muxr::connection::CAP_HOST_VITALS;
 use muxr::connection::{
     BackendVersion, ConnectTarget, ServerBackend, TrustMode, expect_connection_controller,
+    set_mock_latest_version_for_tests,
 };
 use muxr::failure::AppFailure;
 use muxr::features::connect::di::{expect_keyring, expect_saved_servers};
 use muxr::features::connect::domain::entities::{SavedServer, epoch_millis};
 use muxr::features::connect::domain::keyring::Keyring;
-use muxr::features::monitor::di::expect_mock_monitor_repository;
-use muxr::features::monitor::domain::entities::VitalsDetail;
+use muxr::features::monitor::di::{expect_mock_monitor_repository, expect_vitals_summary};
+use muxr::features::monitor::domain::entities::{DiskVolume, VitalsDetail, VitalsSample};
 use muxr::features::pro::data::monitor_teaser_store::MockMonitorTeaserStore;
 use muxr::features::pro::di::{SharedMonitorTeaserStore, expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::pro::domain::repositories::MonitorTeaserStore;
 use muxr::features::pro::presentation::controller::ProController;
 use muxr::features::servers::di::{
-    BANNER_CONNECTING_DELAY_MS, expect_servers_controller, set_banner_connecting_delay_for_tests,
-    set_banner_timings_for_tests,
+    BANNER_CONNECTING_DELAY_MS, UPDATE_NOTICE_DEFAULT_MS, expect_servers_controller,
+    set_banner_connecting_delay_for_tests, set_banner_timings_for_tests,
+    set_update_notice_ms_for_tests,
 };
 use muxr::features::servers::di::{
     PEER_TAIL, keep_peers, set_stage_clock_for_tests, stage_settled, use_last_seen,
@@ -66,7 +68,7 @@ use muxr::features::settings::data::repositories::MockPreferencesRepository;
 use muxr::features::settings::di::SharedPreferencesRepository;
 use muxr::features::settings::domain::entities::{AppearancePrefs, PollPrefs, Preferences};
 use muxr::features::settings::domain::repositories::PreferencesRepository;
-use muxr::routes::{BarAction, MONITOR_ROUTE, app_nav, install_app_router};
+use muxr::routes::{BarAction, BarTitle, MONITOR_ROUTE, app_nav, install_app_router};
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
 use muxr::{AppState, MuxrApp};
 
@@ -452,7 +454,7 @@ fn info_stat(h: &Harness, label: &str) -> Option<String> {
 fn the_conn_row_prints_the_connections_facts() {
     let _g = serial();
     let _ambient = setup();
-    let h = Harness::connected();
+    let h = tablet();
 
     let values = node_values(&h.root);
     assert!(
@@ -483,7 +485,7 @@ fn the_conn_row_prints_the_connections_facts() {
 fn four_reported_backends_show_four_chips_in_server_order_beside_the_read_only_badge() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected();
+    let mut h = tablet();
     let connection = expect_connection_controller();
     let mut info = connection
         .server_info
@@ -501,18 +503,33 @@ fn four_reported_backends_show_four_chips_in_server_order_beside_the_read_only_b
         version: version.to_string(),
     })
     .collect();
+    info.trust_mode = TrustMode::System;
     connection.server_info.set(Some(info));
     connection.is_read_only.set(true);
     h.frame();
 
-    let chips: Vec<String> = node_values(&h.root)
-        .into_iter()
-        .filter(|v| {
+    let shown = |h: &Harness| -> Vec<String> {
+        let named = |v: &String| {
             ["zellij ", "herdr ", "tmux ", "rex "]
                 .iter()
                 .any(|p| v.starts_with(p))
-        })
-        .collect();
+        };
+        node_values(&h.root).into_iter().filter(named).collect()
+    };
+    let mut chips = shown(&h);
+    let grip = h.center_of(&chips[0]);
+    for _ in 0..12 {
+        let delta = ScrollDelta::Lines(1.0, 0.0);
+        let position = grip;
+        let wheel = InputEvent::Scroll { position, delta };
+        h.root.event(&mut h.state, &wheel);
+        h.settle();
+        for chip in shown(&h) {
+            if !chips.contains(&chip) {
+                chips.push(chip);
+            }
+        }
+    }
     assert_eq!(
         chips,
         ["zellij 0.46.0", "herdr 0.9.5", "tmux 3.5a", "rex ?"],
@@ -1258,31 +1275,25 @@ fn home_row_span(h: &Harness, name: &str) -> (f64, f64) {
 }
 
 #[test]
-fn wide_metrics_clamp_and_center_the_list_column_but_not_the_conn_row_strip() {
+fn wide_metrics_clamp_and_center_the_list_column_and_the_notice_above_it() {
     let _g = serial();
     let _ambient = setup();
     let mut h = mount_with_metrics(Some(support::metrics_at(support::W, PHONE_LANDSCAPE_H)));
     expect_connection_controller().connect(mock_target(false));
     h.await_sessions();
 
-    let scene = h.frame();
+    h.frame();
     let margin = (support::W - SESSIONS_CLAMP_WIDTH) / 2.0;
     let list_left = margin + LIST_PAD_X;
     let list_width = SESSIONS_CLAMP_WIDTH - 2.0 * LIST_PAD_X;
     assert_eq!(home_row_span(&h, "dev"), (list_left, list_width));
 
-    const STRIP_PAD_X: f64 = 16.0;
-    const DOT: f64 = 7.0;
-    const RING_SLOT: f64 = 20.0;
-    let dot = scene
-        .rounded
-        .iter()
-        .find(|(_, size)| (size.width - DOT).abs() < EPSILON && (size.height - DOT).abs() < EPSILON)
-        .copied()
-        .expect("the strip's success dot paints its own rounded fill");
-    assert!(
-        (dot.0.x - (STRIP_PAD_X + (RING_SLOT - DOT) / 2.0)).abs() < EPSILON,
-        "the strip is not centered/clamped like the list column: {dot:?}"
+    let notice = status_boxes(&h);
+    assert_eq!(notice.len(), 1, "{:?}", texts(&h));
+    assert_eq!(
+        (notice[0].x0, notice[0].width()),
+        (list_left, list_width),
+        "the notice sits on the list's own edges"
     );
 }
 
@@ -2927,19 +2938,6 @@ fn renaming_the_selected_session_from_the_detail_keeps_the_detail_on_it() {
 }
 
 #[test]
-fn read_only_adds_the_strip_chip_on_compact_too() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::connected();
-    assert!(!has_label(&h, "read-only"));
-
-    expect_connection_controller().is_read_only.set(true);
-    h.frame();
-
-    assert!(has_label(&h, "read-only"));
-}
-
-#[test]
 fn a_phone_card_tap_still_attaches_and_marks_this_device() {
     let _g = serial();
     let _ambient = setup();
@@ -4201,6 +4199,18 @@ macro_rules! vitals_layouts {
     };
 }
 
+/// The row and its teaser are the tablet strip's alone.
+macro_rules! on_tablet {
+    ($name:ident) => {
+        mod $name {
+            #[test]
+            fn tablet() {
+                super::$name(super::VitalsLayout::Tablet);
+            }
+        }
+    };
+}
+
 fn give_host_vitals() {
     let connection = expect_connection_controller();
     let mut info = connection
@@ -4265,14 +4275,21 @@ fn texts(h: &Harness) -> Vec<String> {
     texts
 }
 
+fn has_summary() -> bool {
+    expect_vitals_summary().summary.get_untracked().is_some()
+}
+
 fn live_on(layout: VitalsLayout) -> Harness {
     let mut h = vitals_mount(layout, None);
     grant_pro();
     give_host_vitals();
     h.settle();
-    h.pump_until_values("the seeded vitals", |values| {
-        values.iter().any(|v| v == SEEDED_VITALS)
-    });
+    match layout {
+        VitalsLayout::Compact => h.pump_until("the seeded summary", |_| has_summary()),
+        VitalsLayout::Tablet => h.pump_until_values("the seeded vitals", |values| {
+            values.iter().any(|v| v == SEEDED_VITALS)
+        }),
+    }
     h
 }
 
@@ -4289,13 +4306,53 @@ fn without_the_capability_there_is_no_row_and_no_monitor_call(layout: VitalsLayo
         expect_mock_monitor_repository().vitals_opens().is_empty(),
         "{layout:?}: no monitor call"
     );
-    assert!(
+    assert_eq!(
         has_value(&h, "zellij 0.44.3"),
-        "{layout:?}: the strip is as before"
+        matches!(layout, VitalsLayout::Tablet),
+        "the strip is the tablet's, as before"
     );
 }
 
 vitals_layouts!(without_the_capability_there_is_no_row_and_no_monitor_call);
+
+/// The phone home carries no part of the strip, the vitals row or its teaser.
+fn assert_no_strip(h: &Harness) {
+    let shown = texts(h);
+    for gone in [
+        "zellij 0.44.3",
+        "36ms",
+        "insecure",
+        "read-only",
+        "not connected",
+        VITALS_LABEL,
+        TEASER_TEXT,
+        TEASER_VALUE,
+        DISMISS_LABEL,
+    ] {
+        assert!(!shown.iter().any(|t| t == gone), "{gone}: {shown:?}");
+    }
+    assert!(meter_values(h).is_empty(), "{shown:?}");
+}
+
+fn assert_the_seeded_row(h: &Harness, layout: VitalsLayout) {
+    assert_eq!(
+        vitals_value(h).as_deref(),
+        Some(SEEDED_VITALS),
+        "{layout:?}"
+    );
+    for percent in ["24%", "38%", "41%"] {
+        assert!(
+            has_value(h, percent),
+            "{layout:?}: {percent}: {:?}",
+            texts(h)
+        );
+    }
+    let meters = meter_values(h);
+    assert_eq!(meters.len(), SEEDED_METERS.len(), "{layout:?}: {meters:?}");
+    for (meter, seeded) in meters.iter().zip(SEEDED_METERS) {
+        assert!((meter - seeded).abs() < 0.01, "{layout:?}: {meters:?}");
+    }
+}
 
 fn a_pro_row_shows_the_seeded_vitals_and_holds_one_stream_while_uncovered(layout: VitalsLayout) {
     let _g = serial();
@@ -4303,22 +4360,9 @@ fn a_pro_row_shows_the_seeded_vitals_and_holds_one_stream_while_uncovered(layout
     let mut h = live_on(layout);
     let mock = expect_mock_monitor_repository();
 
-    assert_eq!(
-        vitals_value(&h).as_deref(),
-        Some(SEEDED_VITALS),
-        "{layout:?}"
-    );
-    for percent in ["24%", "38%", "41%"] {
-        assert!(
-            has_value(&h, percent),
-            "{layout:?}: {percent}: {:?}",
-            texts(&h)
-        );
-    }
-    let meters = meter_values(&h);
-    assert_eq!(meters.len(), SEEDED_METERS.len(), "{layout:?}: {meters:?}");
-    for (meter, seeded) in meters.iter().zip(SEEDED_METERS) {
-        assert!((meter - seeded).abs() < 0.01, "{layout:?}: {meters:?}");
+    match layout {
+        VitalsLayout::Compact => assert_no_strip(&h),
+        VitalsLayout::Tablet => assert_the_seeded_row(&h, layout),
     }
     assert_eq!(summary_opens(), 1, "{layout:?}");
     assert_eq!(mock.open_watches(), 1, "{layout:?}");
@@ -4373,7 +4417,7 @@ fn a_tap_on_the_live_row_opens_the_monitor(layout: VitalsLayout) {
     );
 }
 
-vitals_layouts!(a_tap_on_the_live_row_opens_the_monitor);
+on_tablet!(a_tap_on_the_live_row_opens_the_monitor);
 
 fn a_free_install_sees_the_teaser_and_opens_no_stream(layout: VitalsLayout) {
     let _g = serial();
@@ -4412,7 +4456,7 @@ fn a_free_install_sees_the_teaser_and_opens_no_stream(layout: VitalsLayout) {
     assert!(expect_mock_monitor_repository().vitals_opens().is_empty());
 }
 
-vitals_layouts!(a_free_install_sees_the_teaser_and_opens_no_stream);
+on_tablet!(a_free_install_sees_the_teaser_and_opens_no_stream);
 
 fn dismissing_the_teaser_removes_it_for_good(layout: VitalsLayout) {
     let _g = serial();
@@ -4443,7 +4487,7 @@ fn dismissing_the_teaser_removes_it_for_good(layout: VitalsLayout) {
     assert!(!has_value(&h, TEASER_TEXT), "{layout:?}");
 }
 
-vitals_layouts!(dismissing_the_teaser_removes_it_for_good);
+on_tablet!(dismissing_the_teaser_removes_it_for_good);
 
 fn a_purchase_from_the_teaser_turns_the_row_live(layout: VitalsLayout) {
     let _g = serial();
@@ -4474,7 +4518,7 @@ fn a_purchase_from_the_teaser_turns_the_row_live(layout: VitalsLayout) {
     assert_eq!(summary_opens(), 1, "{layout:?}");
 }
 
-vitals_layouts!(a_purchase_from_the_teaser_turns_the_row_live);
+on_tablet!(a_purchase_from_the_teaser_turns_the_row_live);
 
 fn an_unresolved_entitlement_shows_no_row(layout: VitalsLayout) {
     let _g = serial();
@@ -4498,7 +4542,9 @@ fn monitoring_turned_off_removes_the_row(layout: VitalsLayout) {
     let mut h = live_on(layout);
 
     expect_mock_monitor_repository().set_disabled(true);
-    h.pump_until("the row to go", |h| !has_label(h, VITALS_LABEL));
+    h.pump_until("the row to go", |h| {
+        !has_label(h, VITALS_LABEL) && !has_summary()
+    });
 
     assert!(meter_values(&h).is_empty(), "{layout:?}");
     assert_eq!(expect_mock_monitor_repository().open_watches(), 0);
@@ -4526,7 +4572,232 @@ fn a_stale_stream_keeps_the_last_values(layout: VitalsLayout) {
     });
 }
 
-vitals_layouts!(a_stale_stream_keeps_the_last_values);
+on_tablet!(a_stale_stream_keeps_the_last_values);
+
+/// What the phone home's one notice slot can report, first over last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Condition {
+    Link,
+    Security,
+    Access,
+    Health,
+    Update,
+}
+
+const CONDITIONS: [Condition; 5] = [
+    Condition::Link,
+    Condition::Security,
+    Condition::Access,
+    Condition::Health,
+    Condition::Update,
+];
+
+impl Condition {
+    fn title(self) -> &'static str {
+        match self {
+            Condition::Link => "Reconnecting to mock.example",
+            Condition::Security => "Connection is not verified",
+            Condition::Access => "View only",
+            Condition::Health => "/data is 87% full",
+            Condition::Update => "muxrd 9.9.9 is available",
+        }
+    }
+
+    fn detail(self) -> Option<&'static str> {
+        match self {
+            Condition::Link => Some("Couldn't reach mock.example"),
+            Condition::Security => Some("Trust anyway is on for this server"),
+            Condition::Access => Some("This token can watch but not type"),
+            Condition::Health | Condition::Update => None,
+        }
+    }
+
+    fn action(self) -> Option<&'static str> {
+        match self {
+            Condition::Link | Condition::Access => None,
+            Condition::Security => Some("Details"),
+            Condition::Health => Some("Monitor"),
+            Condition::Update => Some("How"),
+        }
+    }
+}
+
+/// Restores the process-wide hooks even when an assertion fails.
+struct UpdateRig;
+
+impl Drop for UpdateRig {
+    fn drop(&mut self) {
+        set_mock_latest_version_for_tests(None);
+        set_update_notice_ms_for_tests(UPDATE_NOTICE_DEFAULT_MS);
+    }
+}
+
+/// A connected phone home on a verified, read-write, current server but for `conditions`.
+fn phone_home(size: Size, conditions: &[Condition]) -> (Harness, UpdateRig) {
+    let has = |condition| conditions.contains(&condition);
+    let rig = UpdateRig;
+    set_mock_latest_version_for_tests(has(Condition::Update).then_some("9.9.9"));
+    set_update_notice_ms_for_tests(60_000);
+    let metrics = support::metrics_at(size.width, size.height);
+    let mut h = support::mount_with_metrics(Some(metrics), || Harness::mount_over(None, size));
+    let mut target = mock_target(false);
+    if !has(Condition::Security) {
+        target.trust_mode = TrustMode::System;
+    }
+    let connection = expect_connection_controller();
+    connection.connect(target);
+    connection.is_read_only.set(has(Condition::Access));
+    h.frame();
+    h.await_sessions();
+    if has(Condition::Health) {
+        let pro = expect_pro_controller();
+        h.pump_until("the entitlement", |_| pro.resolved.get_untracked());
+        grant_pro();
+        give_host_vitals();
+        h.settle();
+        h.pump_until("the seeded summary", |_| has_summary());
+        expect_mock_monitor_repository().push_sample(full_disk_sample());
+        h.pump_until("the full disk", |_| {
+            let summary = expect_vitals_summary().summary.get_untracked();
+            let disk = summary.and_then(|summary| summary.fullest_disk);
+            disk.is_some_and(|disk| disk.mount == "/data")
+        });
+    }
+    if has(Condition::Link) {
+        expect_servers_controller().report_trouble(true);
+    }
+    h.settle();
+    (h, rig)
+}
+
+fn full_disk_sample() -> VitalsSample {
+    VitalsSample {
+        cpu_percent: 97.0,
+        disks: vec![DiskVolume {
+            mount: "/data".to_string(),
+            total_bytes: 1_000,
+            used_bytes: 870,
+            ..DiskVolume::default()
+        }],
+        ..VitalsSample::default()
+    }
+}
+
+fn status_boxes(h: &Harness) -> Vec<frust_core::accesskit::Rect> {
+    let nodes = h.root.semantics().nodes;
+    let status = nodes.iter().filter(|(_, n)| n.role() == Role::Status);
+    status.filter_map(|(_, n)| n.bounds()).collect()
+}
+
+fn notice_titles(h: &Harness) -> Vec<&'static str> {
+    let titles = CONDITIONS.map(Condition::title);
+    titles.into_iter().filter(|t| has_value(h, t)).collect()
+}
+
+fn list_top(h: &Harness) -> f64 {
+    let nodes = h.root.semantics().nodes;
+    let headings = nodes.iter().filter(|(_, n)| n.role() == Role::Heading);
+    headings
+        .filter_map(|(_, n)| n.bounds())
+        .map(|b| b.y0)
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn the_phone_home_shows_one_notice_the_first_of_any_two_conditions() {
+    let _g = serial();
+    let _ambient = setup();
+    for (rank, first) in CONDITIONS.into_iter().enumerate() {
+        for second in &CONDITIONS[rank..] {
+            let (h, _rig) = phone_home(PHONE, &[*second, first]);
+            let pair = format!("{first:?} with {second:?}: {:?}", texts(&h));
+            assert_eq!(notice_titles(&h), [first.title()], "{pair}");
+            assert_eq!(status_boxes(&h).len(), 1, "{pair}");
+            if let Some(detail) = first.detail() {
+                assert!(has_value(&h, detail), "{pair}");
+            }
+            for other in CONDITIONS {
+                let label = other.action();
+                let shown = label.is_some_and(|label| has_label(&h, label));
+                assert_eq!(shown, label.is_some() && label == first.action(), "{pair}");
+            }
+            assert_no_strip(&h);
+        }
+    }
+}
+
+#[test]
+fn a_healthy_phone_home_shows_no_notice_and_its_list_takes_the_top() {
+    let _g = serial();
+    let _ambient = setup();
+    let (h, _rig) = phone_home(PHONE, &[]);
+    assert!(notice_titles(&h).is_empty(), "{:?}", texts(&h));
+    assert!(status_boxes(&h).is_empty(), "{:?}", texts(&h));
+    assert_no_strip(&h);
+    let healthy = list_top(&h);
+    assert!(healthy < HOME_ROW_HEIGHT / 2.0, "{healthy}");
+    drop(h);
+
+    let (h, _rig) = phone_home(PHONE, &[Condition::Access]);
+    let notice = status_boxes(&h)[0];
+    assert!(notice.y0 < healthy, "the notice leads: {notice:?}");
+    assert!(list_top(&h) >= notice.y1, "and the list starts below it");
+}
+
+#[test]
+fn the_notice_stays_while_the_list_scrolls_under_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, _rig) = phone_home(Size::new(390.0, 400.0), &[Condition::Access]);
+    let (notice, top) = (status_boxes(&h), list_top(&h));
+
+    let from = Point::new(195.0, 300.0);
+    let path = [Point::new(195.0, 260.0), Point::new(195.0, 180.0)];
+    support::drag(&mut h.root, &mut h.state, from, &path);
+    h.frame();
+
+    assert!(list_top(&h) < top, "the list moved from {top}");
+    assert_eq!(status_boxes(&h), notice, "the notice did not");
+}
+
+#[test]
+fn each_notice_action_opens_its_page() {
+    let _g = serial();
+    let _ambient = setup();
+    for (condition, title) in [
+        (Condition::Security, BarTitle::Fixed("server settings")),
+        (Condition::Health, BarTitle::ConnectedHost),
+        (Condition::Update, BarTitle::Fixed("server settings")),
+    ] {
+        let (mut h, _rig) = phone_home(PHONE, &[condition]);
+        h.tap_label(condition.action().expect("an action"));
+        h.settle();
+
+        assert_eq!(h.depth(), 2, "{condition:?}: one push");
+        let meta = app_nav().bar().meta.expect("a bar-bearing route");
+        assert_eq!(meta.title, title, "{condition:?}");
+        assert_eq!(
+            meta.action == Some(BarAction::MonitorMenu),
+            condition == Condition::Health,
+            "{condition:?}: {MONITOR_ROUTE} is the health notice's"
+        );
+    }
+}
+
+#[test]
+fn a_free_phone_home_has_no_health_notice_no_teaser_and_no_stream() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = vitals_mount(VitalsLayout::Compact, None);
+    give_host_vitals();
+    expect_mock_monitor_repository().push_sample(full_disk_sample());
+    h.settle();
+    h.pump_until("a settled frame", |_| true);
+
+    assert_eq!(notice_titles(&h), [Condition::Security.title()]);
+    assert_no_strip(&h);
+    assert!(expect_mock_monitor_repository().vitals_opens().is_empty());
+}
 
 const OPEN_SESSION: &str = "Open session";
 const CLOSE: &str = "Close";

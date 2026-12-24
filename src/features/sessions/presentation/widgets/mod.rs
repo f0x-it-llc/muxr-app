@@ -9,6 +9,7 @@ mod home_list;
 mod info_sheet;
 mod list;
 mod new_session_dialog;
+mod notice_slot;
 mod pane_map;
 mod server_strip;
 mod session_row;
@@ -45,6 +46,7 @@ pub(in crate::features::sessions::presentation) use list::{
 pub(in crate::features::sessions::presentation) use new_session_dialog::{
     BackendChoice, open_new_session_dialog, open_new_session_dialog_for,
 };
+pub(in crate::features::sessions::presentation) use notice_slot::{home_notice, notice_slot};
 pub(in crate::features::sessions::presentation) use server_strip::{DOT, server_strip};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

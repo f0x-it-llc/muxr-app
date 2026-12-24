@@ -117,13 +117,16 @@ pub(in crate::features::sessions::presentation) fn home_column(
     )
 }
 
-/// The band `content` occupies: safe-area inset with its top edge off, clamped and centered on a
-/// `wide` window while the strip beside it stays full-bleed.
+/// The band `content` occupies: safe-area inset with its top edge off, [`clamped`].
 pub(in crate::features::sessions::presentation) fn home_band(
     content: impl View<SessionsState>,
     wide: bool,
 ) -> impl View<SessionsState> {
-    let band = safe_area(content).top(false);
+    clamped(safe_area(content).top(false), wide)
+}
+
+/// `band` at the home's width: centered at a fixed one on a `wide` window, else full.
+pub(super) fn clamped(band: impl View<SessionsState>, wide: bool) -> impl View<SessionsState> {
     if wide {
         Either::Left(Align(
             Alignment::CENTER,

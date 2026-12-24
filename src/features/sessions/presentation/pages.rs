@@ -48,7 +48,7 @@ use crate::features::settings::di::{SharedPreferencesRepository, expect_preferen
 use crate::net::wake::WakeReason;
 use crate::responsive::Responsive;
 use crate::routes::{
-    MONITOR_ROUTE, Nav, TERMINAL_PANE_QUERY_KEY, TERMINAL_SESSION_QUERY_KEY,
+    MONITOR_ROUTE, Nav, SETTINGS_ROUTE, TERMINAL_PANE_QUERY_KEY, TERMINAL_SESSION_QUERY_KEY,
     TERMINAL_SPACE_QUERY_KEY, TERMINAL_TAB_QUERY_KEY, TERMINAL_VIEW_ONLY, TERMINAL_VIEW_QUERY_KEY,
     app_nav, sessions_back_signal,
 };
@@ -141,7 +141,7 @@ pub struct SessionsState {
     pub connection: Arc<ConnectionController>,
     /// The server switcher, when the shell provided one: the poll pauses while its stage is open (the
     /// stage covers this screen without moving a navigator).
-    switcher: Option<Arc<ServersSwitcherController>>,
+    pub(super) switcher: Option<Arc<ServersSwitcherController>>,
     switch_gate: SwitchGate,
     attention: Arc<AttentionController>,
     pub(super) heartbeat: HeartbeatState,
@@ -250,7 +250,7 @@ pub(super) fn default_backend(available: &[SessionBackend]) -> Option<SessionBac
         .map(|group| group.backend)
 }
 
-/// The vitals row's inputs. A route pushed past `/sessions` without [`Actions`] covers it too, once it was seen on top.
+/// The inputs of the Tablet vitals row and of the phone's health notice. A route pushed past `/sessions` without [`Actions`] covers it too, once it was seen on top.
 struct VitalsRow {
     pro: Arc<ProController>,
     teaser: SharedMonitorTeaserStore,
@@ -894,7 +894,7 @@ impl Component for SessionsScreen {
             Some(page) if live_info.is_none() => page.info.clone(),
             _ => live_info,
         };
-        let strip_read_only = seeded_page.as_ref().map_or(live_read_only, |p| p.read_only);
+        let shown_read_only = seeded_page.as_ref().map_or(live_read_only, |p| p.read_only);
         let read_only = live_read_only || offline;
         state
             .collapse
@@ -917,11 +917,6 @@ impl Component for SessionsScreen {
 
         let theme = widgets::active_theme();
         let colors = Palette::from_theme(&theme);
-
-        let beat = state.heartbeat.visual(
-            info.as_ref().map_or(0, |info| info.latency_ms),
-            theme.motion.reduce_motion,
-        );
 
         let selected = state.actions.controller.selected.get();
         let layout = if rule.is_tablet() {
@@ -1004,33 +999,51 @@ impl Component for SessionsScreen {
                 state.loading_done,
             ));
         }
-        let strip = widgets::header_band(
-            widgets::server_strip(info.as_ref(), beat, strip_read_only, &colors),
-            vitals_row(state, &colors),
-        );
+        let vitals = vitals_form(state);
         let list = Stack(children);
-        let mut bands = match layout {
-            _ if has_slot_body => vec![flexible(1, list)],
-            ListLayout::Compact { .. } => vec![inflexible(strip), flexible(1, list)],
+        let bands = match layout {
+            ListLayout::Compact { wide } => {
+                let health = (vitals == Some(VitalsForm::Live))
+                    .then(|| state.actions.vitals.summary.summary.get())
+                    .flatten();
+                let notice =
+                    widgets::home_notice(state, info.as_ref(), shown_read_only, health.as_ref());
+                vec![
+                    inflexible(widgets::notice_slot(notice, wide)),
+                    flexible(1, list),
+                ]
+            }
             ListLayout::Tablet { full, .. } => {
-                let detail = widgets::detail_pane(
-                    &sessions,
-                    (agents_of.as_deref(), &agents),
-                    (selected.as_deref(), Some(state.tab_pick)),
-                    LoadPhase::of(loaded, settled),
-                    read_only,
-                    full,
-                    &colors,
+                let beat = state.heartbeat.visual(
+                    info.as_ref().map_or(0, |info| info.latency_ms),
+                    theme.motion.reduce_motion,
                 );
-                let body = widgets::master_detail(strip, list, detail, full, &colors);
-                vec![flexible(1, body)]
+                let mut bands = if has_slot_body {
+                    vec![flexible(1, list)]
+                } else {
+                    let strip = widgets::header_band(
+                        widgets::server_strip(info.as_ref(), beat, shown_read_only, &colors),
+                        vitals.map(|form| vitals_row(state, form, &colors)),
+                    );
+                    let detail = widgets::detail_pane(
+                        &sessions,
+                        (agents_of.as_deref(), &agents),
+                        (selected.as_deref(), Some(state.tab_pick)),
+                        LoadPhase::of(loaded, settled),
+                        read_only,
+                        full,
+                        &colors,
+                    );
+                    let body = widgets::master_detail(strip, list, detail, full, &colors);
+                    vec![flexible(1, body)]
+                };
+                // Mounted only while ring/roll still owe a frame; last, so the body keeps its slot.
+                if beat.animating() {
+                    bands.push(heartbeat::frame_ticker());
+                }
+                bands
             }
         };
-        // Mounted only while ring/roll still owe a frame; kept at the list's end so the two real bands
-        // keep positional identity.
-        if beat.animating() {
-            bands.push(heartbeat::frame_ticker());
-        }
         // The shell scaffold's app-bar slot already reserves the bar's band; no clearance to add.
         widgets::page_tone(
             FlexView::new(Axis::Vertical, bands).cross_axis(CrossAxisAlignment::Stretch),
@@ -1039,7 +1052,7 @@ impl Component for SessionsScreen {
     }
 }
 
-/// Which vitals row this build shows, if any; the summary is held only while the live form is up and uncovered.
+/// What this build may show of the server's vitals, if anything; the summary is held only while the live form is up and uncovered.
 fn vitals_form(state: &mut SessionsState) -> Option<VitalsForm> {
     let summary = &state.actions.vitals.summary;
     summary.observe();
@@ -1067,8 +1080,8 @@ fn vitals_form(state: &mut SessionsState) -> Option<VitalsForm> {
     form
 }
 
-fn vitals_row(state: &mut SessionsState, colors: &Palette) -> Option<AnyView<SessionsState>> {
-    let form = vitals_form(state)?;
+fn vitals_row(state: &SessionsState, form: VitalsForm, colors: &Palette) -> AnyView<SessionsState> // erasure: the live strip and the teaser are different view types
+{
     let actions = state.actions.clone();
     match form {
         VitalsForm::Live => {
@@ -1080,7 +1093,7 @@ fn vitals_row(state: &mut SessionsState, colors: &Palette) -> Option<AnyView<Ses
                 stale: summary.stale.get(),
             };
             let on_open = Rc::new(move || actions.open_monitor());
-            Some(any(widgets::live_vitals_strip(&vitals, on_open, colors)))
+            any(widgets::live_vitals_strip(&vitals, on_open, colors))
         }
         VitalsForm::Teaser => {
             let pro = Arc::clone(&state.vitals.pro);
@@ -1091,7 +1104,7 @@ fn vitals_row(state: &mut SessionsState, colors: &Palette) -> Option<AnyView<Ses
                 teaser.dismiss();
                 dismissed.set(true);
             });
-            Some(any(widgets::vitals_teaser(on_upgrade, on_dismiss, colors)))
+            any(widgets::vitals_teaser(on_upgrade, on_dismiss, colors))
         }
     }
 }
@@ -1235,6 +1248,14 @@ impl Actions {
         }
         self.pause_for_push();
         self.app_nav.push(MONITOR_ROUTE);
+    }
+
+    pub fn open_server_settings(&self) {
+        if self.controller.is_offline() {
+            return;
+        }
+        self.pause_for_push();
+        self.app_nav.push(SETTINGS_ROUTE);
     }
 
     /// The teaser's sheet; a purchase needs no callback, the row follows the entitlement.
@@ -1589,6 +1610,14 @@ fn open_carried_info_sheet(state: &SessionsState) {
 
 pub(super) fn attach(state: &mut SessionsState, id: &str) {
     state.actions.attach(id);
+}
+
+pub(super) fn open_monitor(state: &mut SessionsState) {
+    state.actions.open_monitor();
+}
+
+pub(super) fn open_server_settings(state: &mut SessionsState) {
+    state.actions.open_server_settings();
 }
 
 pub(super) fn select(state: &mut SessionsState, id: &str) {

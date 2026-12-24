@@ -85,14 +85,14 @@ fn body<'a>(
     collapsed: &[SessionBackend],
     colors: &'a Palette,
 ) -> impl View<SessionsState> + use<'a> {
-    let strip = server_strip(
-        page.info.as_ref(),
-        at_rest(page.info.as_ref()),
-        page.read_only,
-        colors,
-    );
     let available = available_backends(page.info.as_ref());
     if rule.is_tablet() {
+        let strip = server_strip(
+            page.info.as_ref(),
+            at_rest(page.info.as_ref()),
+            page.read_only,
+            colors,
+        );
         let full = rule.is_full();
         let pieces = tablet_list_pieces(
             &page.sessions,
@@ -128,9 +128,7 @@ fn body<'a>(
     };
     let list = home_column(home_pieces(&home, colors));
     let band = home_band(scroll_view(list), rule.wide_clamp);
-    let screen = FlexView::new(Axis::Vertical, vec![inflexible(strip), flexible(1, band)])
-        .cross_axis(CrossAxisAlignment::Stretch);
-    Either::Right(page_tone(screen, colors))
+    Either::Right(page_tone(band, colors))
 }
 
 fn at_rest(info: Option<&ServerInfo>) -> HeartbeatVisual {
@@ -277,7 +275,9 @@ mod tests {
         for wanted in ["alpha", "beta", "SESSIONS"] {
             assert!(shown.iter().any(|v| v == wanted), "{wanted}: {shown:?}");
         }
-        assert!(!shown.iter().any(|v| v == "MULTIPLEXERS"), "{shown:?}");
+        for gone in ["MULTIPLEXERS", "not connected"] {
+            assert!(!shown.iter().any(|v| v == gone), "{gone}: {shown:?}");
+        }
     }
 
     #[test]

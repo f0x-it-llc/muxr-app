@@ -6,7 +6,8 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use frust::{AnyView, Component, GetUntracked, spawn_local};
+use frust::{AnyView, Component, GetUntracked, Set, spawn_local};
+use frust_core::accesskit::Role;
 use frust_core::{InputEvent, PointerPhase, RenderRoot};
 use frust_reactive::{Owner, ReactiveRuntime, TrackedScope};
 use frust_text::TextContext;
@@ -50,6 +51,7 @@ use support::{
 };
 
 const WINDOW: Size = Size::new(400.0, 800.0);
+const TABLET: Size = Size::new(1024.0, 768.0);
 const CARD_SCALE: f64 = 0.62;
 const REST_DEPTH: usize = 1;
 /// One 60Hz frame of the parking loop, and its cap (ten seconds of frames).
@@ -84,12 +86,13 @@ struct Harness {
     tcx: TextContext,
     clock: f64,
     scope: TrackedScope,
+    window: Size,
 }
 
 impl Harness {
-    fn mount() -> Self {
+    fn mount(window: Size) -> Self {
         spend_cold_start();
-        support::reprovide_metrics(support::metrics_at(WINDOW.width, WINDOW.height));
+        support::reprovide_metrics(support::metrics_at(window.width, window.height));
         let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
         root.set_theme(Box::new(frust_glyph::baseline()));
         let mut harness = Harness {
@@ -99,8 +102,9 @@ impl Harness {
             tcx: TextContext::new(),
             clock: support::SETTLE_MS,
             scope: TrackedScope::new(),
+            window,
         };
-        support::reprovide_metrics(support::metrics_at(WINDOW.width, WINDOW.height));
+        support::reprovide_metrics(support::metrics_at(window.width, window.height));
         harness.frame();
         harness
     }
@@ -111,7 +115,7 @@ impl Harness {
             &mut self.logic,
             &mut self.state,
             &mut self.tcx,
-            WINDOW,
+            self.window,
         )
     }
 
@@ -121,7 +125,7 @@ impl Harness {
             &mut self.logic,
             &mut self.state,
             &mut self.tcx,
-            WINDOW,
+            self.window,
         )
     }
 
@@ -136,7 +140,7 @@ impl Harness {
         );
         scope.track(|| root.rebuild(logic, state));
         let tcx: &mut dyn Any = &mut self.tcx;
-        self.root.layout_with_text(WINDOW, tcx);
+        self.root.layout_with_text(self.window, tcx);
         let mut scene = RecScene::default();
         let outcome = self.root.paint(&mut scene, ms(self.clock));
         let converging = outcome.needs_frame && !outcome.needs_frame_paced_only;
@@ -289,8 +293,12 @@ fn keyring_of(endpoints: &[&str]) -> Keyring {
 }
 
 fn three_servers(b_trust: TrustMode, unlocked: bool) -> Harness {
+    three_servers_on(WINDOW, b_trust, unlocked)
+}
+
+fn three_servers_on(window: Size, b_trust: TrustMode, unlocked: bool) -> Harness {
     fail_next_mock_dials_for_tests(0);
-    let mut h = Harness::mount();
+    let mut h = Harness::mount(window);
     let saved = expect_saved_servers();
     for seeded in saved.list().expect("the mock store never fails") {
         saved
@@ -1373,8 +1381,16 @@ fn assert_title(h: &mut Harness, host: &str) {
     assert!(h.labels().iter().any(|v| v == host), "{:?}", h.labels());
 }
 
-fn assert_banner_text(h: &Harness, text: &str) {
-    assert!(h.labels().iter().any(|v| v == text), "{:?}", h.labels());
+/// The phone's Sessions page carries the link itself: the notice names `host`, the bar no banner.
+fn assert_link_notice(h: &Harness, host: &str, detail: Option<&str>) {
+    let values = h.values();
+    let title = format!("Reconnecting to {host}");
+    assert!(values.contains(&title), "{values:?}");
+    if let Some(detail) = detail {
+        assert!(values.iter().any(|v| v == detail), "{values:?}");
+    }
+    let shown = banner().expect("the banner drives the notice").text();
+    assert!(!h.labels().contains(&shown), "{:?}", h.labels());
 }
 
 fn switch_via_controller(h: &mut Harness, endpoint: &str) {
@@ -1417,7 +1433,7 @@ fn a_cached_switch_closes_the_stage_at_once_and_refreshes_in_place_when_the_dial
         assert_page_shown(&h, &[CACHED_ONLY]);
     }
     assert_title(&mut h, B_HOST);
-    assert_banner_text(&h, "Connecting to bravo.example\u{2026}");
+    assert_link_notice(&h, B_HOST, None);
     let row = node_centers_by_name(&h.root, CACHED_ONLY)[0];
     h.tap_parked(row);
     assert_eq!(h.depth(), depth, "attach is off until connected");
@@ -1490,7 +1506,7 @@ fn a_failed_background_dial_keeps_the_cached_page_and_marks_the_face_failed() {
         assert_page_shown(&h, &[CACHED_ONLY]);
     }
     assert_title(&mut h, B_HOST);
-    assert_banner_text(&h, "Couldn't reach bravo.example");
+    assert_link_notice(&h, B_HOST, Some("Couldn't reach bravo.example"));
     assert!(matches!(face_kind(B_ENDPOINT), FaceKind::Failed { .. }));
 
     assert_eq!(switcher().pending_reconnect().as_deref(), Some(B_ENDPOINT));
@@ -1734,7 +1750,7 @@ fn a_failed_renewal_keeps_a_pending_reconnect_that_the_backoff_redials() {
         assert_page_shown(&h, &[SESSION_NAME]);
     }
     assert!(app_nav().on_sessions(), "still on Sessions");
-    assert_banner_text(&h, "Couldn't reach mock.example");
+    assert_link_notice(&h, A_HOST, Some("Couldn't reach mock.example"));
 
     // Kept past its own 60 ms timeout while pending; nothing redials before the backoff.
     pump_for(&mut h, 200, || {
@@ -1937,8 +1953,13 @@ fn notice_rig(latest: Option<&str>) -> NoticeRig {
     NoticeRig
 }
 
+/// In the Sessions page's own slot.
 fn notice_shown(h: &Harness) -> bool {
-    h.labels().iter().any(|label| label == UPDATE_NOTICE)
+    h.values().iter().any(|value| value == UPDATE_NOTICE)
+}
+
+fn bar_shows(h: &Harness, text: &str) -> bool {
+    h.labels().iter().any(|label| label == text)
 }
 
 fn connected_with_the_notice_up() -> Harness {
@@ -1949,7 +1970,7 @@ fn connected_with_the_notice_up() -> Harness {
 
 fn wait_out_the_notice(h: &mut Harness) {
     pump_for(h, PAST_NOTICE_MS, || {});
-    assert!(!notice_shown(h), "{:?}", h.labels());
+    assert!(!notice_shown(h), "{:?}", h.values());
 }
 
 #[test]
@@ -1960,7 +1981,93 @@ fn a_connect_to_a_server_with_a_newer_release_shows_the_notice_then_clears_it() 
     let mut h = connected_with_the_notice_up();
 
     assert_eq!(banner(), None, "the reconnect banner is not involved");
+    assert!(!bar_shows(&h, UPDATE_NOTICE), "the slot's, not the bar's");
     wait_out_the_notice(&mut h);
+}
+
+#[test]
+fn a_tablet_shows_the_update_notice_in_the_bar_once_per_connect() {
+    let _g = serial();
+    let _ambient = setup();
+    let _rig = notice_rig(Some("9.9.9"));
+    let mut h = three_servers_on(TABLET, TrustMode::System, true);
+    let in_bar = |h: &Harness| bar_shows(h, UPDATE_NOTICE);
+
+    h.pump_until(in_bar);
+    assert!(!notice_shown(&h), "no slot on a tablet: {:?}", h.values());
+    pump_for(&mut h, PAST_NOTICE_MS, || {});
+    assert!(!in_bar(&h), "{:?}", h.labels());
+
+    expect_connection_controller().disconnect();
+    h.pump_until(|_| connected_endpoint().is_none());
+    expect_connection_controller().connect(mock_target());
+    h.pump_until(in_bar);
+}
+
+#[test]
+fn a_tablet_shows_the_reconnect_banner_in_the_bar() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = three_servers_on(TABLET, TrustMode::System, true);
+
+    switcher().report_trouble(true);
+    h.pump_until(|h| bar_shows(h, "Couldn't reach mock.example"));
+    let values = h.values();
+    assert!(
+        !values.iter().any(|v| v.starts_with("Reconnecting to")),
+        "{values:?}"
+    );
+}
+
+#[test]
+fn the_other_phone_routes_keep_both_banners_in_the_bar() {
+    let _g = serial();
+    let _ambient = setup();
+    let _rig = notice_rig(Some("9.9.9"));
+    set_update_notice_ms_for_tests(5_000);
+    let mut h = connected_with_the_notice_up();
+    assert!(!bar_shows(&h, UPDATE_NOTICE));
+
+    app_nav().push("/settings");
+    h.settle();
+    h.pump_until(|h| bar_shows(h, UPDATE_NOTICE));
+
+    switcher().report_trouble(true);
+    h.pump_until(|h| bar_shows(h, "Couldn't reach mock.example"));
+    assert!(!bar_shows(&h, UPDATE_NOTICE), "{:?}", h.labels());
+}
+
+#[test]
+fn a_healthy_phone_home_starts_its_list_directly_under_the_bar() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = three_servers(TrustMode::System, true);
+    h.pump_until(|h| !node_centers_by_name(&h.root, SESSION_NAME).is_empty());
+    h.park();
+
+    let gap = |h: &Harness| {
+        let nodes = h.root.semantics().nodes;
+        let edges = |heading: bool| {
+            nodes
+                .iter()
+                .filter(move |(_, n)| (n.role() == Role::Heading) == heading)
+                .filter(move |(_, n)| heading || n.role() == Role::TitleBar)
+                .filter_map(|(_, n)| n.bounds())
+        };
+        let bar = edges(false).map(|b| b.y1).fold(0.0, f64::max);
+        let list = edges(true).map(|b| b.y0).filter(|y| *y >= bar);
+        list.fold(f64::INFINITY, f64::min) - bar
+    };
+    let healthy = gap(&h);
+    assert!((0.0..36.0).contains(&healthy), "{healthy}");
+
+    expect_connection_controller().is_read_only.set(true);
+    h.frame();
+    assert!(
+        gap(&h) >= healthy + 44.0,
+        "a notice stands between them: {}",
+        gap(&h)
+    );
 }
 
 #[test]
@@ -1980,6 +2087,7 @@ fn a_connect_to_a_current_server_shows_no_notice_in_any_frame() {
             !labels.iter().any(|label| label.contains("is available")),
             "{labels:?}"
         );
+        assert!(!notice_shown(&h), "{:?}", h.values());
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -2048,9 +2156,9 @@ fn the_reconnect_banner_takes_the_slot_from_a_showing_notice() {
         host: A_HOST.to_string(),
     };
     assert_eq!(banner(), Some(failed.clone()));
-    h.pump_until(|h| h.labels().iter().any(|label| *label == failed.text()));
-    assert!(!notice_shown(&h), "{:?}", h.labels());
-    assert_banner_text(&h, &failed.text());
+    h.pump_until(|h| h.values().iter().any(|value| *value == failed.text()));
+    assert!(!notice_shown(&h), "{:?}", h.values());
+    assert_link_notice(&h, A_HOST, Some(&failed.text()));
 }
 
 #[test]
@@ -2064,7 +2172,7 @@ fn a_disconnect_clears_a_showing_notice_at_once() {
     expect_connection_controller().disconnect();
     h.frame();
     h.frame();
-    assert!(!notice_shown(&h), "{:?}", h.labels());
+    assert!(!notice_shown(&h), "{:?}", h.values());
 }
 
 #[test]
@@ -2088,7 +2196,7 @@ fn a_failed_renewal_that_lands_on_its_automatic_retry_shows_no_notice() {
             && switcher().pending_reconnect().is_none()
     });
     pump_for(&mut h, 300, || {});
-    assert!(!notice_shown(&h), "{:?}", h.labels());
+    assert!(!notice_shown(&h), "{:?}", h.values());
 }
 
 #[test]
