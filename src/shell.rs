@@ -24,7 +24,8 @@ use crate::features::servers::presentation::controller::{
 };
 use crate::features::servers::presentation::widgets::{bar::servers_bar, faces, label_row};
 use crate::features::sessions::presentation::widgets::{
-    sessions_snapshot, shell_responsive, shell_window_metrics, switcher_fab,
+    dialing_host, server_title, sessions_snapshot, shell_responsive, shell_window_metrics,
+    switcher_fab,
 };
 use crate::features::settings::presentation::token_pages::open_new_token;
 use crate::features::terminal::di::announce_arrangement_swap;
@@ -41,7 +42,6 @@ use crate::workbench::presentation::workbench_prefs;
 use crate::workbench::shell::{Arrangement, WorkbenchUi, workbench_page};
 
 const SETTINGS_LABEL: &str = "Settings";
-const PHONE_CARD_SCALE: f64 = 0.62;
 /// The design's value.
 const TABLET_CARD_SCALE: f64 = 0.58;
 /// The scaffold's default (16 px) is the Compact parity.
@@ -95,32 +95,38 @@ pub(crate) fn shell_page(
     if !nav.on_sessions() && switcher.open.get_untracked() {
         switcher.close_stage();
     }
-    let bar = shell_bar(&nav, rule, connection);
+    let bar = shell_bar(&nav, rule, overlays, connection);
     let landing = nav.clone();
     let mut pages = navigator(inner, move || landing.landing_page()).transition(route_transition());
     if let Some(route) = nav.landing_route() {
         pages = pages.root_route(route);
     }
     let mut scaffold = frust::scaffold(nav.route_observer().observe(pages)).app_bar_opt(bar);
-    if nav.on_sessions() {
-        scaffold = scaffold.fab(switcher_fab(&switcher));
-        if rule.is_tablet() {
-            scaffold = scaffold.fab_margin(TABLET_FAB_MARGIN);
-        }
+    if !rule.is_tablet() {
+        leave_stage(&switcher);
+        return any(scaffold);
     }
-    let card_scale = if rule.is_tablet() {
-        TABLET_CARD_SCALE
-    } else {
-        PHONE_CARD_SCALE
-    };
-    any(switcher_host(
-        &switcher, overlays, &nav, rule, card_scale, scaffold,
-    ))
+    if nav.on_sessions() {
+        scaffold = scaffold
+            .fab(switcher_fab(&switcher))
+            .fab_margin(TABLET_FAB_MARGIN);
+    }
+    any(switcher_host(&switcher, overlays, &nav, rule, scaffold))
 }
 
-/// A change of class moves the transient surfaces; a change of arrangement mounts a fresh inner
-/// navigator, which starts on its root alone, so the pages the old one held are queued back onto
-/// it. The shell page stays placed and the outer navigator sees nothing.
+/// A phone has no stage: one a fold left open closes as a dismissal does, and its close tail runs
+/// out here, or the sessions poll would wait on it for good.
+fn leave_stage(switcher: &ServersSwitcherController) {
+    if switcher.open.get() {
+        switcher.close();
+    }
+    keep_peers(false);
+}
+
+/// A change of class moves the transient surfaces; a change of what hosts the pages (the workbench
+/// frame, the tablet's stage or the phone's bare scaffold) mounts a fresh inner navigator, which
+/// starts on its root alone, so the pages the old one held are queued back onto it. The shell page
+/// stays placed and the outer navigator sees nothing.
 fn carry_across_arrangements(nav: &Nav, rule: Responsive, workbench: bool) {
     let now = Arrangement {
         class: rule.class,
@@ -129,7 +135,7 @@ fn carry_across_arrangements(nav: &Nav, rule: Responsive, workbench: bool) {
     let ui = WorkbenchUi::ensure();
     let held = nav.inner_pages_above_root();
     if let Some(before) = ui.observe_arrangement(now, nav.placement())
-        && before.workbench != now.workbench
+        && before != now
     {
         announce_arrangement_swap();
         nav.restore_inner_pages(&held);
@@ -143,7 +149,6 @@ fn switcher_host(
     overlays: &NavigatorController<AppState>,
     nav: &Nav,
     rule: Responsive,
-    card_scale: f64,
     page: impl View<AppState>,
 ) -> impl View<AppState> {
     let theme = active_theme();
@@ -206,7 +211,7 @@ fn switcher_host(
         .on_close(on_close)
         .action_bar(bar)
         .expanding(switcher.expanding.get())
-        .card_scale(card_scale)
+        .card_scale(TABLET_CARD_SCALE)
         // Not the back path: the shell's `DismissAnimated` page outranks a `BackFallback`, so
         // Sessions' dismiss consumer closes the stage.
         .back(&expect_switcher_back());
@@ -240,6 +245,7 @@ fn peer_face(
 fn shell_bar(
     nav: &Nav,
     rule: Responsive,
+    overlays: &NavigatorController<AppState>,
     connection: &ConnectionController,
 ) -> Option<impl View<AppState>> {
     let state = nav.bar();
@@ -263,6 +269,15 @@ fn shell_bar(
     // Read on every build so its timer starts with the connect; the reconnect banner owns the slot.
     // The phone's Sessions page shows both itself.
     let notice = switcher.observe_update_notice();
+    if !rule.is_tablet() && nav.on_sessions() {
+        let host = dialing_host(&switcher, connection).unwrap_or(title);
+        return Some(
+            app_bar::<AppState>("")
+                .title_direction(direction)
+                .title_position(TitlePosition::Center)
+                .leading(server_title(overlays, nav, host)),
+        );
+    }
     let banner = switcher
         .banner
         .get()
@@ -277,8 +292,7 @@ fn shell_bar(
         })
         .or_else(|| {
             notice.map(|version| banner_spec(update_notice_text(&version), BannerVariant::Warning))
-        })
-        .filter(|_| rule.is_tablet() || !nav.on_sessions());
+        });
     let mut bar = app_bar::<AppState>(title)
         .banner(banner)
         .title_direction(direction)

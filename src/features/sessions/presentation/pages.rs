@@ -3,7 +3,7 @@
 //! loops re-resolve `layout_refresh_secs` before every sleep.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -48,9 +48,9 @@ use crate::features::settings::di::{SharedPreferencesRepository, expect_preferen
 use crate::net::wake::WakeReason;
 use crate::responsive::Responsive;
 use crate::routes::{
-    MONITOR_ROUTE, Nav, SETTINGS_ROUTE, TERMINAL_PANE_QUERY_KEY, TERMINAL_SESSION_QUERY_KEY,
-    TERMINAL_SPACE_QUERY_KEY, TERMINAL_TAB_QUERY_KEY, TERMINAL_VIEW_ONLY, TERMINAL_VIEW_QUERY_KEY,
-    app_nav, sessions_back_signal,
+    CONNECT_LOCATION, MONITOR_ROUTE, Nav, SETTINGS_ROUTE, TERMINAL_PANE_QUERY_KEY,
+    TERMINAL_SESSION_QUERY_KEY, TERMINAL_SPACE_QUERY_KEY, TERMINAL_TAB_QUERY_KEY,
+    TERMINAL_VIEW_ONLY, TERMINAL_VIEW_QUERY_KEY, app_nav, sessions_back_signal,
 };
 use crate::ui::dialogs::{confirm_dialog, name_input_dialog};
 use crate::ui::palette::Palette;
@@ -139,10 +139,11 @@ pub struct SessionsScreen {
 pub struct SessionsState {
     pub actions: Actions,
     pub connection: Arc<ConnectionController>,
-    /// The server switcher, when the shell provided one: the poll pauses while its stage is open (the
-    /// stage covers this screen without moving a navigator).
+    /// The server switcher, when the shell provided one: the poll pauses while the Tablet's stage is
+    /// open (it covers this screen without moving a navigator).
     pub(super) switcher: Option<Arc<ServersSwitcherController>>,
     switch_gate: SwitchGate,
+    held_dial: HeldDial,
     attention: Arc<AttentionController>,
     pub(super) heartbeat: HeartbeatState,
     pub(super) back: BackConfirm,
@@ -317,6 +318,34 @@ impl VitalsHold {
         if self.held.swap(false, Ordering::SeqCst) {
             self.summary.stop();
         }
+    }
+}
+
+/// The phone's watch on a switch that shows no saved page while it dials.
+struct HeldDial {
+    dialing: bool,
+    failures: BTreeMap<String, String>,
+}
+
+impl HeldDial {
+    fn new(switcher: Option<&ServersSwitcherController>) -> Self {
+        Self {
+            dialing: false,
+            failures: switcher
+                .map(|switcher| switcher.failures.get_untracked())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Whether a dial failed since the last build; one frame may hold a whole dial, which only its
+    /// new failure tells.
+    fn failed(&mut self, dialing: bool, failures: BTreeMap<String, String>) -> bool {
+        let fresh = failures
+            .iter()
+            .any(|(at, _)| !self.failures.contains_key(at));
+        self.failures = failures;
+        let ended = std::mem::replace(&mut self.dialing, dialing) && !dialing;
+        !dialing && (ended || fresh)
     }
 }
 
@@ -769,8 +798,12 @@ impl Component for SessionsScreen {
                 vitals: hold,
             },
             connection,
+            switch_gate: match use_servers_controller() {
+                Some(switcher) => widgets::phone_gate(&self.overlays, &app_nav(), &switcher),
+                None => strip_gate(&self.overlays, &app_nav()),
+            },
+            held_dial: HeldDial::new(use_servers_controller().as_deref()),
             switcher: use_servers_controller(),
-            switch_gate: strip_gate(&self.overlays, &app_nav()),
             attention: expect_attention_controller(),
             heartbeat,
             back: BackConfirm::new(),
@@ -887,9 +920,16 @@ impl Component for SessionsScreen {
         let live_read_only = state.connection.is_read_only.get();
         // A seeded page with no connection keeps the snapshot's header facts through the disconnect and
         // the dial, with every action that needs the server off.
-        let offline = state.seeded.is_some() && !state.connection.connected.get_untracked();
+        let rule = Responsive::of(use_context::<WindowMetrics>());
+        let dialing = held_dial(state, rule);
+        let offline = dialing.is_some()
+            || state.seeded.is_some() && !state.connection.connected.get_untracked();
         state.actions.controller.set_offline(offline);
         let seeded_page = state.seeded_page.clone().filter(|_| offline);
+        let (sessions, loaded, settled) = match dialing {
+            Some(_) => (Vec::new(), false, false),
+            None => (sessions, loaded, settled),
+        };
         let info = match &seeded_page {
             Some(page) if live_info.is_none() => page.info.clone(),
             _ => live_info,
@@ -899,16 +939,16 @@ impl Component for SessionsScreen {
         state
             .collapse
             .follow(info.as_ref().map(|info| info.endpoint.clone()));
-        let rule = Responsive::of(use_context::<WindowMetrics>());
         let rows = ListRows {
             available: widgets::available_backends(info.as_ref()),
             collapsed: state.collapse.collapsed.get(),
             read_only,
-            host: info
-                .as_ref()
-                .map(|info| widgets::host_of(&info.endpoint).to_string()),
+            host: dialing.clone().or_else(|| {
+                info.as_ref()
+                    .map(|info| widgets::host_of(&info.endpoint).to_string())
+            }),
             recency: state.actions.controller.recency.get(),
-            needs_you: if rule.is_tablet() {
+            needs_you: if rule.is_tablet() || dialing.is_some() {
                 NeedsYou::default()
             } else {
                 needs_you(state, offline)
@@ -1050,6 +1090,28 @@ impl Component for SessionsScreen {
             &colors,
         )
     }
+}
+
+/// The host a switch is dialing, which the phone's list shows as loading: the old server is gone and
+/// no saved page stands in. A dial that fails there leaves nothing to show, so it lands on Connect.
+fn held_dial(state: &mut SessionsState, rule: Responsive) -> Option<String> {
+    let switcher = state.switcher.clone()?;
+    let dialing = widgets::dialing_host(&switcher, &state.connection);
+    let failed = state
+        .held_dial
+        .failed(dialing.is_some(), switcher.failures.get());
+    if rule.is_tablet() {
+        return None;
+    }
+    let connection = &state.connection;
+    let stranded = !connection.connected.get_untracked()
+        && !connection.connecting.get_untracked()
+        && state.seeded.is_none();
+    if failed && stranded {
+        let nav = state.actions.app_nav.clone();
+        spawn_local(async move { nav.go(CONNECT_LOCATION) });
+    }
+    dialing
 }
 
 /// What this build may show of the server's vitals, if anything; the summary is held only while the live form is up and uncovered.

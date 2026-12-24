@@ -768,7 +768,7 @@ impl Nav {
         }
     }
 
-    /// Read tracked, so a navigation shows or drops the switcher FAB.
+    /// Read tracked, so a navigation shows or drops the switcher FAB and the phone's server title.
     pub fn on_sessions(&self) -> bool {
         self.routes.path() == SESSIONS_ROUTE
     }

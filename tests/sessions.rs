@@ -76,8 +76,8 @@ mod support;
 use support::{
     EPSILON, RecScene, added, by_width, center, char_key, frame_at_sized, frame_sized, home_rows,
     largest, long_press, named_key, node_centers_by_label, node_centers_by_name,
-    node_centers_by_value, node_labels, node_values, pointer, pump_frames, serial, settle_sized,
-    setup, shown_names, smallest, tap,
+    node_centers_by_value, node_labels, node_values, pointer, pump_frames, serial, server_title,
+    settle_sized, setup, shown_names, smallest, tap,
 };
 
 const SCRIM_POINT: Point = Point::new(4.0, 4.0);
@@ -3448,9 +3448,7 @@ fn the_poll_pauses_while_the_switcher_stage_is_open_and_resumes_on_close() {
 }
 
 const TABLET_FAB_INSET: f64 = 24.0;
-const COMPACT_FAB_INSET: f64 = 16.0;
 const TABLET_CARD_SCALE: f64 = 0.58;
-const PHONE_CARD_SCALE: f64 = 0.62;
 const FULL_SIDE_WIDTH: f64 = TABLET_COLUMN_WIDTH;
 const COLLAPSED_SIDE_WIDTH: f64 = 240.0;
 const SERVERS_FAB: &str = "Servers";
@@ -3581,14 +3579,6 @@ fn the_collapsed_tablet_fab_sits_in_the_same_corner_clear_of_the_list_column() {
     assert!(shell.bounds(SERVERS_FAB).x0 > COLLAPSED_SIDE_WIDTH);
 }
 
-#[test]
-fn the_phone_fab_keeps_the_compact_16px_corner() {
-    let _g = serial();
-    let _ambient = setup();
-    let shell = Shell::mount(PHONE);
-    assert_fab_corner(&shell, PHONE, COMPACT_FAB_INSET);
-}
-
 fn scales(scene: &RecScene) -> Vec<f64> {
     scene
         .transforms
@@ -3603,40 +3593,44 @@ fn paints_scale(scene: &RecScene, wanted: f64) -> bool {
     scales(scene).iter().any(|s| (s - wanted).abs() < 0.005)
 }
 
-fn open_card_scales(size: Size) -> (bool, bool) {
+fn opens_at_card_scale(size: Size) -> bool {
     let mut shell = Shell::mount(size);
     let closed = shell.settle();
     assert!(
-        !paints_scale(&closed, TABLET_CARD_SCALE) && !paints_scale(&closed, PHONE_CARD_SCALE),
+        !paints_scale(&closed, TABLET_CARD_SCALE),
         "the closed page paints at full size: {:?}",
         scales(&closed)
     );
     let open = shell.open_stage();
-    (
-        paints_scale(&open, TABLET_CARD_SCALE),
-        paints_scale(&open, PHONE_CARD_SCALE),
-    )
+    paints_scale(&open, TABLET_CARD_SCALE)
 }
 
 #[test]
 fn opening_the_switcher_on_a_full_tablet_scales_the_whole_page_to_0_58() {
     let _g = serial();
     let _ambient = setup();
-    assert_eq!(open_card_scales(FULL_TABLET), (true, false));
+    assert!(opens_at_card_scale(FULL_TABLET));
 }
 
 #[test]
 fn opening_the_switcher_on_a_collapsed_tablet_scales_the_whole_page_to_0_58() {
     let _g = serial();
     let _ambient = setup();
-    assert_eq!(open_card_scales(COLLAPSED_TABLET), (true, false));
+    assert!(opens_at_card_scale(COLLAPSED_TABLET));
 }
 
 #[test]
-fn opening_the_switcher_on_a_phone_keeps_the_0_62_scale() {
+fn a_phone_has_neither_the_fab_nor_the_gear_and_no_stage_to_open() {
     let _g = serial();
     let _ambient = setup();
-    assert_eq!(open_card_scales(PHONE), (false, true));
+    let mut shell = Shell::mount(PHONE);
+    let labels = node_labels(&shell.root);
+    for gone in [SERVERS_FAB, "Settings"] {
+        assert!(!labels.iter().any(|l| l == gone), "{gone}: {labels:?}");
+    }
+    let open = shell.open_stage();
+    assert!(!paints_scale(&open, TABLET_CARD_SCALE));
+    assert!(!expect_servers_controller().open.get_untracked());
 }
 
 fn save_server(host: &str, port: u16, label: &str) {
@@ -3753,6 +3747,30 @@ fn a_row_waiting_elsewhere_switches_to_its_server() {
     shell.pump_until("the new server's list", |s| {
         s.shows_seeded() && !node_labels(&s.root).iter().any(|l| l == ELSEWHERE_ROW)
     });
+}
+
+#[test]
+fn the_server_sheet_counts_the_agents_waiting_elsewhere_and_switches_to_them() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut shell, _pro) = phone_with_a_server_waiting_elsewhere();
+    let title = node_centers_by_label(&shell.root, &server_title("mock.example"))[0];
+    tap(&mut shell.root, &mut shell.state, title);
+    shell.settle();
+    let labels = node_labels(&shell.root);
+    let row = labels
+        .iter()
+        .find(|l| l.starts_with("Saved rig, "))
+        .unwrap_or_else(|| panic!("{labels:?}"))
+        .clone();
+    assert_eq!(row, "Saved rig, 1 waiting \u{b7} just now");
+
+    let at = node_centers_by_label(&shell.root, &row)[0];
+    tap(&mut shell.root, &mut shell.state, at);
+    shell.pump_until("the switch to land", |s| {
+        live_endpoint().as_deref() == Some(SAVED_ENDPOINT) && s.state.overlays.depth() == 1
+    });
+    shell.pump_until("the new server's list", |s| s.shows_seeded());
 }
 
 #[test]
