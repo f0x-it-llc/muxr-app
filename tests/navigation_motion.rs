@@ -320,7 +320,7 @@ fn a_tablets_sessions_wears_the_brand_the_connected_host_and_the_gear() {
 }
 
 #[test]
-fn the_phones_sessions_bar_is_the_server_button_alone() {
+fn the_phones_sessions_bar_is_the_server_button_and_go_to() {
     let _g = serial();
     let _ambient = setup();
     let h = Harness::on_sessions();
@@ -337,10 +337,19 @@ fn the_phones_sessions_bar_is_the_server_button_alone() {
         .filter(|(_, n)| n.role() == Role::Button)
         .filter(|(_, n)| n.bounds().is_some_and(|b| b.y1 <= bar.y1))
         .collect();
-    assert_eq!(buttons.len(), 1, "no trailing action: {:?}", h.labels());
-    let title = buttons[0].1.bounds().expect("laid out");
+    assert_eq!(
+        buttons.len(),
+        2,
+        "the title and the search: {:?}",
+        h.labels()
+    );
+    let go_to = buttons.iter().find(|(_, n)| n.label() == Some("Go to"));
+    let go_to = go_to.and_then(|(_, n)| n.bounds()).expect("Go to");
+    let title = buttons.iter().find(|(_, n)| n.label() != Some("Go to"));
+    let title = title.and_then(|(_, n)| n.bounds()).expect("the title");
     assert_eq!(title.y1 - title.y0, 44.0);
-    assert!(title.x1 <= bar.x1, "inside the bar: {title:?} {bar:?}");
+    assert!(title.x1 <= go_to.x0, "beside it: {title:?} {go_to:?}");
+    assert!(go_to.x1 <= bar.x1, "inside the bar: {go_to:?} {bar:?}");
 }
 
 /// The phone's terminal bar: the title button and no fixed title or menu.
