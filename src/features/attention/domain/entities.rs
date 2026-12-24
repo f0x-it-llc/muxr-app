@@ -1,12 +1,15 @@
 use std::collections::HashMap;
 
 use crate::agents::AgentStatus;
+use crate::features::servers::domain::entities::{FaceKind, LastSeen, ServerFace};
 use crate::features::sessions::domain::entities::{Session, SessionAgent, SessionBackend};
 
 const LINE_CHARS: usize = 80;
+const PROMPT_LINES: usize = 3;
+const YES_NO_PROMPTS: [&str; 3] = ["[y/n]", "(y/n)", "(yes/no)"];
 
 /// A pane of any session, attached or not.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PeekRequest {
     pub session: String,
     pub pane: u32,
@@ -34,6 +37,18 @@ impl QuickReply {
         label: "2",
         bytes: b"2",
     };
+    pub const THREE: QuickReply = QuickReply {
+        label: "3",
+        bytes: b"3",
+    };
+    pub const YES: QuickReply = QuickReply {
+        label: "y",
+        bytes: b"y",
+    };
+    pub const NO: QuickReply = QuickReply {
+        label: "n",
+        bytes: b"n",
+    };
     pub const ESC: QuickReply = QuickReply {
         label: "esc",
         bytes: b"\x1b",
@@ -54,6 +69,87 @@ pub fn quick_replies(
     } else {
         Vec::new()
     }
+}
+
+/// The replies that fit what the pane asks: y and n for a yes/no prompt, else the numbered choices.
+pub fn replies_for(preview_lines: &[String]) -> Vec<QuickReply> {
+    let asks_yes_no = preview_lines
+        .iter()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(PROMPT_LINES)
+        .any(|line| {
+            let line = line.to_ascii_lowercase();
+            YES_NO_PROMPTS.iter().any(|prompt| line.contains(prompt))
+        });
+    if asks_yes_no {
+        vec![QuickReply::YES, QuickReply::NO]
+    } else {
+        vec![
+            QuickReply::ONE,
+            QuickReply::TWO,
+            QuickReply::THREE,
+            QuickReply::ESC,
+        ]
+    }
+}
+
+fn compact_age(secs: u64) -> String {
+    match secs {
+        0..60 => "now".to_string(),
+        60..3_600 => format!("{}m", secs / 60),
+        3_600..86_400 => format!("{}h", secs / 3_600),
+        _ => format!("{}d", secs / 86_400),
+    }
+}
+
+/// How long an agent has been in its state; `None` for an unknown stamp or one in the future.
+pub fn waiting_for(state_since_unix_s: Option<u64>, now_unix_s: u64) -> Option<String> {
+    let since = state_since_unix_s.filter(|since| *since != 0)?;
+    now_unix_s.checked_sub(since).map(compact_age)
+}
+
+/// What another saved server showed waiting when it was last seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitingElsewhere {
+    pub endpoint: String,
+    pub label: String,
+    pub blocked: u32,
+    pub age: String,
+}
+
+/// Never the live server, nor one the keyring still locks.
+pub fn waiting_elsewhere(
+    faces: &[ServerFace],
+    seen: &LastSeen,
+    now_ms: i64,
+) -> Vec<WaitingElsewhere> {
+    faces
+        .iter()
+        .filter(|face| !matches!(face.kind, FaceKind::Live | FaceKind::Locked))
+        .filter_map(|face| {
+            let seen = seen.get(&face.endpoint)?;
+            let blocked = seen
+                .page
+                .as_ref()?
+                .sessions
+                .iter()
+                .filter_map(|session| session.agents.as_ref())
+                .map(|agents| agents.blocked)
+                .sum();
+            let secs = now_ms.saturating_sub(seen.seen_at_ms).max(0).unsigned_abs() / 1_000;
+            (blocked > 0).then(|| WaitingElsewhere {
+                endpoint: face.endpoint.clone(),
+                label: face.label.clone(),
+                blocked,
+                age: if secs < 60 {
+                    "just now".to_string()
+                } else {
+                    format!("{} ago", compact_age(secs))
+                },
+            })
+        })
+        .collect()
 }
 
 /// What is known of a waiting pane's last lines.
@@ -84,6 +180,7 @@ pub struct WaitingAgent {
     pub summary: Option<String>,
     /// Stamps the state the agent is in: it grows with every change.
     pub change_seq: u64,
+    pub state_since_unix_s: Option<u64>,
     pub preview: PanePreview,
     pub replies: Vec<QuickReply>,
 }
@@ -103,6 +200,7 @@ impl WaitingAgent {
             agent_name: agent.name.clone(),
             summary: agent.summary.clone(),
             change_seq: agent.change_seq,
+            state_since_unix_s: agent.state_since_unix_s,
             preview: PanePreview::default(),
             replies: Vec::new(),
         }
@@ -112,6 +210,15 @@ impl WaitingAgent {
         PeekRequest {
             session: self.session_id.clone(),
             pane: self.pane_id,
+        }
+    }
+
+    /// The [`replies_for`] what the pane shows; none while the agent takes no replies.
+    pub fn answers(&self) -> Vec<QuickReply> {
+        match &self.preview {
+            _ if self.replies.is_empty() => Vec::new(),
+            PanePreview::Lines(lines) => replies_for(lines),
+            PanePreview::Unsupported | PanePreview::Unread => replies_for(&[]),
         }
     }
 
@@ -197,6 +304,7 @@ mod tests {
             title: None,
             summary: Some("\n  waiting for approval  \nmore".to_string()),
             change_seq: seq,
+            state_since_unix_s: None,
         }
     }
 

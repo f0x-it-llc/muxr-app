@@ -212,6 +212,7 @@ fn blocked(tab: u32, pane: u32, seq: u64) -> SessionAgent {
         title: None,
         summary: Some(format!("summary {pane}")),
         change_seq: seq,
+        state_since_unix_s: None,
     }
 }
 

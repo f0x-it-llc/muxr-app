@@ -23,6 +23,7 @@ use crate::features::terminal::presentation::controller::{LiveSession, TerminalC
 pub use crate::features::terminal::domain::entities::{
     AttachedTab, TabChip, TerminalChrome, TerminalCommand, TerminalFacts,
 };
+pub use crate::features::terminal::presentation::controller::FOCUS_MOVED_TOAST;
 pub use crate::features::terminal::presentation::pages::{
     run_terminal_command, terminal_chrome, terminal_facts,
 };

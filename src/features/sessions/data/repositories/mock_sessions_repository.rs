@@ -2,6 +2,7 @@
 //! An unknown id or blank name maps to `AppFailure::Internal`; a duplicate name maps to `AppFailure::Network`.
 //! A `Mutex<Vec<Session>>` keeps it `Send + Sync`; `MOCK_LATENCY` keeps the async path realistic.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -30,6 +31,7 @@ static REX_SEQ: AtomicU64 = AtomicU64::new(1);
 pub struct MockSessionsRepository {
     sessions: Mutex<Vec<Session>>,
     clients: Mutex<Vec<(String, Vec<SessionClient>)>>,
+    state_since: Mutex<HashMap<u32, u64>>,
 }
 
 impl MockSessionsRepository {
@@ -37,6 +39,7 @@ impl MockSessionsRepository {
         Self {
             sessions: Mutex::new(seed()),
             clients: Mutex::new(Vec::new()),
+            state_since: Mutex::new(HashMap::new()),
         }
     }
 
@@ -48,6 +51,14 @@ impl MockSessionsRepository {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         seeded.retain(|(session, _)| session != id);
         seeded.push((id.to_string(), clients));
+    }
+
+    /// Test seam: when the herdr session's agent in `pane` entered its status.
+    pub fn seed_state_since_for_tests(&self, pane: u32, unix_s: u64) {
+        self.state_since
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(pane, unix_s);
     }
 
     pub fn snapshot(&self) -> Vec<Session> {
@@ -355,7 +366,7 @@ fn seed() -> Vec<Session> {
     ]
 }
 
-fn seed_herdr_agents() -> Vec<SessionAgent> {
+fn seed_herdr_agents(state_since: &HashMap<u32, u64>) -> Vec<SessionAgent> {
     let places = [
         (
             "reviewer",
@@ -385,6 +396,7 @@ fn seed_herdr_agents() -> Vec<SessionAgent> {
                 title: None,
                 summary: Some(summary.to_string()),
                 change_seq,
+                state_since_unix_s: state_since.get(&pane_id).copied(),
             },
         )
         .collect();
@@ -446,7 +458,11 @@ impl SessionsRepository for MockSessionsRepository {
             .and_then(|session| session.agents.as_ref())
             .is_some_and(|summary| !summary.is_empty());
         Ok(if agents && session_id == SEEDED_HERDR_ID {
-            seed_herdr_agents()
+            let state_since = self
+                .state_since
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            seed_herdr_agents(&state_since)
         } else {
             Vec::new()
         })

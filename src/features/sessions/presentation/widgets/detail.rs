@@ -737,6 +737,7 @@ mod tests {
             title: None,
             summary: None,
             change_seq: 0,
+            state_since_unix_s: None,
         };
         assert_eq!(agent_location(&agent), "api \u{203a} shell \u{203a} p2");
         agent.space_name = None;
@@ -758,6 +759,7 @@ mod tests {
             title: None,
             summary: None,
             change_seq: 0,
+            state_since_unix_s: None,
         }];
         assert_eq!(own_agents((Some("herdr:a"), &rows), "herdr:a").len(), 1);
         assert!(own_agents((Some("tmux:ops"), &rows), "herdr:a").is_empty());

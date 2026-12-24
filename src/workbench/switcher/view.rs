@@ -390,12 +390,16 @@ fn palette(
     let items = palette_items(&sections);
     let highlight = ui.highlight.get().min(rows.len().saturating_sub(1));
     let attention = expect_attention_controller();
-    let refused = attention.refused();
     let pinned = ui.pinned.get();
     let shown = pinned.clone().or_else(|| rows.get(highlight).cloned());
-    let peek = shown
+    let mut peek = shown
         .as_ref()
-        .and_then(|row| row.peek(data.read_write, &refused));
+        .and_then(|row| row.peek(data.read_write, &[]));
+    if let Some(peek) = &mut peek
+        && attention.reply_failed(&peek.request)
+    {
+        peek.quick_replies.clear();
+    }
     ui.preview.follow(
         peek.as_ref().map(|peek| peek.request.clone()),
         data.pane_text,
