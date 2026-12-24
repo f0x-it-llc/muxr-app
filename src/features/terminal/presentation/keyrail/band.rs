@@ -537,7 +537,10 @@ impl Kit<'_> {
             face: self.face(look, any(content)),
             seam: self.seam.clone(),
             keyboard_down: false,
-            tap: Rc::new(move || mux_open.set(!mux_open.get_untracked())),
+            tap: Rc::new(move || {
+                crate::ui::feedback::tick();
+                mux_open.set(!mux_open.get_untracked());
+            }),
             lift: None,
             swipe: Some(Rc::new(move |left| swipe_tab(&rail, left))),
         })

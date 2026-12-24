@@ -4946,12 +4946,13 @@ fn the_store_holds_fifty_opens_per_server_and_keeps_servers_apart() {
 
     expect_connection_controller().connect(mock_target(false));
     h.await_sessions();
-    await_opened(&mut h, &[]);
+    pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 2);
     assert_eq!(
-        opened_ids(OTHER_ENDPOINT),
-        ["elsewhere"],
-        "one server's list says nothing about another's sessions"
+        opened_ids(MOCK_ENDPOINT).len(),
+        50,
+        "a list that names none of them drops none"
     );
+    assert_eq!(opened_ids(OTHER_ENDPOINT), ["elsewhere"]);
 }
 
 /// A full tablet page with no server yet, so a test can fill the store first.
@@ -5023,8 +5024,9 @@ fn a_rename_while_the_first_read_is_out_still_ends_on_the_new_id_alone() {
     assert_eq!(recency_ids(&controller), [SEEDED_TMUX_ID, "zellij:dev-2"]);
 }
 
+/// A list can leave out a whole backend that failed to answer, so absence is not an ending.
 #[test]
-fn a_session_gone_from_a_later_list_loses_its_open() {
+fn a_session_missing_from_a_later_list_keeps_its_open() {
     let _g = serial();
     let _ambient = setup();
     let mut h = unconnected_tablet();
@@ -5044,8 +5046,12 @@ fn a_session_gone_from_a_later_list_loses_its_open() {
             .expect("another client ends it");
         refreshing.refresh_background().await;
     });
-    await_opened(&mut h, &[SEEDED_TMUX_ID]);
-    assert_eq!(recency_ids(&controller), [SEEDED_TMUX_ID]);
+    h.pump_until("the shorter list", |_| {
+        controller.session(SEEDED_DEV_ID).is_none()
+    });
+    pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 2);
+    assert_eq!(recency_ids(&controller), [SEEDED_TMUX_ID, SEEDED_DEV_ID]);
+    assert_eq!(opened_ids(MOCK_ENDPOINT), [SEEDED_DEV_ID, SEEDED_TMUX_ID]);
 }
 
 #[test]

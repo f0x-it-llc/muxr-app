@@ -99,8 +99,6 @@ pub struct SessionsController {
     pub recency: RwSignal<HashMap<String, u64>>,
     recency_store: Option<(SharedRecencyRepository, Arc<ConnectionController>)>,
     recency_scope: Mutex<RecencyScope>,
-    /// A rename is out: a list may already name the new id, so no open is dropped as unlisted.
-    renaming: AtomicBool,
     repository: Arc<dyn SessionsRepository + Send + Sync>,
     glimpse_sink: Option<(LastSeenHandle, Arc<ConnectionController>)>,
     detail_visible: AtomicBool,
@@ -150,7 +148,6 @@ impl SessionsController {
             recency_store: recency_repository()
                 .zip(frust::use_context::<Arc<ConnectionController>>()),
             recency_scope: Mutex::new(RecencyScope::default()),
-            renaming: AtomicBool::new(false),
             repository,
             glimpse_sink: use_last_seen().zip(frust::use_context::<Arc<ConnectionController>>()),
             detail_visible: AtomicBool::new(false),
@@ -227,7 +224,6 @@ impl SessionsController {
             && let Some(endpoint) = recency_endpoint
         {
             self.load_recency(&endpoint).await;
-            self.drop_unlisted_opens(&endpoint, my_generation).await;
         }
         Some(outcome)
     }
@@ -328,27 +324,6 @@ impl SessionsController {
 
     fn holds_recency_of(&self, endpoint: &str) -> bool {
         self.alive() && self.recency_scope().endpoint.as_deref() == Some(endpoint)
-    }
-
-    /// Forgets the opens of sessions the list of refresh `generation` no longer names.
-    async fn drop_unlisted_opens(&self, endpoint: &str, generation: u64) {
-        if !self.holds_recency_of(endpoint)
-            || !self.recency_scope().loaded
-            || self.generation.load(Ordering::SeqCst) != generation
-            || self.renaming.load(Ordering::SeqCst)
-        {
-            return;
-        }
-        let gone: Vec<String> = self.sessions.with_untracked(|sessions| {
-            self.recency.with_untracked(|recency| {
-                recency
-                    .keys()
-                    .filter(|id| !sessions.iter().any(|session| session.id == **id))
-                    .cloned()
-                    .collect()
-            })
-        });
-        self.forget_opened(endpoint, &gone).await;
     }
 
     /// The map's half of `di::note_session_opened`; another server's open is not this map's.
@@ -754,8 +729,6 @@ impl SessionsController {
         let was_selected = self.selected.get_untracked().as_deref() == Some(id.as_str());
         let old_id = id.clone();
         let endpoint = self.recency_endpoint();
-        self.renaming.store(true, Ordering::SeqCst);
-        let renaming = ReleaseClaim(&self.renaming);
         let renamed = self
             .core
             .run(
@@ -776,7 +749,6 @@ impl SessionsController {
             {
                 self.move_opened(&endpoint, &old_id, &renamed.id).await;
             }
-            drop(renaming);
             self.refresh().await;
         }
     }

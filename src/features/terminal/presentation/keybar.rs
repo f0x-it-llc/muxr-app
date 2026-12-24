@@ -126,7 +126,10 @@ pub fn tablet_key_bar<State: 'static>(
             row.push(inflexible(SizedBox::<State>(Some(spacing::TIGHT), None)));
         }
         let cap = if key == BarKey::Fn {
-            let toggle = Rc::new(move |_state: &mut State| fn_row.set(!fn_row.get_untracked()));
+            let toggle = Rc::new(move |_state: &mut State| {
+                crate::ui::feedback::tick();
+                fn_row.set(!fn_row.get_untracked());
+            });
             kit.toggle_cap(key, TABLET_CAP, fn_open, toggle)
         } else {
             kit.cap(key, TABLET_CAP)

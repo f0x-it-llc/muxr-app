@@ -341,7 +341,10 @@ pub fn workbench_key_bar<State: 'static>(
     ));
     items.push(kit.separator());
 
-    let toggle = Rc::new(move || fn_row.set(!fn_row.get_untracked()));
+    let toggle = Rc::new(move || {
+        crate::ui::feedback::tick();
+        fn_row.set(!fn_row.get_untracked());
+    });
     let fn_look = if fn_open { Look::On } else { Look::Rest };
     items.push(kit.key(Cap::new("Function keys", "fn").latched(fn_look), toggle));
     if fn_open {

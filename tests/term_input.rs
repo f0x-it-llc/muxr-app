@@ -3415,7 +3415,7 @@ fn a_chord_chip_and_an_alternate_swipe_are_each_felt_once() {
         0,
         "already armed"
     );
-    assert_eq!(felt_by(&mut mounted, |m| m.tap_cap(MUX_KEY)), 0);
+    assert_eq!(felt_by(&mut mounted, |m| m.tap_cap(MUX_KEY)), 1);
     assert_eq!(felt_by(&mut mounted, |m| m.type_text("q")), 0);
 }
 

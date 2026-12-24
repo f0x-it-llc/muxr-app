@@ -421,6 +421,12 @@ fn a_key_that_sends_or_latches_is_felt_once_on_both_bars() {
         }
         use_recording_feedback_for_tests();
         mounted.tap_key("Function keys");
+        assert_eq!(
+            recorded_feedback_for_tests(),
+            [frust::HapticFeedback::Selection],
+            "the function row toggle, tablet {tablet}"
+        );
+        use_recording_feedback_for_tests();
         mounted.hardware("q");
         assert_eq!(recorded_feedback_for_tests(), [], "tablet {tablet}");
     }
