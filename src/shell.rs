@@ -30,8 +30,9 @@ use crate::features::sessions::presentation::widgets::{
 use crate::features::settings::presentation::token_pages::open_new_token;
 use crate::features::terminal::di::announce_arrangement_swap;
 use crate::features::terminal::presentation::pages::{
-    open_session_sheet, open_terminal_menu, phone_title,
+    open_session_sheet, open_terminal_menu, phone_needs_you_pill, phone_title,
 };
+use crate::features::terminal::presentation::widgets::attention_host::PILL_ROOM;
 use crate::features::terminal::presentation::widgets::status::phone_title_row;
 use crate::responsive::Responsive;
 use crate::routes::{
@@ -308,8 +309,11 @@ fn shell_bar(
                 move |_state: &mut AppState| nav.pop(),
             )
         };
-        let name = phone_title()
-            .map(|title| phone_title_row(&title, shell_window_metrics(), open_session_sheet));
+        let pill = phone_needs_you_pill();
+        let taken = if pill.is_some() { PILL_ROOM } else { 0.0 };
+        let name = phone_title().map(|title| {
+            phone_title_row(&title, shell_window_metrics(), taken, open_session_sheet)
+        });
         let leading = frust::row()
             .child(back)
             .children(name)
@@ -319,7 +323,8 @@ fn shell_bar(
                 .banner(banner)
                 .title_direction(direction)
                 .title_position(TitlePosition::Center)
-                .leading(leading),
+                .leading(leading)
+                .actions(pill.into_iter().collect::<Vec<_>>()),
         );
     }
     let mut bar = app_bar::<AppState>(title)

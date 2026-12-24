@@ -9,6 +9,7 @@ mod home_list;
 mod info_sheet;
 mod list;
 mod manage_sheet;
+mod needs_you_host;
 mod new_session_dialog;
 mod notice_slot;
 mod pane_map;
@@ -55,6 +56,7 @@ pub(in crate::features::sessions::presentation) use list::{
     header_band, master_detail, tablet_list, tablet_list_pieces,
 };
 pub(in crate::features::sessions::presentation) use manage_sheet::{Access, open_manage_sheet};
+pub(in crate::features::sessions::presentation) use needs_you_host::open_needs_you_sheet;
 pub(in crate::features::sessions::presentation) use new_session_dialog::{
     BackendChoice, open_new_session_dialog, open_new_session_dialog_for, open_new_session_sheet,
     taken_backends,

@@ -78,6 +78,7 @@ impl PhoneTitle {
 pub(crate) fn phone_title_row<State: 'static, F: Fn(&mut State) + 'static>(
     title: &PhoneTitle,
     metrics: Option<WindowMetrics>,
+    trailing: f64,
     on_press: F,
 ) -> impl View<State> + use<State, F> {
     let theme = active_theme();
@@ -86,7 +87,7 @@ pub(crate) fn phone_title_row<State: 'static, F: Fn(&mut State) + 'static>(
         Some(_) => spacing::SM + BELL_DOT + spacing::XS + BELL_NAME_MAX,
         None => 0.0,
     };
-    let room = (split_title_room(metrics) - bell_room).max(0.0);
+    let room = (split_title_room(metrics) - bell_room - trailing).max(0.0);
     let (session_room, tab_room) = match title.tab {
         Some(_) => (room * SESSION_SHARE, room * (1.0 - SESSION_SHARE)),
         None => (room, 0.0),
