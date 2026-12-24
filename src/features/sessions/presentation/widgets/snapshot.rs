@@ -1,8 +1,7 @@
-//! The Sessions screen as a picture: [`sessions_snapshot`] re-renders a server's last
+//! The Tablet Sessions screen as a picture: [`sessions_snapshot`] re-renders a server's last
 //! [`PageSnapshot`] with the live page's widgets inside [`Inert`], which forwards no events. Needs
 //! no state value, controller, poll or rain; assumes the loaded phase and a heartbeat at rest.
 
-use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -11,8 +10,7 @@ use frust::authoring::{
     PaintCtx, PaintScene, SemanticsCtx, Size, Widget, build_child, rebuild_child, teardown_child,
 };
 use frust::{
-    Axis, CrossAxisAlignment, Either, FlexView, View, flexible, icons, inflexible, scroll_view,
-    use_context,
+    Axis, CrossAxisAlignment, FlexView, View, flexible, icons, inflexible, scroll_view, use_context,
 };
 use frust_glyph::{TitleDirection, TitlePosition, app_bar};
 
@@ -25,10 +23,10 @@ use crate::ui::palette::{Palette, active_theme};
 use crate::ui::topbar::{bar_icon, brand_leading};
 
 use super::super::heartbeat::HeartbeatVisual;
-use super::super::pages::{self, SessionsState};
+use super::super::pages::SessionsState;
 use super::{
-    HomeList, LoadPhase, NeedsYou, available_backends, detail_pane, home_band, home_column,
-    home_pieces, host_of, master_detail, page_tone, server_strip, tablet_list, tablet_list_pieces,
+    LoadPhase, available_backends, detail_pane, host_of, master_detail, page_tone, server_strip,
+    tablet_list, tablet_list_pieces,
 };
 
 const FALLBACK_TITLE: &str = "muxrd";
@@ -86,49 +84,33 @@ fn body<'a>(
     colors: &'a Palette,
 ) -> impl View<SessionsState> + use<'a> {
     let available = available_backends(page.info.as_ref());
-    if rule.is_tablet() {
-        let strip = server_strip(
-            page.info.as_ref(),
-            at_rest(page.info.as_ref()),
-            page.read_only,
-            colors,
-        );
-        let full = rule.is_full();
-        let pieces = tablet_list_pieces(
-            &page.sessions,
-            &available,
-            LoadPhase::Loaded,
-            page.read_only,
-            collapsed,
-            None,
-            colors,
-        );
-        let list = scroll_view(tablet_list(pieces));
-        let detail = detail_pane(
-            &page.sessions,
-            (None, &[]),
-            (None, None),
-            LoadPhase::Loaded,
-            page.read_only,
-            full,
-            colors,
-        );
-        let body = master_detail(strip, list, detail, full, colors);
-        return Either::Left(page_tone(body, colors));
-    }
-    // What waits and what this device opened last are the live server's, not in the page.
-    let home = HomeList {
-        sessions: &page.sessions,
-        recency: &HashMap::new(),
-        needs_you: &NeedsYou::default(),
-        host: None,
-        phase: LoadPhase::Loaded,
-        read_only: page.read_only,
-        creatable: pages::default_backend(&available).is_some(),
-    };
-    let list = home_column(home_pieces(&home, colors));
-    let band = home_band(scroll_view(list), rule.wide_clamp);
-    Either::Right(page_tone(band, colors))
+    let strip = server_strip(
+        page.info.as_ref(),
+        at_rest(page.info.as_ref()),
+        page.read_only,
+        colors,
+    );
+    let full = rule.is_full();
+    let pieces = tablet_list_pieces(
+        &page.sessions,
+        &available,
+        LoadPhase::Loaded,
+        page.read_only,
+        collapsed,
+        None,
+        colors,
+    );
+    let list = scroll_view(tablet_list(pieces));
+    let detail = detail_pane(
+        &page.sessions,
+        (None, &[]),
+        (None, None),
+        LoadPhase::Loaded,
+        page.read_only,
+        full,
+        colors,
+    );
+    page_tone(master_detail(strip, list, detail, full, colors), colors)
 }
 
 fn at_rest(info: Option<&ServerInfo>) -> HeartbeatVisual {
@@ -259,28 +241,6 @@ mod tests {
     }
 
     #[test]
-    fn a_compact_snapshot_draws_the_home_list() {
-        let root = mounted(
-            &page(&["alpha", "beta"]),
-            rule_at(390.0, 844.0),
-            Size::new(390.0, 844.0),
-        );
-        let mut shown = values(&root);
-        let nodes = root.semantics().nodes;
-        shown.extend(
-            nodes
-                .iter()
-                .filter_map(|(_, n)| n.label().map(String::from)),
-        );
-        for wanted in ["alpha", "beta", "SESSIONS"] {
-            assert!(shown.iter().any(|v| v == wanted), "{wanted}: {shown:?}");
-        }
-        for gone in ["MULTIPLEXERS", "not connected"] {
-            assert!(!shown.iter().any(|v| v == gone), "{gone}: {shown:?}");
-        }
-    }
-
-    #[test]
     fn a_tablet_snapshot_prints_the_grouped_master_column_beside_the_unselected_detail() {
         let root = mounted(
             &page(&["alpha"]),
@@ -295,8 +255,8 @@ mod tests {
 
     #[test]
     fn a_tap_on_the_snapshot_is_ignored_wherever_it_lands() {
-        let size = Size::new(390.0, 844.0);
-        let mut root = mounted(&page(&["alpha"]), rule_at(390.0, 844.0), size);
+        let size = Size::new(1024.0, 720.0);
+        let mut root = mounted(&page(&["alpha"]), rule_at(1024.0, 720.0), size);
         let mut tap = |x: f64, y: f64| {
             let mut redraw = false;
             for phase in [PointerPhase::Down, PointerPhase::Up] {

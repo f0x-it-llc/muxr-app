@@ -236,6 +236,11 @@ pub fn settle_sized<S: 'static, V: View<S>>(
     frame_at_sized(root, logic, state, tcx, size, ms(SETTLE_MS))
 }
 
+/// The phone home's server button while `host` is connected.
+pub fn server_title(host: &str) -> String {
+    format!("{host}, connected. Servers and settings")
+}
+
 pub fn ms(ms: f64) -> FrameTime {
     FrameTime::from_nanos((ms * 1_000_000.0) as u64)
 }

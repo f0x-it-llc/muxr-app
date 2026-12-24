@@ -11,6 +11,7 @@ mod list;
 mod new_session_dialog;
 mod notice_slot;
 mod pane_map;
+mod server_sheet;
 mod server_strip;
 mod session_row;
 mod snapshot;
@@ -24,6 +25,7 @@ use crate::ui::palette::Palette;
 
 use super::pages::SessionsState;
 
+pub(crate) use server_sheet::{dialing_host, server_title};
 pub(crate) use server_strip::host_of;
 pub(crate) use snapshot::{built as snapshots_built, sessions_snapshot};
 pub(crate) use switcher_fab::{shell_responsive, shell_window_metrics, switcher_fab};
@@ -47,6 +49,7 @@ pub(in crate::features::sessions::presentation) use new_session_dialog::{
     BackendChoice, open_new_session_dialog, open_new_session_dialog_for,
 };
 pub(in crate::features::sessions::presentation) use notice_slot::{home_notice, notice_slot};
+pub(in crate::features::sessions::presentation) use server_sheet::phone_gate;
 pub(in crate::features::sessions::presentation) use server_strip::{DOT, server_strip};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

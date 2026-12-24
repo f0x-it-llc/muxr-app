@@ -945,9 +945,13 @@ fn crossing_the_line_navigates_nowhere_while_the_workbench_is_off() {
     h.settle();
     let outer = app_nav().outer_generation_for_tests();
     let before = stack();
-    h.resize(PHONE);
-    h.resize(TABLET);
-    assert_eq!(stack(), before);
+    let drawn = |h: &Harness| h.texts().iter().any(|t| t == "Lock & disconnect");
+    assert!(drawn(&h), "{:?}", h.texts());
+    for size in [PHONE, TABLET] {
+        h.resize(size);
+        assert_eq!(stack(), before);
+        assert!(drawn(&h), "{size:?}: {:?}", h.texts());
+    }
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
 }
 

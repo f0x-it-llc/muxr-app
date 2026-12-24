@@ -15,7 +15,9 @@ use super::data::repositories::{
     UnavailableEntitlementRepository,
 };
 use super::domain::repositories::{EntitlementRepository, MonitorTeaserStore};
+pub use super::presentation::UpgradeContext;
 pub use super::presentation::controller::ProController;
+pub use super::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
 
 pub type SharedEntitlementRepository = Arc<dyn EntitlementRepository + Send + Sync>;
 
