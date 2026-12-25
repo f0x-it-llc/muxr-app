@@ -2654,6 +2654,9 @@ fn header_controls(h: &Harness) -> Vec<frust_core::accesskit::Rect> {
     vec![tab, pause]
 }
 
+/// The stage's page bar, above the monitor's own header.
+const PAGE_BAR: f64 = 44.0;
+
 #[test]
 fn the_header_controls_keep_breathing_room_above_and_below() {
     let _g = serial();
@@ -2662,8 +2665,9 @@ fn the_header_controls_keep_breathing_room_above_and_below() {
         let h = Harness::stage(layout);
         for bounds in header_controls(&h) {
             assert!(
-                bounds.y0 >= spacing::SM && bounds.y1 <= HEADER_HEIGHT - spacing::SM,
-                "{layout:?}: {bounds:?} in a {HEADER_HEIGHT} header"
+                bounds.y0 >= PAGE_BAR + spacing::SM
+                    && bounds.y1 <= PAGE_BAR + HEADER_HEIGHT - spacing::SM,
+                "{layout:?}: {bounds:?} in a {HEADER_HEIGHT} header under the page bar"
             );
         }
     }
@@ -2724,7 +2728,7 @@ fn folding_from_the_stage_cpu_detail_lands_on_the_phone_cpu_page() {
 }
 
 #[test]
-fn the_navigator_button_folds_a_docked_sidebar_and_brings_it_back() {
+fn the_page_bar_toggle_folds_a_docked_sidebar_and_brings_it_back() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::stage(Layout::WorkbenchFull);
@@ -2733,6 +2737,9 @@ fn the_navigator_button_folds_a_docked_sidebar_and_brings_it_back() {
         "the frame lends the monitor its host"
     );
     h.until("the hide button", |h| h.shows(HIDE_SIDEBAR));
+    let toggles = node_centers_by_label(&h.root, HIDE_SIDEBAR);
+    assert_eq!(toggles.len(), 1, "one toggle: {:?}", h.texts());
+    assert!(toggles[0].y < PAGE_BAR, "in the page bar: {toggles:?}");
     assert!(
         stage_host().is_some_and(|host| host.sidebar_docked()),
         "the monitor keeps the docked sidebar: {:?}",

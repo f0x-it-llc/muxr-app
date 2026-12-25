@@ -1,5 +1,5 @@
 //! The new-session dialog's multiplexer choice and the view-only attach, through the whole app at
-//! tablet size over the mocks: the map header and sidebar offer the choice, and
+//! tablet size over the mocks: the sidebar offers the choice, and
 //! `Attach view only` reaches the terminal as a watcher.
 
 use std::sync::OnceLock;
@@ -39,7 +39,6 @@ use support::{
 
 const TABLET: Size = Size::new(1194.0, 834.0);
 const DEADLINE: Duration = Duration::from_secs(5);
-const MAP_NEW: &str = "new session";
 const PICK_SUBMIT: &str = "Create & attach";
 const SIDEBAR_NEW: &str = "New session";
 const BAR_ACTIONS: &str = "Session and pane actions";
@@ -295,8 +294,8 @@ fn select_segment(h: &mut Harness, label: &str) {
     panic!("no segment of the choice reads {label:?} selected");
 }
 
-fn open_from_map(h: &mut Harness) {
-    h.tap_label(MAP_NEW);
+fn open_from_sidebar(h: &mut Harness) {
+    h.tap_label(SIDEBAR_NEW);
 }
 
 fn assert_choice_offers_creatable(h: &Harness) {
@@ -309,25 +308,13 @@ fn assert_choice_offers_creatable(h: &Harness) {
 }
 
 #[test]
-fn the_map_header_opens_the_dialog_with_a_choice_that_leaves_out_herdr() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::new(TABLET);
-    h.serve_all_backends();
-    assert!(h.shown(MAP_NEW), "{:?}", node_labels(&h.root));
-
-    h.open_pick(open_from_map);
-    assert_choice_offers_creatable(&h);
-}
-
-#[test]
 fn choosing_tmux_creates_a_tmux_session_and_lands_on_its_terminal() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::new(TABLET);
     h.serve_all_backends();
 
-    h.open_pick(open_from_map);
+    h.open_pick(open_from_sidebar);
     select_segment(&mut h, "tmux");
     h.type_name("staging");
     h.tap_label(PICK_SUBMIT);
@@ -349,25 +336,24 @@ fn choosing_tmux_creates_a_tmux_session_and_lands_on_its_terminal() {
 }
 
 #[test]
-fn the_sidebar_row_opens_the_same_dialog() {
+fn the_sidebar_row_opens_the_dialog_with_a_choice_that_leaves_out_herdr() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::new(TABLET);
     h.serve_all_backends();
 
-    h.open_pick(|h| h.tap_label(SIDEBAR_NEW));
+    h.open_pick(open_from_sidebar);
     assert_choice_offers_creatable(&h);
 }
 
 #[test]
-fn read_only_shows_neither_entry() {
+fn read_only_shows_no_new_session_entry() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::new(TABLET);
     h.serve_all_backends();
     h.make_read_only();
 
-    assert!(!h.shown(MAP_NEW));
     assert!(!h.shown(SIDEBAR_NEW));
 }
 
