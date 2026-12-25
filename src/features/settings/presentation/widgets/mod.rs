@@ -4,8 +4,6 @@
 
 mod appearance_detail;
 mod cards;
-// The inline font buttons have no caller left; the file they live in is edited separately.
-#[allow(dead_code)]
 mod font_picker;
 mod groups;
 mod identity;
@@ -54,14 +52,14 @@ pub use server_sheet::{
 };
 pub(super) use server_sheet::{ServerSheetActions, SheetAction, server_sheet};
 pub use theme_row::{CURRENT_THEME_VALUE, DARK_TAB, LIGHT_TAB};
-pub(super) use theme_row::{ThemeRow, family_header, theme_row, theme_tabs};
+pub(super) use theme_row::{ThemeRow, family_header, theme_card, theme_row, theme_tabs};
 pub use tokens::{
-    FILTER_PLACEHOLDER, NEW_TOKEN_ACTION, NO_MATCH_LABEL, THIS_DEVICE_PREFIX, TokenMenu,
-    set_copy_name_sink_for_tests, token_actions_label,
+    FILTER_PLACEHOLDER, NEW_TOKEN_ACTION, NO_MATCH_LABEL, READ_ONLY_SUB_LINE, THIS_DEVICE_TAG,
+    TokenMenu, set_copy_name_sink_for_tests, token_actions_label,
 };
 pub(super) use tokens::{
-    TOKENS_PAD_X, copy_token_name, open_create_token_dialog, secret_reveal_sheet, token_menu,
-    tokens_card, tokens_detail, tokens_phone_page,
+    TOKENS_PAD_X, copy_token_name, note_token_window, open_create_token_dialog,
+    secret_reveal_sheet, token_menu, tokens_card, tokens_detail, tokens_phone_page,
 };
 pub(in crate::features::settings) use two_pane::Section;
 pub(super) use two_pane::{MULTIPLEXERS_KEY, Pane, back_row, header_row, two_pane};

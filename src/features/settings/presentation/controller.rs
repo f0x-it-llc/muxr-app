@@ -75,9 +75,9 @@ impl ScopeFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            ScopeFilter::All => "all",
-            ScopeFilter::ReadWrite => TokenScope::ReadWrite.label(),
-            ScopeFilter::ReadOnly => TokenScope::ReadOnly.label(),
+            ScopeFilter::All => "All",
+            ScopeFilter::ReadWrite => "Read-write",
+            ScopeFilter::ReadOnly => "Read-only",
         }
     }
 

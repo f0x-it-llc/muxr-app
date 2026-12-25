@@ -6,20 +6,19 @@ use frust::authoring::text::TextOverflow;
 use frust::icons::CHEVRON_RIGHT;
 use frust::{
     Align, Alignment, AnyView, BorderStyle, EdgeInsets, GestureDetector, Padding, View, any,
-    colored_box, container, divider, flexible, icon, inflexible, text,
+    container, divider, flexible, icon, inflexible, text,
 };
 use frust_glyph::{BadgeVariant, badge};
 
 use crate::features::connect::domain::entities::{SavedServer, epoch_millis};
 use crate::features::settings::presentation::app_pages::{self, AppSettingsState};
 use crate::features::settings::presentation::controller::SavedServerRow;
-use crate::ui::paint::{DASH_OFF, DASH_ON, GLOW_SPREAD, GLOW_STD_DEV, HAIRLINE, RADIUS_FULL};
+use crate::ui::paint::{DASH_OFF, DASH_ON, HAIRLINE};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
 use super::rows::{ROW_GAP, ROW_LINE_GAP, ROW_PAD_X, ROW_PAD_Y, centered_row, stretch_column};
 
-const STATUS_DOT: f64 = 7.0;
 /// `.set-chev{font-size:13px}`, as on every other settings row.
 const CHEVRON: f64 = 13.0;
 const ADD_MARGIN_TOP: f64 = spacing::BASE;
@@ -43,20 +42,6 @@ pub(in super::super) fn saved_server_item(
     match row {
         SavedServerRow::Server { server, active } => any(server_row(server, *active, colors)),
         SavedServerRow::AddServer => any(add_server_row(colors)),
-    }
-}
-
-/// Green with a glow for the connected server, a dim dot otherwise.
-pub(super) fn status_dot<S: 'static>(live: bool, colors: &Palette) -> AnyView<S> {
-    let dot = colored_box::<S>()
-        .size(STATUS_DOT, STATUS_DOT)
-        .radius(RADIUS_FULL);
-    if live {
-        any(dot
-            .fill(colors.success)
-            .glow(colors.success, GLOW_STD_DEV, GLOW_SPREAD))
-    } else {
-        any(dot.fill(colors.outline))
     }
 }
 
@@ -84,9 +69,9 @@ fn server_row(
     ))
     .gap(ROW_LINE_GAP);
 
-    let mut children = vec![inflexible(status_dot(connected, colors)), flexible(1, body)];
+    let mut children = vec![flexible(1, body)];
     if connected {
-        children.push(inflexible(badge(THIS_SERVER_CHIP, BadgeVariant::Success)));
+        children.push(inflexible(badge(THIS_SERVER_CHIP, BadgeVariant::Neutral)));
     } else if server.has_credential {
         children.push(inflexible(badge(CREDENTIAL_CHIP, BadgeVariant::Info)));
     }

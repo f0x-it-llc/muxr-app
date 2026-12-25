@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::{
-    Component, Either, Get, NavigatorController, View, WindowMetrics, any, component, spawn_local,
-    use_context,
+    AnyView, Axis, ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, Either, FlexView, Get,
+    NavigatorController, Padding, SizedBox, View, WindowMetrics, any, button, component, flexible,
+    spawn_local, use_context,
 };
 
 use crate::AppState;
@@ -19,14 +20,19 @@ use crate::features::pro::presentation::controller::ProController;
 use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
 use crate::features::settings::di::{expect_preferences_repository, expect_theme_selection};
 use crate::responsive::{OnWorkbenchStage, Responsive};
+use crate::routes::{Nav, THEME_CREDITS_ROUTE, app_nav};
 use crate::ui::palette::{Palette, active_theme};
+use crate::ui::spacing;
 use crate::ui::themes::{self, MUXR_DARK_ID, ThemeInfo, ThemeMode};
 use crate::ui::toasts::app_toasts;
 
 use super::app_pages::AppSettingsScreen;
 use super::controller::AppSettingsController;
-use super::widgets::{self, ThemeRow};
+use super::widgets::{self, ROW_PAD_X, THEME_CREDITS_LABEL, ThemeRow};
 use super::workbench_prefs::workbench_prefs;
+
+/// The tablet page's swatch cards per line.
+const GRID_COLUMNS: usize = 3;
 
 /// A locked tap while the store has not answered: no paywall, the store is asked again.
 pub const CHECKING_PRO_TOAST: &str = "Checking Muxr Pro. Tap the theme again in a moment.";
@@ -145,6 +151,7 @@ pub struct ThemeState {
     /// the rebuild a theme install triggers keeps it.
     tab: ThemeMode,
     access: Access,
+    nav: Nav,
 }
 
 impl Component for ThemeScreen {
@@ -175,6 +182,7 @@ impl Component for ThemeScreen {
             catalogue,
             tab,
             access: Access::Deciding,
+            nav: app_nav(),
         }
     }
 
@@ -193,25 +201,69 @@ impl Component for ThemeScreen {
         )));
         for (family, members) in families(&state.catalogue, state.tab) {
             body.push(any(widgets::family_header(family, &colors)));
-            for info in members {
-                let id = info.id;
-                let row = ThemeRow {
-                    current: id == current,
-                    locked: !themes::is_free(id) && state.access != Access::Unlocked,
+            let entries: Vec<ThemeRow> = members
+                .into_iter()
+                .map(|info| ThemeRow {
+                    current: info.id == current,
+                    locked: !themes::is_free(info.id) && state.access != Access::Unlocked,
                     info,
-                };
+                })
+                .collect();
+            if responsive.is_tablet() {
+                body.extend(card_lines(&entries, &colors));
+                continue;
+            }
+            for row in &entries {
+                let id = row.info.id;
                 body.push(any(widgets::theme_row(
-                    &row,
+                    row,
                     &colors,
                     move |state: &mut ThemeState| state.pick(id),
                 )));
             }
         }
+        body.push(any(Padding(
+            EdgeInsets::symmetric(ROW_PAD_X, spacing::BASE),
+            button(THEME_CREDITS_LABEL, |state: &mut ThemeState| {
+                state.nav.push(THEME_CREDITS_ROUTE)
+            })
+            .style(ButtonStyle::Ghost)
+            .small(),
+        )));
         widgets::page_tone(
             widgets::phone_scroller(body, responsive.wide_clamp),
             &colors,
         )
     }
+}
+
+fn card_lines(entries: &[ThemeRow], colors: &Palette) -> Vec<AnyView<ThemeState>> {
+    entries
+        .chunks(GRID_COLUMNS)
+        .map(|chunk| {
+            let mut cells: Vec<_> = chunk
+                .iter()
+                .map(|model| {
+                    let id = model.info.id;
+                    flexible(
+                        1,
+                        widgets::theme_card(model, colors, move |state: &mut ThemeState| {
+                            state.pick(id)
+                        }),
+                    )
+                })
+                .collect();
+            while cells.len() < GRID_COLUMNS {
+                cells.push(flexible(1, SizedBox::<ThemeState>(None, Some(0.0))));
+            }
+            any(Padding(
+                EdgeInsets::symmetric(ROW_PAD_X, spacing::XS),
+                FlexView::new(Axis::Horizontal, cells)
+                    .cross_axis(CrossAxisAlignment::Start)
+                    .gap(spacing::BASE),
+            ))
+        })
+        .collect()
 }
 
 impl ThemeState {

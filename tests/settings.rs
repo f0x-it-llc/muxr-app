@@ -78,8 +78,8 @@ use muxr::features::settings::presentation::token_pages::{open_new_token, tokens
 use muxr::features::settings::presentation::widgets::{
     ABOUT_LINK, BEHAVIOUR_LINK, CREDENTIAL_CHIP, CURRENT_THEME_VALUE, DARK_TAB, DELETE_LABEL,
     FORGET_SERVER_LABEL, LIGHT_TAB, NEW_TOKEN_ACTION, NO_MATCH_LABEL, PLAN_LABEL, PRO_LINK,
-    PRO_TAG_LABEL, SAVED_CREDENTIAL_LABEL, SERVERS_LINK, SHEET_FOOTNOTE, SWITCH_LABEL,
-    THEME_CREDITS_LABEL, THEME_LABEL, THIS_DEVICE_PREFIX, THIS_SERVER_CHIP, TokenMenu,
+    PRO_TAG_LABEL, READ_ONLY_SUB_LINE, SAVED_CREDENTIAL_LABEL, SERVERS_LINK, SHEET_FOOTNOTE,
+    SWITCH_LABEL, THEME_CREDITS_LABEL, THEME_LABEL, THIS_DEVICE_TAG, THIS_SERVER_CHIP, TokenMenu,
     set_copy_name_sink_for_tests, token_actions_label,
 };
 use muxr::features::settings::presentation::widgets::{
@@ -2203,7 +2203,7 @@ fn new_token_dialog_actions_clear_the_keyboard_on_a_short_display() {
 fn a_dead_space_down_blurs_the_focused_name_field_without_closing_the_dialog() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::tokens();
+    let mut h = tablet_tokens();
 
     let dialog = open_create_dialog(&mut h);
     assert_eq!(h.depth(), 2, "the dialog is pushed as its own page");
@@ -2229,6 +2229,82 @@ fn a_dead_space_down_blurs_the_focused_name_field_without_closing_the_dialog() {
         h.root.ime_state().is_some(),
         "a second tap on the field re-engages it"
     );
+}
+
+/// The tokens page in a tablet window, with the workbench preview off.
+fn tablet_tokens() -> Harness {
+    support::mount_with_metrics(Some(support::metrics_at(1024.0, 720.0)), Harness::tokens)
+}
+
+#[test]
+fn the_new_token_form_is_a_sheet_on_a_phone_and_a_dialog_on_a_tablet() {
+    let _g = serial();
+    let _ambient = setup();
+    for tablet in [false, true] {
+        let mut h = if tablet {
+            tablet_tokens()
+        } else {
+            Harness::tokens()
+        };
+        let form = open_create_dialog(&mut h);
+        assert_eq!(h.depth(), 2);
+        let width = form.panel().1.width;
+        assert_eq!(
+            (width - h.surface.width).abs() < EPSILON,
+            !tablet,
+            "tablet={tablet}: a sheet spans the window, a dialog does not: {width}"
+        );
+        let values = node_values(&h.root);
+        for line in ["New token", "NAME", "read-only", READ_ONLY_SUB_LINE] {
+            assert!(values.iter().any(|v| v == line), "{line:?}: {values:?}");
+        }
+        h.tap_label("Cancel");
+        h.flush();
+        assert_eq!(h.depth(), 1, "tablet={tablet}: Cancel closes the form");
+        assert!(
+            !node_values(&h.root)
+                .iter()
+                .any(|v| v.contains(MOCK_MINTED_SECRET_PREFIX))
+        );
+    }
+}
+
+#[test]
+fn the_revealed_secret_copies_from_its_button() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::tokens();
+    app_toasts().clear();
+    let copied = record_copies();
+
+    mint_token(&mut h, "laptop", true);
+    await_secret_reveal(&mut h, "laptop");
+    h.tap_label("Copy secret");
+    set_copy_name_sink_for_tests(None);
+
+    assert_eq!(
+        copied.borrow().as_slice(),
+        [format!("{MOCK_MINTED_SECRET_PREFIX}laptop")]
+    );
+    assert!(
+        app_toasts()
+            .pending_untracked()
+            .iter()
+            .any(|toast| toast == "Copied to clipboard")
+    );
+    dismiss_secret_reveal(&mut h);
+}
+
+#[test]
+fn an_empty_token_list_says_so() {
+    let _g = serial();
+    let _ambient = setup();
+    let shared: SharedAuthTokensRepository = ScriptedTokens::named("none", 0);
+    let mut h = Harness::mount_page(Page::Tokens, move || provide_context(shared));
+    expect_connection_controller().connect(mock_target(TrustMode::NoVerification));
+    h.pump_until_values("the empty list", |values| {
+        values.iter().any(|v| v == "no tokens")
+    });
 }
 
 fn record_copies() -> Rc<std::cell::RefCell<Vec<String>>> {
@@ -2332,20 +2408,20 @@ fn each_segment_narrows_by_scope_and_combines_with_the_filter() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::tokens();
-    assert_eq!(segment_labels(&h), ["all 2", "read-write 1", "read-only 1"]);
-    assert_eq!(selected_segment(&h).as_deref(), Some("all 2"));
+    assert_eq!(segment_labels(&h), ["All 2", "Read-write 1", "Read-only 1"]);
+    assert_eq!(selected_segment(&h).as_deref(), Some("All 2"));
     assert!(
         !node_values(&h.root).iter().any(|v| v.contains(" of ")),
         "no count with nothing narrowed"
     );
 
-    select_segment(&mut h, "read-only");
+    select_segment(&mut h, "Read-only");
     let values = node_values(&h.root);
     assert!(values.iter().any(|v| v == SEEDED_TOKENS[1]), "{values:?}");
     assert!(!values.iter().any(|v| v == SEEDED_TOKENS[0]), "{values:?}");
     assert!(values.iter().any(|v| v == "1 of 2 tokens"), "{values:?}");
 
-    select_segment(&mut h, "read-write");
+    select_segment(&mut h, "Read-write");
     let values = node_values(&h.root);
     assert!(values.iter().any(|v| v == SEEDED_TOKENS[0]), "{values:?}");
     assert!(!values.iter().any(|v| v == SEEDED_TOKENS[1]), "{values:?}");
@@ -2358,11 +2434,11 @@ fn each_segment_narrows_by_scope_and_combines_with_the_filter() {
     );
     assert_eq!(
         segment_labels(&h),
-        ["all 2", "read-write 1", "read-only 1"],
+        ["All 2", "Read-write 1", "Read-only 1"],
         "the counts stay the server's"
     );
 
-    select_segment(&mut h, "all");
+    select_segment(&mut h, "All");
     let values = node_values(&h.root);
     assert!(values.iter().any(|v| v == SEEDED_TOKENS[1]), "{values:?}");
 }
@@ -2433,8 +2509,7 @@ fn the_token_this_device_signed_in_with_is_pinned_first_and_marked() {
     let _g = serial();
     let _ambient = setup();
     let mut h = tokens_on_cred(Some(SEEDED_TOKENS[1]));
-    let mine = format!("{THIS_DEVICE_PREFIX}created 2026-07-10");
-    h.pump_until_values("the pinned row", |values| values.contains(&mine));
+    h.pump_until_shown("the pinned row", |h| tag_count(h) == 1);
 
     assert!(
         h.center_of(SEEDED_TOKENS[1]).y < h.center_of(SEEDED_TOKENS[0]).y,
@@ -2442,16 +2517,11 @@ fn the_token_this_device_signed_in_with_is_pinned_first_and_marked() {
     );
     let values = node_values(&h.root);
     assert!(
-        values.iter().any(|v| v == "created 2026-07-02"),
-        "the other row keeps a plain meta line: {values:?}"
+        values.iter().any(|v| v == "created 2026-07-02")
+            && values.iter().any(|v| v == "created 2026-07-10"),
+        "both rows keep a plain meta line: {values:?}"
     );
-    assert_eq!(
-        values
-            .iter()
-            .filter(|v| v.starts_with(THIS_DEVICE_PREFIX))
-            .count(),
-        1
-    );
+    assert_eq!(tag_count(&h), 1);
 }
 
 #[test]
@@ -2463,16 +2533,20 @@ fn an_unknown_or_unmatched_credential_name_pins_and_marks_nothing() {
         for _ in 0..3 {
             h.pump_once();
         }
-        let values = node_values(&h.root);
-        assert!(
-            !values.iter().any(|v| v.starts_with(THIS_DEVICE_PREFIX)),
-            "{name:?}: {values:?}"
-        );
+        assert_eq!(tag_count(&h), 0, "{name:?}: {:?}", node_labels(&h.root));
         assert!(
             h.center_of(SEEDED_TOKENS[0]).y < h.center_of(SEEDED_TOKENS[1]).y,
             "{name:?}: the server's order"
         );
     }
+}
+
+/// The `this device` tags on screen.
+fn tag_count(h: &Harness) -> usize {
+    node_labels(&h.root)
+        .iter()
+        .filter(|label| *label == THIS_DEVICE_TAG)
+        .count()
 }
 
 /// A token store with a fixed list, recording its revokes.
@@ -2597,7 +2671,7 @@ fn a_server_switch_reloads_the_list_clears_the_filter_and_revokes_on_the_new_ser
         values.iter().any(|v| v == "beta-00") && values.iter().any(|v| v == "beta-01")
     });
     assert_eq!(filter_value(&h).as_deref(), Some(""), "the filter cleared");
-    assert_eq!(segment_labels(&h), ["all 2", "read-write 2", "read-only 0"]);
+    assert_eq!(segment_labels(&h), ["All 2", "Read-write 2", "Read-only 0"]);
 
     let _clock = AnimationClock::pinned();
     let dialog = open_revoke(&mut h, "beta-01");
@@ -2624,7 +2698,7 @@ fn forty_tokens_scroll_beneath_a_filter_that_stays_in_reach() {
     settle_phone(&mut h);
     assert_eq!(
         segment_labels(&h),
-        ["all 40", "read-write 27", "read-only 13"]
+        ["All 40", "Read-write 27", "Read-only 13"]
     );
     let field = node_center_by_role(&h.root, Role::TextInput).expect("the filter field");
     let last = h.center_of("fleet-39");
@@ -4059,6 +4133,93 @@ fn the_catalog_lists_downloadable_fonts_and_a_download_installs_and_flips_the_ro
     );
 }
 
+/// Opens the sheet on the fixture catalog and presses the first row's `download`.
+fn press_download(corrupt: bool) -> (Harness, Arc<Mutex<Vec<String>>>) {
+    let fetched = use_fixture_catalog_serving(corrupt);
+    let mut h = Harness::app();
+    open_font_picker(&mut h);
+    await_catalog(&mut h, CatalogStatus::Ready);
+    h.pump_until_shown("the download buttons", |h| {
+        node_labels(&h.root).iter().any(|l| l == "download")
+    });
+    h.tap_label("download");
+    (h, fetched)
+}
+
+fn face_fetches(fetched: &Mutex<Vec<String>>) -> usize {
+    fetched
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .filter(|url| url.ends_with("FixtureA-Regular.ttf"))
+        .count()
+}
+
+#[test]
+fn a_rows_download_button_installs_its_face_once_and_keeps_the_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let _cache = fresh_font_cache("btn-ok");
+    let (mut h, fetched) = press_download(false);
+
+    h.pump_until_shown("the font to install", |_| {
+        muxr::fonts::store::registered_family_for(FIXTURE_A_FAMILY).is_some()
+    });
+
+    assert_eq!(h.depth(), 2, "a download selects nothing");
+    assert_eq!(face_fetches(&fetched), 1, "one press, one download");
+}
+
+#[test]
+fn a_rows_failed_download_offers_a_retry_button() {
+    let _g = serial();
+    let _ambient = setup();
+    let _cache = fresh_font_cache("btn-bad");
+    let (mut h, fetched) = press_download(true);
+
+    h.pump_until_shown("the retry button", |h| {
+        node_labels(&h.root).iter().any(|l| l == "retry")
+    });
+    assert_eq!(face_fetches(&fetched), 1, "one press, one download");
+
+    h.tap_label("retry");
+    h.pump_until_shown("the second attempt", |_| face_fetches(&fetched) == 2);
+    assert_eq!(h.depth(), 2);
+}
+
+#[test]
+fn a_tablet_theme_page_lays_three_cards_to_a_line_and_links_the_credits() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h =
+        support::mount_with_metrics(Some(support::metrics_at(1024.0, 720.0)), Harness::theme);
+    let card = |h: &Harness, name: &str| {
+        h.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(name))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("no card {name:?}: {:?}", theme_listing(h)))
+    };
+    let names: Vec<&str> = all_themes()
+        .iter()
+        .filter(|info| info.family == "Catppuccin" && info.mode == ThemeMode::Dark)
+        .map(|info| info.name)
+        .collect();
+    assert_eq!(names.len(), 3);
+    let cards: Vec<Rect> = names.iter().map(|name| card(&h, name)).collect();
+    assert!(
+        cards.iter().all(|c| (c.y0 - cards[0].y0).abs() < EPSILON),
+        "{cards:?}"
+    );
+    assert!(cards[0].x1 < cards[1].x0 && cards[1].x1 < cards[2].x0);
+
+    tap_theme(&mut h, "Gruvbox Dark");
+    await_installed(&mut h, "gruvbox-dark");
+    assert!(is_current(&h, "Gruvbox Dark"));
+}
+
 #[test]
 fn a_download_whose_bytes_do_not_verify_fails_the_row_and_caches_nothing() {
     let _g = serial();
@@ -4656,7 +4817,7 @@ fn the_full_band_tokens_card_carries_the_filter_segments_rows_and_new_token() {
     let roles = node_roles(&h.root);
     assert!(roles.contains(&Role::TextInput), "the filter: {roles:?}");
     assert!(roles.contains(&Role::TabList), "the segments: {roles:?}");
-    assert_eq!(segment_labels(&h), ["all 2", "read-write 1", "read-only 1"]);
+    assert_eq!(segment_labels(&h), ["All 2", "Read-write 1", "Read-only 1"]);
     for name in SEEDED_TOKENS {
         assert_eq!(actions_buttons(&h, name), 1, "{name:?} has its row");
     }
@@ -5380,7 +5541,7 @@ fn theme_listing(h: &Harness) -> Vec<Listed> {
             let label = node.label()?.to_string();
             match node.role() {
                 Role::Heading => Some(Listed::Family(label)),
-                Role::Button => Some(Listed::Theme(label)),
+                Role::Button if label != THEME_CREDITS_LABEL => Some(Listed::Theme(label)),
                 _ => None,
             }
         })
@@ -5611,6 +5772,21 @@ fn the_theme_page_lists_every_theme_once_under_its_own_tab_and_family_with_muxr_
         names.sort();
         assert_eq!(names, expected, "{tab}: every theme of the mode, once");
     }
+}
+
+#[test]
+fn the_theme_page_links_the_theme_credits_under_its_list() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::theme();
+
+    h.tap_label(THEME_CREDITS_LABEL);
+    h.settle();
+
+    assert_eq!(
+        current_path(&h).as_deref(),
+        Some("/settings/app/theme-credits")
+    );
 }
 
 #[test]
@@ -6635,7 +6811,7 @@ mod workbench_settings {
         ] {
             assert!(wb.shows(text), "{text}: {}", wb.digest());
         }
-        wb.tap_segment("read-only 1");
+        wb.tap_segment("Read-only 1");
         wb.pump();
         assert!(wb.shows(SEEDED_TOKENS[1]));
         assert!(!wb.shows(SEEDED_TOKENS[0]), "{}", wb.digest());
@@ -6789,7 +6965,7 @@ mod workbench_settings {
     }
 
     #[test]
-    fn the_theme_grid_shows_four_cards_on_a_row_at_full() {
+    fn the_theme_grid_shows_three_cards_on_a_row_at_full() {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(Size::new(1_366.0, 1_024.0));
@@ -6798,14 +6974,14 @@ mod workbench_settings {
             .into_iter()
             .filter(|info| info.mode == muxr::ui::themes::ThemeMode::Dark)
             .map(|info| info.name)
-            .take(5)
+            .take(4)
             .collect();
         let cards: Vec<Rect> = names.iter().map(|name| button_bounds(&wb, name)).collect();
-        for card in &cards[..4] {
+        for card in &cards[..3] {
             assert!((card.y0 - cards[0].y0).abs() < 1.0, "{cards:?}");
         }
-        assert!(cards[4].y0 > cards[0].y1, "{cards:?}");
-        assert!(cards[3].x0 > cards[0].x0, "{cards:?}");
+        assert!(cards[3].y0 > cards[0].y1, "{cards:?}");
+        assert!(cards[2].x0 > cards[0].x0, "{cards:?}");
     }
 
     #[test]
