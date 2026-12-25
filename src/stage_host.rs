@@ -1,6 +1,8 @@
-//! What a mounted workbench frame lends its stage pages: whether the sidebar is docked.
+//! What a mounted workbench frame lends its stage pages: whether the sidebar is docked, and a
+//! way to tell the frame its terminal detached.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use frust::{Get, RwSignal};
@@ -18,6 +20,7 @@ pub const HIDE_SIDEBAR: &str = "Hide sidebar";
 pub struct StageHost {
     id: u64,
     pub docked: RwSignal<bool>,
+    detached: Rc<dyn Fn()>,
 }
 
 /// Withdraws its registration when dropped, unless a newer frame has replaced it.
@@ -34,10 +37,14 @@ impl Drop for StageHostGuard {
     }
 }
 
-pub fn register_stage_host(docked: RwSignal<bool>) -> StageHostGuard {
+pub fn register_stage_host(docked: RwSignal<bool>, detached: Rc<dyn Fn()>) -> StageHostGuard {
     let id = NEXT_HOST_ID.fetch_add(1, Ordering::Relaxed);
     STAGE_HOST.with(|cell| {
-        *cell.borrow_mut() = Some(StageHost { id, docked });
+        *cell.borrow_mut() = Some(StageHost {
+            id,
+            docked,
+            detached,
+        });
     });
     StageHostGuard(id)
 }
@@ -50,5 +57,10 @@ impl StageHost {
     /// Tracked: false once the frame has gone.
     pub fn sidebar_docked(&self) -> bool {
         self.docked.try_get().unwrap_or(false)
+    }
+
+    /// The stage's terminal detached: the frame has no session to go back to.
+    pub fn note_detached(&self) {
+        (self.detached)();
     }
 }

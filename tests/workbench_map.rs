@@ -21,6 +21,7 @@ use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::servers::di::{expect_servers_controller, use_last_seen};
 use muxr::features::servers::domain::entities::SessionGlimpse;
+use muxr::features::terminal::di::{TerminalCommand, run_terminal_command};
 use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
 use muxr::routes::app_nav;
 use muxr::workbench::commands::{CommandId, command};
@@ -870,6 +871,33 @@ fn detach_from_the_menu_leaves_nothing_to_go_back_to() {
     h.hold_in_canvas("dev");
     h.choose_row("Detach");
     h.pump_until(|h| h.has(BACK_TO_NOTHING));
+    h.hold_in_canvas("dev");
+    assert!(
+        !menu(&h).iter().any(|row| row == "Detach"),
+        "{:?}",
+        menu(&h)
+    );
+}
+
+#[test]
+fn detaching_on_the_stage_leaves_nothing_to_go_back_to() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = workbench_with_three(true);
+    app_nav().push(&format!("/terminal?session={SESSION}"));
+    h.settle();
+    h.pump_until(|h| node_values(&h.root).iter().any(|v| v == DEVBOX_TITLE));
+
+    debug_controller().expect("a terminal").enter_live();
+    h.settle();
+    h.pump_until(|_| debug_live_probe().is_some());
+    assert!(run_terminal_command(TerminalCommand::Detach));
+    h.pump_until(|_| app_nav().on_sessions());
+    h.pump_until(|h| h.has(BACK_TO_NOTHING));
+    assert!(!h.has(BACK_TO_DEV), "{:?}", node_labels(&h.root));
+    h.settle();
+    h.park();
+    h.pump_until(|h| h.has("dev build"));
     h.hold_in_canvas("dev");
     assert!(
         !menu(&h).iter().any(|row| row == "Detach"),

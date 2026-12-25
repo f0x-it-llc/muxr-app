@@ -85,6 +85,9 @@ pub struct WorkbenchUi {
     /// The terminal location the stage last showed, and the server it belongs to, so Sessions
     /// can go back to it once the stage has left it.
     last_terminal: RwSignal<Option<(String, String)>>,
+    /// The terminal location that detached while it was still the stage's page: its last builds
+    /// must not record it again.
+    detached_terminal: RwSignal<Option<String>>,
     /// The last [`Self::reveal_navigator_requests`] value acted on.
     reveal_seen: RwSignal<u64>,
     /// The stage location the last frame build saw: a different one means something navigated.
@@ -135,6 +138,7 @@ impl WorkbenchUi {
                 focused: RwSignal::new(false),
                 empty_stage_folded: RwSignal::new(false),
                 last_terminal: RwSignal::new(None),
+                detached_terminal: RwSignal::new(None),
                 reveal_seen: RwSignal::new(0),
                 route_seen: RwSignal::new(String::new()),
                 reopen_as_sheet: RwSignal::new(None),
@@ -326,6 +330,9 @@ impl WorkbenchUi {
     }
 
     fn note_terminal(&self, endpoint: String, location: String) {
+        if self.detached_terminal.get_untracked().as_ref() == Some(&location) {
+            return;
+        }
         let next = Some((endpoint, location));
         if self.last_terminal.get_untracked() != next {
             self.last_terminal.set(next);
@@ -335,6 +342,23 @@ impl WorkbenchUi {
     /// The terminal the stage left is detached: nothing goes back to it.
     pub fn forget_terminal(&self) {
         self.last_terminal.set(None);
+    }
+
+    /// The stage's own terminal detached: forgotten, and kept forgotten until the stage has left it.
+    fn note_detached(&self) {
+        let location = self
+            .last_terminal
+            .get_untracked()
+            .map(|(_, location)| location);
+        self.detached_terminal.set(location);
+        self.forget_terminal();
+    }
+
+    fn settle_detached(&self, here: Option<&str>) {
+        let detached = self.detached_terminal.get_untracked();
+        if detached.is_some() && detached.as_deref() != here {
+            self.detached_terminal.set(None);
+        }
     }
 
     /// A process sheet that was queued but never opened docks as the inspector.
@@ -506,13 +530,17 @@ pub(crate) fn workbench_page(
     if !empty_stage && ui.empty_stage_folded.get_untracked() {
         spawn_local(async move { ui.empty_stage_folded.set(false) });
     }
+    let location = here.as_ref().map(|here| here.location_string());
+    {
+        let location = location.clone();
+        spawn_local(async move { ui.settle_detached(location.as_deref()) });
+    }
     // The empty stage is no terminal to come back to.
     if mode == Some(StageMode::Session)
         && !empty_stage
-        && let Some(here) = here
+        && let Some(location) = location
         && let Some(endpoint) = connected_endpoint()
     {
-        let location = here.location_string();
         spawn_local(async move { ui.note_terminal(endpoint, location) });
     }
     let rails = [Orientation::Landscape, Orientation::Portrait].map(|orientation| {
@@ -712,7 +740,10 @@ impl Component for StageHostSync {
         let docked = RwSignal::new(self.docked);
         HostState {
             docked,
-            _registered: register_stage_host(docked),
+            _registered: register_stage_host(
+                docked,
+                Rc::new(|| WorkbenchUi::ensure().note_detached()),
+            ),
         }
     }
 

@@ -1805,6 +1805,9 @@ impl Actions {
                     return;
                 }
                 nav.pop();
+                if let Some(host) = crate::stage_host::stage_host() {
+                    host.note_detached();
+                }
                 app_toasts().show(DETACHED_TOAST);
             } else {
                 detaching.set(false);
