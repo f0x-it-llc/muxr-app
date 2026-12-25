@@ -7,6 +7,7 @@ pub mod chip;
 pub mod geometry;
 pub mod input;
 pub mod mirror_stage;
+pub mod mirrors;
 pub mod pinch;
 pub mod selection;
 pub mod style;
