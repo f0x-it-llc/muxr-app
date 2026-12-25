@@ -13,9 +13,6 @@ thread_local! {
 
 static NEXT_HOST_ID: AtomicU64 = AtomicU64::new(1);
 
-pub const SHOW_SIDEBAR: &str = "Show sidebar";
-pub const HIDE_SIDEBAR: &str = "Hide sidebar";
-
 #[derive(Clone)]
 pub struct StageHost {
     id: u64,

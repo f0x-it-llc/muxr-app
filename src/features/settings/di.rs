@@ -18,9 +18,6 @@ use crate::features::settings::domain::repositories::{
     AuthTokensRepository, PreferencesRepository,
 };
 use crate::features::settings::presentation::controller::ThemeSelection;
-pub use crate::features::settings::presentation::widgets::{
-    BACK_ROW_HEIGHT as SETTINGS_BACK_ROW_HEIGHT, HEADER_HEIGHT as SETTINGS_HEADER_HEIGHT,
-};
 pub use crate::features::settings::presentation::workbench_prefs::{
     WorkbenchPrefsHandle, workbench_prefs, workbench_prefs_handle,
 };

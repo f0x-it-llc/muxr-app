@@ -6186,8 +6186,8 @@ mod workbench_settings {
             assert!(wb.listed(title), "{title}: {}", wb.digest());
         }
         assert!(
-            wb.shows("SETTINGS") || wb.shows("settings"),
-            "{}",
+            !wb.shows("SETTINGS") && !wb.shows("settings"),
+            "no list header under the page bar: {}",
             wb.digest()
         );
         assert_eq!(wb.selected_sections(), ["terminal & appearance"]);
@@ -6888,8 +6888,33 @@ mod workbench_settings {
         wb.until("the drawer", |_| ui.overlay_open.get_untracked());
     }
 
+    /// Whether `title` is read inside the page bar.
+    fn in_page_bar(wb: &Wb, title: &str) -> bool {
+        wb.root.semantics().nodes.iter().any(|(_, node)| {
+            (node.label() == Some(title) || node.value() == Some(title))
+                && node.bounds().is_some_and(|b| b.y1 <= PAGE_BAR)
+        })
+    }
+
     #[test]
-    fn the_settings_headers_centre_their_titles_in_the_bar() {
+    fn the_page_bar_names_app_settings_and_the_connected_server() {
+        let _g = serial();
+        let _ambient = setup();
+        for size in [FULL, PORTRAIT] {
+            let mut wb = Wb::connected(size);
+            wb.push(APP_ROUTE);
+            wb.until("the app title", |wb| in_page_bar(wb, "Settings"));
+            assert!(!wb.shows("settings"), "{}", wb.digest());
+
+            wb.switch(SETTINGS_ROUTE);
+            wb.until("the server title", |wb| in_page_bar(wb, "mock.example"));
+            assert!(!in_page_bar(&wb, "Settings"), "{}", wb.digest());
+            assert!(!wb.shows("settings"), "{}", wb.digest());
+        }
+    }
+
+    #[test]
+    fn the_detail_header_centres_its_title_under_the_page_bar() {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
@@ -6897,28 +6922,28 @@ mod workbench_settings {
         wb.until("the behaviour detail", |wb| {
             wb.selected_sections() == ["behaviour"]
         });
-        // The settings headers start under the 44 px page bar.
+        // The detail header starts under the 44 px page bar.
         let bar_middle = PAGE_BAR + 28.0;
-        for title in ["settings", "behaviour"] {
-            let rows: Vec<Rect> = wb
-                .root
-                .semantics()
-                .nodes
-                .iter()
-                .filter(|(_, node)| node.role() != Role::Button)
-                .filter(|(_, node)| node.label() == Some(title) || node.value() == Some(title))
-                .filter_map(|(_, node)| node.bounds())
-                .filter(|b| b.y0 >= PAGE_BAR && b.y1 <= PAGE_BAR + 56.0)
-                .collect();
-            let header = rows
-                .first()
-                .unwrap_or_else(|| panic!("no {title:?} header text: {}", wb.digest()));
-            let middle = (header.y0 + header.y1) / 2.0;
-            assert!(
-                middle > bar_middle - 12.0 && header.y0 > PAGE_BAR + 4.0,
-                "{title}: {header:?} hugs the bar's top"
-            );
-        }
+        let rows: Vec<Rect> = wb
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() != Role::Button)
+            .filter(|(_, node)| {
+                node.label() == Some("behaviour") || node.value() == Some("behaviour")
+            })
+            .filter_map(|(_, node)| node.bounds())
+            .filter(|b| b.y0 >= PAGE_BAR && b.y1 <= PAGE_BAR + 56.0)
+            .collect();
+        let header = rows
+            .first()
+            .unwrap_or_else(|| panic!("no header text: {}", wb.digest()));
+        let middle = (header.y0 + header.y1) / 2.0;
+        assert!(
+            middle > bar_middle - 12.0 && header.y0 > PAGE_BAR + 4.0,
+            "{header:?} hugs the bar's top"
+        );
     }
 
     fn switch_center(wb: &Wb, label: &str) -> Option<Point> {
