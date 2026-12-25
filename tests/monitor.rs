@@ -8,11 +8,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use clean_signals::Failure;
-use frust::{AnyView, Component, GetUntracked, Set, any, button, scroll_view, spawn_local};
-use frust_charts::Samples;
+use frust::authoring::Brush;
+use frust::{
+    AnyView, Component, FrameTime, GetUntracked, Set, any, button, scroll_view, spawn_local,
+};
 use frust_core::accesskit::{Action, Role};
-use frust_core::{InputEvent, RenderRoot, ScrollDelta};
+use frust_core::{InputEvent, PaintScene, RenderRoot, ScrollDelta};
 use frust_reactive::ReactiveRuntime;
+use frust_scene::GlyphRun;
 use frust_text::TextContext;
 use kurbo::{Point, Size};
 
@@ -31,16 +34,8 @@ use muxr::features::monitor::domain::entities::{
 use muxr::features::monitor::presentation::controllers::{
     FILTER_DEBOUNCE, INTERVALS_MS, LiveSeries, PROCESS_LIMIT,
 };
-use muxr::features::monitor::presentation::pages::DECIDING_LIMIT;
+use muxr::features::monitor::presentation::pages::{DECIDING_LIMIT, RECONNECT_TITLE};
 use muxr::features::monitor::presentation::widgets::STAGE_CPU_TITLE;
-use muxr::features::monitor::presentation::widgets::{
-    ALL_PROCESSES, CORE_GRID_LABEL, CORE_HEAT_LABEL, CORE_STRIP_LABEL, CORES_TITLE, CPU_CARD_LABEL,
-    CPU_CHART_LABEL, CPU_TITLE, DECIDING_TITLE, DISABLED_BODY, DISABLED_TITLE, DISKS_TITLE, IO_KEY,
-    LOAD_KEY, MEMORY_METER_LABEL, MEMORY_TITLE, NETWORK_CHART_LABEL, NETWORK_TITLE, OFFLINE_TITLE,
-    OVERVIEW_ROWS, Overview, OverviewTaps, PAUSE_LABEL, PROCESSES_CARD_LABEL, PROCESSES_TITLE,
-    RANGE_CHIPS, RESUME_LABEL, SWAP_METER_LABEL, SYSTEM_TITLE, UNSUPPORTED_TITLE, UNVERIFIED_RETRY,
-    UNVERIFIED_TITLE, USAGE_CHART_LABEL, USAGE_TITLE, dimmed, overview, unsupported_body,
-};
 use muxr::features::monitor::presentation::widgets::{
     ASCENDING, DESCENDING, EXITED, NO_MATCHES, OTHER_SIGNALS, PROCESS_CHART_LABEL,
     PROCESS_CHART_TITLE, READ_ONLY_BADGE, READ_ONLY_NOTE, SIGNAL_HINT, confirm_title, row_label,
@@ -49,6 +44,14 @@ use muxr::features::monitor::presentation::widgets::{
 use muxr::features::monitor::presentation::widgets::{
     COMMAND_HIDDEN, MORE_SIGNALS, OTHER_SIGNALS_LINK, PANEL_CLOSE, PANEL_LABEL, PAUSE_BUTTON,
     RESUME_BUTTON, SEND_A_SIGNAL,
+};
+use muxr::features::monitor::presentation::widgets::{
+    CORE_GRID_LABEL, CORES_TITLE, CPU_CARD_LABEL, CPU_CHART_LABEL, CPU_TITLE, DECIDING_TITLE,
+    DISABLED_BODY, DISABLED_TITLE, DISKS_TITLE, MEMORY_METER_LABEL, MEMORY_TITLE,
+    NETWORK_CHART_LABEL, NETWORK_TITLE, OFFLINE_TITLE, OVERVIEW_ROWS, Overview, OverviewForm,
+    OverviewTaps, PAUSE_LABEL, RANGE_CHIPS, RESUME_LABEL, STAGE_PROCESSES_TITLE, SYSTEM_TITLE,
+    TABLET_ROWS, TOP_PROCESSES_TITLE, UNSUPPORTED_TITLE, UNVERIFIED_RETRY, UNVERIFIED_TITLE,
+    USAGE_CHART_LABEL, USAGE_TITLE, dimmed, overview, unsupported_body,
 };
 use muxr::features::monitor::presentation::widgets::{
     CPU_HEADING, DETAILS, MEM_HEADING, PID_HEADING, PROCESS_HEADING, SELECTED, USER_HEADING,
@@ -63,7 +66,7 @@ use muxr::routes::{
     MONITOR_CPU_ROUTE, MONITOR_PROCESSES_ROUTE, MONITOR_ROUTE, MonitorView, app_nav,
     monitor_location,
 };
-use muxr::ui::palette::Palette;
+use muxr::ui::palette::{Palette, active_theme};
 use muxr::ui::spacing;
 use muxr::ui::toasts::app_toasts;
 use muxr::workbench::stage::page_bar::MONITOR_TITLE;
@@ -986,7 +989,9 @@ impl Harness {
         let mock = expect_mock_monitor_repository();
         mock.push_sample(sample);
         mock.push_snapshot(overview_snapshot());
-        h.until("the cards' readings", |h| h.shows("63") && h.shows("cargo"));
+        h.until("the tiles' readings", |h| {
+            h.shows("63%") && h.shows("cargo")
+        });
         h
     }
 
@@ -1028,164 +1033,227 @@ impl Harness {
     }
 }
 
-#[test]
-fn the_five_cards_title_themselves_and_show_the_readings() {
+const ALL_214: &str = "All 214 processes";
+const LOADING: &str = "Loading";
+
+fn tiles_show_the_stated_numbers(layout: Layout) {
     let _g = serial();
     let _ambient = setup();
-    let h = Harness::overview_with(Layout::Compact, overview_sample(8));
+    let h = Harness::overview_with(layout, overview_sample(8));
 
-    let titles = [
-        CPU_TITLE,
-        MEMORY_TITLE,
-        DISKS_TITLE,
-        NETWORK_TITLE,
-        PROCESSES_TITLE,
-    ];
-    for title in titles {
+    for title in [CPU_TITLE, MEMORY_TITLE, DISKS_TITLE, NETWORK_TITLE] {
         assert!(h.shows(&title.to_uppercase()), "{title}: {:?}", h.texts());
     }
     for reading in [
-        "8 CORES \u{b7} 54\u{b0}C",
-        &LOAD_KEY.to_uppercase(),
-        "2.41  1.18  0.92",
-        "9.8",
-        "GB used",
-        "61%",
-        "used 9.8 GB",
-        "cache 3.0 GB",
-        "0.5 / 4.0 GB",
-        "2 VOLUMES",
-        "118 / 256 GB",
-        "46%",
-        "/data",
+        "63%",
+        "load 2.41 \u{b7} 8 cores \u{b7} 54\u{b0}C",
+        "9.8 GB",
+        "of 16.0 GB \u{b7} swap 512 MB",
         "87%",
-        &IO_KEY.to_uppercase(),
-        "read 12.0 MB/s   write 3.4 MB/s",
-        "ETH0",
-        "4.2",
-        "MB/s",
-        "380",
-        "KB/s",
-        "total \u{2193} 18.4 GB  \u{2191} 2.1 GB \u{b7} 192.168.1.20",
-        "214 \u{b7} 3 RUNNING",
-        "ed \u{b7} cargo build --workspace",
+        "/data is nearly full",
+        "4.2 MB/s",
+        "down \u{b7} 380 KB/s up",
+        TOP_PROCESSES_TITLE,
+        "cargo",
+        "kworker",
+        "root",
         "61.4",
         "1.2 GB",
-        "184 MB",
-        ALL_PROCESSES,
+        ALL_214,
     ] {
-        assert!(h.shows(reading), "{reading}: {:?}", h.texts());
+        assert!(h.shows(reading), "{layout:?} {reading}: {:?}", h.texts());
     }
     for label in [
         CPU_CHART_LABEL,
         MEMORY_METER_LABEL,
-        SWAP_METER_LABEL,
         NETWORK_CHART_LABEL,
-        "disk /",
         "disk /data",
-        "cargo cpu",
     ] {
-        assert!(h.shows(label), "{label} is labelled");
+        assert!(h.shows(label), "{layout:?}: {label} is labelled");
     }
     let descriptions = h.descriptions();
-    assert!(
-        descriptions.iter().any(|d| d == "cpu 63 percent"),
-        "{descriptions:?}"
-    );
-    assert!(
-        descriptions
-            .iter()
-            .any(|d| d == "down 4.2 MB/s, up 380 KB/s"),
-        "{descriptions:?}"
-    );
+    for spoken in ["cpu 63 percent", "down 4.2 MB/s, up 380 KB/s"] {
+        assert!(
+            descriptions.iter().any(|d| d == spoken),
+            "{layout:?}: {descriptions:?}"
+        );
+    }
+    let at = |title: &str| h.center_of(&title.to_uppercase()).y;
+    assert_eq!(at(CPU_TITLE), at(MEMORY_TITLE), "{layout:?}");
+    assert_eq!(at(DISKS_TITLE), at(NETWORK_TITLE), "{layout:?}");
+    let one_row = matches!(layout, Layout::Tablet);
+    assert_eq!(at(CPU_TITLE) == at(DISKS_TITLE), one_row, "{layout:?}");
 }
 
-#[test]
-fn a_sample_without_optional_fields_drops_their_labels() {
+both_layouts!(tiles_show_the_stated_numbers);
+
+/// Every glyph run's first glyph position and ink.
+#[derive(Default)]
+struct InkScene {
+    runs: Vec<(Point, Brush)>,
+}
+
+impl PaintScene for InkScene {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: frust::Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn draw_glyph_run(&mut self, run: GlyphRun) {
+        let offset = run.transform.translation();
+        if let Some(glyph) = run.glyphs.first() {
+            let at = Point::new(offset.x + f64::from(glyph.x), offset.y + f64::from(glyph.y));
+            self.runs.push((at, run.brush.clone()));
+        }
+    }
+}
+
+impl Harness {
+    /// The ink of the text node reading `text`.
+    fn ink_of(&mut self, text: &str) -> Brush {
+        let mut scene = InkScene::default();
+        self.root.paint(&mut scene, FrameTime::ZERO);
+        let bounds = self
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.value() == Some(text))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("nothing reads {text:?}: {:?}", self.texts()));
+        scene
+            .runs
+            .into_iter()
+            .find(|(at, _)| {
+                (bounds.x0 - 1.0..bounds.x1).contains(&at.x)
+                    && (bounds.y0..bounds.y1).contains(&at.y)
+            })
+            .map(|(_, ink)| ink)
+            .unwrap_or_else(|| panic!("{text:?} was not painted"))
+    }
+}
+
+fn a_critical_reading_takes_the_error_colour(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::overview_with(layout, overview_sample(8));
+    let colors = Palette::from_theme(&active_theme());
+
+    assert_eq!(h.ink_of("87%"), Brush::Solid(colors.error), "{layout:?}");
+    assert_eq!(h.ink_of("63%"), Brush::Solid(colors.fg), "{layout:?}");
+    assert_eq!(h.ink_of("9.8 GB"), Brush::Solid(colors.fg), "{layout:?}");
+
+    expect_mock_monitor_repository().push_sample(VitalsSample {
+        cpu_percent: 85.0,
+        ..overview_sample(8)
+    });
+    h.until("the critical cpu", |h| h.shows("85%"));
+    assert_eq!(h.ink_of("85%"), Brush::Solid(colors.error), "{layout:?}");
+}
+
+both_layouts!(a_critical_reading_takes_the_error_colour);
+
+fn a_sample_without_optional_fields_drops_their_parts(layout: Layout) {
     let _g = serial();
     let _ambient = setup();
     let sample = VitalsSample {
-        cpu_user_percent: None,
-        cpu_system_percent: None,
         temperatures: Vec::new(),
-        disk_read_bps: None,
-        disk_write_bps: None,
+        swap_used_bytes: 0,
+        disks: overview_sample(8).disks[..1].to_vec(),
         ..overview_sample(8)
     };
-    let h = Harness::overview_with(Layout::Compact, sample);
+    let h = Harness::overview_with(layout, sample);
 
-    assert!(h.shows("8 CORES"), "{:?}", h.texts());
-    assert!(
-        !h.texts().iter().any(|t| t.contains('\u{b0}')),
-        "no temperature: {:?}",
-        h.texts()
-    );
-    assert!(!h.shows(&IO_KEY.to_uppercase()), "no disk I/O line");
-    assert!(!h.texts().iter().any(|t| t.starts_with("read ")));
-    assert!(h.shows("118 / 256 GB"), "the disks themselves stay");
+    for reading in [
+        "load 2.41 \u{b7} 8 cores",
+        "of 16.0 GB \u{b7} swap unused",
+        "46%",
+        "/ fullest \u{b7} 1 volume",
+    ] {
+        assert!(h.shows(reading), "{layout:?} {reading}: {:?}", h.texts());
+    }
 }
 
-#[test]
-fn eight_cores_draw_a_meter_strip_and_sixty_four_draw_heat_cells() {
+both_layouts!(a_sample_without_optional_fields_drops_their_parts);
+
+fn the_cpu_tile_and_the_all_processes_row_open_their_routes(layout: Layout) {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::overview_with(Layout::Compact, overview_sample(8));
-
-    assert!(h.shows(CORE_STRIP_LABEL), "{:?}", h.texts());
-    assert!(!h.shows(CORE_HEAT_LABEL));
-
-    expect_mock_monitor_repository().push_sample(VitalsSample {
-        cpu_percent: 64.0,
-        ..overview_sample(64)
-    });
-    h.until("the heat cells", |h| h.shows(CORE_HEAT_LABEL));
-
-    assert!(!h.shows(CORE_STRIP_LABEL));
-    assert!(h.shows("64 CORES \u{b7} 54\u{b0}C"), "{:?}", h.texts());
-}
-
-#[test]
-fn a_row_without_a_command_shows_its_user_and_unknown_memory_a_dash() {
-    let _g = serial();
-    let _ambient = setup();
-    let h = Harness::overview_with(Layout::Compact, overview_sample(8));
-
-    assert!(h.shows("kworker"));
-    assert!(h.shows("root"), "{:?}", h.texts());
-    assert!(!h.texts().iter().any(|t| t.starts_with("root \u{b7}")));
-    let dashes = h.texts().iter().filter(|t| *t == DASH).count();
-    assert_eq!(dashes, 1, "only kworker's memory: {:?}", h.texts());
-}
-
-#[test]
-fn the_cpu_and_processes_cards_open_their_routes_and_the_rest_are_not_buttons() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::overview_with(Layout::TallCompact, overview_sample(8));
+    let mut h = Harness::overview_with(layout, overview_sample(8));
 
     for title in [MEMORY_TITLE, DISKS_TITLE, NETWORK_TITLE] {
         assert!(
             !h.tappable_at(&title.to_uppercase()),
-            "{title} has no tap target"
+            "{layout:?}: {title} has no tap target"
         );
     }
-    h.tap_text(&MEMORY_TITLE.to_uppercase());
-    assert!(h.shows(HOST), "a memory tap stays on the overview");
-    assert!(h.tappable_at(&CPU_TITLE.to_uppercase()));
-    assert!(h.tappable_at(ALL_PROCESSES));
+    assert!(h.tappable_at(&CPU_TITLE.to_uppercase()), "{layout:?}");
+    assert!(h.tappable_at(ALL_214), "{layout:?}");
 
     h.tap(CPU_CARD_LABEL);
     h.until("the cpu route", |h| h.shows(&USAGE_TITLE.to_uppercase()));
-    assert!(!h.shows(HOST), "{:?}", h.texts());
+    assert!(!h.shows(TOP_PROCESSES_TITLE), "{:?}", h.texts());
     h.back_to_the_overview();
 
-    h.tap(PROCESSES_CARD_LABEL);
-    h.until("the processes route", |h| h.shows(ACTIVE_SORT));
+    h.tap(ALL_214);
+    h.until("the processes route", |h| {
+        h.shows(ACTIVE_SORT) || h.shows(PID_HEADING)
+    });
     h.back_to_the_overview();
-
-    h.tap(ALL_PROCESSES);
-    h.until("the processes route", |h| h.shows(ACTIVE_SORT));
 }
+
+both_layouts!(the_cpu_tile_and_the_all_processes_row_open_their_routes);
+
+fn a_top_row_opens_the_process_sheet(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::overview_with(layout, overview_sample(8));
+
+    h.tap(&row_label(&overview_snapshot().rows[0]));
+    h.until("the process sheet", |h| h.shows(SIGNAL_HINT));
+}
+
+both_layouts!(a_top_row_opens_the_process_sheet);
+
+fn the_top_list_stops_at_its_layouts_rows(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::overview_with(layout, overview_sample(8));
+    let rows: Vec<ProcessRow> = (0..10)
+        .map(|n| process(&format!("job-{n}"), "ed", "", 1.0, None))
+        .collect();
+    expect_mock_monitor_repository().push_snapshot(ProcessSnapshot {
+        rows,
+        total: 312,
+        ..overview_snapshot()
+    });
+    h.until("the longer list", |h| h.shows("All 312 processes"));
+
+    let limit = match layout {
+        Layout::Tablet => TABLET_ROWS,
+        _ => OVERVIEW_ROWS,
+    };
+    let listed = (0..10).filter(|n| h.shows(&format!("job-{n}"))).count();
+    assert_eq!(listed, limit as usize, "{layout:?}");
+}
+
+both_layouts!(the_top_list_stops_at_its_layouts_rows);
+
+fn an_empty_first_snapshot_shows_skeleton_rows_not_no_matches(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(layout);
+    h.push(MONITOR_ROUTE);
+    h.until("the live strip", |h| h.shows(LIVE_3S));
+    expect_mock_monitor_repository().push_snapshot(ProcessSnapshot::default());
+    h.pump();
+
+    assert!(h.shows(LOADING), "{layout:?}: {:?}", h.texts());
+    assert!(!h.shows(NO_MATCHES), "{layout:?}");
+
+    h.tap("All processes");
+    h.until("the processes page", |h| !h.shows(TOP_PROCESSES_TITLE));
+    assert!(!h.shows(NO_MATCHES), "{layout:?}: {:?}", h.texts());
+}
+
+both_layouts!(an_empty_first_snapshot_shows_skeleton_rows_not_no_matches);
 
 #[test]
 fn the_row_stream_runs_only_while_the_overview_is_on_top() {
@@ -1196,7 +1264,7 @@ fn the_row_stream_runs_only_while_the_overview_is_on_top() {
 
     let opens = mock.process_opens();
     assert_eq!(opens.len(), 1, "{opens:?}");
-    assert_eq!(opens[0].limit, OVERVIEW_ROWS);
+    assert_eq!(opens[0].limit, TABLET_ROWS);
     assert_eq!(opens[0].sort, ProcessSort::Cpu);
     assert_eq!(mock.open_watches(), 2, "the overview's vitals and rows");
 
@@ -1226,45 +1294,58 @@ fn the_row_stream_runs_only_while_the_overview_is_on_top() {
     assert!(mock.open_watches() <= 1, "at most the sessions summary");
 }
 
-#[test]
-fn a_stale_overview_keeps_its_readings_under_the_wash() {
+fn a_stale_overview_keeps_its_readings_under_the_notice_and_wash(layout: Layout) {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::overview_with(Layout::Compact, overview_sample(8));
+    let mut h = Harness::overview_with(layout, overview_sample(8));
 
     expect_mock_monitor_repository().set_dropped(true);
     h.until("the stale strip", |h| h.shows_prefix(RECONNECTING));
 
-    for reading in ["63", "9.8", "cargo", "118 / 256 GB", "4.2"] {
+    assert!(h.shows(RECONNECT_TITLE), "{:?}", h.texts());
+    assert!(h.shows_prefix("numbers are from "), "{:?}", h.texts());
+    for reading in ["63%", "9.8 GB", "cargo", "87%", "4.2 MB/s"] {
         assert!(h.shows(reading), "{reading} kept: {:?}", h.texts());
     }
     h.tap(CPU_CARD_LABEL);
-    assert!(h.shows(HOST), "the wash takes the tap: {:?}", h.texts());
+    assert!(
+        h.shows(TOP_PROCESSES_TITLE),
+        "the wash takes the tap: {:?}",
+        h.texts()
+    );
     assert!(!h.shows(&USAGE_TITLE.to_uppercase()));
 }
 
+both_layouts!(a_stale_overview_keeps_its_readings_under_the_notice_and_wash);
+
 #[test]
-fn before_the_first_sample_the_cards_show_dashes_and_empty_charts() {
+fn before_the_first_sample_the_tiles_show_dashes_and_the_list_skeleton_rows() {
     let _g = serial();
     let _ambient = setup();
     let colors = Palette::from_theme(&frust_glyph::baseline());
-    let (live, empty, meters) = (LiveSeries::new(20), Samples::new(0), Samples::new(3));
+    let live = LiveSeries::new(20);
     let data = Overview {
         sample: None,
         host: None,
+        cpu: &live.cpu_total,
         live: &live,
-        cores: &empty,
-        meters: &meters,
-        disks: &empty,
         processes: None,
     };
     let taps = OverviewTaps {
         on_cpu: Rc::new(|| {}),
         on_processes: Rc::new(|| {}),
+        on_open: Rc::new(|_| {}),
     };
     let mut root: RenderRoot<u32, AnyView<u32>> = RenderRoot::new();
     root.set_theme(Box::new(frust_glyph::baseline()));
-    let mut logic = |_: &mut u32| any(scroll_view(overview::<u32>(&data, &taps, &colors)));
+    let mut logic = |_: &mut u32| {
+        any(scroll_view(overview::<u32>(
+            &data,
+            &taps,
+            OverviewForm::Phone,
+            &colors,
+        )))
+    };
     let mut tcx = TextContext::new();
     settle_sized(
         &mut root,
@@ -1277,11 +1358,10 @@ fn before_the_first_sample_the_cards_show_dashes_and_empty_charts() {
     let mut labels = node_labels(&root);
     labels.extend(node_values(&root));
     assert!(labels.iter().any(|t| t == DASH), "{labels:?}");
-    assert!(labels.iter().any(|t| t == "used \u{2014}"), "{labels:?}");
+    assert!(labels.iter().any(|t| t == LOADING), "{labels:?}");
+    assert!(labels.iter().any(|t| t == "All processes"), "{labels:?}");
     assert!(labels.iter().any(|t| t == CPU_CHART_LABEL), "{labels:?}");
-    assert!(labels.iter().any(|t| t == CORE_STRIP_LABEL), "{labels:?}");
-    assert!(!labels.iter().any(|t| t.ends_with("CORES")), "{labels:?}");
-    assert!(!labels.iter().any(|t| t.starts_with("total")), "{labels:?}");
+    assert!(!labels.iter().any(|t| t == NO_MATCHES), "{labels:?}");
 }
 
 #[test]
@@ -2056,8 +2136,8 @@ impl Harness {
     fn dashboard() -> Self {
         app_toasts().clear();
         let mut h = Harness::pro(Layout::Tablet);
-        h.push(MONITOR_ROUTE);
-        h.until("the dashboard", |h| {
+        h.push(MONITOR_PROCESSES_ROUTE);
+        h.until("the process table", |h| {
             h.shows(LIVE_3S) && h.shows(PID_HEADING)
         });
         h.show_table(process_table());
@@ -2078,52 +2158,16 @@ impl Harness {
 }
 
 #[test]
-fn a_full_band_tablet_shows_every_card_and_the_process_table_at_once() {
+fn a_full_band_tablet_shows_the_tiles_over_the_top_processes() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::pro(Layout::Tablet);
-    h.push(MONITOR_ROUTE);
-    h.until("the live strip", |h| h.shows(LIVE_3S));
+    let h = Harness::overview_with(Layout::Tablet, overview_sample(8));
     let mock = expect_mock_monitor_repository();
-    mock.push_sample(overview_sample(8));
-    mock.push_snapshot(overview_snapshot());
-    let cargo = row_label(&overview_snapshot().rows[0]);
-    h.until("the readings", |h| h.shows("63") && h.shows(&cargo));
 
-    for title in [
-        CPU_TITLE,
-        MEMORY_TITLE,
-        DISKS_TITLE,
-        NETWORK_TITLE,
-        PROCESSES_TITLE,
-    ] {
-        assert!(h.shows(&title.to_uppercase()), "{title}: {:?}", h.texts());
-    }
-    let active = format!("{CPU_HEADING} {DESCENDING}");
-    for heading in [
-        PID_HEADING,
-        USER_HEADING,
-        PROCESS_HEADING,
-        &active,
-        MEM_HEADING,
-    ] {
+    for heading in [PROCESS_HEADING, USER_HEADING, CPU_HEADING, MEM_HEADING] {
         assert!(h.shows(heading), "{heading}: {:?}", h.texts());
     }
-    for label in [
-        USAGE_CHART_LABEL,
-        CORE_STRIP_LABEL,
-        MEMORY_METER_LABEL,
-        NETWORK_CHART_LABEL,
-        "disk /data",
-        "user 50%",
-        "214 \u{b7} 3 RUNNING",
-    ] {
-        assert!(h.shows(label), "{label}: {:?}", h.texts());
-    }
-    assert_eq!(h.selected_chips(), ["1m"]);
-    for absent in [ALL_PROCESSES, CPU_CARD_LABEL, PROCESSES_CARD_LABEL] {
-        assert!(!h.shows(absent), "{absent} is not a link here");
-    }
+    assert!(!h.shows(PID_HEADING), "the table is its own page");
     assert!(
         h.texts()
             .iter()
@@ -2135,7 +2179,7 @@ fn a_full_band_tablet_shows_every_card_and_the_process_table_at_once() {
     assert_eq!(full_opens(), 1, "one vitals stream");
     let lists = mock.process_opens();
     assert_eq!(lists.len(), 1, "one process stream: {lists:?}");
-    assert_eq!(lists[0].limit, PROCESS_LIMIT);
+    assert_eq!(lists[0].limit, TABLET_ROWS);
     assert_eq!(mock.open_watches(), 2);
 }
 
@@ -2145,13 +2189,13 @@ fn a_collapsed_tablet_keeps_the_phone_stack() {
     let _ambient = setup();
     let h = Harness::overview_with(Layout::TabletPortrait, overview_sample(8));
 
-    assert!(h.shows(ALL_PROCESSES), "{:?}", h.texts());
+    assert!(h.shows(ALL_214), "{:?}", h.texts());
     assert!(h.shows(CPU_CARD_LABEL));
-    assert!(!h.shows(PID_HEADING));
-    assert!(!h.shows(USAGE_CHART_LABEL));
+    assert!(!h.shows(USER_HEADING));
+    let at = |title: &str| h.center_of(&title.to_uppercase()).y;
+    assert!(at(DISKS_TITLE) > at(CPU_TITLE));
     let lists = expect_mock_monitor_repository().process_opens();
     assert_eq!(lists.len(), 1, "{lists:?}");
-    assert_eq!(lists[0].limit, OVERVIEW_ROWS);
 }
 
 #[test]
@@ -2265,66 +2309,52 @@ fn a_read_only_dashboard_offers_only_details() {
 }
 
 #[test]
-fn a_resize_across_the_band_keeps_the_stream_the_range_and_the_selection() {
+fn a_resize_across_the_band_keeps_the_stream_and_the_selection() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::dashboard();
     let mock = expect_mock_monitor_repository();
     let screens = full_opens();
-    h.tap("15m");
-    h.until("the 15m range", |h| {
-        h.descriptions().iter().any(|d| d.ends_with("last 15m"))
-    });
     h.select("cargo");
 
     h.resize(Layout::TabletPortrait);
-    h.until("the phone stack", |h| h.shows(ALL_PROCESSES));
+    h.until("the phone list", |h| h.shows(ACTIVE_SORT));
     assert!(!h.shows(PID_HEADING), "{:?}", h.texts());
     assert_eq!(full_opens(), screens, "the vitals stream stayed open");
-    assert_eq!(mock.open_watches(), 2, "the vitals and the top rows");
+    assert_eq!(mock.open_watches(), 2, "the vitals and the process list");
 
     h.resize(Layout::Tablet);
-    h.until("the dashboard", |h| h.shows(PID_HEADING));
+    h.until("the table", |h| h.shows(PID_HEADING));
     assert_eq!(full_opens(), screens, "still the same vitals stream");
     assert_eq!(mock.open_watches(), 2, "the vitals and the process list");
-    assert_eq!(h.selected_chips(), ["15m"]);
     h.until("the kept selection", |h| h.shows(DETAILS));
     assert!(h.shows(&action_meta(&cargo_row(), 0)));
     assert_eq!(last_open().pinned, Some((CARGO_PID, CARGO_START)));
 }
 
 #[test]
-fn a_sub_route_on_a_full_band_shows_the_dashboard_on_the_same_streams() {
+fn a_full_band_sub_route_shows_its_own_page_on_the_same_vitals_stream() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::dashboard();
+    let mut h = Harness::overview_with(Layout::Tablet, overview_sample(8));
     let mock = expect_mock_monitor_repository();
-    let (lists, screens) = (mock.process_opens().len(), full_opens());
+    let screens = full_opens();
 
-    for view in [MonitorView::Processes, MonitorView::Cpu] {
-        h.push(monitor_location(view));
-        h.until("the sub-route", |h| {
-            !h.shows(MENU_BUTTON) && h.shows(LIVE_3S)
-        });
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu route", |h| h.shows(&USAGE_TITLE.to_uppercase()));
+    assert!(!h.shows(TOP_PROCESSES_TITLE), "{:?}", h.texts());
+    assert_eq!(full_opens(), screens);
+    assert_eq!(mock.open_watches(), 1, "no list on the cpu view");
+    h.back_to_the_overview();
 
-        assert!(h.shows(PID_HEADING), "{view:?}: {:?}", h.texts());
-        assert!(h.shows(&MEMORY_TITLE.to_uppercase()), "{view:?}");
-        assert!(!h.shows(ALL_PROCESSES), "{view:?}");
-        assert_eq!(
-            mock.process_opens().len(),
-            lists,
-            "{view:?}: no second list"
-        );
-        assert_eq!(full_opens(), screens, "{view:?}");
-        assert_eq!(mock.open_watches(), 2, "{view:?}");
-
-        h.back_to_the_overview();
-        assert_eq!(
-            mock.process_opens().len(),
-            lists,
-            "{view:?}: popping kept the list"
-        );
-    }
+    h.tap(ALL_214);
+    h.until("the process table", |h| h.shows(PID_HEADING));
+    assert!(!h.shows(&MEMORY_TITLE.to_uppercase()), "{:?}", h.texts());
+    assert_eq!(full_opens(), screens);
+    h.until("the table's list", |_| {
+        expect_mock_monitor_repository().open_watches() == 2
+    });
+    assert_eq!(last_open().limit, PROCESS_LIMIT);
 }
 
 #[test]
@@ -2377,36 +2407,27 @@ fn a_paused_processes_route_streams_nothing_keeps_its_rows_and_resumes_one_list(
 }
 
 #[test]
-fn a_failed_range_fetch_on_the_full_band_overview_and_processes_toasts_once() {
+fn a_failed_range_fetch_on_the_full_band_cpu_route_toasts_once() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::dashboard();
+    let mut h = Harness::overview_with(Layout::Tablet, overview_sample(8));
     let mock = expect_mock_monitor_repository();
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu view", |h| h.shows(USAGE));
     expect_monitor_controller().set_paused(true);
     h.until("the pause", |h| h.shows(PAUSED));
 
-    for (view, chip) in [
-        (MonitorView::Overview, "15m"),
-        (MonitorView::Processes, "1h"),
-    ] {
-        if view != MonitorView::Overview {
-            h.push(monitor_location(view));
-            h.until("the sub-route", |h| {
-                !h.shows(MENU_BUTTON) && h.shows(PID_HEADING)
-            });
-        }
-        app_toasts().clear();
-        mock.set_disabled(true);
-        h.tap(chip);
-        h.until("the failure toast", |_| {
-            !app_toasts().pending_untracked().is_empty()
-        });
-        h.pump();
-        mock.set_disabled(false);
+    app_toasts().clear();
+    mock.set_disabled(true);
+    h.tap("15m");
+    h.until("the failure toast", |_| {
+        !app_toasts().pending_untracked().is_empty()
+    });
+    h.pump();
+    mock.set_disabled(false);
 
-        let toasts = app_toasts().pending_untracked();
-        assert_eq!(toasts.len(), 1, "{view:?}: {toasts:?}");
-    }
+    let toasts = app_toasts().pending_untracked();
+    assert_eq!(toasts.len(), 1, "{toasts:?}");
 }
 
 fn leaving_every_monitor_route_closes_every_monitor_stream(layout: Layout) {
@@ -2442,7 +2463,7 @@ both_layouts!(leaving_every_monitor_route_closes_every_monitor_stream);
 
 // The workbench stage: the same monitor on a tablet with the workbench frame mounted.
 
-const SEEDED_STAGE_IDENTITY: &str = "Arch Linux rolling \u{b7} x86_64 \u{b7} up ";
+const SEEDED_STAGE_IDENTITY: &str = "Arch Linux rolling \u{b7} x86_64";
 const USER_HEADING_LABEL: &str = "USER";
 const DISMISS_BANNER: &str = "Dismiss";
 
@@ -2493,11 +2514,23 @@ impl Harness {
         }
     }
 
-    fn stage_with_table(layout: Layout) -> Self {
+    /// The stage's overview with a known sample and rows on the tiles and the list.
+    fn stage_with_readings(layout: Layout) -> Self {
         let mut h = Harness::stage(layout);
         let mock = expect_mock_monitor_repository();
         mock.push_sample(overview_sample(8));
-        h.until("the readings", |h| h.shows("63"));
+        mock.push_snapshot(overview_snapshot());
+        h.until("the readings", |h| {
+            h.shows("63%") && h.shows("All 214 processes")
+        });
+        h.dismiss_card();
+        h
+    }
+
+    fn stage_with_table(layout: Layout) -> Self {
+        let mut h = Harness::stage(layout);
+        h.push(MONITOR_PROCESSES_ROUTE);
+        h.until("the table page", |h| h.shows(STAGE_PROCESSES_TITLE));
         h.show_stage_table(process_table());
         h.dismiss_card();
         h
@@ -2622,7 +2655,7 @@ fn the_host_line_and_link_state_top_the_page_body() {
     let expected = PAGE_BAR + 16.0;
     for layout in [Layout::WorkbenchFull, Layout::WorkbenchNarrow] {
         let h = Harness::stage(layout);
-        let identity = bounds_where(&h, |t| t.starts_with(SEEDED_STAGE_IDENTITY));
+        let identity = bounds_where(&h, |t| t == SEEDED_STAGE_IDENTITY);
         let link = bounds_where(&h, |t| t == LIVE_3S);
         for found in [identity, link] {
             assert_eq!(found.len(), 1, "{layout:?}: {:?}", h.texts());
@@ -2674,52 +2707,96 @@ fn pause_reaches_its_action_from_the_page_bar_on_both_bands() {
 }
 
 #[test]
-fn every_route_shows_one_arrangement_and_the_cards_and_table_arrive_on_both_bands() {
+fn the_stage_shows_the_tiles_and_each_route_its_own_page_on_both_bands() {
     let _g = serial();
     let _ambient = setup();
     for layout in [Layout::WorkbenchFull, Layout::WorkbenchNarrow] {
-        let mut h = Harness::stage_with_table(layout);
-        for title in [
-            CPU_TITLE,
-            MEMORY_TITLE,
-            DISKS_TITLE,
-            NETWORK_TITLE,
-            PROCESSES_TITLE,
-        ] {
+        let mut h = Harness::stage_with_readings(layout);
+        for title in [CPU_TITLE, MEMORY_TITLE, DISKS_TITLE, NETWORK_TITLE] {
             assert!(
                 h.shows(&title.to_uppercase()),
                 "{layout:?} {title}: {:?}",
                 h.texts()
             );
         }
-        for heading in [
-            PID_HEADING,
+        for text in [
+            TOP_PROCESSES_TITLE,
             PROCESS_HEADING,
             USER_HEADING,
             CPU_HEADING,
             MEM_HEADING,
+            "9.8 GB",
+            "87%",
+            "cargo",
         ] {
-            assert!(h.shows(heading), "{layout:?} {heading}: {:?}", h.texts());
+            assert!(h.shows(text), "{layout:?} {text}: {:?}", h.texts());
         }
-        assert!(
-            h.shows("312") || h.shows("214 \u{b7} 3 running"),
-            "{layout:?}: tasks"
-        );
+        assert!(!h.shows(PID_HEADING), "{layout:?}: no table here");
+        let at = |title: &str| h.center_of(&title.to_uppercase()).y;
+        let one_row = matches!(layout, Layout::WorkbenchFull);
+        assert_eq!(at(CPU_TITLE) == at(DISKS_TITLE), one_row, "{layout:?}");
+
         let screens = full_opens();
-        let lists = expect_mock_monitor_repository().process_opens().len();
-        h.push(monitor_location(MonitorView::Cpu));
+        h.tap("All 214 processes");
+        h.until("the table page", |h| h.shows(STAGE_PROCESSES_TITLE));
+        h.show_stage_table(process_table());
+        assert!(h.shows(PID_HEADING), "{layout:?}: {:?}", h.texts());
+        assert!(!h.shows(TOP_PROCESSES_TITLE), "{layout:?}");
+        assert_eq!(full_opens(), screens, "{layout:?}: one vitals stream");
+        h.tap(BACK);
+        h.until("the overview stage", |h| h.shows(TOP_PROCESSES_TITLE));
+
+        h.tap(CPU_CARD_LABEL);
         h.until("the cpu route", |h| h.shows(STAGE_CPU_TITLE));
         assert!(
-            !h.shows(PID_HEADING),
-            "{layout:?}: no table on the cpu view"
+            !h.shows(TOP_PROCESSES_TITLE),
+            "{layout:?}: no list on the cpu view"
         );
         assert_eq!(full_opens(), screens, "{layout:?}: one vitals stream");
-        assert_eq!(
-            expect_mock_monitor_repository().process_opens().len(),
-            lists,
-            "{layout:?}: the cpu view opens no list of its own"
-        );
     }
+}
+
+#[test]
+fn a_stage_row_opens_the_process_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_readings(Layout::WorkbenchFull);
+
+    h.tap(&row_label(&overview_snapshot().rows[0]));
+    h.until("the process sheet", |h| h.shows(SIGNAL_HINT));
+}
+
+#[test]
+fn a_stale_stage_shows_the_notice_over_its_tiles() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_readings(Layout::WorkbenchFull);
+
+    expect_mock_monitor_repository().set_dropped(true);
+    h.until("the notice", |h| h.shows(RECONNECT_TITLE));
+
+    assert!(h.shows_prefix("numbers are from "), "{:?}", h.texts());
+    assert!(h.shows("63%"), "{:?}", h.texts());
+}
+
+#[test]
+fn a_phone_process_sheet_docks_over_the_stage_overview_on_unfolding() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_readings(Layout::WorkbenchFull);
+    h.resize(Layout::Compact);
+    let row = row_label(&overview_snapshot().rows[0]);
+    h.until("the phone rows", |h| {
+        node_center_by_label(&h.root, &row).is_some()
+    });
+    h.tap(&row);
+    h.until("the process sheet", |h| h.shows(SIGNAL_HINT));
+
+    h.resize(Layout::WorkbenchFull);
+
+    h.until("the docked inspector", |h| h.shows(PANEL_CLOSE));
+    assert_eq!(docked_process(), Some(overview_snapshot().rows[0].pid));
+    assert!(h.shows(TOP_PROCESSES_TITLE), "{:?}", h.texts());
 }
 
 /// The range tabs' and the pause button's bounds.
@@ -2761,9 +2838,9 @@ fn the_cpu_card_opens_the_cpu_detail_on_the_stage_and_back_returns() {
     let _g = serial();
     let _ambient = setup();
     for layout in [Layout::WorkbenchFull, Layout::WorkbenchDuo] {
-        let mut h = Harness::stage_with_table(layout);
+        let mut h = Harness::stage_with_readings(layout);
         let screens = full_opens();
-        assert!(h.shows(PID_HEADING), "{layout:?}");
+        assert!(h.shows(TOP_PROCESSES_TITLE), "{layout:?}");
 
         h.tap(CPU_CARD_LABEL);
         h.until("the cpu detail", |h| h.shows(STAGE_CPU_TITLE));
@@ -2779,11 +2856,11 @@ fn the_cpu_card_opens_the_cpu_detail_on_the_stage_and_back_returns() {
             h.texts()
         );
         assert!(h.shows(&SYSTEM_TITLE.to_uppercase()), "{layout:?}");
-        assert!(!h.shows(PID_HEADING), "{layout:?}: no process table");
+        assert!(!h.shows(TOP_PROCESSES_TITLE), "{layout:?}: no process list");
         assert_eq!(full_opens(), screens, "{layout:?}: one vitals stream");
 
         h.tap(BACK);
-        h.until("the overview stage", |h| h.shows(PID_HEADING));
+        h.until("the overview stage", |h| h.shows(TOP_PROCESSES_TITLE));
         assert_eq!(
             app_nav().inner_stack_for_tests(),
             ["/sessions", MONITOR_ROUTE],
@@ -2798,7 +2875,7 @@ fn the_cpu_card_opens_the_cpu_detail_on_the_stage_and_back_returns() {
 fn folding_from_the_stage_cpu_detail_lands_on_the_phone_cpu_page() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::stage_with_table(Layout::WorkbenchFull);
+    let mut h = Harness::stage_with_readings(Layout::WorkbenchFull);
     h.tap(CPU_CARD_LABEL);
     h.until("the cpu detail", |h| h.shows(STAGE_CPU_TITLE));
 
@@ -3096,7 +3173,9 @@ fn a_read_only_token_docks_the_inspector_without_signals() {
 fn the_cpu_legend_stays_inside_its_card_on_a_narrow_stage() {
     let _g = serial();
     let _ambient = setup();
-    let h = Harness::stage_with_table(Layout::WorkbenchDuo);
+    let mut h = Harness::stage_with_readings(Layout::WorkbenchDuo);
+    h.tap(CPU_CARD_LABEL);
+    h.until("the cpu detail", |h| h.shows(STAGE_CPU_TITLE));
     let update = h.root.semantics();
     let bounds_of = |wanted: &dyn Fn(&str) -> bool| {
         update
