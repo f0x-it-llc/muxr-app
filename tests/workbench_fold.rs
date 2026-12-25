@@ -909,8 +909,6 @@ fn an_info_sheet_open_at_compact_closes_into_the_popover_on_unfold() {
 
     open_phone_info_sheet(&mut h);
     assert_eq!(info_sheets(&h), 1, "the sheet is open");
-    // The sheet publishes no session id, so the hand-over reads the list's selection.
-    page_controller().select_and_refresh_agents(SESSION);
 
     h.resize(TABLET);
     h.pump_for(Duration::from_millis(500));

@@ -207,12 +207,19 @@ impl WorkbenchUi {
             SizeClass::Tablet => {
                 // The popover takes the sheet's place; with the workbench off the phone's
                 // sheet stays as it is.
-                let closed = workbench_prefs_handle().get_untracked().enabled && close_info_sheet();
+                let closed = if workbench_prefs_handle().get_untracked().enabled {
+                    close_info_sheet()
+                } else {
+                    None
+                };
                 // A sheet that was never opened is dropped: the popover takes its place.
                 let pending = take_info_sheet_reopen();
-                if (closed || pending)
-                    && let Some(session) = carried_session()
-                {
+                let session = match closed {
+                    Some(session) => Some(session),
+                    None if pending => carried_session(),
+                    None => None,
+                };
+                if let Some(session) = session {
                     self.open_session_info(session, InfoAnchor::Corner);
                 }
                 if workbench_prefs_handle().get_untracked().enabled
@@ -333,8 +340,8 @@ impl WorkbenchUi {
     }
 }
 
-/// The session an info sheet leaving for Tablet was about, as far as the app can tell: the
-/// selected one while it is listed, else the attached one.
+/// The session a requested info sheet that never opened was for: the selected one while it is
+/// listed, else the attached one.
 fn carried_session() -> Option<String> {
     let selected = shell_sessions().and_then(|sessions| {
         let id = sessions.controller.selected.get_untracked()?;
