@@ -37,6 +37,10 @@ use muxr::features::monitor::presentation::controllers::{
 use muxr::features::monitor::presentation::pages::{DECIDING_LIMIT, RECONNECT_TITLE};
 use muxr::features::monitor::presentation::widgets::STAGE_CPU_TITLE;
 use muxr::features::monitor::presentation::widgets::{
+    ADDRESS_ROW, INTERFACE_ROW, NETWORK_HISTORY_LABEL, NO_NETWORK_TITLE, SINCE_BOOT_ROW,
+    STAGE_NETWORK_TITLE,
+};
+use muxr::features::monitor::presentation::widgets::{
     ASCENDING, DESCENDING, EXITED, NO_MATCHES, OTHER_SIGNALS, PROCESS_CHART_LABEL,
     PROCESS_CHART_TITLE, READ_ONLY_BADGE, READ_ONLY_NOTE, SIGNAL_HINT, confirm_title, row_label,
     sent_toast, signal_label, sort_chip,
@@ -48,10 +52,10 @@ use muxr::features::monitor::presentation::widgets::{
 use muxr::features::monitor::presentation::widgets::{
     CORE_GRID_LABEL, CORES_TITLE, CPU_CARD_LABEL, CPU_CHART_LABEL, CPU_TITLE, DECIDING_TITLE,
     DISABLED_BODY, DISABLED_TITLE, DISKS_TITLE, MEMORY_METER_LABEL, MEMORY_TITLE,
-    NETWORK_CHART_LABEL, NETWORK_TITLE, OFFLINE_TITLE, OVERVIEW_ROWS, Overview, OverviewForm,
-    OverviewTaps, PAUSE_LABEL, RANGE_CHIPS, RESUME_LABEL, STAGE_PROCESSES_TITLE, SYSTEM_TITLE,
-    TABLET_ROWS, TOP_PROCESSES_TITLE, UNSUPPORTED_TITLE, UNVERIFIED_RETRY, UNVERIFIED_TITLE,
-    USAGE_CHART_LABEL, USAGE_TITLE, dimmed, overview, unsupported_body,
+    NETWORK_CARD_LABEL, NETWORK_CHART_LABEL, NETWORK_TITLE, OFFLINE_TITLE, OVERVIEW_ROWS, Overview,
+    OverviewForm, OverviewTaps, PAUSE_LABEL, RANGE_CHIPS, RESUME_LABEL, STAGE_PROCESSES_TITLE,
+    SYSTEM_TITLE, TABLET_ROWS, TOP_PROCESSES_TITLE, UNSUPPORTED_TITLE, UNVERIFIED_RETRY,
+    UNVERIFIED_TITLE, USAGE_CHART_LABEL, USAGE_TITLE, dimmed, overview, unsupported_body,
 };
 use muxr::features::monitor::presentation::widgets::{
     CPU_HEADING, DETAILS, MEM_HEADING, PID_HEADING, PROCESS_HEADING, SELECTED, USER_HEADING,
@@ -67,8 +71,8 @@ use muxr::features::servers::di::expect_servers_controller;
 use muxr::features::servers::domain::entities::PageSnapshot;
 use muxr::features::servers::presentation::controller::ReconnectSeed;
 use muxr::routes::{
-    MONITOR_CPU_ROUTE, MONITOR_DISKS_ROUTE, MONITOR_MEMORY_ROUTE, MONITOR_PROCESSES_ROUTE,
-    MONITOR_ROUTE, MonitorView, app_nav, monitor_location,
+    MONITOR_CPU_ROUTE, MONITOR_DISKS_ROUTE, MONITOR_MEMORY_ROUTE, MONITOR_NETWORK_ROUTE,
+    MONITOR_PROCESSES_ROUTE, MONITOR_ROUTE, MonitorView, app_nav, monitor_location,
 };
 use muxr::ui::palette::{Palette, active_theme};
 use muxr::ui::spacing;
@@ -512,6 +516,7 @@ fn the_sub_views_mount_with_their_titles_and_back_returns_to_the_overview(layout
         (MonitorView::Cpu, "cpu"),
         (MonitorView::Memory, "memory"),
         (MonitorView::Disks, "disks"),
+        (MonitorView::Network, "network"),
         (MonitorView::Processes, "processes"),
     ] {
         let location = monitor_location(view);
@@ -1184,11 +1189,7 @@ fn the_cpu_tile_and_the_all_processes_row_open_their_routes(layout: Layout) {
     let _ambient = setup();
     let mut h = Harness::overview_with(layout, overview_sample(8));
 
-    assert!(
-        !h.tappable_at(&NETWORK_TITLE.to_uppercase()),
-        "{layout:?}: the network tile has no tap target"
-    );
-    for title in [CPU_TITLE, MEMORY_TITLE, DISKS_TITLE] {
+    for title in [CPU_TITLE, MEMORY_TITLE, DISKS_TITLE, NETWORK_TITLE] {
         assert!(h.tappable_at(&title.to_uppercase()), "{layout:?}: {title}");
     }
     assert!(h.tappable_at(ALL_214), "{layout:?}");
@@ -1347,6 +1348,99 @@ fn the_disks_page_lists_the_volumes_fullest_first_and_the_rates(layout: Layout) 
 
 both_layouts!(the_disks_page_lists_the_volumes_fullest_first_and_the_rates);
 
+fn the_network_page_shows_the_primary_interfaces_rates_and_totals(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::detail(layout, NETWORK_CARD_LABEL, SINCE_BOOT_ROW);
+
+    for text in [
+        "network",
+        "down",
+        "4.2",
+        "MB/s",
+        "up",
+        "380",
+        "KB/s",
+        INTERFACE_ROW,
+        "eth0",
+        ADDRESS_ROW,
+        "192.168.1.20",
+        "18.4 GB down \u{b7} 2.1 GB up",
+        "LAST 60S",
+    ] {
+        assert!(h.shows(text), "{layout:?} {text}: {:?}", h.texts());
+    }
+    assert!(h.labelled(NETWORK_HISTORY_LABEL), "{:?}", h.texts());
+    assert!(
+        h.descriptions()
+            .iter()
+            .any(|d| d == "down 4.2 MB/s, up 380 KB/s, last 60s"),
+        "{layout:?}: {:?}",
+        h.descriptions()
+    );
+    for text in h.texts() {
+        let lower = text.to_lowercase();
+        for absent in ["ports", "listening", "connections", "interfaces", "peers"] {
+            assert!(!lower.contains(absent), "{layout:?}: {text:?}");
+        }
+    }
+    assert!(!h.shows(TOP_PROCESSES_TITLE), "{layout:?}");
+
+    let mut sample = overview_sample(8);
+    sample.unix_ms += 3_000;
+    if let Some(net) = &mut sample.net {
+        net.address = None;
+        net.name = "wg0".to_string();
+    }
+    expect_mock_monitor_repository().push_sample(sample);
+    h.until("the pushed interface", |h| h.shows("wg0"));
+    assert!(!h.shows(ADDRESS_ROW), "{layout:?}: {:?}", h.texts());
+    assert!(!h.shows("192.168.1.20"), "{layout:?}: {:?}", h.texts());
+    assert!(!h.shows("eth0"), "{layout:?}: one interface only");
+
+    h.back_to_the_overview();
+}
+
+both_layouts!(the_network_page_shows_the_primary_interfaces_rates_and_totals);
+
+fn a_sample_without_a_network_shows_the_empty_state(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::detail(layout, NETWORK_CARD_LABEL, SINCE_BOOT_ROW);
+
+    expect_mock_monitor_repository().push_sample(VitalsSample {
+        unix_ms: 1_790_086_503_000,
+        net: None,
+        ..overview_sample(8)
+    });
+    h.until("the empty state", |h| h.shows(NO_NETWORK_TITLE));
+
+    for gone in [INTERFACE_ROW, ADDRESS_ROW, SINCE_BOOT_ROW, "eth0"] {
+        assert!(!h.shows(gone), "{layout:?} {gone}: {:?}", h.texts());
+    }
+    assert!(!h.labelled(NETWORK_HISTORY_LABEL), "{:?}", h.texts());
+    h.back_to_the_overview();
+}
+
+both_layouts!(a_sample_without_a_network_shows_the_empty_state);
+
+fn the_network_range_chips_change_the_history_and_leaving_restores_the_minute(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::detail(layout, NETWORK_CARD_LABEL, SINCE_BOOT_ROW);
+
+    h.tap("5m");
+    h.until("the 5m range", |h| h.shows("LAST 5M"));
+    assert_eq!(history_calls(HistoryRange::FiveMinutes), 1);
+    assert!(h.labelled(NETWORK_HISTORY_LABEL), "{layout:?}");
+
+    h.back_to_the_overview();
+    h.tap(NETWORK_CARD_LABEL);
+    h.until("the live minute", |h| h.shows("LAST 60S"));
+}
+
+both_layouts!(the_network_range_chips_change_the_history_and_leaving_restores_the_minute);
+
 fn a_detail_route_shows_the_off_state(layout: Layout, route: &str) {
     let _g = serial();
     let _ambient = setup();
@@ -1437,6 +1531,7 @@ macro_rules! route_states {
 
 route_states!(memory_states, MONITOR_MEMORY_ROUTE, "/monitor/memory");
 route_states!(disks_states, MONITOR_DISKS_ROUTE, "/monitor/disks");
+route_states!(network_states, MONITOR_NETWORK_ROUTE, "/monitor/network");
 
 fn a_top_row_opens_the_process_sheet(layout: Layout) {
     let _g = serial();
@@ -1572,6 +1667,7 @@ fn before_the_first_sample_the_tiles_show_dashes_and_the_list_skeleton_rows() {
         on_cpu: Rc::new(|| {}),
         on_memory: Rc::new(|| {}),
         on_disks: Rc::new(|| {}),
+        on_network: Rc::new(|| {}),
         on_processes: Rc::new(|| {}),
         on_open: Rc::new(|_| {}),
     };
@@ -2996,7 +3092,7 @@ fn the_stage_shows_the_tiles_and_each_route_its_own_page_on_both_bands() {
 }
 
 #[test]
-fn the_stage_memory_and_disks_pages_have_their_back_rows_on_both_bands() {
+fn the_stage_memory_disks_and_network_pages_have_their_back_rows_on_both_bands() {
     let _g = serial();
     let _ambient = setup();
     for layout in [Layout::WorkbenchFull, Layout::WorkbenchNarrow] {
@@ -3005,6 +3101,11 @@ fn the_stage_memory_and_disks_pages_have_their_back_rows_on_both_bands() {
         for (card, title, text) in [
             (MEMORY_CARD_LABEL, STAGE_MEMORY_TITLE, "0.5 of 4.0 GB"),
             (DISKS_CARD_LABEL, STAGE_DISKS_TITLE, "1.7 of 2.0 TB"),
+            (
+                NETWORK_CARD_LABEL,
+                STAGE_NETWORK_TITLE,
+                "18.4 GB down \u{b7} 2.1 GB up",
+            ),
         ] {
             h.tap(card);
             h.until("the detail stage", |h| h.shows(title));

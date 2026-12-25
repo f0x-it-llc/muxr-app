@@ -29,6 +29,8 @@ pub const STAGE_CPU_TITLE: &str = "monitor \u{b7} cpu";
 pub const STAGE_MEMORY_TITLE: &str = "monitor \u{b7} memory";
 /// The back row's title while the disks detail is on the stage.
 pub const STAGE_DISKS_TITLE: &str = "monitor \u{b7} disks";
+/// The back row's title while the network detail is on the stage.
+pub const STAGE_NETWORK_TITLE: &str = "monitor \u{b7} network";
 /// The back row's title while the process table is on the stage.
 pub const STAGE_PROCESSES_TITLE: &str = "monitor \u{b7} processes";
 pub const BACK_BUTTON: &str = "Back";

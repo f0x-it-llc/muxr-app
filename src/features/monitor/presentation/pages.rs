@@ -1,6 +1,6 @@
-//! The `/monitor` screens (overview, cpu, memory, disks, processes): one scaffold per route over
-//! the app-scoped vitals session and process lists, with the Pro guard, the host strip, the
-//! reconnecting notice and the full-page states.
+//! The `/monitor` screens (overview, cpu, memory, disks, network, processes): one scaffold per
+//! route over the app-scoped vitals session and process lists, with the Pro guard, the host strip,
+//! the reconnecting notice and the full-page states.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,10 +22,12 @@ use crate::connection::{ConnectionController, expect_connection_controller, host
 use crate::failure::AppFailure;
 use crate::features::monitor::di::{
     close_docked_process, dock_process, docked_process, expect_monitor_controller,
-    expect_monitor_repository, expect_process_lists, take_process_sheet_reopen,
+    expect_process_lists, take_process_sheet_reopen,
 };
 use crate::features::monitor::domain::entities::{HistoryRange, ProcessSnapshot};
-use crate::features::monitor::presentation::controllers::{Link, MonitorController, ProcessesHold};
+use crate::features::monitor::presentation::controllers::{
+    Link, MonitorController, ProcessesHold, RangeHistory,
+};
 use crate::features::monitor::presentation::format;
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
@@ -45,15 +47,15 @@ use super::actions::{
     CLOCK_OFFSET_S, PanelSheetGuard, ProcessPanelScreen, SheetOpener, choose_sort, now_ms,
 };
 use super::widgets::{
-    ControlTaps, CpuReadings, DisksDetail, HostStrip, MemoryDetail, MemoryTaps, MemoryTrail,
+    ControlTaps, CpuReadings, DisksDetail, HostStrip, MemoryDetail, MemoryTaps, NetworkDetail,
     Overview, OverviewForm, OverviewTaps, PANEL_LABEL, PANEL_WIDTH, ProcessList, ProcessTable,
-    ProcessTaps, STAGE_CPU_TITLE, STAGE_DISKS_TITLE, STAGE_MEMORY_TITLE, STAGE_PROCESSES_TITLE,
-    StageControls, StageStatus, StageTable, StageTableTaps, TableTaps, branded_identity,
-    cpu_detail, cpu_identity, cpu_reading, deciding_state, dimmed, disabled_state, disks_detail,
-    host_strip, largest_process, memory_detail, memory_range_series, menu_body, offline_state,
-    overview, process_table, processes_identity, processes_meta, processes_view, seed_trail,
-    stage_controls, stage_processes, stage_status, unsupported_state, unverified_state,
-    uptime_label,
+    ProcessTaps, STAGE_CPU_TITLE, STAGE_DISKS_TITLE, STAGE_MEMORY_TITLE, STAGE_NETWORK_TITLE,
+    STAGE_PROCESSES_TITLE, StageControls, StageStatus, StageTable, StageTableTaps, TableTaps,
+    branded_identity, cpu_detail, cpu_identity, cpu_reading, deciding_state, dimmed,
+    disabled_state, disks_detail, host_strip, largest_process, memory_detail, memory_range_series,
+    menu_body, network_detail, network_range_series, offline_state, overview, process_table,
+    processes_identity, processes_meta, processes_view, stage_controls, stage_processes,
+    stage_status, unsupported_state, unverified_state, uptime_label,
 };
 
 const CLAMP_WIDTH: f64 = 640.0;
@@ -84,9 +86,8 @@ pub struct MonitorState {
     nav: Nav,
     list: Arc<ProcessesHold>,
     top: Option<Arc<ProcessesHold>>,
-    /// The memory view's own list and live minute.
+    /// The memory view's own list.
     largest: Option<Arc<ProcessesHold>>,
-    trail: RefCell<MemoryTrail>,
     cover: Arc<Cover>,
     chips: Arc<AtomicBool>,
     bar_pending: RwSignal<bool>,
@@ -317,7 +318,7 @@ impl Component for MonitorScreen {
         if self.view == MonitorView::Cpu {
             follow_the_cpu_view(&controller);
         }
-        if self.view == MonitorView::Memory {
+        if matches!(self.view, MonitorView::Memory | MonitorView::Network) {
             let held = Arc::clone(&controller);
             on_cleanup(move || held.select_range(HistoryRange::OneMinute));
         }
@@ -366,7 +367,6 @@ impl Component for MonitorScreen {
             list,
             top,
             largest,
-            trail: RefCell::default(),
             cover: Arc::default(),
             chips,
             bar_pending: RwSignal::new(false),
@@ -474,7 +474,11 @@ impl MonitorScreen {
     fn run_lists(&self, state: &MonitorState, stage: bool) {
         let paused = state.controller.paused.get();
         let on_top = state.nav.route_observer().path() == monitor_location(self.view);
-        let chips = stage || matches!(self.view, MonitorView::Cpu | MonitorView::Memory);
+        let chips = stage
+            || matches!(
+                self.view,
+                MonitorView::Cpu | MonitorView::Memory | MonitorView::Network
+            );
         state.chips.store(chips && on_top, Ordering::SeqCst);
         // Every stage mount builds, so only the one on top runs the table's list there; the
         // overview needs it too while a process is docked over it.
@@ -534,6 +538,7 @@ impl MonitorScreen {
                 on_cpu: push(MonitorView::Cpu),
                 on_memory: push(MonitorView::Memory),
                 on_disks: push(MonitorView::Disks),
+                on_network: push(MonitorView::Network),
                 on_processes: push(MonitorView::Processes),
                 on_open: Rc::new(move |row| {
                     if live {
@@ -565,28 +570,12 @@ impl MonitorScreen {
     ) -> impl View<MonitorState> + use<> {
         let controller = &state.controller;
         let sample = controller.latest.get();
-        let interval_ms = controller.interval_ms.get();
-        let history = controller.history.get();
+        let minute = controller.live.get();
         let selected = controller.range.get().unwrap_or_default();
-        let range = controller
-            .range_series
-            .get()
-            .and_then(|shown| history.filter(|fetched| fetched.range == shown.range));
+        let range = fetched_range(controller);
         let fetched = range
             .as_ref()
             .and_then(|fetched| memory_range_series(&fetched.history));
-        let mut trail = state.trail.borrow_mut();
-        if trail.follow(sample.as_ref(), interval_ms)
-            && let Some(series) = trail.series().cloned()
-        {
-            let repository = expect_monitor_repository();
-            spawn_local(async move {
-                match repository.vitals_history(HistoryRange::OneMinute).await {
-                    Ok(past) => seed_trail(&series, &past, interval_ms),
-                    Err(failure) => log::debug!("monitor: seeding memory failed: {failure}"),
-                }
-            });
-        }
         let snapshot = list.list().snapshot.get();
         let largest = snapshot
             .as_ref()
@@ -604,7 +593,7 @@ impl MonitorScreen {
                 sample: sample.as_ref(),
                 selected,
                 shown: range.map_or(HistoryRange::OneMinute, |fetched| fetched.range),
-                used: fetched.as_ref().or_else(|| trail.series()),
+                used: fetched.as_ref().unwrap_or(&minute.memory),
                 meters: &controller.meters,
                 largest,
             },
@@ -636,7 +625,37 @@ impl MonitorScreen {
         )
     }
 
-    /// The cpu, memory or disks cards; none for the other views.
+    fn network_page(
+        &self,
+        state: &MonitorState,
+        colors: &Palette,
+    ) -> impl View<MonitorState> + use<> {
+        let controller = &state.controller;
+        let sample = controller.latest.get();
+        let minute = controller.live.get();
+        let selected = controller.range.get().unwrap_or_default();
+        let range = fetched_range(controller);
+        let fetched = range
+            .as_ref()
+            .and_then(|fetched| network_range_series(&fetched.history));
+        let (rx, tx) = fetched
+            .as_ref()
+            .map_or((&minute.net_rx, &minute.net_tx), |(rx, tx)| (rx, tx));
+        let selector = Arc::clone(controller);
+        network_detail(
+            &NetworkDetail {
+                sample: sample.as_ref(),
+                selected,
+                shown: range.map_or(HistoryRange::OneMinute, |fetched| fetched.range),
+                rx,
+                tx,
+            },
+            Rc::new(move |range| selector.select_range(range)),
+            colors,
+        )
+    }
+
+    /// The cpu, memory, disks or network cards; none for the other views.
     fn detail_page(&self, state: &MonitorState, colors: &Palette) -> Option<AnyView<MonitorState>> {
         match self.view {
             MonitorView::Cpu => Some(any(self.cpu_page(state, colors))),
@@ -645,6 +664,7 @@ impl MonitorScreen {
                 .as_ref()
                 .map(|list| any(self.memory_page(state, list, colors))),
             MonitorView::Disks => Some(any(self.disks_page(state, colors))),
+            MonitorView::Network => Some(any(self.network_page(state, colors))),
             MonitorView::Overview | MonitorView::Processes => None,
         }
     }
@@ -826,6 +846,7 @@ impl MonitorScreen {
                     MonitorView::Cpu => Some(STAGE_CPU_TITLE),
                     MonitorView::Memory => Some(STAGE_MEMORY_TITLE),
                     MonitorView::Disks => Some(STAGE_DISKS_TITLE),
+                    MonitorView::Network => Some(STAGE_NETWORK_TITLE),
                     MonitorView::Processes => Some(STAGE_PROCESSES_TITLE),
                 },
                 full,
@@ -1018,6 +1039,10 @@ impl MonitorScreen {
                 let volumes = sample.map(|s| s.disks.len()).filter(|count| *count > 0);
                 (volumes.map(format::volume_count), None)
             }
+            MonitorView::Network => {
+                let sample = state.controller.latest.get();
+                (sample.and_then(|s| s.net).and_then(|net| net.address), None)
+            }
             MonitorView::Overview => (None, None),
         };
         let strip = host_strip::<MonitorState>(
@@ -1060,6 +1085,15 @@ impl MonitorScreen {
         items.push(flexible(1, any(dimmed(content, link.is_stale()))));
         any(FlexView::new(Axis::Vertical, items).cross_axis(CrossAxisAlignment::Stretch))
     }
+}
+
+/// The fetched history of the range on show; none on the live minute.
+fn fetched_range(controller: &MonitorController) -> Option<RangeHistory> {
+    let history = controller.history.get();
+    controller
+        .range_series
+        .get()
+        .and_then(|shown| history.filter(|fetched| fetched.range == shown.range))
 }
 
 /// No rows with nothing filtering them means none have arrived, not that none match.

@@ -36,6 +36,7 @@ pub const CPU_CARD_LABEL: &str = "open cpu";
 pub const CPU_CHART_LABEL: &str = "cpu";
 pub const MEMORY_CARD_LABEL: &str = "open memory";
 pub const DISKS_CARD_LABEL: &str = "open disks";
+pub const NETWORK_CARD_LABEL: &str = "open network";
 pub const MEMORY_METER_LABEL: &str = "memory";
 pub const NETWORK_CHART_LABEL: &str = "network";
 /// The rows the phone lists.
@@ -82,6 +83,7 @@ pub struct OverviewTaps {
     pub on_cpu: Rc<dyn Fn()>,
     pub on_memory: Rc<dyn Fn()>,
     pub on_disks: Rc<dyn Fn()>,
+    pub on_network: Rc<dyn Fn()>,
     pub on_processes: Rc<dyn Fn()>,
     pub on_open: Rc<dyn Fn(&ProcessRow)>,
 }
@@ -128,7 +130,11 @@ fn tiles<S: 'static>(
         DISKS_CARD_LABEL,
         Rc::clone(&taps.on_disks),
     ));
-    let network = any(network_tile::<S>(data, colors));
+    let network = any(tappable_card(
+        network_tile::<S>(data, colors),
+        NETWORK_CARD_LABEL,
+        Rc::clone(&taps.on_network),
+    ));
     let line = |tiles: Vec<AnyView<S>>| {
         let mut line = row().gap(TILE_GAP).cross_axis(CrossAxisAlignment::Start);
         for tile in tiles {
@@ -311,7 +317,7 @@ fn network_tile<S: 'static>(data: &Overview<'_>, colors: &Palette) -> impl View<
     let spoken = |bps: Option<u64>| bps.map_or_else(|| NO_READING.to_string(), format::rate);
     tile(
         NETWORK_TITLE,
-        false,
+        true,
         spoken(rx),
         colors.fg,
         format::network_sub(tx),

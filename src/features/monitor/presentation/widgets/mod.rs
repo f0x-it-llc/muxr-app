@@ -1,5 +1,5 @@
 //! The monitor screens' widget clusters: the host strip, the full-page states, the overflow menu,
-//! the card chrome, the overview tiles, the cpu, memory and disks cards, the range chips, the process line, list,
+//! the card chrome, the overview tiles, the cpu, memory, disks and network cards, the range chips, the process line, list,
 //! sheet and table, and the workbench stage's chrome.
 
 mod card;
@@ -8,6 +8,7 @@ mod disks_detail;
 mod host_strip;
 mod memory_detail;
 mod menu;
+mod network_detail;
 mod overview;
 mod process_panel;
 mod process_row;
@@ -34,15 +35,20 @@ pub use host_strip::{
 };
 pub use memory_detail::{
     LARGEST_ROW, MEMORY_BAR_LABEL, MEMORY_CHART_LABEL, MEMORY_FACTS_TITLE, MemoryDetail,
-    MemoryTaps, MemoryTrail, NO_SWAP, SWAP_ROW, largest_label, largest_process, memory_detail,
-    memory_range_series, seed_trail,
+    MemoryTaps, NO_SWAP, SWAP_ROW, largest_label, largest_process, memory_detail,
+    memory_range_series,
 };
 pub use menu::{MENU_TITLE, PAUSE_LABEL, RESUME_LABEL, menu_body};
+pub use network_detail::{
+    ADDRESS_ROW, DOWN_LABEL, INTERFACE_ROW, NETWORK_FACTS_TITLE, NETWORK_HISTORY_LABEL,
+    NO_NETWORK_TITLE, NetworkDetail, SINCE_BOOT_ROW, TRAFFIC_TITLE, UP_LABEL, network_detail,
+    network_range_series,
+};
 pub use overview::{
     CPU_CARD_LABEL, CPU_CHART_LABEL, CPU_TITLE, DISKS_CARD_LABEL, DISKS_TITLE, MEMORY_CARD_LABEL,
-    MEMORY_METER_LABEL, MEMORY_TITLE, NETWORK_CHART_LABEL, NETWORK_TITLE, OVERVIEW_ROWS, Overview,
-    OverviewForm, OverviewTaps, PROCESSES_TITLE, TABLET_ROWS, TOP_PROCESSES_TITLE, overview,
-    processes_meta,
+    MEMORY_METER_LABEL, MEMORY_TITLE, NETWORK_CARD_LABEL, NETWORK_CHART_LABEL, NETWORK_TITLE,
+    OVERVIEW_ROWS, Overview, OverviewForm, OverviewTaps, PROCESSES_TITLE, TABLET_ROWS,
+    TOP_PROCESSES_TITLE, overview, processes_meta,
 };
 pub use process_panel::{
     BASIC_SIGNALS, COMMAND_HIDDEN, MORE_SIGNALS, OTHER_SIGNALS_LINK, PANEL_CLOSE, PANEL_LABEL,
@@ -75,6 +81,7 @@ pub use states::{
 };
 pub use workbench_stage::{
     BACK_BUTTON, ControlTaps, PAUSE_BUTTON, RESUME_BUTTON, STAGE_CPU_TITLE, STAGE_DISKS_TITLE,
-    STAGE_MEMORY_TITLE, STAGE_PROCESSES_TITLE, STAGE_RANGE_LABELS, STAGE_RANGES, StageControls,
-    StageStatus, link_label, stage_controls, stage_processes, stage_status,
+    STAGE_MEMORY_TITLE, STAGE_NETWORK_TITLE, STAGE_PROCESSES_TITLE, STAGE_RANGE_LABELS,
+    STAGE_RANGES, StageControls, StageStatus, link_label, stage_controls, stage_processes,
+    stage_status,
 };

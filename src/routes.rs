@@ -44,6 +44,7 @@ pub const MONITOR_ROUTE: &str = "/monitor";
 pub const MONITOR_CPU_ROUTE: &str = "/monitor/cpu";
 pub const MONITOR_MEMORY_ROUTE: &str = "/monitor/memory";
 pub const MONITOR_DISKS_ROUTE: &str = "/monitor/disks";
+pub const MONITOR_NETWORK_ROUTE: &str = "/monitor/network";
 pub const MONITOR_PROCESSES_ROUTE: &str = "/monitor/processes";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +53,7 @@ pub enum MonitorView {
     Cpu,
     Memory,
     Disks,
+    Network,
     Processes,
 }
 
@@ -61,6 +63,7 @@ pub const fn monitor_location(view: MonitorView) -> &'static str {
         MonitorView::Cpu => MONITOR_CPU_ROUTE,
         MonitorView::Memory => MONITOR_MEMORY_ROUTE,
         MonitorView::Disks => MONITOR_DISKS_ROUTE,
+        MonitorView::Network => MONITOR_NETWORK_ROUTE,
         MonitorView::Processes => MONITOR_PROCESSES_ROUTE,
     }
 }
@@ -222,6 +225,12 @@ pub fn route_meta(path: &str) -> Option<RouteMeta> {
         }),
         MONITOR_DISKS_ROUTE => Some(RouteMeta {
             title: BarTitle::Fixed("disks"),
+            leading: BarLeading::Back,
+            action: None,
+            guarded: true,
+        }),
+        MONITOR_NETWORK_ROUTE => Some(RouteMeta {
+            title: BarTitle::Fixed("network"),
             leading: BarLeading::Back,
             action: None,
             guarded: true,
@@ -1043,6 +1052,12 @@ pub(crate) fn build_routes(
                     let overlays = overlays.clone();
                     move |_params: &RouteParams| monitor_page(MonitorView::Disks, overlays.clone())
                 }),
+                Route::new(MONITOR_NETWORK_ROUTE, {
+                    let overlays = overlays.clone();
+                    move |_params: &RouteParams| {
+                        monitor_page(MonitorView::Network, overlays.clone())
+                    }
+                }),
                 Route::new(MONITOR_PROCESSES_ROUTE, {
                     let overlays = overlays.clone();
                     move |_params: &RouteParams| {
@@ -1127,6 +1142,7 @@ mod tests {
             MONITOR_CPU_ROUTE,
             MONITOR_MEMORY_ROUTE,
             MONITOR_DISKS_ROUTE,
+            MONITOR_NETWORK_ROUTE,
             MONITOR_PROCESSES_ROUTE,
         ] {
             assert!(route_meta(path).is_some(), "{path} is in the shell");
@@ -1156,6 +1172,7 @@ mod tests {
             MONITOR_CPU_ROUTE,
             MONITOR_MEMORY_ROUTE,
             MONITOR_DISKS_ROUTE,
+            MONITOR_NETWORK_ROUTE,
             MONITOR_PROCESSES_ROUTE,
         ] {
             assert_eq!(
@@ -1185,6 +1202,7 @@ mod tests {
             MONITOR_CPU_ROUTE,
             MONITOR_MEMORY_ROUTE,
             MONITOR_DISKS_ROUTE,
+            MONITOR_NETWORK_ROUTE,
             MONITOR_PROCESSES_ROUTE,
         ] {
             assert_eq!(
@@ -1254,6 +1272,7 @@ mod tests {
             MONITOR_CPU_ROUTE,
             MONITOR_MEMORY_ROUTE,
             MONITOR_DISKS_ROUTE,
+            MONITOR_NETWORK_ROUTE,
             MONITOR_PROCESSES_ROUTE,
         ] {
             assert!(route_meta(path).is_some(), "{path} carries a bar");
@@ -1306,6 +1325,7 @@ mod tests {
             (MonitorView::Cpu, "cpu"),
             (MonitorView::Memory, "memory"),
             (MonitorView::Disks, "disks"),
+            (MonitorView::Network, "network"),
             (MonitorView::Processes, "processes"),
         ] {
             let meta = route_meta(monitor_location(view)).expect("a shell route");

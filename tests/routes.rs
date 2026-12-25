@@ -7,8 +7,9 @@ use frust_text::TextContext;
 
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::routes::{
-    APP_SETTINGS_ROUTE, BarLeading, BarTitle, MONITOR_DISKS_ROUTE, MONITOR_MEMORY_ROUTE, Nav,
-    THEME_CREDITS_ROUTE, THEME_ROUTE, TOKENS_ROUTE, app_nav, route_meta,
+    APP_SETTINGS_ROUTE, BarLeading, BarTitle, MONITOR_DISKS_ROUTE, MONITOR_MEMORY_ROUTE,
+    MONITOR_NETWORK_ROUTE, Nav, THEME_CREDITS_ROUTE, THEME_ROUTE, TOKENS_ROUTE, app_nav,
+    route_meta,
 };
 use muxr::{AppState, MuxrApp};
 
@@ -561,10 +562,11 @@ fn the_theme_credits_route_opens_the_notices_over_app_settings_and_back_returns_
 }
 
 #[test]
-fn the_memory_and_disks_routes_are_guarded_backed_and_titled() {
+fn the_memory_disks_and_network_routes_are_guarded_backed_and_titled() {
     for (route, title) in [
         (MONITOR_MEMORY_ROUTE, "memory"),
         (MONITOR_DISKS_ROUTE, "disks"),
+        (MONITOR_NETWORK_ROUTE, "network"),
     ] {
         let meta = route_meta(route).expect("a shell route");
         assert_eq!(meta.title, BarTitle::Fixed(title));
@@ -575,13 +577,17 @@ fn the_memory_and_disks_routes_are_guarded_backed_and_titled() {
 }
 
 #[test]
-fn the_memory_and_disks_routes_resolve_with_a_server_connected_and_bounce_without() {
+fn the_memory_disks_and_network_routes_resolve_with_a_server_connected_and_bounce_without() {
     let _g = serial();
     let _ambient = setup();
 
     let mut state = MuxrApp.init();
     let _view = MuxrApp.build(&mut state);
-    for route in [MONITOR_MEMORY_ROUTE, MONITOR_DISKS_ROUTE] {
+    for route in [
+        MONITOR_MEMORY_ROUTE,
+        MONITOR_DISKS_ROUTE,
+        MONITOR_NETWORK_ROUTE,
+    ] {
         assert_ne!(resolved_path(&state, route), route, "{route}");
     }
     expect_connection_controller().connect(ConnectTarget {
@@ -594,7 +600,11 @@ fn the_memory_and_disks_routes_resolve_with_a_server_connected_and_bounce_withou
         remember: false,
         fingerprint: None,
     });
-    for route in [MONITOR_MEMORY_ROUTE, MONITOR_DISKS_ROUTE] {
+    for route in [
+        MONITOR_MEMORY_ROUTE,
+        MONITOR_DISKS_ROUTE,
+        MONITOR_NETWORK_ROUTE,
+    ] {
         assert_eq!(resolved_path(&state, route), route);
     }
 }
