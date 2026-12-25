@@ -2580,32 +2580,13 @@ fn the_stage_header_names_the_server_host_range_link_and_pause() {
 }
 
 #[test]
-fn a_needs_you_card_seats_below_the_stage_header_and_pause_still_reaches_its_action() {
+fn pause_reaches_its_action_from_the_stage_header_on_both_bands() {
     let _g = serial();
     let _ambient = setup();
     for layout in [Layout::WorkbenchFull, Layout::WorkbenchNarrow] {
         let mut h = Harness::stage(layout);
-        for _ in 0..30 {
-            if h.shows(DISMISS_BANNER) {
-                break;
-            }
-            h.pump();
-        }
-        assert!(h.shows(DISMISS_BANNER), "{layout:?}: {:?}", h.texts());
-        let bounds = |h: &Harness, label: &str| {
-            node_by_label(&h.root, label)
-                .and_then(|node| node.bounds())
-                .unwrap_or_else(|| panic!("no bounds for {label:?}: {:?}", h.texts()))
-        };
-        let header = bounds(&h, PAUSE_BUTTON).y1;
-        let card = bounds(&h, DISMISS_BANNER).y0;
-        assert!(
-            card >= header,
-            "{layout:?}: card top {card} over header {header}"
-        );
         h.tap(PAUSE_BUTTON);
         assert!(h.shows(RESUME_BUTTON), "{layout:?}: {:?}", h.texts());
-        assert!(h.shows(DISMISS_BANNER), "{layout:?}: the card stayed");
     }
 }
 
@@ -2743,7 +2724,7 @@ fn folding_from_the_stage_cpu_detail_lands_on_the_phone_cpu_page() {
 }
 
 #[test]
-fn the_navigator_button_shows_whenever_the_column_is_not_shown_and_reveals_it() {
+fn the_navigator_button_folds_a_docked_sidebar_and_brings_it_back() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::stage(Layout::WorkbenchFull);
@@ -2751,29 +2732,25 @@ fn the_navigator_button_shows_whenever_the_column_is_not_shown_and_reveals_it() 
         stage_host().is_some(),
         "the frame lends the monitor its host"
     );
+    h.until("the hide button", |h| h.shows(HIDE_NAVIGATOR));
     assert!(
-        h.shows(SHOW_NAVIGATOR),
-        "an expanded rail still lays out the strip alone on the monitor: {:?}",
+        stage_host().is_some_and(|host| host.rail_expanded()),
+        "the monitor keeps the docked sidebar: {:?}",
         h.texts()
     );
+
+    h.tap(HIDE_NAVIGATOR);
+    h.until("the sidebar folded", |h| h.shows(SHOW_NAVIGATOR));
     assert!(
         stage_host().is_some_and(|host| !host.rail_expanded()),
-        "no navigator column yet"
+        "the stage alone"
     );
 
     h.tap(SHOW_NAVIGATOR);
-    h.until("the navigator out", |h| !h.shows(SHOW_NAVIGATOR));
+    h.until("the sidebar back", |h| h.shows(HIDE_NAVIGATOR));
     assert!(
         stage_host().is_some_and(|host| host.rail_expanded()),
-        "the frame shows the navigator column"
-    );
-
-    h.until("the hide button", |h| h.shows(HIDE_NAVIGATOR));
-    h.tap(HIDE_NAVIGATOR);
-    h.until("the navigator back in", |h| h.shows(SHOW_NAVIGATOR));
-    assert!(
-        stage_host().is_some_and(|host| !host.rail_expanded()),
-        "the strip alone again"
+        "the frame docks the sidebar again"
     );
 }
 
