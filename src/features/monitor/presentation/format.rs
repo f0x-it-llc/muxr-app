@@ -214,6 +214,10 @@ pub fn network_sub(up_bps: Option<u64>) -> String {
     format!("down{SEPARATOR}{up} up")
 }
 
+pub fn traffic_totals(rx_bytes: u64, tx_bytes: u64) -> String {
+    format!("{} down{SEPARATOR}{} up", bytes(rx_bytes), bytes(tx_bytes))
+}
+
 pub fn all_processes(total: Option<u32>) -> String {
     total.map_or_else(
         || "All processes".to_string(),
@@ -416,6 +420,7 @@ mod tests {
     fn the_network_processes_and_stale_lines_read() {
         assert_eq!(network_sub(Some(380 * 1024)), "down \u{b7} 380 KB/s up");
         assert_eq!(network_sub(None), "down \u{b7} \u{2014} up");
+        assert_eq!(traffic_totals(3 * 1024, 0), "3 KB down \u{b7} 0 B up");
         assert_eq!(all_processes(Some(214)), "All 214 processes");
         assert_eq!(all_processes(None), "All processes");
         assert_eq!(

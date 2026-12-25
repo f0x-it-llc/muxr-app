@@ -15,9 +15,7 @@ use frust_charts::{
 use crate::features::monitor::domain::entities::{
     HistoryRange, ProcessRow, SeriesKind, VitalsHistory, VitalsSample,
 };
-use crate::features::monitor::presentation::controllers::{
-    METER_MEMORY_CACHE, METER_MEMORY_USED, live_capacity, resample,
-};
+use crate::features::monitor::presentation::controllers::{METER_MEMORY_CACHE, METER_MEMORY_USED};
 use crate::features::monitor::presentation::format::{self, LoadTone, NO_READING};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
@@ -44,76 +42,14 @@ const FACT_HEIGHT: f64 = 44.0;
 const FACT_VALUE_WIDTH: f64 = 220.0;
 const CHEVRON: f64 = 12.0;
 
-/// The live minute of memory used, in percent: the server's last minute once it answers, then one
-/// slot per sample with the missed ones left as gaps.
-#[derive(Default)]
-pub struct MemoryTrail {
-    series: Option<Series>,
-    last_ms: i64,
-}
-
-impl MemoryTrail {
-    /// True when the trail started over and wants the server's minute in front of it.
-    pub fn follow(&mut self, sample: Option<&VitalsSample>, interval_ms: u32) -> bool {
-        let Some(sample) = sample else {
-            self.series = None;
-            return false;
-        };
-        let capacity = live_capacity(interval_ms);
-        let kept = self
-            .series
-            .as_ref()
-            .filter(|series| series.capacity() == capacity && sample.unix_ms >= self.last_ms)
-            .cloned();
-        let fresh = kept.is_none();
-        if !fresh && sample.unix_ms == self.last_ms {
-            return false;
-        }
-        let series = kept.unwrap_or_else(|| Series::new(capacity));
-        if !fresh {
-            let spans =
-                sample.unix_ms.saturating_sub(self.last_ms) as f64 / f64::from(interval_ms.max(1));
-            let missed = (spans.round() as usize).saturating_sub(1).min(capacity);
-            for _ in 0..missed {
-                series.push_gap();
-            }
-        }
-        series.push_slot(format::fraction_percent(
-            sample.memory.used,
-            sample.memory.total,
-        ));
-        self.series = Some(series);
-        self.last_ms = sample.unix_ms;
-        fresh
-    }
-
-    pub fn series(&self) -> Option<&Series> {
-        self.series.as_ref()
-    }
-}
-
-fn percents(values: impl IntoIterator<Item = Option<f32>>) -> impl Iterator<Item = Option<f32>> {
-    values
-        .into_iter()
-        .map(|value| value.map(|fraction| fraction * 100.0))
-}
-
-/// Puts the server's minute in front of what `series` already holds.
-pub fn seed_trail(series: &Series, history: &VitalsHistory, interval_ms: u32) {
-    let Some(past) = history.series(SeriesKind::MemoryUsedFraction) else {
-        return;
-    };
-    let past = resample(past, history.step_ms, interval_ms, series.capacity());
-    let mut values: Vec<Option<f32>> = percents(past).collect();
-    series.with_slots(|live| values.extend(live.iter()));
-    series.replace(values);
-}
-
 /// A fetched range as a percent series of its own slot count.
 pub fn memory_range_series(history: &VitalsHistory) -> Option<Series> {
     let past = history.series(SeriesKind::MemoryUsedFraction)?;
     let series = Series::new(past.len().max(1));
-    series.replace(percents(past.iter().copied()));
+    series.replace(
+        past.iter()
+            .map(|value| value.map(|fraction| fraction * 100.0)),
+    );
     Some(series)
 }
 
@@ -128,7 +64,7 @@ pub struct MemoryDetail<'a> {
     pub sample: Option<&'a VitalsSample>,
     pub selected: HistoryRange,
     pub shown: HistoryRange,
-    pub used: Option<&'a Series>,
+    pub used: &'a Series,
     /// The controller's meter slots, read for the stacked bar.
     pub meters: &'a Samples,
     pub largest: Option<&'a ProcessRow>,
@@ -209,24 +145,21 @@ fn usage_card<S: 'static>(data: &MemoryDetail<'_>, colors: &Palette) -> impl Vie
         .child(keyed(cache_ink, part("cache", memory.map(|m| m.cache))))
         .child(part("free", memory.map(|m| m.free)));
     let span = span_label(data.shown);
-    let chart: AnyView<S> = match data.used {
-        Some(series) => any(time_series::<S>()
-            .series(series.clone(), SeriesStyle::color(colors.cyan))
-            .domain(YDomain::percent())
-            .style(PlotStyle::Area)
-            .grid(CHART_GRID.to_vec())
-            .grid_color(colors.rule)
-            .label(Corner::BottomLeft, span)
-            .label(Corner::BottomRight, CHART_NOW)
-            .label_style(CORNER_LABEL_SIZE, colors.fg_faintest)
-            .height(CHART_HEIGHT)
-            .semantics(MEMORY_CHART_LABEL)
-            .semantic_value(percent.map_or_else(
-                || format!("no reading, last {span}"),
-                |p| format!("{} percent, last {span}", format::whole_percent(p)),
-            ))),
-        None => any(SizedBox::<S>(None, Some(f64::from(CHART_HEIGHT)))),
-    };
+    let chart = time_series::<S>()
+        .series(data.used.clone(), SeriesStyle::color(colors.cyan))
+        .domain(YDomain::percent())
+        .style(PlotStyle::Area)
+        .grid(CHART_GRID.to_vec())
+        .grid_color(colors.rule)
+        .label(Corner::BottomLeft, span)
+        .label(Corner::BottomRight, CHART_NOW)
+        .label_style(CORNER_LABEL_SIZE, colors.fg_faintest)
+        .height(CHART_HEIGHT)
+        .semantics(MEMORY_CHART_LABEL)
+        .semantic_value(percent.map_or_else(
+            || format!("no reading, last {span}"),
+            |p| format!("{} percent, last {span}", format::whole_percent(p)),
+        ));
     monitor_card(
         &CardHead {
             title: USAGE_TITLE,
@@ -331,55 +264,6 @@ pub fn largest_label(process: &ProcessRow) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::monitor::domain::entities::Memory;
-
-    fn sample(unix_ms: i64, used: u64) -> VitalsSample {
-        VitalsSample {
-            unix_ms,
-            memory: Memory {
-                total: 100,
-                used,
-                ..Memory::default()
-            },
-            ..VitalsSample::default()
-        }
-    }
-
-    fn slots(trail: &MemoryTrail) -> Vec<Option<f32>> {
-        trail
-            .series()
-            .map(|series| series.with_slots(|slots| slots.iter().collect()))
-            .unwrap_or_default()
-    }
-
-    #[test]
-    fn the_trail_keeps_one_slot_per_sample_gaps_the_missed_ones_and_starts_over() {
-        let mut trail = MemoryTrail::default();
-        assert!(trail.follow(Some(&sample(3_000, 10)), 3_000));
-        assert!(!trail.follow(Some(&sample(3_000, 10)), 3_000));
-        assert!(!trail.follow(Some(&sample(12_000, 20)), 3_000));
-        assert_eq!(slots(&trail), [Some(10.0), None, None, Some(20.0)]);
-        assert!(trail.follow(Some(&sample(15_000, 30)), 5_000));
-        assert_eq!(slots(&trail), [Some(30.0)]);
-        assert!(!trail.follow(None, 5_000));
-        assert!(trail.series().is_none());
-    }
-
-    #[test]
-    fn the_seed_goes_in_front_of_the_live_slots_in_percent() {
-        let mut trail = MemoryTrail::default();
-        trail.follow(Some(&sample(0, 50)), 3_000);
-        let series = trail.series().expect("a trail");
-        let history = VitalsHistory {
-            step_ms: 3_000,
-            series: vec![(SeriesKind::MemoryUsedFraction, vec![Some(0.25); 20])],
-            ..VitalsHistory::default()
-        };
-        seed_trail(series, &history, 3_000);
-        let seeded = slots(&trail);
-        assert_eq!(seeded.len(), series.capacity());
-        assert_eq!(seeded[seeded.len() - 2..], [Some(25.0), Some(50.0)]);
-    }
 
     #[test]
     fn the_largest_process_skips_rows_without_memory() {

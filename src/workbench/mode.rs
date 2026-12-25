@@ -2,8 +2,8 @@
 
 use crate::routes::{
     APP_SETTINGS_ROUTE, MONITOR_CPU_ROUTE, MONITOR_DISKS_ROUTE, MONITOR_MEMORY_ROUTE,
-    MONITOR_PROCESSES_ROUTE, MONITOR_ROUTE, Nav, SESSIONS_ROUTE, SETTINGS_ROUTE, TERMINAL_ROUTE,
-    THEME_CREDITS_ROUTE, THEME_ROUTE, TOKENS_ROUTE,
+    MONITOR_NETWORK_ROUTE, MONITOR_PROCESSES_ROUTE, MONITOR_ROUTE, Nav, SESSIONS_ROUTE,
+    SETTINGS_ROUTE, TERMINAL_ROUTE, THEME_CREDITS_ROUTE, THEME_ROUTE, TOKENS_ROUTE,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +24,7 @@ pub fn mode_of(path: &str) -> Option<StageMode> {
         | MONITOR_CPU_ROUTE
         | MONITOR_MEMORY_ROUTE
         | MONITOR_DISKS_ROUTE
+        | MONITOR_NETWORK_ROUTE
         | MONITOR_PROCESSES_ROUTE => Some(StageMode::Monitor),
         SETTINGS_ROUTE | APP_SETTINGS_ROUTE | TOKENS_ROUTE | THEME_ROUTE | THEME_CREDITS_ROUTE => {
             Some(StageMode::Settings)
@@ -73,6 +74,7 @@ mod tests {
             (MONITOR_CPU_ROUTE, StageMode::Monitor),
             (MONITOR_MEMORY_ROUTE, StageMode::Monitor),
             (MONITOR_DISKS_ROUTE, StageMode::Monitor),
+            (MONITOR_NETWORK_ROUTE, StageMode::Monitor),
             (MONITOR_PROCESSES_ROUTE, StageMode::Monitor),
             (SETTINGS_ROUTE, StageMode::Settings),
             (APP_SETTINGS_ROUTE, StageMode::Settings),
