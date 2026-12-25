@@ -448,7 +448,7 @@ fn the_rail_button_opens_the_drawer_and_a_scrim_tap_closes_it_over_a_live_termin
     let mut h = Harness::on_sessions(PORTRAIT_NARROW);
     h.open_terminal();
     let ui = WorkbenchUi::ensure();
-    let button = node_center_by_label(&h.root, muxr::workbench::stage::tab_bar::SHOW_RAIL_LABEL)
+    let button = node_center_by_label(&h.root, muxr::workbench::stage::tab_bar::SHOW_SIDEBAR_LABEL)
         .expect("the rail button");
     h.root
         .event(&mut h.state, &pointer(PointerPhase::Down, button));
@@ -675,7 +675,7 @@ fn a_narrow_stage_hosts_the_workbench_terminal() {
     let mut h = narrow_stage_at("/sessions");
     let _ = h.open_terminal();
     assert!(
-        h.shown("Hide key bar") && h.shown("More pane actions"),
+        h.shown("Hide key bar") && h.shown("Session and pane actions"),
         "the stage's key bar and pane menu: {:?}",
         h.labels()
     );

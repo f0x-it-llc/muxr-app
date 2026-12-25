@@ -19,6 +19,7 @@ use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for
 
 use muxr::agents::AgentStatus;
 use muxr::connection::{CAP_PANE_STREAMS, ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::sessions::di::expect_mock_sessions_repository;
 use muxr::features::settings::domain::entities::{
     PANE_GAP_MAX_PX, PANE_INSET_MAX_PX, WorkbenchPrefs,
 };
@@ -43,8 +44,10 @@ use muxr::features::terminal::presentation::term::widget::debug_mirror_shapes;
 use muxr::features::terminal::presentation::workbench_keybar::EXIT_IMMERSIVE_KEY;
 use muxr::routes::{SESSIONS_ROUTE, SETTINGS_ROUTE, app_nav};
 use muxr::ui::palette::{Palette, active_theme};
+use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
 use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
+use muxr::workbench::sidebar::view::live_model;
 use muxr::{AppState, MuxrApp};
 use peniko::{Brush, Color};
 
@@ -64,8 +67,6 @@ const DEADLINE: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_millis(1_200);
 const SESSION: &str = "zellij:dev";
 const SERVER: &str = "mock.example";
-/// Float, next pane, close pane, then the tab's rename.
-const RENAME_TAB_ROW: usize = 3;
 const CANCEL: &str = "Cancel";
 const CREATE: &str = "Create";
 const HOME_BOTTOM_INSET: f64 = 20.0;
@@ -150,7 +151,7 @@ impl Harness {
         h.settle();
         h.pump_until("the seeded workspace", |h| h.shown("4 devbox"));
         // The agents arrive on their own poll, after the tabs.
-        h.pump_until("the tab bar", |h| h.shown("Go to anything"));
+        h.pump_until("the tab bar", |h| h.shown("Go to session, tab or pane"));
         clear_verb_log_for_tests();
         h
     }
@@ -367,116 +368,342 @@ fn plus_opens_the_new_tab_dialog() {
     h.pump_until("the dialog", |h| h.shown(CREATE));
 }
 
-#[test]
-fn split_right_records_the_directed_split() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::attached(TABLET, plain());
-    h.tap_label("Split right");
-    h.expect_verb("split_pane:right");
-    h.tap_label("Split down");
-    h.expect_verb("split_pane:down");
-}
+const SEARCH: &str = "Go to session, tab or pane";
+const ACTIONS: &str = "Session and pane actions";
+const SIDEBAR_SHOWN_STAGE_X: f64 = 56.0 + 272.0;
+const STRIP_STAGE_X: f64 = 56.0;
+const PANE_ROWS: [&str; 6] = [
+    "Split right",
+    "Split down",
+    "Zoom",
+    "Float",
+    "Next pane",
+    "Close pane",
+];
 
-#[test]
-fn the_more_menu_renames_the_tab_and_offers_no_close_tab_or_rename_pane() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::attached(TABLET, plain());
-    h.tap_label("More pane actions");
-    h.pump_until("the menu", |h| h.menu_row("Rename session").is_some());
-    for wanted in [
-        "Float pane",
-        "Next pane",
-        "Close pane",
-        "Rename tab",
-        "Detach session",
-        "Rename session",
-        "Immersive",
-    ] {
-        assert!(h.menu_row(wanted).is_some(), "{wanted}");
-    }
-    for refused in ["Close tab", "Rename pane"] {
-        assert!(h.menu_row(refused).is_none(), "{refused}");
-    }
-
-    h.choose_menu_row(RENAME_TAB_ROW);
-    h.pump_until("the rename dialog", |h| h.shown(CANCEL));
-}
-
-#[test]
-fn a_read_only_credential_shows_the_tag_and_dims_the_tools() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::attached(TABLET, plain());
-    assert!(h.shown("New tab") && !h.shown("view only") && h.shown("RW"));
-
-    expect_connection_controller().is_read_only.set(true);
-    h.pump_until("the tag", |h| h.shown("VIEW ONLY"));
-    assert!(h.shown("view only"), "the tag");
-    assert!(!h.shown("New tab"), "no plus");
-    assert!(!h.shown("RW"));
-
-    h.tap_label("Split right");
-    h.tap_label("Split down");
-    h.quiet();
-    assert_eq!(
-        verb_log_for_tests(),
-        Vec::<String>::new(),
-        "dimmed tools do nothing"
-    );
-}
-
-#[test]
-fn the_crumb_shows_only_while_the_navigator_is_not_expanded() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::attached(TABLET, plain());
-    let crumb = |h: &Harness| {
-        node_labels(&h.root)
+impl Harness {
+    /// The top bar's buttons, left to right; the tab chips are `Tab` nodes and are not listed.
+    fn bar_buttons(&self, stage_x: f64) -> Vec<String> {
+        let mut found: Vec<(f64, String)> = self
+            .root
+            .semantics()
+            .nodes
             .iter()
-            .any(|l| l.starts_with(&format!("{SERVER} \u{203a} ")))
-    };
-    assert!(h.shown(NAVIGATOR_LABEL) && !crumb(&h), "expanded: no crumb");
-    assert!(h.shown("Collapse navigator"));
+            .filter(|(_, node)| node.role() == Role::Button)
+            .filter_map(|(_, node)| {
+                let b = node.bounds()?;
+                (b.x0 >= stage_x - 0.5 && b.y1 <= 44.5)
+                    .then(|| (b.x0, node.label().unwrap_or_default().to_string()))
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.into_iter().map(|(_, label)| label).collect()
+    }
 
-    h.root.event(&mut h.state, &chord("\\"));
-    h.settle();
-    assert!(!h.shown(NAVIGATOR_LABEL) && h.shown(STRIP_LABEL), "strip");
-    assert!(crumb(&h), "strip: the crumb");
-    assert!(h.shown("Show rail"));
+    /// The open menu's headers and rows in order, each row without its shortcut.
+    fn menu(&self) -> Vec<(Role, String)> {
+        let tree = self.root.semantics();
+        let Some((_, menu)) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Menu)
+        else {
+            return Vec::new();
+        };
+        menu.children()
+            .iter()
+            .filter_map(|id| tree.nodes.iter().find(|(node_id, _)| node_id == id))
+            .filter_map(|(_, node)| {
+                let label = node.label()?;
+                let label = label.split(", ").next().unwrap_or(label);
+                Some((node.role(), label.to_string()))
+            })
+            .collect()
+    }
 
-    h.root.event(&mut h.state, &chord("|"));
-    h.settle();
-    assert!(!h.shown(STRIP_LABEL), "hidden");
-    assert!(crumb(&h), "hidden: the crumb");
+    fn open_actions(&mut self) {
+        self.tap_label(ACTIONS);
+        self.pump_until("the menu", |h| h.menu_row("Immersive").is_some());
+    }
 
-    h.tap_label("Show rail");
-    assert!(
-        h.shown(NAVIGATOR_LABEL) && !crumb(&h),
-        "the rail button reopens it"
-    );
+    /// Opens the bar's menu and chooses `label`. The separator, which has no node, sits ahead
+    /// of the tab section and counts as a row of the menu.
+    fn choose_action(&mut self, label: &str) {
+        self.open_actions();
+        let rows = self.menu();
+        let at = |wanted: &str| rows.iter().position(|(_, l)| l == wanted);
+        let index = at(label).unwrap_or_else(|| panic!("no {label} in {rows:?}"));
+        let tabs = at("Rename tab")
+            .or_else(|| at("Immersive"))
+            .expect("the tail");
+        self.choose_menu_row(index + usize::from(index >= tabs));
+    }
+
+    fn hide_sidebar(&mut self) {
+        self.root.event(&mut self.state, &chord("\\"));
+        self.settle();
+    }
 }
 
 #[test]
-fn a_stage_under_720_folds_the_split_and_zoom_tools_into_the_more_menu() {
+fn the_bar_carries_its_controls_with_the_sidebar_shown_and_hidden() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    assert_eq!(
+        h.bar_buttons(SIDEBAR_SHOWN_STAGE_X),
+        ["Hide sidebar", "New tab", SEARCH, ACTIONS]
+    );
+
+    h.hide_sidebar();
+    let waiting = h
+        .bar_buttons(STRIP_STAGE_X)
+        .into_iter()
+        .find(|label| label.contains("need"))
+        .expect("the seeded agents wait");
+    let switcher = format!("Session dev on {SERVER}. Switch session");
+    assert_eq!(
+        h.bar_buttons(STRIP_STAGE_X),
+        [
+            "Show sidebar",
+            switcher.as_str(),
+            "New tab",
+            waiting.as_str(),
+            SEARCH,
+            ACTIONS
+        ]
+    );
+
+    h.tap_label("Show sidebar");
+    assert!(h.shown(NAVIGATOR_LABEL) && h.shown("Hide sidebar"));
+    h.tap_label(SEARCH);
+    assert!(WorkbenchUi::ensure().palette_open.get_untracked());
+}
+
+#[test]
+fn the_menu_lists_both_sections_and_every_row_runs_its_command() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    go_live(&mut h);
+    let ui = WorkbenchUi::ensure();
+    // The attached view, which names the pane, is published a tick after the terminal's build.
+    h.pump_for(SETTLE);
+
+    h.open_actions();
+    let rows = h.menu();
+    let headers: Vec<&str> = rows
+        .iter()
+        .filter(|(role, _)| *role == Role::Heading)
+        .map(|(_, label)| label.as_str())
+        .collect();
+    assert_eq!(headers[0], "SESSION \u{b7} dev");
+    assert!(headers[1].starts_with("PANE \u{b7} "), "{headers:?}");
+    let labels: Vec<&str> = rows
+        .iter()
+        .filter(|(role, _)| *role == Role::Button)
+        .map(|(_, label)| label.as_str())
+        .collect();
+    let mut expected = vec!["Clients", "Rename", "Detach", "Kill session"];
+    expected.extend(PANE_ROWS);
+    expected.extend(["Rename tab", "Immersive"]);
+    assert_eq!(labels, expected);
+    h.choose_menu_row(0);
+
+    h.choose_action("Clients");
+    assert!(ui.inspector_open.get_untracked());
+    ui.inspector_open.set(false);
+    h.settle();
+
+    for (row, dialog) in [
+        ("Rename", "Rename session"),
+        ("Kill session", "Kill session?"),
+        ("Rename tab", "Rename tab"),
+    ] {
+        h.choose_action(row);
+        h.pump_until(dialog, |h| h.shown(CANCEL));
+        assert!(
+            text_shown(&h, dialog),
+            "{dialog}: {:?}",
+            node_labels(&h.root)
+        );
+        h.tap_label(CANCEL);
+        h.pump_until("the dialog gone", |h| !h.shown(CANCEL));
+    }
+
+    for (row, verb) in [
+        ("Split right", "split_pane:right"),
+        ("Split down", "split_pane:down"),
+        ("Zoom", "toggle_pane_fullscreen"),
+        ("Float", "toggle_pane_floating"),
+        ("Next pane", "focus_pane"),
+        ("Close pane", "close_pane"),
+    ] {
+        clear_verb_log_for_tests();
+        h.choose_action(row);
+        h.expect_verb(verb);
+    }
+
+    h.choose_action("Immersive");
+    assert!(!h.shown(ACTIONS), "immersive hides the bar");
+    run_terminal_command(TerminalCommand::ToggleImmersive);
+    h.settle();
+    h.settle();
+
+    h.choose_action("Detach");
+    h.pump_until("the detach", |h| h.shown("detached"));
+}
+
+#[test]
+fn the_menu_and_the_plus_are_the_same_on_a_narrow_stage() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::attached(NARROW, plain());
-    for folded in ["Split right", "Split down", "Zoom pane"] {
-        assert!(!h.shown(folded), "{folded} is folded");
+    for gone in ["Split right", "Split down", "Zoom pane"] {
+        assert!(!h.shown(gone), "{gone}");
     }
-    assert!(
-        h.shown("Go to anything"),
-        "the go-to button stays, icon only"
-    );
-    h.tap_label("More pane actions");
-    h.pump_until("the menu", |h| h.menu_row("Rename session").is_some());
-    for folded in ["Split right", "Split down", "Zoom pane"] {
-        assert!(h.menu_row(folded).is_some(), "{folded} is in the menu");
-    }
-    h.choose_menu_row(0);
+    assert!(h.shown(SEARCH) && h.shown("New tab"));
+    h.choose_action("Split right");
     h.expect_verb("split_pane:right");
+}
+
+#[test]
+fn a_read_only_credential_gets_a_bar_and_menu_without_the_mutating_entries() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    assert!(h.shown("New tab") && h.shown("RW"));
+
+    expect_connection_controller().is_read_only.set(true);
+    h.pump_until("the status", |h| h.shown("VIEW ONLY"));
+    assert_eq!(
+        h.bar_buttons(SIDEBAR_SHOWN_STAGE_X),
+        ["Hide sidebar", SEARCH, ACTIONS],
+        "no plus and no badge"
+    );
+
+    h.open_actions();
+    let labels: Vec<String> = h
+        .menu()
+        .into_iter()
+        .filter(|(role, _)| *role == Role::Button)
+        .map(|(_, label)| label)
+        .collect();
+    assert_eq!(labels, ["Clients", "Detach", "Next pane", "Immersive"]);
+}
+
+#[test]
+fn a_backend_with_spaces_switches_creates_and_renames_them_from_the_bar() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached_to(HERDR, TABLET, plain());
+    let switcher = |name: &str| format!("Space {name}. Switch space");
+    assert!(h.shown(&switcher("forgekit")), "{:?}", node_labels(&h.root));
+    h.open_actions();
+    assert!(
+        h.menu_row("Kill session").is_none(),
+        "the backend refuses a kill"
+    );
+    h.choose_menu_row(0);
+
+    h.tap_label(&switcher("forgekit"));
+    h.pump_until("the spaces", |h| h.shown("Rename space"));
+    for wanted in ["quill", "zelli_mobile", "New space"] {
+        assert!(h.shown(wanted), "{wanted}: {:?}", node_labels(&h.root));
+    }
+    h.tap_label("quill");
+    h.expect_verb("switch_space:quill");
+    h.pump_until("the switch", |h| h.shown(&switcher("quill")));
+
+    for (row, title) in [("New space", "New space"), ("Rename space", "Rename space")] {
+        h.tap_label(&switcher("quill"));
+        h.pump_until("the spaces", |h| h.shown("Rename space"));
+        h.tap_label(row);
+        h.pump_until(title, |h| h.shown(CANCEL));
+        assert!(text_shown(&h, title), "{title}: {:?}", node_labels(&h.root));
+        h.tap_label(CANCEL);
+        h.pump_until("the dialog gone", |h| !h.shown(CANCEL));
+    }
+}
+
+#[test]
+fn the_session_switcher_lists_the_sidebars_sessions_and_a_row_attaches() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    h.hide_sidebar();
+    h.tap_label(&format!("Session dev on {SERVER}. Switch session"));
+
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    let entries = live_model(&source).expect("a model").sessions;
+    assert!(entries.len() > 2, "{entries:?}");
+    h.pump_until("the rows", |h| h.shown(&entries[0].name));
+    let tops: Vec<f64> = entries
+        .iter()
+        .map(|entry| {
+            node_centers_by_label(&h.root, &entry.name)
+                .last()
+                .unwrap_or_else(|| panic!("{}: {:?}", entry.name, node_labels(&h.root)))
+                .y
+        })
+        .collect();
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
+
+    let (at, other) = entries
+        .iter()
+        .enumerate()
+        .find(|(_, entry)| !entry.selected && !entry.saved)
+        .expect("another running session");
+    let row = *node_centers_by_label(&h.root, &other.name)
+        .last()
+        .expect("its row");
+    assert_eq!(row.y, tops[at]);
+    tap(&mut h.root, &mut h.state, row);
+    h.settle();
+    let wanted = other.id.clone();
+    h.pump_until("the attach", |_| {
+        debug_controller().and_then(|c| c.session_id()).as_deref() == Some(wanted.as_str())
+    });
+}
+
+#[test]
+fn the_pill_shows_only_with_the_sidebar_hidden_and_opens_the_waiting_agents() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let pill = |h: &Harness, stage_x: f64| {
+        h.bar_buttons(stage_x)
+            .into_iter()
+            .find(|label| label.contains("need"))
+    };
+    assert_eq!(pill(&h, SIDEBAR_SHOWN_STAGE_X), None, "the sidebar shows");
+
+    h.hide_sidebar();
+    let label = pill(&h, STRIP_STAGE_X).expect("the seeded agents wait");
+    let hint = "keys go straight to the pane";
+    assert!(!text_shown(&h, hint));
+    h.tap_label(&label);
+    h.pump_until("the popover", |h| text_shown(h, hint));
+}
+
+#[test]
+fn no_pill_shows_while_nothing_waits() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    h.hide_sidebar();
+    let repository = expect_mock_sessions_repository();
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    let sessions = source.sessions().controller;
+    for session in sessions.sessions.get_untracked() {
+        repository.seed_agents_for_tests(&session.id, None);
+    }
+    sessions.refresh_in_place();
+    h.pump_until("no pill", |h| {
+        !h.bar_buttons(STRIP_STAGE_X)
+            .iter()
+            .any(|label| label.contains("need"))
+    });
 }
 
 #[test]
@@ -603,11 +830,14 @@ fn immersive_hides_both_bars_and_the_rail() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::attached(TABLET, plain());
-    assert!(h.shown("Go to anything") && h.shown("RW") && h.shown(STRIP_LABEL));
+    assert!(h.shown("Go to session, tab or pane") && h.shown("RW") && h.shown(STRIP_LABEL));
     run_terminal_command(TerminalCommand::ToggleImmersive);
     h.settle();
     h.settle();
-    assert!(!h.shown("Go to anything") && !h.shown("RW"), "no bars");
+    assert!(
+        !h.shown("Go to session, tab or pane") && !h.shown("RW"),
+        "no bars"
+    );
     assert!(
         !h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL),
         "no rail"
@@ -616,7 +846,7 @@ fn immersive_hides_both_bars_and_the_rail() {
     run_terminal_command(TerminalCommand::ToggleImmersive);
     h.settle();
     h.settle();
-    assert!(h.shown("Go to anything") && h.shown("RW") && h.shown(STRIP_LABEL));
+    assert!(h.shown("Go to session, tab or pane") && h.shown("RW") && h.shown(STRIP_LABEL));
 }
 
 #[test]
@@ -654,7 +884,7 @@ fn the_columns_paint_through_the_insets_while_their_content_stays_inside_them() 
         low > 0.0 && low < TABLET.height - HOME_BOTTOM_INSET,
         "the status line sits above the inset: {low}"
     );
-    let go_to = node_centers_by_label(&h.root, "Go to anything");
+    let go_to = node_centers_by_label(&h.root, "Go to session, tab or pane");
     assert!(
         go_to.iter().all(|p| p.x < TABLET.width - TRAILING_INSET),
         "the tab bar stops short of the trailing inset"
@@ -789,7 +1019,7 @@ fn the_session_stage_draws_no_rail_mini_rail_or_kebab() {
         "no docked rail tip"
     );
     assert!(
-        h.shown("Go to anything") && h.shown("RW"),
+        h.shown("Go to session, tab or pane") && h.shown("RW"),
         "the stage bars stay"
     );
 }
@@ -803,7 +1033,7 @@ fn the_page_is_laid_out_for_the_stage_between_the_bars() {
     assert_eq!(seen.size.width, TABLET.width - 56.0 - 272.0);
     assert_eq!(
         seen.size.height,
-        TABLET.height - 40.0 - 28.0,
+        TABLET.height - 44.0 - 28.0,
         "the tab bar and the status line come off the stage height"
     );
 
@@ -1456,10 +1686,13 @@ fn the_key_bar_carries_an_exit_key_only_while_immersive() {
 
     run_terminal_command(TerminalCommand::ToggleImmersive);
     h.pump_until("the exit key", |h| h.shown(EXIT_IMMERSIVE_KEY));
-    assert!(!h.shown("Go to anything"), "immersive hides the tab bar");
+    assert!(
+        !h.shown("Go to session, tab or pane"),
+        "immersive hides the tab bar"
+    );
 
     h.tap_label(EXIT_IMMERSIVE_KEY);
-    h.pump_until("the bars", |h| h.shown("Go to anything"));
+    h.pump_until("the bars", |h| h.shown("Go to session, tab or pane"));
     assert!(!h.shown(EXIT_IMMERSIVE_KEY));
 }
 
@@ -1479,7 +1712,7 @@ fn muxr_dark_paints_the_designs_stage_tab_bar_and_navigator_fills() {
     };
     let hex = |r, g, b| [r, g, b];
     let bar_painted = scene.rounded_fills.iter().any(|(_, size, _, fill)| {
-        bytes(*fill) == hex(0x0d, 0x10, 0x16) && (size.height - 40.0).abs() < 0.5
+        bytes(*fill) == hex(0x0d, 0x10, 0x16) && (size.height - 44.0).abs() < 0.5
     });
     assert!(painted(hex(0x0c, 0x0f, 0x15), None), "the pane well");
     assert!(bar_painted, "the tab bar");
@@ -2328,7 +2561,7 @@ fn a_menu_verb_on_the_focused_mirror_moves_the_attach_there_before_the_zoom() {
     push(&mut h, &controller, vec![reset_event(IDS[1], (50, 20))]);
     with_pane_streams();
     h.settle();
-    h.tap_label("Zoom pane");
+    h.choose_action("Zoom");
     at_size(&mut h, || true);
     let shown = grids(&h);
     assert_eq!(shown.len(), 1, "{shown:?}");
@@ -2595,11 +2828,11 @@ fn the_zoom_tool_zooms_a_mirrored_tab_on_this_screen_only() {
     let before = watches();
     clear_verb_log_for_tests();
 
-    h.tap_label("Zoom pane");
+    h.choose_action("Zoom");
     at_size(&mut h, || true);
     assert_eq!(grids(&h).len(), 1, "{:?}", grids(&h));
 
-    h.tap_label("Zoom pane");
+    h.choose_action("Zoom");
     at_size(&mut h, || true);
     assert_eq!(grids(&h).len(), 3, "{:?}", grids(&h));
     assert_eq!(watches(), before);

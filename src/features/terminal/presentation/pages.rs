@@ -345,6 +345,11 @@ pub fn terminal_chrome() -> Option<TerminalChrome> {
         read_only: actions.read_only(),
         tabs: controller.tab_chips(),
         crumbs: controller.stage_crumb_labels(),
+        spaces: if controller.has_spaces() {
+            controller.spaces.get()
+        } else {
+            Vec::new()
+        },
         pane_ordinal,
         grid: controller.grid_size(),
         key_bar_visible: controller.key_bar_visible.get(),
@@ -421,6 +426,41 @@ pub fn run_terminal_command(command: TerminalCommand) -> bool {
         }
         TerminalCommand::ToggleImmersive => actions.toggle_fullscreen(),
     }
+    true
+}
+
+/// `false` when no terminal is mounted.
+pub fn switch_space(id: &str) -> bool {
+    let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) else {
+        return false;
+    };
+    let controller = Arc::clone(&actions.controller);
+    let id = id.to_string();
+    spawn_local(async move {
+        if controller.is_pane_gone() {
+            controller.revive_in_space(id).await;
+        } else {
+            controller.adopt_space(id).await;
+        }
+    });
+    true
+}
+
+/// `false` when no terminal is mounted.
+pub fn open_create_space_dialog() -> bool {
+    let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) else {
+        return false;
+    };
+    actions.open_create_space_dialog();
+    true
+}
+
+/// `false` when no terminal is mounted.
+pub fn open_rename_space_dialog(id: &str, label: &str) -> bool {
+    let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) else {
+        return false;
+    };
+    actions.open_rename_space_dialog(id, label);
     true
 }
 

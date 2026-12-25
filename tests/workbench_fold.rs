@@ -1327,7 +1327,12 @@ fn assert_empty_stage(h: &Harness, context: &str) {
     assert!(!h.reads(PANES_BUTTON), "{context}");
     assert!(!h.has_grid(), "{context}: no grid");
     assert!(debug_live_probe().is_none(), "{context}: no stream");
-    for bar in ["Escape", "More keys", "Hide key bar", "Go to anything"] {
+    for bar in [
+        "Escape",
+        "More keys",
+        "Hide key bar",
+        "Go to session, tab or pane",
+    ] {
         assert!(!h.reads(bar), "{context}: no {bar}");
     }
     assert_eq!(
@@ -1350,7 +1355,7 @@ fn a_connect_on_the_workbench_lands_on_the_empty_stage_beside_its_navigator() {
     assert_eq!(paths(), [SESSIONS_ROUTE, TERMINAL_ROUTE]);
     assert!(stack()[1].contains("session="), "{:?}", stack());
     assert!(!h.reads(EMPTY_TITLE));
-    h.pump_until("the tab bar", |h| h.shown("Go to anything"));
+    h.pump_until("the tab bar", |h| h.shown("Go to session, tab or pane"));
 }
 
 #[test]
