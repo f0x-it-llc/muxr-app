@@ -1,11 +1,11 @@
-//! One process line: name over `user · command`, cpu percent in the load tone over a hair meter,
-//! and resident memory; plus the column header above the lines.
+//! One process line: name over `user · command`, cpu percent in the load tone and resident memory;
+//! plus the cells and column titles the process table shares.
 
 use frust::authoring::text::TextOverflow;
 use frust::{CrossAxisAlignment, MainAxisAlignment, SizedBox, View, column, row, text};
 use frust_charts::{Tone, meter};
 
-use crate::features::monitor::domain::entities::{ProcessRow, ProcessSort};
+use crate::features::monitor::domain::entities::ProcessRow;
 use crate::features::monitor::presentation::format::{self, NO_READING};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
@@ -15,6 +15,7 @@ pub const CPU_HEADING: &str = "CPU%";
 pub const MEM_HEADING: &str = "MEM";
 pub(super) const CPU_COLUMN: f64 = 64.0;
 pub(super) const MEM_COLUMN: f64 = 64.0;
+const LINE_CPU_COLUMN: f64 = 48.0;
 const HAIR_THICKNESS: f32 = 3.0;
 const HAIR_LENGTH: f32 = 38.0;
 const SEPARATOR: &str = " \u{b7} ";
@@ -41,14 +42,6 @@ pub(super) fn right<S: 'static>(width: f64, child: impl View<S>) -> impl View<S>
     )
 }
 
-fn sorts_column(sort: ProcessSort, column: &str) -> bool {
-    match sort {
-        ProcessSort::Cpu => column == CPU_HEADING,
-        ProcessSort::Memory => column == MEM_HEADING,
-        ProcessSort::Pid | ProcessSort::Name => column == PROCESS_HEADING,
-    }
-}
-
 /// A column title: the sorted one in the accent, with `marker` after it when given.
 pub(super) fn heading<S: 'static>(
     label: &str,
@@ -63,19 +56,6 @@ pub(super) fn heading<S: 'static>(
         (label.to_string(), colors.fg_dim)
     };
     text(shown).style(inked(&active_theme().type_scale.label_small, ink))
-}
-
-pub fn process_header<S: 'static>(
-    sort: ProcessSort,
-    marker: Option<&str>,
-    colors: &Palette,
-) -> impl View<S> + use<S> {
-    let heading = |label: &str| heading(label, sorts_column(sort, label), marker, colors);
-    row()
-        .flex(1, heading(PROCESS_HEADING))
-        .child(right(CPU_COLUMN, heading(CPU_HEADING)))
-        .child(right(MEM_COLUMN, heading(MEM_HEADING)))
-        .cross_axis(CrossAxisAlignment::Center)
 }
 
 /// The name over one dimmed line, both cut to one line.
@@ -142,15 +122,20 @@ pub fn process_row<S: 'static>(
     tone: &Tone,
     colors: &Palette,
 ) -> impl View<S> + use<S> {
+    let cpu = row_data.cpu_percent;
+    let load = text(format!("{cpu:.1}")).style(inked(
+        &active_theme().type_scale.label_large,
+        tone.color_at(cpu),
+    ));
     row()
         .flex(
             1,
             name_cell(&row_data.name, process_subtitle(row_data), colors),
         )
-        .child(cpu_cell(row_data, tone, colors))
+        .child(right(LINE_CPU_COLUMN, load))
         .child(memory_cell(row_data, colors))
         .gap(spacing::SM)
-        .cross_axis(CrossAxisAlignment::Start)
+        .cross_axis(CrossAxisAlignment::Center)
 }
 
 #[cfg(test)]
@@ -172,14 +157,5 @@ mod tests {
         process.memory_bytes = None;
         assert_eq!(process_subtitle(&process), "ed");
         assert_eq!(process_memory(&process), NO_READING);
-    }
-
-    #[test]
-    fn each_sort_accents_its_own_column() {
-        assert!(sorts_column(ProcessSort::Cpu, CPU_HEADING));
-        assert!(sorts_column(ProcessSort::Memory, MEM_HEADING));
-        assert!(sorts_column(ProcessSort::Pid, PROCESS_HEADING));
-        assert!(sorts_column(ProcessSort::Name, PROCESS_HEADING));
-        assert!(!sorts_column(ProcessSort::Name, CPU_HEADING));
     }
 }

@@ -240,16 +240,6 @@ pub fn age(elapsed_s: i64) -> String {
     uptime_label(Duration::from_secs(u64::try_from(elapsed_s).unwrap_or(0)))
 }
 
-/// `HH:MM · <age> ago`.
-pub fn started(start_unix_s: i64, now_ms: i64, offset_s: i64) -> String {
-    let elapsed = (now_ms / 1_000).saturating_sub(start_unix_s);
-    format!(
-        "{} \u{b7} {} ago",
-        clock(start_unix_s, offset_s),
-        age(elapsed)
-    )
-}
-
 /// Accumulated cpu time in its two largest units.
 pub fn cpu_time(ms: u64) -> String {
     let secs = ms / 1_000;
@@ -336,19 +326,13 @@ mod tests {
     }
 
     #[test]
-    fn a_start_reads_as_its_clock_and_its_age() {
+    fn a_start_reads_as_its_clock_and_an_age_in_two_units() {
         let start = 1_790_000_000 - 1_790_000_000 % 86_400 + 14 * 3_600 + 2 * 60;
         assert_eq!(clock(start, 0), "14:02");
         assert_eq!(clock(start, 3_600), "15:02");
         assert_eq!(clock(start, -15 * 3_600), "23:02");
-        assert_eq!(
-            started(start, (start + 14 * 60) * 1_000, 0),
-            "14:02 \u{b7} 14m ago"
-        );
-        assert_eq!(started(start, start * 1_000, 0), "14:02 \u{b7} <1m ago");
         assert_eq!(age(-5), "<1m");
         assert_eq!(age(3 * 86_400 + 2 * 3_600), "3d 2h");
-        let _ = started(i64::MIN, i64::MAX, i64::MAX);
     }
 
     #[test]

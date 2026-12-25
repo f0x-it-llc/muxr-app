@@ -268,7 +268,7 @@ fn action_bar<S: 'static>(
         let (on_signal, target) = (Rc::clone(&taps.on_signal), process.clone());
         let send: Rc<dyn Fn(ProcessSignal)> = Rc::new(move |signal| on_signal(signal, &target));
         for signal in SIGNALS {
-            bar = bar.child(signal_button(signal, ButtonStyle::Danger, data.busy, &send));
+            bar = bar.child(signal_button(signal, data.busy, &send));
         }
     }
     container(Padding(
