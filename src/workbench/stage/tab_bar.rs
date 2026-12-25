@@ -50,6 +50,7 @@ pub const MENU_RENAME: &str = "Rename";
 pub const MENU_DETACH: &str = "Detach";
 pub const MENU_KILL: &str = "Kill session";
 pub const MENU_RENAME_TAB: &str = "Rename tab";
+pub const MENU_KEY_BAR: &str = "Key bar";
 const BAR_HEIGHT: f64 = 44.0;
 const TOOL_BOX: f64 = 44.0;
 const TOOL_MARK: f64 = 17.0;
@@ -438,6 +439,7 @@ pub fn menu_entries(
     rows.push((None, menu_separator()));
     rows.extend(entry(CommandId::RenameTab, MENU_RENAME_TAB, false));
     rows.extend(entry(CommandId::Immersive, "Immersive", false));
+    rows.extend(entry(CommandId::ToggleKeyBar, MENU_KEY_BAR, false));
     rows
 }
 

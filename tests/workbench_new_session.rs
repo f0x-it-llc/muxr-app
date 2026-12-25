@@ -401,8 +401,7 @@ fn the_inspector_attaches_view_only() {
 
     h.lands_on("tmux:ops");
     assert!(debug_controller().is_some_and(|c| c.is_view_only()));
-    h.wait_for("VIEW ONLY");
-    assert!(!h.shown("RW"));
+    h.wait_for("View only");
 }
 
 #[test]
@@ -416,8 +415,8 @@ fn a_normal_attach_stays_read_write() {
     h.lands_on("zellij:dev");
 
     assert!(debug_controller().is_some_and(|c| !c.is_view_only()));
-    h.wait_for("RW");
-    assert!(!h.shown("VIEW ONLY"));
+    h.wait_for("Session and pane actions");
+    assert!(!h.shown("View only"));
 }
 
 /// A tap on the stage's grid, with the mutating tools tried, then what the attach did about it.
@@ -461,7 +460,7 @@ fn a_view_only_attach_sends_no_input_and_leaves_the_mutating_tools_dead() {
 
     h.push("/terminal?session=tmux:ops&view=only");
     h.lands_on("tmux:ops");
-    h.wait_for("VIEW ONLY");
+    h.wait_for("View only");
     assert!(
         !h.shown("New tab"),
         "no plus, as for a read-only credential"
@@ -490,7 +489,7 @@ fn a_normal_attach_raises_the_keyboard_and_keeps_the_tools_live() {
 
     h.push("/terminal?session=tmux:ops");
     h.lands_on("tmux:ops");
-    h.wait_for("RW");
+    h.wait_for("Session and pane actions");
     assert!(h.shown("New tab"));
 
     let keyboard = tap_grid_and_try_tools(&mut h);

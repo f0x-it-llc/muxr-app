@@ -3049,7 +3049,7 @@ fn a_read_only_rail_floats_nothing() {
 }
 
 /// The workbench's key bar over a grid, mounted the way the page does: the bar under the grid in
-/// one column, its visibility from the status line's toggle and the window's keyboard inset.
+/// one column, its visibility from the user's toggle and the window's keyboard inset.
 struct WbScreen {
     seam: InputSeam,
     emulator: SharedEmulator,
