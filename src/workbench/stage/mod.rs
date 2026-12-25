@@ -4,14 +4,9 @@
 pub mod page_bar;
 pub mod tab_bar;
 
-use std::cell::Cell;
 use std::rc::Rc;
 
-use frust::authoring::{
-    BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
-    PaintCtx, PaintScene, Point, Rect, SemanticsCtx, Size, Widget, build_child, rebuild_child,
-    route_event_single, teardown_child,
-};
+use frust::authoring::Rect;
 use frust::{AnyView, Get, GetUntracked, NavigatorController, SizedBox, View, any, container};
 
 use crate::AppState;
@@ -19,6 +14,7 @@ use crate::connection::{CAP_PANE_STREAMS, host_of};
 use crate::features::settings::domain::entities::{RailState, WorkbenchPrefs};
 use crate::features::terminal::di::{TerminalChrome, terminal_chrome};
 use crate::routes::Nav;
+pub(super) use crate::ui::anchor::AnchorProbe;
 use crate::ui::palette::Palette;
 
 use super::commands::Runner;
@@ -26,9 +22,8 @@ use super::mode::StageMode;
 use super::navigator::source::NavigatorSource;
 use super::state::TAB_BAR_HEIGHT;
 
-/// The mounted terminal's chrome while the stage shows the session. Tracked: a terminal mounting
-/// or leaving wakes the reader through the navigator's attached view, the rest through the
-/// terminal's own signals.
+/// The mounted terminal's chrome while the stage shows the session. Tracked: mounting and leaving
+/// wake the reader through the navigator's attached view, the rest through the terminal's signals.
 pub fn session_chrome(mode: Option<StageMode>) -> Option<TerminalChrome> {
     if mode != Some(StageMode::Session) {
         return None;
@@ -47,8 +42,7 @@ pub fn server_label(source: &NavigatorSource) -> String {
     }
 }
 
-/// The attached tab's pane count while the stage mirrors its panes: a pane-attached session, a
-/// server with pane streams and the preference on. `None` otherwise.
+/// The attached tab's pane count while the stage mirrors its panes; `None` otherwise.
 pub fn mirrored_panes(pane_attached: bool, prefs: WorkbenchPrefs) -> Option<usize> {
     if !(pane_attached && prefs.enabled && prefs.show_all_panes) {
         return None;
@@ -70,7 +64,6 @@ pub struct StageEnv<'a> {
     pub nav: &'a Nav,
     pub runner: &'a Rc<Runner>,
     pub colors: &'a Palette,
-    /// The rail state of the window's current orientation.
     pub rail: RailState,
     pub server: &'a str,
     pub inner: &'a NavigatorController<AppState>,
@@ -87,7 +80,6 @@ fn none() -> AnyView<AppState> {
     any(SizedBox::<AppState>(Some(0.0), Some(0.0)))
 }
 
-/// A bar of exactly `height`, filled with `fill` across the stage.
 fn banded(
     height: f64,
     fill: frust::authoring::Color,
@@ -117,64 +109,4 @@ pub fn bars(
         env.colors.bar,
         tab_bar::tab_bar(env, chrome),
     )
-}
-
-/// A Glyph menu anchors in window space, and only paint learns where a widget landed.
-pub(super) struct AnchorProbe<V> {
-    pub child: V,
-    pub anchor: Rc<Cell<Rect>>,
-}
-
-pub(super) struct AnchorProbeWidget {
-    child: ChildPod,
-    anchor: Rc<Cell<Rect>>,
-}
-
-impl<State: 'static, V: View<State>> View<State> for AnchorProbe<V> {
-    type Element = AnchorProbeWidget;
-
-    fn build(&self, ctx: &mut BuildCtx<'_>) -> AnchorProbeWidget {
-        AnchorProbeWidget {
-            child: build_child(&self.child, ctx),
-            anchor: Rc::clone(&self.anchor),
-        }
-    }
-
-    fn rebuild(
-        &self,
-        prev: &Self,
-        element: &mut AnchorProbeWidget,
-        ctx: &mut BuildCtx<'_>,
-    ) -> ChangeFlags {
-        // A press can land before the next paint: carry the last rect over.
-        self.anchor.set(element.anchor.get());
-        element.anchor = Rc::clone(&self.anchor);
-        rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
-    }
-
-    fn teardown(&self, element: &mut AnchorProbeWidget, ctx: &mut BuildCtx<'_>) {
-        teardown_child(&self.child, &mut element.child, ctx);
-    }
-}
-
-impl Widget for AnchorProbeWidget {
-    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let size = self.child.layout_child(ctx, bc);
-        self.child.set_origin(Point::ZERO);
-        size
-    }
-
-    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
-        self.anchor
-            .set(Rect::from_origin_size(ctx.origin(), self.child.size()));
-        self.child.paint_child(ctx, scene);
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        route_event_single(&mut self.child, ctx, event)
-    }
-
-    fn semantics(&self, ctx: &mut SemanticsCtx) {
-        self.child.semantics_child(ctx);
-    }
 }
