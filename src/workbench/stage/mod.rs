@@ -25,9 +25,6 @@ use super::mode::StageMode;
 use super::navigator::source::NavigatorSource;
 use super::state::TAB_BAR_HEIGHT;
 
-/// Corner radius of the workbench's bar controls (design: 7).
-pub const CONTROL_RADIUS: f64 = 7.0;
-
 /// The mounted terminal's chrome while the stage shows the session. Tracked: a terminal mounting
 /// or leaving wakes the reader through the navigator's attached view, the rest through the
 /// terminal's own signals.

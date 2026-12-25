@@ -1,12 +1,12 @@
 //! The new-session dialog's multiplexer choice and the view-only attach, through the whole app at
 //! tablet size over the mocks: the map header and sidebar offer the choice, and
-//! `attach view only` reaches the terminal as a watcher.
+//! `Attach view only` reaches the terminal as a watcher.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use frust::authoring::Role;
-use frust::{AnyView, Component, GetUntracked, PopResult, Set, Update};
+use frust::{AnyView, Component, GetUntracked, PopResult, Update};
 use frust_core::RenderRoot;
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
@@ -24,7 +24,9 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
 };
 use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
 use muxr::routes::app_nav;
-use muxr::workbench::inspector::VIEW_ONLY_LABEL;
+use muxr::workbench::session_info::{
+    InfoAnchor, RENAME_LABEL, SESSION_INFO_LABEL, VIEW_ONLY_LABEL,
+};
 use muxr::workbench::shell::WorkbenchUi;
 use muxr::{AppState, MuxrApp};
 
@@ -375,25 +377,20 @@ fn view_only_attach_needs_the_capability() {
     let _ambient = setup();
     let mut h = Harness::new(TABLET);
 
-    WorkbenchUi::ensure()
-        .inspected
-        .set(Some("tmux:ops".to_string()));
-    WorkbenchUi::ensure().inspector_open.set(true);
+    WorkbenchUi::ensure().open_session_info("tmux:ops".to_string(), InfoAnchor::Corner);
     h.settle();
-    h.wait_for("clients \u{b7} 1");
+    h.wait_for(SESSION_INFO_LABEL);
+    h.wait_for(RENAME_LABEL);
     assert!(!h.shown(VIEW_ONLY_LABEL));
 }
 
 #[test]
-fn the_inspector_attaches_view_only() {
+fn the_session_info_popover_attaches_view_only() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::new(TABLET);
     h.allow_view_only();
-    WorkbenchUi::ensure()
-        .inspected
-        .set(Some("tmux:ops".to_string()));
-    WorkbenchUi::ensure().inspector_open.set(true);
+    WorkbenchUi::ensure().open_session_info("tmux:ops".to_string(), InfoAnchor::Corner);
     h.settle();
     h.wait_for(VIEW_ONLY_LABEL);
 

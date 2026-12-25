@@ -59,6 +59,7 @@ use muxr::ui::topbar::BACK_LABEL;
 use muxr::workbench::mode::{self, StageMode};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
+use muxr::workbench::session_info::{InfoAnchor, SESSION_INFO_LABEL};
 use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
 
@@ -707,7 +708,7 @@ fn monitor_and_app_settings_cross_the_line_both_ways() {
 }
 
 #[test]
-fn an_open_palette_closes_and_an_inspector_becomes_the_info_sheet() {
+fn an_open_palette_closes_and_a_popover_becomes_the_info_sheet() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions"]);
@@ -722,21 +723,19 @@ fn an_open_palette_closes_and_an_inspector_becomes_the_info_sheet() {
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
 
     h.resize(TABLET);
-    let source = NavigatorSource::current().expect("the frame owns a source");
-    source
-        .sessions()
-        .controller
-        .select_and_refresh_agents(SESSION);
-    h.pump_for(Duration::from_millis(200));
-    ui.inspector_open.set(true);
+    ui.open_session_info(SESSION.to_string(), InfoAnchor::Corner);
     h.settle();
+    h.pump_until("the popover", |h| h.shown(SESSION_INFO_LABEL));
     assert!(!h.shown(INFO_SHEET_MARK) && !h.shows_value(INFO_SHEET_MARK));
 
     h.resize(PHONE);
     h.pump_until("the session info sheet", |h| {
         h.shown(INFO_SHEET_MARK) || h.shows_value(INFO_SHEET_MARK)
     });
-    assert!(!ui.inspector_open.get_untracked(), "the flag cleared");
+    assert!(
+        ui.session_info.get_untracked().is_none(),
+        "the popover closed"
+    );
     assert!(!take_info_sheet_reopen(), "taken once");
     h.pump_for(Duration::from_millis(500));
     let sheets = node_labels(&h.root)
@@ -750,19 +749,21 @@ fn an_open_palette_closes_and_an_inspector_becomes_the_info_sheet() {
 }
 
 #[test]
-fn a_pending_sheet_becomes_the_docked_flag_again_on_the_way_back() {
+fn a_pending_sheet_becomes_the_popover_again_on_the_way_back() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions"]);
     let ui = WorkbenchUi::ensure();
 
-    ui.inspector_open.set(true);
+    ui.open_session_info(SESSION.to_string(), InfoAnchor::Corner);
     h.settle();
     // Over a page that never opens it (the terminal's own sheet is not the info sheet).
     h.resize(PHONE);
     request_info_sheet_reopen();
     h.resize(TABLET);
-    assert!(ui.inspector_open.get_untracked(), "docked again");
+    h.pump_until("the popover", |h| h.shown(SESSION_INFO_LABEL));
+    let request = ui.session_info.get_untracked().expect("wanted again");
+    assert_eq!(request.session, SESSION);
     assert!(!take_info_sheet_reopen());
 }
 
@@ -898,21 +899,28 @@ fn open_phone_info_sheet_of(h: &mut Harness, name: &str) {
 }
 
 #[test]
-fn an_info_sheet_open_at_compact_closes_into_the_docked_flag_on_unfold() {
+fn an_info_sheet_open_at_compact_closes_into_the_popover_on_unfold() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(PHONE, &["/sessions"]);
     let ui = WorkbenchUi::ensure();
     let outer = app_nav().outer_generation_for_tests();
-    assert!(!ui.inspector_open.get_untracked());
+    assert!(ui.session_info.get_untracked().is_none());
 
     open_phone_info_sheet(&mut h);
     assert_eq!(info_sheets(&h), 1, "the sheet is open");
+    // The sheet publishes no session id, so the hand-over reads the list's selection.
+    page_controller().select_and_refresh_agents(SESSION);
 
     h.resize(TABLET);
     h.pump_for(Duration::from_millis(500));
     assert_eq!(info_sheets(&h), 0, "the sheet is gone");
-    assert!(ui.inspector_open.get_untracked(), "the inspector took over");
+    h.pump_until("the popover", |h| h.shown(SESSION_INFO_LABEL));
+    let request = ui
+        .session_info
+        .get_untracked()
+        .expect("the popover took over");
+    assert_eq!(request.session, SESSION);
     assert!(app_nav().on_sessions(), "nothing navigated");
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
 }
@@ -1032,32 +1040,29 @@ fn a_rename_confirmed_after_an_unfold_touches_no_disposed_page() {
 }
 
 #[test]
-fn a_tablet_inspector_round_trip_opens_the_sheet_once_and_closes_it_again() {
+fn a_tablet_popover_round_trip_opens_the_sheet_once_and_closes_it_again() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions"]);
     let ui = WorkbenchUi::ensure();
     let outer = app_nav().outer_generation_for_tests();
 
-    let source = NavigatorSource::current().expect("the frame owns a source");
-    source
-        .sessions()
-        .controller
-        .select_and_refresh_agents(SESSION);
-    h.pump_for(Duration::from_millis(200));
-    ui.inspector_open.set(true);
+    ui.open_session_info(SESSION.to_string(), InfoAnchor::Corner);
     h.settle();
+    h.pump_until("the popover", |h| h.shown(SESSION_INFO_LABEL));
 
     h.resize(PHONE);
     h.pump_until("the session info sheet", |h| info_sheets(h) > 0);
     h.pump_for(Duration::from_millis(500));
     assert_eq!(info_sheets(&h), 1, "the sheet opened once");
-    assert!(!ui.inspector_open.get_untracked());
+    assert!(ui.session_info.get_untracked().is_none());
 
     h.resize(TABLET);
     h.pump_for(Duration::from_millis(500));
     assert_eq!(info_sheets(&h), 0, "the sheet closed");
-    assert!(ui.inspector_open.get_untracked(), "the flag is set again");
+    h.pump_until("the popover", |h| h.shown(SESSION_INFO_LABEL));
+    let request = ui.session_info.get_untracked().expect("wanted again");
+    assert_eq!(request.session, SESSION);
     assert!(!take_info_sheet_reopen());
     assert!(app_nav().on_sessions(), "nothing navigated");
     assert_eq!(app_nav().outer_generation_for_tests(), outer);

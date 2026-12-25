@@ -33,6 +33,7 @@ use muxr::features::terminal::presentation::workbench_keybar::BAR_HEIGHT;
 use muxr::responsive::{Responsive, SizeClass, WidthBand};
 use muxr::routes::app_nav;
 use muxr::workbench::presentation::workbench_prefs_handle;
+use muxr::workbench::session_info::{InfoAnchor, SESSION_INFO_LABEL};
 use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
 use muxr::workbench::state::stage_metrics;
 use muxr::{AppState, MuxrApp};
@@ -353,6 +354,23 @@ fn the_terminal_only_view_takes_the_whole_window_in_both_orientations() {
             "{size:?}: the tab bar is back"
         );
     }
+}
+
+#[test]
+fn the_stage_keeps_its_width_under_the_session_info_popover() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
+    h.open_terminal();
+    h.pump_for(Duration::from_millis(400));
+    let before = debug_page_metrics().expect("the page built").size;
+
+    WorkbenchUi::ensure().open_session_info("zellij:dev".to_string(), InfoAnchor::Corner);
+    h.pump_until("the popover", |h| h.shown(SESSION_INFO_LABEL));
+    h.pump_for(Duration::from_millis(400));
+
+    let under = debug_page_metrics().expect("the page built").size;
+    assert_eq!(under, before);
 }
 
 #[test]

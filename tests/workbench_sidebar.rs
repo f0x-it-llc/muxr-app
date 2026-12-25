@@ -46,6 +46,7 @@ use muxr::features::terminal::presentation::pages::{
 };
 use muxr::routes::app_nav;
 use muxr::workbench::navigator::source::NavigatorSource;
+use muxr::workbench::session_info::InfoAnchor;
 use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
 use muxr::workbench::sidebar::model::{SidebarInputs, SidebarModel};
 use muxr::workbench::sidebar::view::{
@@ -1190,7 +1191,7 @@ fn attaching_a_second_session_leaves_one_terminal_publishing_the_attached_view()
 }
 
 #[test]
-fn a_long_press_on_a_row_opens_the_inspector_on_that_session() {
+fn a_long_press_on_a_row_opens_its_session_info_beside_it() {
     let _g = serial();
     let _ambient = setup();
     let mut h = App::on_sessions(true);
@@ -1200,11 +1201,13 @@ fn a_long_press_on_a_row_opens_the_inspector_on_that_session() {
     h.settle();
 
     let ui = WorkbenchUi::ensure();
-    assert_eq!(
-        ui.inspected.get_untracked().as_deref(),
-        Some(SEEDED_TMUX_ID)
+    let request = ui.session_info.get_untracked().expect("a request");
+    assert_eq!(request.session, SEEDED_TMUX_ID);
+    assert!(
+        matches!(request.anchor, InfoAnchor::Row(row) if row.contains(at)),
+        "{:?} against {at:?}",
+        request.anchor
     );
-    assert!(ui.inspector_open.get_untracked());
     assert!(app_nav().on_sessions(), "and attaches nothing");
 }
 

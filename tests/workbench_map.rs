@@ -20,15 +20,8 @@ use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::servers::di::{expect_servers_controller, use_last_seen};
 use muxr::features::servers::domain::entities::SessionGlimpse;
-use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_HERDR_ID;
-use muxr::features::sessions::di::expect_mock_sessions_repository;
-use muxr::features::sessions::domain::repositories::SessionsRepository;
 use muxr::routes::app_nav;
-use muxr::workbench::inspector::{CLOSE_LABEL, INSPECTOR_LABEL, INSPECTOR_WIDTH};
 use muxr::workbench::map::view::{SERVER_FILTER_LABEL, canvas_transform_for_tests};
-use muxr::workbench::navigator::model::AttachedView;
-use muxr::workbench::navigator::source::NavigatorSource;
-use muxr::workbench::shell::WorkbenchUi;
 use muxr::{AppState, MuxrApp};
 use zeroize::Zeroizing;
 
@@ -45,9 +38,6 @@ const PARK_FRAME_CAP: usize = 600;
 const TOKEN: &str = "t0ken-s3cr3t";
 const SESSION: &str = "zellij:dev";
 const DEVBOX_TITLE: &str = "ed@devbox: ~";
-/// The tab bar's info button name, which the map's button shares.
-const INFO_BUTTON: &str = "Inspector";
-const NOTHING_TO_INSPECT: &str = "No session to inspect. Attach one, or pick Info on a row.";
 
 const A: (&str, &str) = ("mock.example", "mock.example:7777");
 const B: (&str, &str) = ("bravo.example", "bravo.example:50051");
@@ -676,147 +666,13 @@ fn with_the_preference_off_sessions_keeps_its_master_detail() {
     assert!(!h.has("Zoom in"), "{:?}", h.labels());
 }
 
-/// The session the panel's feed has the agents fetched for.
-fn agents_of() -> Option<String> {
-    NavigatorSource::current()?
-        .sessions()
-        .controller
-        .agents_of
-        .get_untracked()
-}
-
-fn listed_ids() -> Vec<String> {
-    NavigatorSource::current()
-        .expect("a mounted frame")
-        .sessions()
-        .controller
-        .sessions
-        .get_untracked()
-        .iter()
-        .map(|session| session.id.clone())
-        .collect()
-}
-
-/// Kills the seeded sessions ahead of `keep` (all of them for `None`) and waits for the list.
-fn kill_up_to(h: &mut Harness, keep: Option<&str>) {
-    let repository = expect_mock_sessions_repository();
-    let doomed: Vec<String> = repository
-        .snapshot()
-        .into_iter()
-        .map(|session| session.id)
-        .take_while(|id| Some(id.as_str()) != keep)
-        .collect();
-    for id in &doomed {
-        let (repository, id) = (Arc::clone(&repository), id.clone());
-        spawn_local(async move {
-            repository.kill_session(id).await.expect("a seeded session");
-        });
+#[test]
+fn the_map_has_no_info_button() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = on_the_map();
+    assert!(h.has("Zoom in"), "{:?}", h.labels());
+    for gone in ["Inspector", "Session info"] {
+        assert!(!h.has(gone), "{gone}: {:?}", h.labels());
     }
-    h.pump_until(|_| {
-        !repository
-            .snapshot()
-            .iter()
-            .any(|session| doomed.contains(&session.id))
-    });
-    NavigatorSource::current()
-        .expect("a mounted frame")
-        .sessions()
-        .controller
-        .refresh_in_place();
-    h.pump_until(|_| !listed_ids().iter().any(|id| doomed.contains(id)));
-    h.settle();
-    h.park();
-}
-
-fn info_button_x(h: &Harness) -> f64 {
-    node_center_by_label(&h.root, INFO_BUTTON)
-        .unwrap_or_else(|| panic!("no info button in {:?}", h.labels()))
-        .x
-}
-
-#[test]
-fn the_info_button_docks_the_panel_on_the_first_session_and_closes_it_again() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = on_the_map();
-    // The herdr session is the one with seeded agents, so make it the first listed.
-    kill_up_to(&mut h, Some(SEEDED_HERDR_ID));
-    assert_eq!(
-        listed_ids().first().map(String::as_str),
-        Some(SEEDED_HERDR_ID)
-    );
-    assert!(!h.has(INSPECTOR_LABEL));
-    let closed_at = info_button_x(&h);
-
-    h.tap_label(INFO_BUTTON);
-    // The count comes with the list; the rows only once the fetch for this session answers.
-    h.pump_until(|h| h.has("reviewer"));
-    h.park();
-
-    assert!(h.has(INSPECTOR_LABEL), "{:?}", h.labels());
-    assert_eq!(
-        WorkbenchUi::ensure().inspected.get_untracked().as_deref(),
-        Some(SEEDED_HERDR_ID)
-    );
-    assert_eq!(agents_of().as_deref(), Some(SEEDED_HERDR_ID));
-    for agent in ["reviewer", "planner", "scout", "notes"] {
-        assert!(h.has(agent), "{agent}: {:?}", h.labels());
-    }
-    assert!(h.has(CLOSE_LABEL));
-    assert!(
-        info_button_x(&h) < LANDSCAPE.width - INSPECTOR_WIDTH,
-        "the map makes room for the panel"
-    );
-    let before = canvas_transform_for_tests().expect("canvas").offset;
-    h.pan(Point::new(700.0, 700.0), Point::new(600.0, 600.0));
-    assert_ne!(canvas_transform_for_tests().expect("canvas").offset, before);
-    h.tap_label("Zoom in");
-    assert!(h.has_value("80%"), "{:?}", node_values(&h.root));
-
-    h.tap_label(INFO_BUTTON);
-    h.pump_until(|h| !h.has(INSPECTOR_LABEL) && info_button_x(h) == closed_at);
-    assert!(!WorkbenchUi::ensure().inspector_open.get_untracked());
-}
-
-#[test]
-fn the_panel_opened_from_the_map_shows_the_attached_session() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = on_the_map();
-    // Leaving the terminal's page withdraws its attach; publish one as a mounted terminal does.
-    let source = NavigatorSource::current().expect("a mounted frame");
-    source.follow_attached(Some(AttachedView {
-        session_id: SEEDED_HERDR_ID.to_string(),
-        tabs: Vec::new(),
-    }));
-    h.settle();
-    h.park();
-    assert_ne!(
-        listed_ids().first().map(String::as_str),
-        Some(SEEDED_HERDR_ID)
-    );
-
-    h.tap_label(INFO_BUTTON);
-    h.pump_until(|h| h.has("reviewer"));
-
-    assert_eq!(WorkbenchUi::ensure().inspected.get_untracked(), None);
-    assert_eq!(agents_of().as_deref(), Some(SEEDED_HERDR_ID));
-}
-
-#[test]
-fn with_no_sessions_the_info_button_shows_the_empty_panel() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = on_the_map();
-    kill_up_to(&mut h, None);
-    assert!(listed_ids().is_empty(), "{:?}", listed_ids());
-
-    h.tap_label(INFO_BUTTON);
-    h.pump_until(|h| h.has(INSPECTOR_LABEL));
-
-    assert!(
-        h.has(NOTHING_TO_INSPECT) || h.has_value(NOTHING_TO_INSPECT),
-        "{:?}",
-        h.labels()
-    );
 }

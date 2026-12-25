@@ -4,13 +4,13 @@
 
 pub mod commands;
 pub mod icons;
-pub mod inspector;
 pub mod map;
 pub mod mode;
 pub mod navigator;
 pub mod presentation;
 pub mod rail;
 pub mod server_menu;
+pub mod session_info;
 pub mod shell;
 pub mod sidebar;
 pub mod stage;

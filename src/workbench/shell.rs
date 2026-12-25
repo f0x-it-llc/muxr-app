@@ -30,7 +30,7 @@ use crate::features::monitor::di::{
 use crate::features::servers::di::{ServersSwitcherController, expect_servers_controller};
 use crate::features::sessions::di::{
     NavigatorActions, all_agents_opener, close_info_sheet, request_info_sheet_reopen,
-    take_info_sheet_reopen,
+    shell_sessions, take_info_sheet_reopen,
 };
 use crate::features::sessions::domain::entities::SessionClient;
 use crate::features::settings::di::expect_preferences_repository;
@@ -43,13 +43,13 @@ use crate::ui::palette::{Palette, active_theme};
 use crate::ui::popover::show_popover;
 
 use super::commands::{COMMANDS, CommandId, Group, Runner};
-use super::inspector::{InspectorEnv, InspectorFeed, InspectorSync, dock, inspector_host};
 use super::mode::{StageMode, mode_of};
 use super::navigator::source::NavigatorSource;
 use super::presentation::workbench_prefs_handle;
 use super::rail::{
     self, OverlayEnv, animated_column, back_host, overlay_frame, rail_column, with_exit_row,
 };
+use super::session_info::{InfoAnchor, InfoEnv, InfoRequest, SessionInfoSync, session_info_host};
 use super::sidebar::model::SidebarModel;
 use super::sidebar::view::{SidebarActions, live_actions, live_model, sidebar, sidebar_pending};
 use super::stage::{OpenAnchored, StageEnv, bars, server_label, session_chrome};
@@ -62,18 +62,14 @@ use super::switcher::view::{PaletteSync, palette_host};
 pub const SIDEBAR_LABEL: &str = "Sidebar";
 
 /// What the commands that open a later surface ask for. The palette renders from `palette_open`;
-/// the inspector reads the rest.
+/// the session-info popover reads the rest.
 #[derive(Clone, Copy)]
 pub struct WorkbenchUi {
     pub palette_open: RwSignal<bool>,
-    pub inspector_open: RwSignal<bool>,
-    /// The panel is docked over the frame's trailing edge, not closed or a side sheet: the map
-    /// keeps that width clear.
-    pub inspector_docked: RwSignal<bool>,
-    /// The session a sidebar row chose for the inspector; `None` follows the attached one.
-    pub inspected: RwSignal<Option<String>>,
+    /// The session-info popover that is open, or wanted.
+    pub session_info: RwSignal<Option<InfoRequest>>,
     /// The attaches the server last listed, with the session they belong to.
-    pub inspector_clients: RwSignal<Option<(String, Vec<SessionClient>)>>,
+    pub session_clients: RwSignal<Option<(String, Vec<SessionClient>)>>,
     /// Bumped once each time the mounted terminal loses its pane: the sidebar comes out to pick
     /// another.
     pub reveal_navigator_requests: RwSignal<u64>,
@@ -101,7 +97,7 @@ pub struct WorkbenchUi {
     last_arrangement: RwSignal<Option<(u64, Arrangement)>>,
 }
 
-/// The sheet a docked Tablet panel becomes on Compact.
+/// The sheet a transient Tablet surface becomes on Compact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SheetKind {
     SessionInfo,
@@ -130,10 +126,8 @@ impl WorkbenchUi {
             }
             let ui = in_root_owner(|| WorkbenchUi {
                 palette_open: RwSignal::new(false),
-                inspector_open: RwSignal::new(false),
-                inspector_docked: RwSignal::new(false),
-                inspected: RwSignal::new(None),
-                inspector_clients: RwSignal::new(None),
+                session_info: RwSignal::new(None),
+                session_clients: RwSignal::new(None),
                 reveal_navigator_requests: RwSignal::new(0),
                 pane_gone_seen: RwSignal::new(false),
                 overlay_open: RwSignal::new(false),
@@ -193,8 +187,14 @@ impl WorkbenchUi {
                 if self.palette_open.get_untracked() {
                     self.palette_open.set(false);
                 }
-                if self.inspector_open.get_untracked() {
-                    self.inspector_open.set(false);
+                if let Some(request) = self.session_info.get_untracked() {
+                    self.session_info.set(None);
+                    // The phone's sheet opens on the selected session.
+                    if let Some(sessions) = shell_sessions() {
+                        sessions
+                            .controller
+                            .select_and_refresh_agents(&request.session);
+                    }
                     request_info_sheet_reopen();
                 }
                 // The docked process inspector becomes the process sheet on the phone page.
@@ -205,14 +205,15 @@ impl WorkbenchUi {
                 self.close_overlay();
             }
             SizeClass::Tablet => {
-                // The docked inspector takes the sheet's place; with the workbench off the
-                // phone's sheet stays as it is.
-                if workbench_prefs_handle().get_untracked().enabled && close_info_sheet() {
-                    self.inspector_open.set(true);
-                }
-                // A sheet that was never opened is dropped: a docked panel takes its place.
-                if take_info_sheet_reopen() {
-                    self.inspector_open.set(true);
+                // The popover takes the sheet's place; with the workbench off the phone's
+                // sheet stays as it is.
+                let closed = workbench_prefs_handle().get_untracked().enabled && close_info_sheet();
+                // A sheet that was never opened is dropped: the popover takes its place.
+                let pending = take_info_sheet_reopen();
+                if (closed || pending)
+                    && let Some(session) = carried_session()
+                {
+                    self.open_session_info(session, InfoAnchor::Corner);
                 }
                 if workbench_prefs_handle().get_untracked().enabled
                     && let Some(pid) = close_process_sheet()
@@ -247,6 +248,10 @@ impl WorkbenchUi {
         let kind = self.reopen_as_sheet.get_untracked()?;
         self.reopen_as_sheet.set(None);
         Some(kind)
+    }
+
+    pub fn open_session_info(&self, session: String, anchor: InfoAnchor) {
+        self.session_info.set(Some(InfoRequest { session, anchor }));
     }
 
     /// Opens the rail's overlay form; the back navigator takes a page so Back closes it first.
@@ -326,6 +331,20 @@ impl WorkbenchUi {
             dock_monitor_pid(pid);
         }
     }
+}
+
+/// The session an info sheet leaving for Tablet was about, as far as the app can tell: the
+/// selected one while it is listed, else the attached one.
+fn carried_session() -> Option<String> {
+    let selected = shell_sessions().and_then(|sessions| {
+        let id = sessions.controller.selected.get_untracked()?;
+        let listed = sessions.controller.sessions.get_untracked();
+        listed.iter().any(|s| s.id == id).then_some(id)
+    });
+    selected.or_else(|| {
+        let view = NavigatorSource::current()?.attached.get_untracked()?;
+        Some(view.session_id)
+    })
 }
 
 /// The terminal the stage last left on the connected server, for Sessions to go back to.
@@ -533,21 +552,14 @@ pub(crate) fn workbench_page(
         .cross_axis(CrossAxisAlignment::Stretch)
         .child(bars)
         .flex(1, scaffold);
-    let inspector = InspectorEnv {
+    let info = InfoEnv {
         ui,
         source: Rc::clone(&source),
         actions: NavigatorActions::new(&nav.inner_navigator(), source.sessions().controller),
     };
     // Closed while immersive: the signal follows, so leaving fullscreen does not bring it back.
-    if immersive && ui.inspector_open.get_untracked() {
-        spawn_local(async move { ui.inspector_open.set(false) });
-    }
-    let collapsed = rule.band == WidthBand::Collapsed;
-    let docked = !immersive && !collapsed && ui.inspector_open.get();
-    let sheet_form = !immersive && collapsed;
-    // A tick later, as every write from this build: the map reads it in its own.
-    if docked != ui.inspector_docked.get_untracked() {
-        spawn_local(async move { ui.inspector_docked.set(docked) });
+    if immersive && ui.session_info.get_untracked().is_some() {
+        spawn_local(async move { ui.session_info.set(None) });
     }
     let stage = StageView {
         child: page,
@@ -562,7 +574,6 @@ pub(crate) fn workbench_page(
             colors.page
         },
     };
-    let panel_source = Rc::clone(&source);
     let model = live_model(&source);
     let actions = live_actions(nav, inner, &source);
     let columns = safe_area(
@@ -574,7 +585,7 @@ pub(crate) fn workbench_page(
                 &colors,
                 &orientation,
             ))
-            .flex(1, dock(stage, &inspector, docked))
+            .flex(1, stage)
             .child(component(SourceLifetime(source, switcher, ui)))
             .child(back_host())
             .cross_axis(CrossAxisAlignment::Stretch),
@@ -628,16 +639,9 @@ pub(crate) fn workbench_page(
     stack()
         .child(bind_commands(frame, &runner))
         .child(palette_host())
-        .child(inspector_host())
+        .child(session_info_host())
         .child(component(sync))
-        .child(component(InspectorSync {
-            env: inspector.clone(),
-            sheet_form,
-        }))
-        .child(component(InspectorFeed {
-            ui,
-            source: Rc::clone(&panel_source),
-        }))
+        .child(component(SessionInfoSync { env: info, window }))
         .child(component(StageHostSync {
             docked: rails[index] == RailState::Shown,
             runner,
@@ -732,6 +736,9 @@ impl Drop for SourceGuard {
         self.1.set_strip_mounted(false);
         if self.2.overlay_open.try_get_untracked() == Some(true) {
             self.2.overlay_open.set(false);
+        }
+        if self.2.session_info.try_get_untracked().flatten().is_some() {
+            self.2.session_info.set(None);
         }
     }
 }
