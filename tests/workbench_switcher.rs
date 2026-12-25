@@ -1,6 +1,6 @@
 //! The switcher (go to anything), through the whole app at a tablet window with the workbench on
-//! and the mock repositories: Cmd+K opens the palette, and the keys, the preview and the quick
-//! replies are driven as a user would.
+//! and the mock repositories: Cmd+K opens Go to, and the keys, the preview and the quick replies
+//! are driven as a user would.
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -11,7 +11,9 @@ use frust_core::RenderRoot;
 use frust_text::TextContext;
 use kurbo::Size;
 
+use muxr::agents::AgentStatus;
 use muxr::connection::{CAP_PANE_TEXT, ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::attention::di::expect_attention_controller;
 use muxr::features::connect::di::{expect_keyring, expect_saved_servers};
 use muxr::features::connect::domain::entities::{SavedServer, epoch_millis};
 use muxr::features::connect::domain::keyring::Keyring;
@@ -23,6 +25,7 @@ use muxr::features::sessions::di::{
     SessionsController, expect_mock_sessions_repository, recency_repository,
 };
 use muxr::features::sessions::domain::entities::SessionAgent;
+use muxr::features::settings::di::settings_sections;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_pane_text_for_tests, clear_pane_text_in_calls_for_tests, clear_verb_log_for_tests,
     pane_text_in_calls_for_tests, refuse_pane_writes_for_tests, seed_pane_text_for_tests,
@@ -34,6 +37,9 @@ use muxr::routes::{BarTitle, app_nav};
 use muxr::ui::toasts::app_toasts;
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::shell::WorkbenchUi;
+use muxr::workbench::switcher::model::{
+    ACTIONS_TITLE, NEEDS_YOU_TITLE, OVERVIEW_LABEL, PLACES_TITLE, RECENT_TITLE, SETTINGS_TITLE,
+};
 use muxr::workbench::switcher::view::{
     PEEK_HINT, PIN_LABEL, PLACEHOLDER, REPLY_CAPTION, UNPIN_LABEL,
 };
@@ -53,7 +59,8 @@ const ENDPOINT: &str = "mock.example:7777";
 const PEER_HOST: &str = "bravo.example";
 const PEER_ENDPOINT: &str = "bravo.example:50051";
 const PEER_SESSION: &str = "zellij:dev";
-const BLOCKED_AGENT: &str = "claude \u{b7} herdr \u{203a} work";
+const BLOCKED_AGENT: &str = "herdr \u{b7} reviewer";
+const OTHER_SESSION: &str = "zellij:dev";
 const SUMMARY: &str = "Waiting for approval to run the migration";
 const SETTLE: Duration = Duration::from_millis(400);
 
@@ -259,6 +266,37 @@ fn fresh() -> Harness {
     h
 }
 
+/// A blocked agent the server did not report, on `session`'s `pane`.
+fn blocked(pane: u32, name: &str, change_seq: u64, since: Option<u64>) -> SessionAgent {
+    SessionAgent {
+        pane_id: pane,
+        tab_position: Some(0),
+        space_id: None,
+        space_name: None,
+        tab_name: "work".to_string(),
+        kind: "claude".to_string(),
+        name: Some(name.to_string()),
+        display_kind: None,
+        status: AgentStatus::Blocked,
+        title: None,
+        summary: Some("asks y / n".to_string()),
+        change_seq,
+        state_since_unix_s: since,
+    }
+}
+
+/// Two more panes of the attached session that wait, after the seeded one.
+fn two_more_waiting(h: &mut Harness) {
+    expect_attention_controller().inject_for_tests(
+        HERDR,
+        vec![
+            blocked(1, "planner", u64::MAX - 1, None),
+            blocked(2, "tester", u64::MAX, None),
+        ],
+    );
+    h.settle();
+}
+
 fn verbs(prefix: &str) -> Vec<String> {
     verb_log_for_tests()
         .into_iter()
@@ -275,9 +313,9 @@ fn cmd_k_opens_the_palette_with_its_preview_and_escape_closes_it() {
     h.open();
     assert!(h.palette_open());
     for wanted in [
-        "agents on mock.example:7777",
-        "tabs & panes",
-        "actions",
+        NEEDS_YOU_TITLE,
+        "MOCK.EXAMPLE:7777",
+        OVERVIEW_LABEL,
         BLOCKED_AGENT,
     ] {
         assert!(h.shown(wanted), "no {wanted:?} in {:?}", labels(&h));
@@ -304,11 +342,13 @@ fn typing_narrows_the_rows_and_a_tab_moves_the_highlight_between_sections() {
     let _ambient = setup();
     let mut h = fresh();
     h.open();
-    assert!(h.shown("herdr \u{203a} work"));
-    h.type_text("sett");
-    assert!(h.shown("Settings"), "{:?}", labels(&h));
-    assert!(!h.shown("herdr \u{203a} work") && !h.shown(BLOCKED_AGENT));
-    for _ in 0..4 {
+    assert!(!h.shown(ACTIONS_TITLE) && !h.shown(RECENT_TITLE));
+    h.type_text("se");
+    for wanted in [ACTIONS_TITLE, PLACES_TITLE, SETTINGS_TITLE, "saved servers"] {
+        assert!(h.shown(wanted), "no {wanted:?} in {:?}", labels(&h));
+    }
+    assert!(!h.shown(BLOCKED_AGENT), "{:?}", labels(&h));
+    for _ in 0..2 {
         h.key(Key::Named(NamedKey::Backspace), plain());
     }
     assert!(h.shown(BLOCKED_AGENT));
@@ -320,14 +360,14 @@ fn typing_narrows_the_rows_and_a_tab_moves_the_highlight_between_sections() {
     h.key(Key::Named(NamedKey::Tab), plain());
     assert!(
         !h.shown("send 1") && h.shown(PEEK_HINT),
-        "a tab row has no peek"
+        "a session row has no peek"
     );
     let back = Modifiers {
         shift: true,
         ..plain()
     };
     h.key(Key::Named(NamedKey::Tab), back);
-    assert!(h.shown("send 1"), "Shift+Tab is back on the agents");
+    assert!(h.shown("send 1"), "Shift+Tab is back on what waits");
 }
 
 fn opened_on(endpoint: &str) -> Vec<String> {
@@ -393,7 +433,7 @@ fn going_to_a_tab_records_the_open_of_its_session() {
     let mut h = fresh();
     assert!(opened_on(ENDPOINT).is_empty());
     h.open();
-    h.key(Key::Named(NamedKey::Tab), plain());
+    h.type_text("notes");
     h.key(Key::Named(NamedKey::Enter), plain());
     h.pump_until("the open to be stored", |_| opened_on(ENDPOINT) == [HERDR]);
 }
@@ -424,8 +464,7 @@ fn enter_on_a_tab_goes_there_and_closes_and_enter_on_an_action_runs_it() {
     let _ambient = setup();
     let mut h = fresh();
     h.open();
-    h.key(Key::Named(NamedKey::Tab), plain());
-    h.key(Key::Named(NamedKey::ArrowDown), plain());
+    h.type_text("notes");
     h.key(Key::Named(NamedKey::Enter), plain());
     h.pump_until("the palette closed", |h| !h.shown(PLACEHOLDER));
     assert!(!h.palette_open());
@@ -445,6 +484,9 @@ fn the_preview_reads_the_pane_once_per_settled_highlight_and_shows_its_lines() {
     let _g = serial();
     let _ambient = setup();
     let mut h = fresh();
+    two_more_waiting(&mut h);
+    clear_pane_text_in_calls_for_tests();
+    clear_verb_log_for_tests();
     h.open();
     h.pump_for(SETTLE);
     assert_eq!(pane_text_in_calls_for_tests(), 1);
@@ -469,6 +511,8 @@ fn alt_enter_pins_the_preview_and_a_later_move_keeps_the_pane() {
     let _g = serial();
     let _ambient = setup();
     let mut h = fresh();
+    two_more_waiting(&mut h);
+    clear_pane_text_in_calls_for_tests();
     h.open();
     h.pump_for(SETTLE);
     let alt = Modifiers {
@@ -658,4 +702,75 @@ fn a_tap_outside_the_panel_closes_it() {
     h.settle();
     h.pump_until("the palette closed", |h| !h.shown(PLACEHOLDER));
     assert!(!h.palette_open());
+}
+
+#[test]
+fn needs_you_lists_another_sessions_agent_and_recent_leaves_that_session_out() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    expect_attention_controller()
+        .inject_for_tests(OTHER_SESSION, vec![blocked(3, "migrate", u64::MAX, None)]);
+    let store = recency_repository().expect("the app provides the recency store");
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a current-thread runtime")
+        .block_on(store.touch(ENDPOINT, OTHER_SESSION, 1));
+    h.settle();
+    h.open();
+    assert!(h.shown("dev \u{b7} migrate"), "{:?}", labels(&h));
+    assert!(!h.shown(RECENT_TITLE), "its only session waits");
+}
+
+#[test]
+fn another_servers_sessions_are_listed_under_its_label() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    save_a_visited_peer(&mut h);
+    h.open();
+    assert!(h.shown(&PEER_HOST.to_uppercase()), "{:?}", labels(&h));
+}
+
+#[test]
+fn the_overview_row_opens_the_map() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    h.open();
+    h.key(Key::Named(NamedKey::End), plain());
+    h.key(Key::Named(NamedKey::Enter), plain());
+    h.pump_until("the map", |_| app_nav().on_sessions());
+    assert!(!h.palette_open());
+}
+
+#[test]
+fn every_settings_section_the_search_lists_opens_under_its_title() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = fresh();
+    // Terminal last, and left to settle: it loads the font catalog for as long as it is mounted.
+    for section in settings_sections().into_iter().rev() {
+        app_nav().switch_leaf(&section.location);
+        h.settle();
+        // A wide window keeps the lock action at the list's foot, capitalised.
+        assert!(
+            labels(&h)
+                .iter()
+                .any(|label| label.eq_ignore_ascii_case(section.title)),
+            "{}: {:?}",
+            section.location,
+            labels(&h)
+        );
+    }
+    h.pump_for(SETTLE);
+    h.open();
+    h.type_text("saved servers");
+    h.key(Key::Named(NamedKey::Enter), plain());
+    h.pump_until("saved servers", |h| !h.shown(PLACEHOLDER));
+    let stack = app_nav().inner_stack_for_tests();
+    assert!(
+        format!("{stack:?}").contains("/settings/app?section=servers"),
+        "{stack:?}"
+    );
 }

@@ -166,13 +166,7 @@ macro_rules! unbound {
 /// Shift on `\` reads as `|` on a keyboard, and a chord ignores Shift on a symbol key, so focus
 /// is bound to `Mod+|`: `Mod+Shift+\` would be the same chord as the sidebar toggle.
 pub static COMMANDS: &[Command] = &[
-    command!(
-        CommandId::GoToAnything,
-        "Go to anything",
-        "Mod+K",
-        Navigate,
-        always
-    ),
+    command!(CommandId::GoToAnything, "Go to", "Mod+K", Navigate, always),
     command!(
         CommandId::FilterSessions,
         "Filter sessions",

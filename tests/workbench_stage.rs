@@ -2759,7 +2759,8 @@ fn the_show_all_panes_command_stops_the_watch_and_starts_it_again() {
     let toggle = |h: &mut Harness, on: bool| {
         h.root.event(&mut h.state, &chord("k"));
         h.pump_until("the palette", |h| {
-            WorkbenchUi::ensure().palette_open.get_untracked() && h.shown("actions")
+            WorkbenchUi::ensure().palette_open.get_untracked()
+                && h.shown(muxr::workbench::switcher::view::PLACEHOLDER)
         });
         h.settle();
         for c in "show all".chars() {
