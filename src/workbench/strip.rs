@@ -2,12 +2,10 @@
 //! modes below. Taps ride the servers slice's select path and gates and `mode::go`; Glyph has no
 //! popover yet, so a cached tile's peek is a small dialog.
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use frust::{
-    ButtonStyle, CrossAxisAlignment, Get, GetUntracked, IconSource, NavigatorController, PopResult,
-    SizedBox, View, button, column, icons, semantics, text,
+    ButtonStyle, Get, GetUntracked, IconSource, PopResult, SizedBox, View, button, icons, semantics,
 };
 use frust_glyph::{RailItem, glyph_dialog, glyph_rail, rail_item, show_glyph_dialog};
 
@@ -15,35 +13,30 @@ use crate::AppState;
 use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::monitor::di::expect_vitals_summary;
 use crate::features::pro::di::expect_pro_controller;
-use crate::features::pro::domain::entities::ProFeature;
 use crate::features::servers::di::{
-    STRIP_WIDTH, ServersSwitcherController, expect_servers_controller, last_seen_label,
-    show_monitor_upgrade, strip_gate, strip_tile as tile,
+    STRIP_WIDTH, ServersSwitcherController, expect_servers_controller, strip_gate,
+    strip_tile as tile,
 };
-use crate::features::servers::domain::entities::{FaceKind, ServerFace, SessionGlimpse};
+use crate::features::servers::domain::entities::{FaceKind, ServerFace};
 use crate::features::sessions::di::NavigatorActions;
 use crate::features::terminal::di::terminal_facts;
 use crate::routes::Nav;
-use crate::ui::palette::{Palette, active_theme, inked};
+use crate::ui::palette::{Palette, active_theme};
 
 use super::icons::{MAP_MARK, MONITOR_MARK, SESSION_MARK};
 use super::mode::{StageMode, go, mode_of};
 use super::navigator::model::posture_text;
 use super::navigator::source::NavigatorSource;
+use super::server_menu::{CANCEL_LABEL, monitor_allowed, open_peek};
 use super::shell::resumable_terminal;
 
-pub const ADD_SERVER_LABEL: &str = "Add server";
+pub use super::server_menu::{ADD_SERVER_LABEL, DISCONNECT_LABEL, LOCK_LABEL};
 pub const SESSIONS_LABEL: &str = "Sessions";
 pub const MAP_LABEL: &str = "Map";
 pub const MONITOR_LABEL: &str = "Monitor";
 pub const SETTINGS_LABEL: &str = "Settings";
-const MAX_PEEK_SESSIONS: usize = 3;
 const RAIL_PAD: f64 = 8.0;
 const ITEM_PITCH: f64 = 48.0;
-const SWITCH_LABEL_PREFIX: &str = "switch to ";
-const CANCEL_LABEL: &str = "Cancel";
-pub const LOCK_LABEL: &str = "Lock keyring";
-pub const DISCONNECT_LABEL: &str = "Disconnect";
 pub const NEW_SESSION_LABEL: &str = "New session\u{2026}";
 
 #[derive(Clone, Copy)]
@@ -122,17 +115,9 @@ fn mode_rail(nav: &Nav) -> impl View<AppState> + use<> {
     )
 }
 
-/// Monitor keeps the Sessions vitals row's gate: an unentitled tap meets the upgrade sheet.
 pub(super) fn open_mode(state: &mut AppState, nav: &Nav, mode: StageMode) {
-    if mode == StageMode::Monitor {
-        let pro = expect_pro_controller();
-        let feature = ProFeature::ServerMonitor;
-        if !pro.can_use_untracked(feature) {
-            if !pro.is_deciding(feature) {
-                show_monitor_upgrade(&state.overlays);
-            }
-            return;
-        }
+    if mode == StageMode::Monitor && !monitor_allowed(&expect_pro_controller(), &state.overlays) {
+        return;
     }
     go(nav, mode, terminal_facts().is_some(), resumable_terminal());
 }
@@ -167,7 +152,13 @@ pub fn strip_view(nav: &Nav) -> impl View<AppState> + use<> {
             };
             match &face.kind {
                 FaceKind::Live => open_live_menu(state, &switcher, &nav, face),
-                FaceKind::Cached { .. } => open_peek(state, &switcher, &nav, &faces, face),
+                FaceKind::Cached { .. } => {
+                    let current = faces
+                        .iter()
+                        .find(|face| face.kind == FaceKind::Live)
+                        .map(|face| face.label.as_str());
+                    open_peek(&state.overlays, &switcher, &nav, current, face);
+                }
                 FaceKind::Never | FaceKind::Locked | FaceKind::Failed { .. } => {
                     let gate = strip_gate(&state.overlays, &nav);
                     switcher.select_endpoint(face.endpoint.clone(), &gate);
@@ -265,113 +256,6 @@ fn open_new_session(state: &mut AppState, nav: &Nav) {
         .open_new_session_dialog(state);
 }
 
-/// What the peek shows beside its title, from the cached face.
-pub struct Peek {
-    pub title: String,
-    pub posture: &'static str,
-    pub seen: String,
-    pub sessions: Vec<SessionGlimpse>,
-    pub switch_label: String,
-    pub note: String,
-}
-
-pub fn peek_of(face: &ServerFace, current: Option<&str>, now_ms: i64) -> Option<Peek> {
-    let FaceKind::Cached {
-        sessions,
-        last_seen_ms,
-        page,
-    } = &face.kind
-    else {
-        return None;
-    };
-    let version = page
-        .as_ref()
-        .and_then(|page| page.info.as_ref())
-        .map(|info| info.server_version.trim())
-        .filter(|version| !version.is_empty())
-        .unwrap_or("?");
-    let note = match current {
-        Some(current) => {
-            format!("{current} disconnects; its sessions keep running.")
-        }
-        None => "Its sessions keep running.".to_string(),
-    };
-    Some(Peek {
-        title: face.label.clone(),
-        posture: posture_text(face.trust_mode),
-        seen: format!(
-            "{} \u{b7} muxrd {version}",
-            last_seen_label(*last_seen_ms, now_ms)
-        ),
-        sessions: sessions.iter().take(MAX_PEEK_SESSIONS).cloned().collect(),
-        switch_label: format!("{SWITCH_LABEL_PREFIX}{}", face.label),
-        note,
-    })
-}
-
-fn open_peek(
-    state: &mut AppState,
-    switcher: &Arc<ServersSwitcherController>,
-    nav: &Nav,
-    faces: &[ServerFace],
-    face: &ServerFace,
-) {
-    let current = faces
-        .iter()
-        .find(|face| face.kind == FaceKind::Live)
-        .map(|face| face.label.as_str());
-    let Some(peek) = peek_of(face, current, epoch_millis()) else {
-        return;
-    };
-    let peek = Rc::new(peek);
-    let page = state.overlays.clone();
-    let (switcher, nav) = (Arc::clone(switcher), nav.clone());
-    let endpoint = face.endpoint.clone();
-    show_glyph_dialog(
-        &state.overlays,
-        move || peek_dialog(&peek, &page),
-        move |state: &mut AppState, result: PopResult| {
-            if result.take::<bool>().unwrap_or(false) {
-                let gate = strip_gate(&state.overlays, &nav);
-                switcher.select_endpoint(endpoint.clone(), &gate);
-            }
-        },
-    );
-}
-
-fn peek_dialog(
-    peek: &Peek,
-    page: &NavigatorController<AppState>,
-) -> frust_glyph::GlyphDialogView<AppState> {
-    let theme = active_theme();
-    let colors = Palette::from_theme(&theme);
-    let small = &theme.type_scale.body_small;
-    let mut lines = column()
-        .child(text(peek.posture).style(inked(small, colors.fg_dim)))
-        .child(text(peek.seen.clone()).style(inked(small, colors.fg_dim)));
-    for glimpse in &peek.sessions {
-        let line = format!("{} \u{b7} {}", glimpse.name, glimpse.backend);
-        lines = lines.child(text(line).style(inked(small, colors.fg)));
-    }
-    lines = lines.child(text(peek.note.clone()).style(inked(small, colors.fg_faintest)));
-    let (cancel, confirm) = (page.clone(), page.clone());
-    glyph_dialog()
-        .title(peek.title.clone())
-        .content(lines.cross_axis(CrossAxisAlignment::Stretch))
-        .action(
-            button(CANCEL_LABEL, move |_state: &mut AppState| cancel.pop())
-                .style(ButtonStyle::Ghost)
-                .small(),
-        )
-        .action(
-            button(peek.switch_label.clone(), move |_state: &mut AppState| {
-                confirm.pop_with_result(PopResult::of(true))
-            })
-            .style(ButtonStyle::Primary)
-            .small(),
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,26 +298,6 @@ mod tests {
             tile_label(&face(FaceKind::Locked), 0, 0),
             "backend, locked, tap to unlock"
         );
-    }
-
-    #[test]
-    fn the_peek_names_the_current_server_and_caps_the_sessions() {
-        let glimpse = |name: &str| SessionGlimpse {
-            name: name.to_string(),
-            backend: "zellij".to_string(),
-            running: true,
-            meta_line: String::new(),
-        };
-        let mut kind = cached(300_000);
-        if let FaceKind::Cached { sessions, .. } = &mut kind {
-            *sessions = ["a", "b", "c", "d"].map(glimpse).to_vec();
-        }
-        let peek = peek_of(&face(kind), Some("precision"), 1_000_000).expect("cached");
-        assert_eq!(peek.sessions.len(), 3);
-        assert_eq!(peek.seen, "last seen 5 minutes ago \u{b7} muxrd ?");
-        assert_eq!(peek.switch_label, "switch to backend");
-        assert!(peek.note.starts_with("precision disconnects"));
-        assert!(peek_of(&face(FaceKind::Locked), None, 0).is_none());
     }
 
     #[test]
