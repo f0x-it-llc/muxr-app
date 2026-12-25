@@ -22,7 +22,9 @@ use kurbo::{Point, Size};
 use peniko::Color;
 
 use muxr::connection::{
-    ConnectTarget, ConnectionController, TrustMode, expect_connection_controller,
+    ConnectStep, ConnectTarget, ConnectionController, TrustMode, expect_connection_controller,
+    fail_next_mock_dials_for_tests, hold_next_mock_reconnect_for_tests,
+    step_next_mock_dial_for_tests,
 };
 use muxr::failure::AppFailure;
 use muxr::features::connect::data::repositories::MockCredentialService;
@@ -6679,6 +6681,216 @@ fn the_workbench_dot_grid_paints_under_the_body_and_not_the_strip() {
             (dots[1].x - dots[0].x - 22.0).abs() <= EPSILON,
             "{size:?}: {:?}",
             &dots[..2]
+        );
+    }
+}
+
+fn pump_connection(what: &str, mut done: impl FnMut() -> bool) {
+    let runtime = frust_reactive::ReactiveRuntime::get().expect("setup() installed the runtime");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        runtime.pump_local();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+fn pump_to_step(connection: &ConnectionController, step: ConnectStep) {
+    pump_connection(&format!("{step:?}"), || {
+        connection.connect_step.get_untracked() == Some(step)
+    });
+}
+
+fn pump_to_settled(connection: &ConnectionController) {
+    pump_connection("the dial to settle", || {
+        !connection.connecting.get_untracked()
+    });
+}
+
+fn verifying_target() -> ConnectTarget {
+    ConnectTarget {
+        trust_mode: TrustMode::System,
+        ..mock_target()
+    }
+}
+
+#[test]
+fn a_connect_walks_its_steps_in_order_and_ends_with_none() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+    let controller = controller_over(
+        Arc::new(MockSavedServersRepository::seeded()),
+        Arc::new(MockCredentialService::new()),
+        Arc::clone(&connection),
+    );
+    assert_eq!(controller.connect_step().get_untracked(), None);
+
+    let dial = step_next_mock_dial_for_tests();
+    connection.connect(verifying_target());
+    assert_eq!(
+        controller.connect_step().get_untracked(),
+        Some(ConnectStep::Reaching)
+    );
+    dial.advance();
+    pump_to_step(&connection, ConnectStep::Verifying);
+    dial.advance();
+    pump_to_step(&connection, ConnectStep::SigningIn);
+    dial.advance();
+    pump_to_step(&connection, ConnectStep::Loading);
+    assert!(connection.connected.get_untracked());
+
+    connection.mark_loaded();
+    assert_eq!(controller.connect_step().get_untracked(), None);
+    assert_eq!(controller.failed_step().get_untracked(), None);
+}
+
+#[test]
+fn a_connect_that_verifies_nothing_skips_verifying() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+
+    let dial = step_next_mock_dial_for_tests();
+    connection.connect(mock_target());
+    dial.advance();
+    pump_connection("the step after Reaching", || {
+        connection.connect_step.get_untracked() != Some(ConnectStep::Reaching)
+    });
+    assert_eq!(
+        connection.connect_step.get_untracked(),
+        Some(ConnectStep::SigningIn)
+    );
+}
+
+#[test]
+fn a_refused_dial_fails_on_reaching_until_the_next_attempt() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+
+    fail_next_mock_dials_for_tests(1);
+    connection.connect(verifying_target());
+    assert_eq!(connection.connect_step.get_untracked(), None);
+    assert_eq!(
+        connection.failed_step.get_untracked(),
+        Some(ConnectStep::Reaching)
+    );
+
+    connection.connect(verifying_target());
+    assert_eq!(connection.failed_step.get_untracked(), None);
+}
+
+#[test]
+fn a_rejected_token_fails_on_signing_in() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+
+    let dial = step_next_mock_dial_for_tests();
+    connection.connect(verifying_target());
+    dial.advance();
+    dial.advance();
+    pump_to_step(&connection, ConnectStep::SigningIn);
+    dial.reject_token();
+    pump_to_settled(&connection);
+
+    assert_eq!(connection.connect_step.get_untracked(), None);
+    assert_eq!(
+        connection.failed_step.get_untracked(),
+        Some(ConnectStep::SigningIn)
+    );
+    assert!(!connection.connected.get_untracked());
+}
+
+#[test]
+fn a_superseded_dial_never_writes_the_newer_attempts_step() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+
+    let stale = step_next_mock_dial_for_tests();
+    connection.connect(verifying_target());
+    connection.disconnect();
+    assert_eq!(connection.connect_step.get_untracked(), None);
+
+    let newer = step_next_mock_dial_for_tests();
+    connection.connect(verifying_target());
+    newer.advance();
+    newer.advance();
+    pump_to_step(&connection, ConnectStep::SigningIn);
+
+    stale.advance();
+    let runtime = frust_reactive::ReactiveRuntime::get().expect("setup() installed the runtime");
+    for _ in 0..FLUSH_ROUNDS {
+        runtime.pump_local();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(
+        connection.connect_step.get_untracked(),
+        Some(ConnectStep::SigningIn),
+        "the old dial's Verifying went nowhere"
+    );
+
+    drop(stale);
+    for _ in 0..FLUSH_ROUNDS {
+        runtime.pump_local();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(connection.failed_step.get_untracked(), None);
+    assert!(connection.connecting.get_untracked());
+}
+
+#[test]
+fn a_quiet_switch_reports_its_steps() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+    connection.connect(mock_target());
+
+    let dial = step_next_mock_dial_for_tests();
+    connection.switch_to_quiet(verifying_target(), |_| {});
+    assert_eq!(
+        connection.connect_step.get_untracked(),
+        Some(ConnectStep::Reaching)
+    );
+    dial.advance();
+    pump_to_step(&connection, ConnectStep::Verifying);
+    drop(dial);
+    pump_to_settled(&connection);
+    assert_eq!(
+        connection.failed_step.get_untracked(),
+        Some(ConnectStep::Verifying)
+    );
+}
+
+#[test]
+fn a_reconnect_reports_its_steps() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+    connection.connect(verifying_target());
+    connection.mark_loaded();
+
+    for succeed in [true, false] {
+        let held = hold_next_mock_reconnect_for_tests();
+        let done = Rc::new(std::cell::Cell::new(false));
+        let (rebuilding, finished) = (Arc::clone(&connection), Rc::clone(&done));
+        frust::spawn_local(async move {
+            let _ = rebuilding.reconnect().await;
+            finished.set(true);
+        });
+        pump_to_step(&connection, ConnectStep::Verifying);
+        held.release(succeed);
+        pump_connection("the reconnect to end", || done.get());
+
+        assert_eq!(connection.connect_step.get_untracked(), None);
+        assert_eq!(
+            connection.failed_step.get_untracked(),
+            (!succeed).then_some(ConnectStep::Reaching)
         );
     }
 }

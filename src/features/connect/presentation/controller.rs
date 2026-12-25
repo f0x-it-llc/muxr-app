@@ -8,7 +8,9 @@ use frust::{Get, GetUntracked, RwSignal, Set, With, spawn_local};
 use frust_secure_storage::{CanAuthenticate, SecureStorage};
 use zeroize::Zeroizing;
 
-use crate::connection::{ConnectTarget, ConnectionController, CredentialSaver, TrustMode};
+use crate::connection::{
+    ConnectStep, ConnectTarget, ConnectionController, CredentialSaver, TrustMode,
+};
 use crate::failure::AppFailure;
 use crate::features::connect::di::{Credentials, KeyringHandle, SavedServers};
 use crate::features::connect::domain::entities::{
@@ -379,6 +381,14 @@ impl ConnectController {
 
     pub fn connecting(&self) -> RwSignal<bool> {
         self.connection.connecting
+    }
+
+    pub fn connect_step(&self) -> RwSignal<Option<ConnectStep>> {
+        self.connection.connect_step
+    }
+
+    pub fn failed_step(&self) -> RwSignal<Option<ConnectStep>> {
+        self.connection.failed_step
     }
 
     pub fn busy(&self) -> bool {
