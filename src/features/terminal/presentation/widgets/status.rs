@@ -36,7 +36,6 @@ const TITLE_LINE_HEIGHT: f32 = 18.0;
 const EXPAND_LABEL: &str = "Fullscreen";
 const COLLAPSE_LABEL: &str = "Exit fullscreen";
 pub(crate) const PANES_LABEL: &str = "Panes & tabs";
-const ATTENTION_DOT: f64 = 8.0;
 
 const BELL_DOT: f64 = 7.0;
 const BELL_NAME_MAX: f64 = 72.0;
@@ -187,32 +186,10 @@ pub(crate) fn terminal_menu_choice(index: usize) -> Option<TerminalMenuChoice> {
         .and_then(|(choice, _)| *choice)
 }
 
-/// `attention` draws the warning dot at the top-right; the page sets it while an agent is blocked.
-pub(crate) struct PanesControl<State> {
-    on_tap: Rc<dyn Fn(&mut State)>,
-    attention: bool,
-}
-
-impl<State> PanesControl<State> {
-    pub(crate) fn new(on_tap: impl Fn(&mut State) + 'static) -> Self {
-        Self {
-            on_tap: Rc::new(on_tap),
-            attention: false,
-        }
-    }
-
-    pub(crate) fn with_attention(mut self, attention: bool) -> Self {
-        self.attention = attention;
-        self
-    }
-}
-
 /// One struct to stay under clippy's `too_many_arguments` threshold.
-pub(crate) struct StatusOptions<State> {
+pub(crate) struct StatusOptions {
     pub(crate) fullscreen: bool,
     pub(crate) read_only: bool,
-    /// `None` everywhere but Compact fullscreen.
-    pub(crate) panes: Option<PanesControl<State>>,
 }
 
 /// The padding sits on the title so the button column runs the full [`STATUS_ROW_H`] as one target.
@@ -221,7 +198,7 @@ pub(crate) struct StatusOptions<State> {
 pub(crate) fn status_row<State: 'static, F: Fn(&mut State) + 'static>(
     title: &str,
     crumbs: &[String],
-    options: StatusOptions<State>,
+    options: StatusOptions,
     colors: &Palette,
     ink: &CardInk,
     on_toggle: F,
@@ -229,7 +206,6 @@ pub(crate) fn status_row<State: 'static, F: Fn(&mut State) + 'static>(
     let StatusOptions {
         fullscreen,
         read_only,
-        panes,
     } = options;
     let theme = active_theme();
     let mut title_style = sized(&theme.type_scale.display_small, TITLE_SIZE, ink.prompt);
@@ -285,48 +261,11 @@ pub(crate) fn status_row<State: 'static, F: Fn(&mut State) + 'static>(
         children.push(h_gap(spacing::SM));
         children.push(inflexible(read_only_badge()));
     }
-    if let Some(panes) = panes {
-        children.push(h_gap(spacing::SM));
-        children.push(inflexible(panes_column(panes, colors, ink)));
-    }
     children.push(h_gap(spacing::SM));
     children.push(inflexible(stack().child(press_band).child(button)));
     // The button column owns the vertical padding.
     children.push(h_gap(STATUS_PAD_RIGHT));
     container(centered_row(children)).fill(ink.head)
-}
-
-/// Neutral tint, since it toggles nothing. The attention dot is stacked under the press band so it
-/// never takes a press.
-fn panes_column<State: 'static>(
-    panes: PanesControl<State>,
-    colors: &Palette,
-    ink: &CardInk,
-) -> impl View<State> {
-    let PanesControl { on_tap, attention } = panes;
-    let on_button = Rc::clone(&on_tap);
-    let button = SizedBox::<State>(Some(EXPAND_SIZE), Some(STATUS_ROW_H)).child(Align(
-        Alignment::CENTER,
-        expand_button(icons::MORE_VERT, PANES_LABEL, move |state: &mut State| {
-            on_button(state)
-        })
-        .tones(ink.expand_fill, colors.fg_muted, ink.card_border),
-    ));
-    let press_band = GestureDetector(SizedBox::<State>(Some(EXPAND_SIZE), Some(STATUS_ROW_H)))
-        .on_tap(move |state: &mut State| on_tap(state));
-    let dot = if attention {
-        Either::Left(
-            SizedBox::<State>(Some(EXPAND_SIZE), Some(STATUS_ROW_H)).child(Align(
-                Alignment::TOP_RIGHT,
-                container(SizedBox::<State>(Some(ATTENTION_DOT), Some(ATTENTION_DOT)))
-                    .fill(colors.warning)
-                    .radius(RADIUS_FULL),
-            )),
-        )
-    } else {
-        Either::Right(SizedBox::<State>(Some(EXPAND_SIZE), Some(STATUS_ROW_H)))
-    };
-    stack().child(dot).child(press_band).child(button)
 }
 
 #[cfg(test)]
@@ -399,71 +338,5 @@ mod tests {
                 .all(|c| c.is_ascii_alphabetic() || c == ' ' || c == '&'),
             "{PANES_LABEL:?} is a name, not a mark"
         );
-    }
-
-    #[test]
-    fn the_panes_control_starts_without_an_attention_dot() {
-        let control = PanesControl::<()>::new(|_| {});
-        assert!(!control.attention);
-        assert!(control.with_attention(true).attention);
-    }
-
-    fn attention_dots(attention: bool) -> Vec<(f64, f64)> {
-        use frust::authoring::{Color, Point, Size};
-        use frust_core::{FrameTime, PaintScene, RenderRoot};
-        use frust_text::TextContext;
-
-        #[derive(Default)]
-        struct Rec {
-            rounded: Vec<(Size, f64, Color)>,
-        }
-        impl PaintScene for Rec {
-            fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
-            fn draw_text(&mut self, _origin: Point, _text: &str) {}
-            fn fill_rounded_rect(&mut self, _origin: Point, size: Size, radius: f64, color: Color) {
-                self.rounded.push((size, radius, color));
-            }
-        }
-
-        let theme = frust_glyph::baseline();
-        let colors = Palette::from_theme(&theme);
-        let ink = CardInk::from_theme(&theme);
-        let mut logic = |_state: &mut ()| {
-            status_row(
-                "zsh",
-                &[],
-                StatusOptions {
-                    fullscreen: true,
-                    read_only: false,
-                    panes: Some(PanesControl::new(|_: &mut ()| {}).with_attention(attention)),
-                },
-                &colors,
-                &ink,
-                |_: &mut ()| {},
-            )
-        };
-        let mut root = RenderRoot::new();
-        let mut tcx = TextContext::new();
-        root.rebuild(&mut logic, &mut ());
-        let tcx_any: &mut dyn std::any::Any = &mut tcx;
-        root.layout_with_text(Size::new(360.0, 80.0), tcx_any);
-        let mut rec = Rec::default();
-        root.paint(&mut rec, FrameTime::from_nanos(0));
-        rec.rounded
-            .into_iter()
-            .filter(|(size, _, color)| *color == colors.warning && size.width == ATTENTION_DOT)
-            .map(|(size, radius, _)| (size.width, radius))
-            .collect()
-    }
-
-    #[test]
-    fn the_attention_dot_is_painted_round_only_while_attention_is_on() {
-        let on = attention_dots(true);
-        assert_eq!(on.len(), 1, "one dot: {on:?}");
-        assert!(
-            on[0].1 >= ATTENTION_DOT / 2.0,
-            "a circle, not a square: {on:?}"
-        );
-        assert!(attention_dots(false).is_empty());
     }
 }

@@ -1,6 +1,6 @@
 //! The spaces → tabs → panes tree: a card per space, a rect per tab, a pill per pane.
 //! View-only: gestures leave through [`TreeActions`] and accordion state stays with the controller.
-//! zellij has no spaces, so its tabs take the card shape; [`TreeMode`] picks the sheet or the rail.
+//! zellij has no spaces, so its tabs take the card shape.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -51,15 +51,11 @@ const PANE_MARK_BOX: f64 = 17.0;
 const PANE_TILE: f64 = 20.0;
 /// `.pane-focused-chip`, the mock's 8px `●` drawn rather than typeset.
 const FOCUS_DOT: f64 = 5.0;
-/// `.pane-row .row-path{max-width:64px}` as a fixed band:
-/// nothing in `frust` caps a width without also tightening it.
-const PATH_WIDTH: f64 = 64.0;
 
 const SPACE_NAME_SIZE: f32 = 11.5;
 const TAB_NAME_SIZE: f32 = 10.5;
 const TAB_BADGE_SIZE: f32 = 8.5;
 const PANE_NAME_SIZE: f32 = 10.0;
-const PANE_PATH_SIZE: f32 = 8.5;
 const META_SIZE: f32 = 9.0;
 const HINT_SIZE: f32 = 10.0;
 const ADD_SIZE: f32 = 9.5;
@@ -135,12 +131,6 @@ const BELL_MARK: f64 = 13.0;
 const BELL_LABEL: &str = "bell";
 const FLOAT_MARK: &str = "float";
 const EXITED_MARK: &str = "exited";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TreeMode {
-    Sheet,
-    Docked,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RowTarget {
@@ -260,13 +250,12 @@ pub(crate) struct TreeMutations<State: 'static> {
     pub on_new_space: Press<State>,
     pub on_new_tab: PressNewTab<State>,
     pub on_new_pane: PressNewPane<State>,
-    pub on_menu: Option<PressMenu<State>>,
+    pub on_menu: PressMenu<State>,
 }
 
 struct Tones<'a> {
     theme: &'a Theme,
     colors: Palette,
-    mode: TreeMode,
 }
 
 struct RowBox {
@@ -293,13 +282,11 @@ fn worst_status<'a>(panes: impl Iterator<Item = &'a PaneEntry>) -> Option<AgentS
 pub(crate) fn tree_body<State: 'static>(
     data: &TreeData<'_>,
     actions: &TreeActions<State>,
-    mode: TreeMode,
 ) -> impl View<State> + use<State> {
     let theme = active_theme();
     let tones = Tones {
         colors: Palette::from_theme(&theme),
         theme: &theme,
-        mode,
     };
     let mut children: Vec<AnyView<State>> = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
 
@@ -570,7 +557,7 @@ fn tab_row<State: 'static>(
             pad: TAB_PAD,
         }
     };
-    let bell = (tones.mode == TreeMode::Docked && tab.has_bell).then(|| {
+    let bell = tab.has_bell.then(|| {
         icon(icons::NOTIFICATIONS)
             .size(BELL_MARK)
             .color(tones.colors.warning)
@@ -659,30 +646,13 @@ fn pane_row<State: 'static>(
                 .overflow(TextOverflow::Ellipsis),
         ),
     ];
-    let docked = tones.mode == TreeMode::Docked;
-    if docked && pane.floating {
+    if pane.floating {
         children.push(h_gap(ROW_GAP));
         children.push(inflexible(badge(FLOAT_MARK, BadgeVariant::Info)));
     }
-    if docked && pane.exited {
+    if pane.exited {
         children.push(h_gap(ROW_GAP));
         children.push(inflexible(badge(EXITED_MARK, BadgeVariant::Neutral)));
-    }
-    // No cwd reserves no gutter; the rail gives the band to the overflow button.
-    if !pane.cwd.is_empty() && !docked {
-        children.push(h_gap(ROW_GAP));
-        children.push(inflexible(
-            SizedBox::<State>(Some(PATH_WIDTH), None).child(
-                text(pane.cwd.clone())
-                    .style(sized(
-                        &tones.theme.type_scale.label_small,
-                        PANE_PATH_SIZE,
-                        colors.fg_dim,
-                    ))
-                    .max_lines(1)
-                    .overflow(TextOverflow::Ellipsis),
-            ),
-        ));
     }
     // The agent's status replaces the focus dot: the row's wash already says it is focused.
     if let Some(agent) = &pane.agent {
@@ -773,7 +743,7 @@ fn disclosure_row<State: 'static>(
     centered_row(children)
 }
 
-/// The whole framed card presses, padding included. In the rail the overflow button is a sibling
+/// The whole framed card presses, padding included. The overflow button is a sibling
 /// stacked above it: hit-testing is topmost-first, so the button takes its own press and never also
 /// taps the row. The button sits `pad.top` down, which is its centre while the content is no taller
 /// than the button's own box.
@@ -821,10 +791,7 @@ fn overflow<State: 'static>(
     actions: &TreeActions<State>,
     tones: &Tones<'_>,
 ) -> Option<impl View<State>> {
-    if tones.mode != TreeMode::Docked {
-        return None;
-    }
-    let open = Rc::clone(actions.mutations.as_ref()?.on_menu.as_ref()?);
+    let open = Rc::clone(&actions.mutations.as_ref()?.on_menu);
     let anchor = Rc::new(Cell::new(Rect::ZERO));
     let at = Rc::clone(&anchor);
     let label = match &target {
@@ -1107,10 +1074,6 @@ mod tests {
     }
 
     fn actions(mutating: bool) -> TreeActions<Log> {
-        actions_with(mutating, None)
-    }
-
-    fn actions_with(mutating: bool, on_menu: Option<PressMenu<Log>>) -> TreeActions<Log> {
         TreeActions {
             on_space: Rc::new(|log: &mut Log, id: &str, expanded: bool| {
                 log.spaces.push((id.to_string(), expanded));
@@ -1140,7 +1103,9 @@ mod tests {
                 on_new_pane: Rc::new(|log: &mut Log, path: &TabPath| {
                     log.creates.push(format!("pane:{}", path.tab_key));
                 }),
-                on_menu,
+                on_menu: Rc::new(|log: &mut Log, _anchor: Rect, target: &RowTarget| {
+                    log.menus.push(format!("{target:?}"));
+                }),
             }),
         }
     }
@@ -1213,7 +1178,6 @@ mod tests {
                     has_spaces: true,
                 },
                 &acts,
-                TreeMode::Sheet,
             )
         };
         let mut rig = Rig::new();
@@ -1256,7 +1220,6 @@ mod tests {
                         has_spaces: false,
                     },
                     &acts,
-                    TreeMode::Sheet,
                 )
             };
             let rec = Rig::new().frame(&mut logic, 0.0);
@@ -1286,7 +1249,6 @@ mod tests {
                     has_spaces: true,
                 },
                 &acts,
-                TreeMode::Sheet,
             )
         };
         let mut rig = Rig::new();
@@ -1314,7 +1276,6 @@ mod tests {
                     has_spaces: true,
                 },
                 &acts,
-                TreeMode::Sheet,
             )
         };
         let mut rig = Rig::new();
@@ -1348,7 +1309,6 @@ mod tests {
                     has_spaces: false,
                 },
                 &acts,
-                TreeMode::Sheet,
             )
         };
         let mut rig = Rig::new();
@@ -1382,7 +1342,6 @@ mod tests {
                     has_spaces: true,
                 },
                 &acts,
-                TreeMode::Sheet,
             )
         };
         let mut rig = Rig::new();
@@ -1446,7 +1405,6 @@ mod tests {
                     has_spaces: true,
                 },
                 &acts,
-                TreeMode::Sheet,
             )
         };
         let mut rig = Rig::new();
@@ -1489,7 +1447,6 @@ mod tests {
                     has_spaces: true,
                 },
                 &acts,
-                TreeMode::Sheet,
             )
         };
         let mut rig = Rig::new();
@@ -1519,7 +1476,6 @@ mod tests {
                     has_spaces: true,
                 },
                 &acts,
-                TreeMode::Sheet,
             )
         };
         let mut rig = Rig::new();
@@ -1588,7 +1544,6 @@ mod tests {
                     has_spaces: true,
                 },
                 &acts,
-                TreeMode::Sheet,
             )
         };
         let mut rig = Rig::new();
@@ -1645,13 +1600,6 @@ mod tests {
         assert_eq!(worst_status(panes.iter()), Some(AgentStatus::Done));
     }
 
-    fn docked_actions() -> TreeActions<Log> {
-        let menu: PressMenu<Log> = Rc::new(|log: &mut Log, _anchor: Rect, target: &RowTarget| {
-            log.menus.push(format!("{target:?}"));
-        });
-        actions_with(true, Some(menu))
-    }
-
     /// The card's left edge, inside its padding and clear of every glyph.
     fn in_padding((origin, size): (Point, Size)) -> Point {
         Point::new(origin.x + 1.5, origin.y + size.height / 2.0)
@@ -1682,7 +1630,6 @@ mod tests {
                         has_spaces: true,
                     },
                     &$acts,
-                    TreeMode::Docked,
                 )
             }
         };
@@ -1698,7 +1645,7 @@ mod tests {
     #[test]
     fn a_docked_tap_in_the_card_padding_acts_on_each_row() {
         let (spaces, tabs) = docked_rows();
-        let acts = docked_actions();
+        let acts = actions(true);
         let mut logic = docked_tree!(spaces, tabs, acts);
         let mut rig = Rig::new();
         let rec = rig.frame(&mut logic, 0.0);
@@ -1716,7 +1663,7 @@ mod tests {
     #[test]
     fn a_docked_hold_in_the_card_padding_renames_each_row() {
         let (spaces, tabs) = docked_rows();
-        let acts = docked_actions();
+        let acts = actions(true);
         let mut logic = docked_tree!(spaces, tabs, acts);
         let mut rig = Rig::new();
         let rec = rig.frame(&mut logic, 0.0);
@@ -1735,7 +1682,7 @@ mod tests {
     #[test]
     fn a_docked_overflow_button_opens_its_menu_and_never_taps_the_row() {
         let (spaces, tabs) = docked_rows();
-        let acts = docked_actions();
+        let acts = actions(true);
         let mut logic = docked_tree!(spaces, tabs, acts);
         let mut rig = Rig::new();
         let rec = rig.frame(&mut logic, 0.0);

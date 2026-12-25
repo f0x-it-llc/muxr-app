@@ -6,14 +6,10 @@ use frust_glyph::show_glyph_menu;
 
 use crate::AppState;
 use crate::features::terminal::domain::feed::LinkStatus;
-use crate::ui::sheet::SheetHandle;
 
-use super::controller::TerminalController;
-use super::pages::{Actions, SHEET_CLOSE_DELAY, TerminalState, agents_view, tree_view};
+use super::pages::{Actions, TerminalState, agents_view, tree_view};
 use super::widgets::rail::{MiniData, RailHead, docked_rail, mini_rail, rail_summary};
-use super::widgets::side_sheet_tree::{
-    RowMenuChoice, RowTarget, TreeMode, row_menu, row_menu_choice,
-};
+use super::widgets::side_sheet_tree::{RowMenuChoice, RowTarget, row_menu, row_menu_choice};
 
 impl Actions {
     pub(super) fn open_row_menu(&self, anchor: Rect, target: &RowTarget) {
@@ -45,7 +41,7 @@ impl Actions {
                         actions.open_rename_pane_dialog(*id, *is_plugin, title);
                     }
                     (Some(RowMenuChoice::NewHere), RowTarget::Space { id, .. }) => {
-                        actions.open_new_tab_dialog_in(Some(id), || true);
+                        actions.open_new_tab_dialog_in(Some(id));
                     }
                     (Some(RowMenuChoice::NewHere), RowTarget::Tab { path, .. }) => {
                         actions.new_tree_pane(path);
@@ -101,41 +97,9 @@ pub(super) fn rail_view(
     let detach = actions.clone();
     Either::Right(docked_rail(
         &head,
-        tree_view(actions, TreeMode::Docked, AfterCommit::Rest),
-        agents_view(actions, AfterCommit::Rest),
+        tree_view(actions),
+        agents_view(actions),
         top,
         move |_state: &mut TerminalState| detach.detach(),
     ))
-}
-
-/// After a landed tree commit the sheet closes a beat later and the docked rail re-rests on the session.
-#[derive(Clone)]
-pub(super) enum AfterCommit {
-    Close(SheetHandle),
-    Rest,
-}
-
-impl AfterCommit {
-    /// Taken at the tap, before the commit's first await: see [`SheetHandle::close_after`].
-    pub(super) fn stamp(&self) -> u64 {
-        match self {
-            AfterCommit::Close(sheet) => sheet.overlay_stamp(),
-            AfterCommit::Rest => 0,
-        }
-    }
-
-    pub(super) async fn land(&self, controller: &TerminalController, stamp: u64) {
-        match self {
-            AfterCommit::Close(sheet) => sheet.close_after(SHEET_CLOSE_DELAY, stamp).await,
-            AfterCommit::Rest => controller.settle_rest(),
-        }
-    }
-
-    /// Whether a dialog may open from this tree now; the docked rail is never on its way out.
-    pub(super) fn admits_overlay(&self) -> bool {
-        match self {
-            AfterCommit::Close(sheet) => sheet.admit_overlay(),
-            AfterCommit::Rest => true,
-        }
-    }
 }
