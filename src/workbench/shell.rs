@@ -52,7 +52,7 @@ use super::rail::{
 };
 use super::sidebar::model::SidebarModel;
 use super::sidebar::view::{SidebarActions, live_actions, live_model, sidebar, sidebar_pending};
-use super::stage::{OpenAnchored, StageEnv, bars, server_facts, session_chrome};
+use super::stage::{OpenAnchored, StageEnv, bars, server_label, session_chrome};
 use super::state::{
     SIDEBAR_WIDTH, corner_clearance, docks, effective_rail, empty_stage_rail, sidebar_width,
     stage_insets, stage_metrics, without_bars,
@@ -74,9 +74,6 @@ pub struct WorkbenchUi {
     pub inspected: RwSignal<Option<String>>,
     /// The attaches the server last listed, with the session they belong to.
     pub inspector_clients: RwSignal<Option<(String, Vec<SessionClient>)>>,
-    /// Set once a workbench chord has fired: evidence of a hardware keyboard, which nothing else
-    /// reports, so the status line's shortcut hint waits for it.
-    pub chord_fired: RwSignal<bool>,
     /// Bumped once each time the mounted terminal loses its pane: the sidebar comes out to pick
     /// another.
     pub reveal_navigator_requests: RwSignal<u64>,
@@ -85,7 +82,7 @@ pub struct WorkbenchUi {
     pub overlay_open: RwSignal<bool>,
     /// While a finger drags the overlay, how far out it is, `0.0..=1.0`.
     pub overlay_progress: RwSignal<Option<f64>>,
-    /// The terminal-only view: the sidebar and both bars are out, over an untouched memory.
+    /// The terminal-only view: the sidebar and the tab bar are out, over an untouched memory.
     pub focused: RwSignal<bool>,
     /// The rail was changed on the empty stage, which until then lays out its sidebar.
     pub empty_stage_folded: RwSignal<bool>,
@@ -137,7 +134,6 @@ impl WorkbenchUi {
                 inspector_docked: RwSignal::new(false),
                 inspected: RwSignal::new(None),
                 inspector_clients: RwSignal::new(None),
-                chord_fired: RwSignal::new(false),
                 reveal_navigator_requests: RwSignal::new(0),
                 pane_gone_seen: RwSignal::new(false),
                 overlay_open: RwSignal::new(false),
@@ -520,15 +516,13 @@ pub(crate) fn workbench_page(
         Rc::clone(&orientation),
         Rc::clone(&band),
     ));
-    let (server, latency_ms) = server_facts(&source);
+    let server = server_label(&source);
     let env = StageEnv {
         nav,
         runner: &runner,
         colors: &colors,
         rail: rails[index],
-        stage_width: metrics.map(|metrics| metrics.size.width),
         server: &server,
-        latency_ms,
         inner,
         source: &source,
         waiting: waiting_count(&source, bars_shown && rails[index] == RailState::Hidden),
@@ -537,9 +531,8 @@ pub(crate) fn workbench_page(
     let bars = bars(&env, chrome.as_ref().filter(|_| !focused));
     let page = column::<AppState>()
         .cross_axis(CrossAxisAlignment::Stretch)
-        .child(bars.top)
-        .flex(1, scaffold)
-        .child(bars.bottom);
+        .child(bars)
+        .flex(1, scaffold);
     let inspector = InspectorEnv {
         ui,
         source: Rc::clone(&source),
@@ -607,7 +600,7 @@ pub(crate) fn workbench_page(
                 &colors,
             ))
         } else if focused {
-            // The bars are gone, so touch needs its own way back.
+            // The tab bar is gone, so touch needs its own way back.
             any(with_exit_row(
                 rail_panel,
                 CommandId::Focus,
@@ -712,10 +705,6 @@ fn bind_commands<V: View<AppState>>(frame: V, runner: &Rc<Runner>) -> impl View<
             let runner = Rc::clone(runner);
             let id = command.id;
             bound = bound.global(chord, command.label, move |_: &mut AppState| {
-                let ui = runner.ui();
-                if !ui.chord_fired.get_untracked() {
-                    ui.chord_fired.set(true);
-                }
                 runner.run(id);
             });
         }

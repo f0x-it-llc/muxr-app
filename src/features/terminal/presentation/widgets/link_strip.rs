@@ -1,13 +1,14 @@
 //! The bands that say a live session is unhealthy or view-only, and the body that stands in for
 //! the grid while no pane is open.
 
-use frust::authoring::text::FontWeight;
+use frust::authoring::Role;
+use frust::authoring::text::{FontWeight, TextOverflow};
 use frust::{
     Align, Alignment, AnyView, ButtonStyle, CrossAxisAlignment, EdgeInsets, Padding, SizedBox,
-    View, any, button, column, container, row,
+    View, any, button, column, container, row, semantics,
 };
 use frust::{Color, text};
-use frust_glyph::{AlertVariant, alert_with, empty_state};
+use frust_glyph::empty_state;
 
 use crate::features::terminal::domain::feed::{LinkStatus, Reconnect};
 use crate::routes::{SESSIONS_ROUTE, SETTINGS_ROUTE};
@@ -35,6 +36,12 @@ const BAND_GAP: f64 = 10.0;
 const BAND_LINE_GAP: f64 = 3.0;
 const BAND_WASH_ALPHA: f32 = 0.1;
 const BAND_RULE_ALPHA: f32 = 0.3;
+/// The workbench band's whole height, its rule included.
+const LINE_BAND_HEIGHT: f64 = 40.0;
+const LINE_BAND_ACTION_HEIGHT: f64 = 36.0;
+
+const VIEW_ONLY_LEAD: &str = "View only";
+const VIEW_ONLY_LINE: &str = "This token can watch but not type or change the layout.";
 
 const PICK_TAB_LABEL: &str = "Pick a tab";
 const NO_PANE_TITLE: &str = "No pane open";
@@ -97,11 +104,18 @@ fn tone_band(
         .flex(1, lines)
         .children(action)
         .cross_axis(CrossAxisAlignment::Center);
-    let face = container(Padding(
-        EdgeInsets::symmetric(BAND_PAD_X, BAND_PAD_Y),
-        content,
-    ))
-    .fill(tone.with_alpha(BAND_WASH_ALPHA));
+    ruled(
+        any(Padding(
+            EdgeInsets::symmetric(BAND_PAD_X, BAND_PAD_Y),
+            content,
+        )),
+        tone,
+    )
+}
+
+/// `content` washed in `tone` over a rule of the same tone.
+fn ruled(content: AnyView<TerminalState>, tone: Color) -> AnyView<TerminalState> {
+    let face = container(content).fill(tone.with_alpha(BAND_WASH_ALPHA));
     let rule = container(SizedBox::<TerminalState>(Some(f64::INFINITY), Some(1.0)))
         .fill(tone.with_alpha(BAND_RULE_ALPHA));
     any(column()
@@ -199,42 +213,96 @@ pub(crate) fn reconnect_detail(schedule: Option<Reconnect>) -> String {
     parts.join(" \u{b7} ")
 }
 
-/// The workbench's inline band over the grid: reconnecting has no button, disconnected the
-/// retry, an ended session the way back to the map.
+/// One [`LINE_BAND_HEIGHT`] line under the top bar: the lead in `tone`, a detail that gives way
+/// first and at most one button.
+fn line_band(
+    lead: &str,
+    detail: String,
+    tone: Color,
+    colors: &Palette,
+    action: Option<AnyView<TerminalState>>,
+) -> AnyView<TerminalState> {
+    let theme = active_theme();
+    let base = &theme.type_scale.body_medium;
+    let title = text(lead.to_string()).style(
+        inked(base, tone)
+            .with_size(BAND_TITLE_SIZE)
+            .with_weight(FontWeight::BOLD),
+    );
+    let line = text(detail.clone())
+        .style(inked(base, colors.fg_dim).with_size(BAND_TITLE_SIZE))
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis);
+    let action = action
+        .map(|action| SizedBox::<TerminalState>(None, Some(LINE_BAND_ACTION_HEIGHT)).child(action));
+    let content = row()
+        .gap(BAND_GAP)
+        .child(title)
+        .flex(1, line)
+        .children(action)
+        .cross_axis(CrossAxisAlignment::Center);
+    let face = SizedBox::<TerminalState>(None, Some(LINE_BAND_HEIGHT - 1.0)).child(Align(
+        Alignment::CENTER,
+        Padding(EdgeInsets::symmetric(BAND_PAD_X, 0.0), content),
+    ));
+    any(semantics(ruled(any(face), tone))
+        .role(Role::Alert)
+        .label(lead.to_string())
+        .value(detail))
+}
+
+/// The workbench's band over the grid: reconnecting has no button, disconnected the retry, an
+/// ended session the way back to the map.
 pub(crate) fn workbench_link_band(
     link: Option<LinkStatus>,
     schedule: Option<Reconnect>,
-) -> Option<impl View<TerminalState>> {
+    colors: &Palette,
+) -> Option<AnyView<TerminalState>> {
     let band = match link? {
         LinkStatus::Idle | LinkStatus::Connected | LinkStatus::PaneGone => return None,
-        LinkStatus::Reconnecting => alert_with(
-            AlertVariant::Warning,
+        LinkStatus::Reconnecting => line_band(
             LINK_RECONNECTING,
             reconnect_detail(schedule),
+            colors.warning,
+            colors,
+            None,
         ),
-        LinkStatus::Disconnected => alert_with(
-            AlertVariant::Error,
+        LinkStatus::Disconnected => line_band(
             LINK_DISCONNECTED,
             reconnect_detail(schedule),
-        )
-        .action(button(LINK_RETRY, |state: &mut TerminalState| {
-            if let Some(session) = state.live.as_ref() {
-                session.retry();
-            }
-        })),
-        LinkStatus::Closed => alert_with(AlertVariant::Error, LINK_CLOSED, "")
-            .action(button(LINK_LEAVE, |state: &mut TerminalState| {
+            colors.error,
+            colors,
+            Some(any(button(LINK_RETRY, |state: &mut TerminalState| {
+                if let Some(session) = state.live.as_ref() {
+                    session.retry();
+                }
+            }))),
+        ),
+        LinkStatus::Closed => line_band(
+            LINK_CLOSED,
+            String::new(),
+            colors.fg_muted,
+            colors,
+            Some(any(button(LINK_LEAVE, |state: &mut TerminalState| {
                 state.actions.app_nav.switch_leaf(SESSIONS_ROUTE)
-            })),
+            }))),
+        ),
     };
     Some(band)
 }
 
-pub(crate) fn read_only_band() -> impl View<TerminalState> {
-    alert_with::<TerminalState>(AlertVariant::Info, READ_ONLY_TITLE, READ_ONLY_BANNER).action(
-        button(SERVER_SETTINGS_LABEL, |state: &mut TerminalState| {
-            state.actions.app_nav.push(SETTINGS_ROUTE);
-        }),
+pub(crate) fn read_only_band(colors: &Palette) -> AnyView<TerminalState> {
+    line_band(
+        VIEW_ONLY_LEAD,
+        VIEW_ONLY_LINE.to_string(),
+        colors.cyan,
+        colors,
+        Some(any(button(
+            SERVER_SETTINGS_LABEL,
+            |state: &mut TerminalState| {
+                state.actions.app_nav.push(SETTINGS_ROUTE);
+            },
+        ))),
     )
 }
 

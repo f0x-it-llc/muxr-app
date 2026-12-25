@@ -55,10 +55,6 @@ const TURN_ID: usize = usize::MAX - 2;
 /// The band without the keyboard's inset under it.
 pub const BAR_HEIGHT: f64 = NUB_SLOT + 2.0 * BAND_PAD_Y;
 
-/// The window's foot under the page that the keyboard already covers: the status line's 28 px
-/// (pinned by a stage test against the real status line) plus the home inset the caller adds.
-pub const STAGE_FOOT: f64 = 28.0;
-
 /// The second page's control shortcuts, `(letter, word)`: each sends Ctrl and that letter.
 const SHORTCUTS: [(char, &str); 7] = [
     ('d', "exit"),
@@ -81,11 +77,11 @@ const HIDE_KEYBOARD: IconSource = IconSource {
 /// What the host knows about the page the bar stands under.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BarSpec {
-    /// The status line's key-bar toggle.
+    /// The user's key-bar toggle.
     pub toggled_on: bool,
     /// `false` while the page has no pane to type into.
     pub available: bool,
-    /// Chrome beneath the page, in px; see [`STAGE_FOOT`].
+    /// What lies beneath the page, in px, which the keyboard covers first: the home inset.
     pub lap: f64,
 }
 

@@ -1,8 +1,6 @@
-//! The bars above and below the page while the stage shows the session: the tab bar and the status
-//! line. Both read the mounted terminal only through `terminal::di`, so with none mounted neither
-//! is built. Immersive hides them, and the frame hides the rail.
+//! The tab bar above the page while the stage shows the session, reading the mounted terminal only
+//! through `terminal::di`. Immersive hides it, and the frame hides the rail.
 
-pub mod status_line;
 pub mod tab_bar;
 
 use std::cell::Cell;
@@ -25,7 +23,7 @@ use crate::ui::palette::Palette;
 use super::commands::Runner;
 use super::mode::StageMode;
 use super::navigator::source::NavigatorSource;
-use super::state::{STATUS_LINE_HEIGHT, TAB_BAR_HEIGHT};
+use super::state::TAB_BAR_HEIGHT;
 
 /// Corner radius of the workbench's bar controls (design: 7).
 pub const CONTROL_RADIUS: f64 = 7.0;
@@ -43,11 +41,11 @@ pub fn session_chrome(mode: Option<StageMode>) -> Option<TerminalChrome> {
     terminal_chrome()
 }
 
-/// The server's label and measured latency; empty and absent before it has reported.
-pub fn server_facts(source: &NavigatorSource) -> (String, Option<u32>) {
+/// The server's label; empty before it has reported.
+pub fn server_label(source: &NavigatorSource) -> String {
     match source.sessions().connection.server_info.get() {
-        Some(info) => (host_of(&info.endpoint).to_string(), Some(info.latency_ms)),
-        None => (String::new(), None),
+        Some(info) => host_of(&info.endpoint).to_string(),
+        None => String::new(),
     }
 }
 
@@ -76,9 +74,7 @@ pub struct StageEnv<'a> {
     pub colors: &'a Palette,
     /// The rail state of the window's current orientation.
     pub rail: RailState,
-    pub stage_width: Option<f64>,
     pub server: &'a str,
-    pub latency_ms: Option<u32>,
     pub inner: &'a NavigatorController<AppState>,
     pub source: &'a Rc<NavigatorSource>,
     /// Agents that need the user; counted only while the sidebar is hidden.
@@ -87,12 +83,6 @@ pub struct StageEnv<'a> {
     pub open_needs_you: OpenAnchored,
 }
 
-pub struct Bars {
-    pub top: AnyView<AppState>,
-    pub bottom: AnyView<AppState>,
-}
-
-/// Nothing to draw, so the column keeps its three slots whether or not the bars show.
 fn none() -> AnyView<AppState> {
     any(SizedBox::<AppState>(Some(0.0), Some(0.0)))
 }
@@ -106,24 +96,15 @@ fn banded(
     any(SizedBox::<AppState>(None, Some(height)).child(container(content).fill(fill).expand()))
 }
 
-pub fn bars(env: &StageEnv<'_>, chrome: Option<&TerminalChrome>) -> Bars {
+pub fn bars(env: &StageEnv<'_>, chrome: Option<&TerminalChrome>) -> AnyView<AppState> {
     let Some(chrome) = chrome.filter(|chrome| !chrome.immersive) else {
-        return Bars {
-            top: none(),
-            bottom: none(),
-        };
+        return none();
     };
-    Bars {
-        top: banded(
-            f64::from(TAB_BAR_HEIGHT),
-            env.colors.bar,
-            tab_bar::tab_bar(env, chrome),
-        ),
-        bottom: any(
-            SizedBox::<AppState>(None, Some(f64::from(STATUS_LINE_HEIGHT)))
-                .child(status_line::status_line(env, chrome)),
-        ),
-    }
+    banded(
+        f64::from(TAB_BAR_HEIGHT),
+        env.colors.bar,
+        tab_bar::tab_bar(env, chrome),
+    )
 }
 
 /// A Glyph menu anchors in window space, and only paint learns where a widget landed.

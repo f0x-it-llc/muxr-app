@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use frust::authoring::Role;
 use frust::{AnyView, Component, GetUntracked, Set, spawn_local};
 use frust_core::{
-    CornerInset, CornerInsets, PointerPhase, RenderRoot, WindowInsets, WindowMetrics,
+    CornerInset, CornerInsets, PointerPhase, RenderRoot, WindowEdgeInsets, WindowInsets,
+    WindowMetrics,
 };
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
@@ -28,6 +29,7 @@ use muxr::features::terminal::domain::entities::PaneEntry;
 use muxr::features::terminal::presentation::pages::{
     debug_controller, debug_live_probe, debug_page_metrics,
 };
+use muxr::features::terminal::presentation::workbench_keybar::BAR_HEIGHT;
 use muxr::responsive::{Responsive, SizeClass, WidthBand};
 use muxr::routes::app_nav;
 use muxr::workbench::presentation::workbench_prefs_handle;
@@ -295,8 +297,33 @@ fn the_stage_is_the_window_less_a_docked_sidebar_in_both_orientations() {
         let page = debug_page_metrics().expect("the page built").size;
         assert_eq!(
             (page.width, page.height),
-            (width, size.height - 72.0),
+            (width, size.height - 44.0),
             "{size:?} {rail:?}"
+        );
+    }
+}
+
+#[test]
+fn only_the_home_inset_lies_beneath_the_key_bar() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
+    h.open_terminal();
+    for home in [0.0, 20.0] {
+        let insets = WindowInsets::new(
+            WindowEdgeInsets::new(0.0, 0.0, 0.0, home),
+            WindowEdgeInsets::ZERO,
+        );
+        h.resize(LANDSCAPE_WIDE, insets);
+        h.pump_for(Duration::from_millis(400));
+        let page = debug_page_metrics().expect("the page built").size;
+        assert_eq!(page.height, LANDSCAPE_WIDE.height - home - 44.0, "{home}");
+        let key = node_center_by_label(&h.root, "Escape").expect("the key bar");
+        let middle = LANDSCAPE_WIDE.height - home - BAR_HEIGHT / 2.0;
+        assert!(
+            (key.y - middle).abs() < 1.0,
+            "{home}: {} vs {middle}",
+            key.y
         );
     }
 }
@@ -322,8 +349,8 @@ fn the_terminal_only_view_takes_the_whole_window_in_both_orientations() {
         let page = debug_page_metrics().expect("the page built").size;
         assert_eq!(
             page.height,
-            size.height - 72.0,
-            "{size:?}: the bars are back"
+            size.height - 44.0,
+            "{size:?}: the tab bar is back"
         );
     }
 }
@@ -725,7 +752,7 @@ fn a_narrow_stage_hosts_the_workbench_terminal() {
     let mut h = narrow_stage_at("/sessions");
     let _ = h.open_terminal();
     assert!(
-        h.shown("Hide key bar") && h.shown("Session and pane actions"),
+        h.shown("Escape") && h.shown("Session and pane actions"),
         "the stage's key bar and pane menu: {:?}",
         h.labels()
     );

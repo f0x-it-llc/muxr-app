@@ -423,7 +423,7 @@ pub struct TabChip {
     pub active: bool,
 }
 
-/// What the stage's bars read of the mounted terminal. Reading it inside a build tracks the
+/// What the stage's bar reads of the mounted terminal. Reading it inside a build tracks the
 /// terminal's signals.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalChrome {
@@ -434,9 +434,6 @@ pub struct TerminalChrome {
     pub spaces: Vec<Space>,
     /// One-based, among the active tab's panes.
     pub pane_ordinal: Option<usize>,
-    /// Columns and rows of the live emulator, once the terminal page has published them.
-    pub grid: Option<(u16, u16)>,
-    pub key_bar_visible: bool,
     pub immersive: bool,
     /// `None` while no live feed reports one.
     pub link: Option<crate::features::terminal::domain::feed::LinkStatus>,
