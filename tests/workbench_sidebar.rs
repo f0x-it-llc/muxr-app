@@ -17,6 +17,7 @@ use muxr::agents::AgentSummary;
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::failure::AppFailure;
 use muxr::features::attention::di::{PanePreview, WaitingAgent, WaitingElsewhere};
+use muxr::features::monitor::di::VitalsSummary;
 use muxr::features::sessions::data::repositories::MockSessionsRepository;
 use muxr::features::sessions::di::{SharedSessionsRepository, shell_sessions_holders};
 use muxr::features::sessions::domain::entities::{
@@ -239,10 +240,16 @@ struct Scene {
     read_only: bool,
     unverified: bool,
     lost: bool,
+    strained: bool,
 }
 
 fn model(scene: Scene) -> SidebarModel {
     let sessions = mock_sessions();
+    let critical = VitalsSummary {
+        cpu_percent: 99.0,
+        memory_used_fraction: 0.1,
+        fullest_disk: None,
+    };
     SidebarModel::build(SidebarInputs {
         label: "precision",
         connected: true,
@@ -255,7 +262,7 @@ fn model(scene: Scene) -> SidebarModel {
             TrustMode::System
         }),
         read_only: scene.read_only,
-        health: None,
+        health: scene.strained.then_some(&critical),
         update: None,
         backends: &[SessionBackend::Zellij, SessionBackend::Herdr],
         sessions: &sessions,
@@ -402,6 +409,19 @@ fn only_the_first_notice_shows_and_its_action_leads_on() {
     assert_eq!(lost.tap("Servers"), ["server menu"]);
     let anchor = lost.state.anchor.expect("the server row's anchor");
     assert!(anchor.contains(lost.center(SERVER)), "{anchor:?}");
+}
+
+#[test]
+fn a_critical_host_notices_and_its_action_opens_the_monitor() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = mounted(Scene {
+        strained: true,
+        ..Scene::default()
+    });
+
+    assert!(h.shows("CPU is at 99%"));
+    assert_eq!(h.tap("Monitor"), ["monitor"]);
 }
 
 struct CountingSessions {
