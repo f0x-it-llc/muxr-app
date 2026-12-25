@@ -1,6 +1,6 @@
-//! The `/monitor`, `/monitor/cpu` and `/monitor/processes` screens: one scaffold per route over the
-//! app-scoped vitals session and process lists (the full-band dashboard on every route), with the
-//! Pro guard, the host strip and the full-page states.
+//! The `/monitor` screens (overview, cpu, memory, disks, network, processes): one scaffold per
+//! route over the app-scoped vitals session and process lists, with the Pro guard, the host strip,
+//! the reconnecting notice and the full-page states.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use clean_signals_frust::use_failure_listener;
 use frust::{
-    Align, Alignment, AnyView, Axis, Component, CrossAxisAlignment, Either, FlexView, Get,
-    GetUntracked, NavigatorController, RwSignal, Set, SizedBox, View, WindowMetrics, any,
-    component, container, flexible, inflexible, on_cleanup, safe_area, scroll_view, spawn_local,
-    use_context,
+    Align, Alignment, AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, FlexView,
+    Get, GetUntracked, NavigatorController, Padding, RwSignal, Set, SizedBox, View, WindowMetrics,
+    any, component, container, flexible, inflexible, on_cleanup, safe_area, scroll_view,
+    spawn_local, use_context,
 };
 use frust_glyph::{GlyphDockMode, GlyphDockSide, TableSort, glyph_docked};
 
@@ -24,8 +24,11 @@ use crate::features::monitor::di::{
     close_docked_process, dock_process, docked_process, expect_monitor_controller,
     expect_process_lists, take_process_sheet_reopen,
 };
-use crate::features::monitor::domain::entities::HistoryRange;
-use crate::features::monitor::presentation::controllers::{Link, MonitorController, ProcessesHold};
+use crate::features::monitor::domain::entities::{HistoryRange, ProcessSnapshot};
+use crate::features::monitor::presentation::controllers::{
+    Link, MonitorController, ProcessesHold, RangeHistory,
+};
+use crate::features::monitor::presentation::format;
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
 use crate::features::pro::presentation::UpgradeContext;
@@ -34,23 +37,31 @@ use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_she
 use crate::features::settings::di::workbench_prefs;
 use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{MONITOR_ROUTE, MonitorView, Nav, SESSIONS_ROUTE, app_nav, monitor_location};
+use crate::ui::notice::{NoticeSpec, NoticeTone, notice};
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::show_sheet;
+use crate::ui::spacing;
 use crate::ui::toasts::app_toasts;
 
 use super::actions::{
     CLOCK_OFFSET_S, PanelSheetGuard, ProcessPanelScreen, SheetOpener, choose_sort, now_ms,
+    open_sort_menu,
 };
 use super::widgets::{
-    ControlTaps, CpuReadings, Dashboard, DashboardTaps, HostStrip, Overview, OverviewTaps,
-    PANEL_LABEL, PANEL_WIDTH, ProcessList, ProcessTable, ProcessTaps, StageBody, StageControls,
-    StageStatus, StageTable, StageTableTaps, TableTaps, branded_identity, cpu_detail, cpu_identity,
-    cpu_reading, dashboard, deciding_state, dimmed, disabled_state, host_strip, menu_body,
-    offline_state, overview, processes_identity, processes_meta, processes_view, stage_body,
-    stage_controls, stage_status, unsupported_state, unverified_state, uptime_label,
+    ControlTaps, CpuReadings, DisksDetail, HostStrip, ListTaps, MemoryDetail, MemoryTaps,
+    NetworkDetail, Overview, OverviewForm, OverviewTaps, PANEL_LABEL, PANEL_WIDTH, ProcessList,
+    ProcessTable, ProcessTaps, STAGE_CPU_TITLE, STAGE_DISKS_TITLE, STAGE_MEMORY_TITLE,
+    STAGE_NETWORK_TITLE, STAGE_PROCESSES_TITLE, StageControls, StageStatus, StageTable,
+    StageTableTaps, TableTaps, branded_identity, cpu_detail, cpu_identity, cpu_reading,
+    deciding_state, dimmed, disabled_state, disks_detail, host_strip, largest_process,
+    memory_detail, memory_range_series, menu_body, network_detail, network_range_series,
+    offline_state, overview, process_table, processes_identity, processes_meta, processes_view,
+    stage_controls, stage_processes, stage_status, unsupported_state, unverified_state,
+    uptime_label,
 };
 
 const CLAMP_WIDTH: f64 = 640.0;
+pub const RECONNECT_TITLE: &str = "Reconnecting";
 
 /// How long the guard waits on an unresolved entitlement before it offers a retry.
 pub const DECIDING_LIMIT: Duration = Duration::from_secs(5);
@@ -77,14 +88,14 @@ pub struct MonitorState {
     nav: Nav,
     list: Arc<ProcessesHold>,
     top: Option<Arc<ProcessesHold>>,
+    /// The memory view's own list.
+    largest: Option<Arc<ProcessesHold>>,
     cover: Arc<Cover>,
     chips: Arc<AtomicBool>,
     bar_pending: RwSignal<bool>,
     /// The client's own order over the received rows, set by the user column's header.
     user_sort: RwSignal<Option<TableSort>>,
     panel_sheet: PanelSheetGuard,
-    /// This mount holds the per-core follow the stage arrangement needs.
-    follows: Arc<AtomicBool>,
     /// This mount has drawn the workbench stage and is counted in `ProcessLists::stages`.
     staged: Arc<AtomicBool>,
     stages: Arc<AtomicUsize>,
@@ -95,8 +106,8 @@ impl MonitorState {
     fn idle(&self) {
         self.chips.store(false, Ordering::SeqCst);
         self.list.run(false);
-        if let Some(top) = &self.top {
-            top.run(false);
+        for held in [&self.top, &self.largest].into_iter().flatten() {
+            held.run(false);
         }
     }
 }
@@ -309,6 +320,10 @@ impl Component for MonitorScreen {
         if self.view == MonitorView::Cpu {
             follow_the_cpu_view(&controller);
         }
+        if matches!(self.view, MonitorView::Memory | MonitorView::Network) {
+            let held = Arc::clone(&controller);
+            on_cleanup(move || held.select_range(HistoryRange::OneMinute));
+        }
         let chips = toast_range_failures(&controller);
         let lists = expect_process_lists();
         let list = Arc::new(ProcessesHold::new(lists.shared));
@@ -316,31 +331,28 @@ impl Component for MonitorScreen {
             self.publish_menu(&controller);
             Arc::new(ProcessesHold::new(lists.top))
         });
-        let (unmounted, unmounted_top) = (Arc::clone(&list), top.clone());
+        let largest =
+            (self.view == MonitorView::Memory).then(|| Arc::new(ProcessesHold::new(lists.largest)));
+        let (unmounted, held) = (Arc::clone(&list), [top.clone(), largest.clone()]);
         on_cleanup(move || {
             unmounted.run(false);
-            if let Some(top) = &unmounted_top {
-                top.run(false);
+            for list in held.iter().flatten() {
+                list.run(false);
             }
         });
-        let follows = Arc::new(AtomicBool::new(false));
         let staged = Arc::new(AtomicBool::new(false));
         let stages = Arc::clone(&expect_process_lists().stages);
-        let (following, held, staged_mount, counted) = (
-            Arc::clone(&follows),
+        let (held, staged_mount, counted) = (
             Arc::clone(&controller),
             Arc::clone(&staged),
             Arc::clone(&stages),
         );
         on_cleanup(move || {
-            if following.swap(false, Ordering::SeqCst) {
-                held.follow_cores(false);
+            if staged_mount.swap(false, Ordering::SeqCst) {
                 held.select_range(HistoryRange::OneMinute);
-            }
-            if staged_mount.swap(false, Ordering::SeqCst)
-                && counted.fetch_sub(1, Ordering::SeqCst) == 1
-            {
-                close_docked_process();
+                if counted.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    close_docked_process();
+                }
             }
         });
         let pro = expect_pro_controller();
@@ -356,12 +368,12 @@ impl Component for MonitorScreen {
             nav: app_nav(),
             list,
             top,
+            largest,
             cover: Arc::default(),
             chips,
             bar_pending: RwSignal::new(false),
             user_sort: RwSignal::new(None),
             panel_sheet: PanelSheetGuard::default(),
-            follows,
             staged,
             stages,
         }
@@ -461,42 +473,46 @@ impl MonitorScreen {
     }
 
     /// Paused, no list streams; what each list last showed stays on screen.
-    fn run_lists(&self, state: &MonitorState, full: bool, stage: bool) {
+    fn run_lists(&self, state: &MonitorState, stage: bool) {
         let paused = state.controller.paused.get();
         let on_top = state.nav.route_observer().path() == monitor_location(self.view);
-        let chips = full || stage || self.view == MonitorView::Cpu;
+        let chips = stage
+            || matches!(
+                self.view,
+                MonitorView::Cpu | MonitorView::Memory | MonitorView::Network
+            );
         state.chips.store(chips && on_top, Ordering::SeqCst);
-        // The stage shows one arrangement whichever route is open, so the route on top runs it.
-        let shared = if stage {
-            on_top && self.view != MonitorView::Cpu
-        } else {
-            full || self.view == MonitorView::Processes
-        };
+        // Every stage mount builds, so only the one on top runs the table's list there; the
+        // other pages drawing the docked inspector need it too while a process is docked.
+        let docked = stage && self.view != MonitorView::Cpu && docked_process().is_some();
+        let shared = (docked || self.view == MonitorView::Processes) && (!stage || on_top);
         state.list.run(shared && !paused);
         if shared {
             state.list.list().observe();
         }
         if let Some(top) = &state.top {
-            let uncovered = !full && !stage && state.cover.uncovered(on_top);
+            let uncovered = state.cover.uncovered(on_top);
             top.run(uncovered && !paused);
+        }
+        if let Some(largest) = &state.largest {
+            largest.run(on_top && !paused);
+            largest.list().observe();
         }
     }
 
+    /// Paused, the rows hold still and open nothing.
     fn overview_page(
         &self,
         state: &MonitorState,
         top: &Arc<ProcessesHold>,
+        form: OverviewForm,
         colors: &Palette,
     ) -> impl View<MonitorState> + use<> {
         let controller = &state.controller;
         top.list().observe();
         let processes = top.list().snapshot.get();
-        let (sample, host) = (controller.latest.get(), controller.host.get());
-        let (live, cores, disks) = (
-            controller.live.get(),
-            controller.cores.get(),
-            controller.disks.get(),
-        );
+        let readings = CpuReadings::of(controller);
+        let detail = readings.detail(now_ms());
         let push = |view: MonitorView| -> Rc<dyn Fn()> {
             let (top, cover, nav) = (Arc::clone(top), Arc::clone(&state.cover), state.nav.clone());
             Rc::new(move || {
@@ -505,20 +521,34 @@ impl MonitorScreen {
                 nav.push(monitor_location(view));
             })
         };
+        let opener = SheetOpener::new(
+            self.overlays.clone(),
+            Arc::clone(top.list()),
+            Arc::clone(&state.connection),
+            false,
+        );
+        let live = !controller.paused.get();
         overview(
             &Overview {
-                sample: sample.as_ref(),
-                host: host.as_ref(),
-                live: &live,
-                cores: &cores,
-                meters: &controller.meters,
-                disks: &disks,
+                sample: readings.sample.as_ref(),
+                host: readings.host.as_ref(),
+                cpu: detail.total,
+                live: &readings.live,
                 processes: processes.as_ref(),
             },
             &OverviewTaps {
                 on_cpu: push(MonitorView::Cpu),
+                on_memory: push(MonitorView::Memory),
+                on_disks: push(MonitorView::Disks),
+                on_network: push(MonitorView::Network),
                 on_processes: push(MonitorView::Processes),
+                on_open: Rc::new(move |row| {
+                    if live {
+                        opener.open(row);
+                    }
+                }),
             },
+            form,
             colors,
         )
     }
@@ -533,8 +563,116 @@ impl MonitorScreen {
         )
     }
 
-    /// Paused, the dashboard's list holds still and takes no taps.
-    fn dashboard_page(
+    /// Paused, the largest process opens nothing.
+    fn memory_page(
+        &self,
+        state: &MonitorState,
+        list: &Arc<ProcessesHold>,
+        colors: &Palette,
+    ) -> impl View<MonitorState> + use<> {
+        let controller = &state.controller;
+        let sample = controller.latest.get();
+        let minute = controller.live.get();
+        let selected = controller.range.get().unwrap_or_default();
+        let range = fetched_range(controller);
+        let fetched = range
+            .as_ref()
+            .and_then(|fetched| memory_range_series(&fetched.history));
+        let snapshot = list.list().snapshot.get();
+        let largest = snapshot
+            .as_ref()
+            .and_then(|snapshot| largest_process(&snapshot.rows));
+        let opener = SheetOpener::new(
+            self.overlays.clone(),
+            Arc::clone(list.list()),
+            Arc::clone(&state.connection),
+            false,
+        );
+        let selector = Arc::clone(controller);
+        let live = !controller.paused.get();
+        memory_detail(
+            &MemoryDetail {
+                sample: sample.as_ref(),
+                selected,
+                shown: range.map_or(HistoryRange::OneMinute, |fetched| fetched.range),
+                used: fetched.as_ref().unwrap_or(&minute.memory),
+                meters: &controller.meters,
+                largest,
+            },
+            &MemoryTaps {
+                on_range: Rc::new(move |range| selector.select_range(range)),
+                on_open: Rc::new(move |row| {
+                    if live {
+                        opener.open(row);
+                    }
+                }),
+            },
+            colors,
+        )
+    }
+
+    fn disks_page(
+        &self,
+        state: &MonitorState,
+        colors: &Palette,
+    ) -> impl View<MonitorState> + use<> {
+        let sample = state.controller.latest.get();
+        let meters = state.controller.disks.get();
+        disks_detail(
+            &DisksDetail {
+                sample: sample.as_ref(),
+                meters: &meters,
+            },
+            colors,
+        )
+    }
+
+    fn network_page(
+        &self,
+        state: &MonitorState,
+        colors: &Palette,
+    ) -> impl View<MonitorState> + use<> {
+        let controller = &state.controller;
+        let sample = controller.latest.get();
+        let minute = controller.live.get();
+        let selected = controller.range.get().unwrap_or_default();
+        let range = fetched_range(controller);
+        let fetched = range
+            .as_ref()
+            .and_then(|fetched| network_range_series(&fetched.history));
+        let (rx, tx) = fetched
+            .as_ref()
+            .map_or((&minute.net_rx, &minute.net_tx), |(rx, tx)| (rx, tx));
+        let selector = Arc::clone(controller);
+        network_detail(
+            &NetworkDetail {
+                sample: sample.as_ref(),
+                selected,
+                shown: range.map_or(HistoryRange::OneMinute, |fetched| fetched.range),
+                rx,
+                tx,
+            },
+            Rc::new(move |range| selector.select_range(range)),
+            colors,
+        )
+    }
+
+    /// The cpu, memory, disks or network cards; none for the other views.
+    fn detail_page(&self, state: &MonitorState, colors: &Palette) -> Option<AnyView<MonitorState>> {
+        match self.view {
+            MonitorView::Cpu => Some(any(self.cpu_page(state, colors))),
+            MonitorView::Memory => state
+                .largest
+                .as_ref()
+                .map(|list| any(self.memory_page(state, list, colors))),
+            MonitorView::Disks => Some(any(self.disks_page(state, colors))),
+            MonitorView::Network => Some(any(self.network_page(state, colors))),
+            MonitorView::Overview | MonitorView::Processes => None,
+        }
+    }
+
+    /// The full band's process table; paused, it holds still and takes no taps.
+    fn table_page(
         &self,
         state: &MonitorState,
         colors: &Palette,
@@ -549,40 +687,27 @@ impl MonitorScreen {
             rows.selected.get(),
         );
         let busy = !live || rows.signalling.get() || state.bar_pending.get();
-        let readings = CpuReadings::of(controller);
-        let disks = controller.disks.get();
-        let selector = Arc::clone(controller);
-        dashboard(
-            &Dashboard {
-                overview: Overview {
-                    sample: readings.sample.as_ref(),
-                    host: readings.host.as_ref(),
-                    live: &readings.live,
-                    cores: &readings.cores,
-                    meters: &controller.meters,
-                    disks: &disks,
-                    processes: snapshot.as_ref(),
-                },
-                cpu: readings.detail(now_ms()),
-                table: ProcessTable {
+        let snapshot = listed(snapshot, &filter);
+        let meta = processes_meta(snapshot.as_ref(), controller.latest.get().as_ref());
+        Padding(
+            EdgeInsets::all(spacing::XXL),
+            process_table(
+                &ProcessTable {
                     list: ProcessList {
                         snapshot: snapshot.as_ref(),
                         filter: &filter,
                         sort: query.sort,
                         reverse: query.reverse,
                     },
-                    meta: processes_meta(snapshot.as_ref(), readings.sample.as_ref()),
+                    meta,
                     selected,
                     read_only: state.connection.is_read_only.get(),
                     busy,
                     utc_offset_s: CLOCK_OFFSET_S,
                 },
-            },
-            &DashboardTaps {
-                on_range: Rc::new(move |range| selector.select_range(range)),
-                table: self.table_taps(state, live),
-            },
-            colors,
+                &self.table_taps(state, live),
+                colors,
+            ),
         )
     }
 
@@ -634,12 +759,14 @@ impl MonitorScreen {
             controller.filter.get(),
         );
         let (filtering, sorting) = (Arc::clone(controller), Arc::clone(controller));
+        let overlays = self.overlays.clone();
         let opener = SheetOpener::new(
             self.overlays.clone(),
             Arc::clone(controller),
             Arc::clone(&state.connection),
             false,
         );
+        let snapshot = listed(snapshot, &filter);
         processes_view(
             &ProcessList {
                 snapshot: snapshot.as_ref(),
@@ -647,15 +774,15 @@ impl MonitorScreen {
                 sort: query.sort,
                 reverse: query.reverse,
             },
-            &ProcessTaps {
+            &ListTaps {
                 on_filter: Rc::new(move |typed| {
                     if live {
                         filtering.set_filter(typed);
                     }
                 }),
-                on_sort: Rc::new(move |sort| {
+                on_sort_menu: Rc::new(move |anchor| {
                     if live {
-                        choose_sort(&sorting, sort);
+                        open_sort_menu(&overlays, &sorting, anchor);
                     }
                 }),
                 on_open: Rc::new(move |row| {
@@ -673,7 +800,7 @@ impl MonitorScreen {
         if state.nav.route_observer().path() != monitor_location(self.view) {
             return;
         }
-        let Some(pid) = take_process_sheet_reopen() else {
+        let Some(picked) = take_process_sheet_reopen() else {
             return;
         };
         let opener = SheetOpener::new(
@@ -683,20 +810,27 @@ impl MonitorScreen {
             false,
         );
         let list = Arc::clone(state.list.list());
+        let connection = Arc::clone(&state.connection);
         spawn_local(async move {
-            let listed = list
-                .snapshot
-                .try_get_untracked()
-                .flatten()
-                .and_then(|snapshot| snapshot.rows.iter().find(|row| row.pid == pid).cloned());
-            if let Some(row) = listed {
+            if connection.connection_epoch.try_get_untracked() != Some(picked.epoch) {
+                return;
+            }
+            let listed = list.snapshot.try_get_untracked().flatten().and_then(|s| {
+                s.rows.into_iter().find(|row| {
+                    row.pid == picked.pid
+                        && picked.start_unix_s.is_none_or(|s| s == row.start_unix_s)
+                })
+            });
+            if let Some(row) = listed.or(picked.live) {
+                list.adopt((row.pid, row.start_unix_s), Some(row.clone()));
                 opener.open(&row);
             }
         });
     }
 
-    /// The workbench stage: the status row, the cards and the table on both bands, with the process
-    /// inspector docked over the trailing edge (Full) or in a side sheet (Collapsed).
+    /// The workbench stage: the status row over the tiles, a detail page or the process table; all
+    /// but the cpu detail dock the inspector over the trailing edge (Full) or in a side sheet
+    /// (Collapsed).
     fn stage_page(
         &self,
         state: &MonitorState,
@@ -705,34 +839,75 @@ impl MonitorScreen {
         colors: &Palette,
     ) -> AnyView<MonitorState> {
         let controller = &state.controller;
-        if !state.follows.swap(true, Ordering::SeqCst) {
-            controller.follow_cores(true);
-        }
-        let rows = state.list.list();
-        let readings = CpuReadings::of(controller);
-        let disks = controller.disks.get();
-        let paused = controller.paused.get();
-        let (snapshot, query, filter) = (rows.snapshot.get(), rows.query.get(), rows.filter.get());
-        let docked = docked_process();
-        let clock_ms = readings
-            .sample
-            .as_ref()
+        let clock_ms = controller
+            .latest
+            .get()
             .map_or_else(now_ms, |sample| sample.unix_ms);
-        let cpu_view = self.view == MonitorView::Cpu;
         let backer = state.nav.clone();
         let status = stage_status::<MonitorState>(
             &StageStatus {
                 link,
-                host: readings.host.as_ref(),
+                host: controller.host.get().as_ref(),
                 clock_ms,
                 interval_ms: controller.interval_ms.get(),
-                paused,
-                cpu: cpu_view,
+                paused: controller.paused.get(),
+                back: match self.view {
+                    MonitorView::Overview => None,
+                    MonitorView::Cpu => Some(STAGE_CPU_TITLE),
+                    MonitorView::Memory => Some(STAGE_MEMORY_TITLE),
+                    MonitorView::Disks => Some(STAGE_DISKS_TITLE),
+                    MonitorView::Network => Some(STAGE_NETWORK_TITLE),
+                    MonitorView::Processes => Some(STAGE_PROCESSES_TITLE),
+                },
                 full,
             },
             Rc::new(move || backer.pop()),
             colors,
         );
+        let stale = link.is_stale();
+        let content: AnyView<MonitorState> = match (self.view, &state.top) {
+            (MonitorView::Overview, Some(top)) => {
+                let form = if full {
+                    OverviewForm::Wide
+                } else {
+                    OverviewForm::Narrow
+                };
+                let body = scroll_view(self.overview_page(state, top, form, colors));
+                self.docked_over(state, any(dimmed(body, stale)), full)
+            }
+            (MonitorView::Processes, _) => {
+                let body = self.stage_table(state, full, colors);
+                self.docked_over(state, any(dimmed(body, stale)), full)
+            }
+            (view, _) => match self.detail_page(state, colors) {
+                Some(page) => {
+                    let body = any(dimmed(scroll_view(page), stale));
+                    if view == MonitorView::Cpu {
+                        body
+                    } else {
+                        self.docked_over(state, body, full)
+                    }
+                }
+                None => any(SizedBox::<MonitorState>(Some(0.0), Some(0.0))),
+            },
+        };
+        let mut items = vec![inflexible(any(status))];
+        if let Some(notice) = self.overview_notice(link) {
+            items.push(inflexible(notice));
+        }
+        items.push(flexible(1, content));
+        any(FlexView::new(Axis::Vertical, items).cross_axis(CrossAxisAlignment::Stretch))
+    }
+
+    fn stage_table(
+        &self,
+        state: &MonitorState,
+        full: bool,
+        colors: &Palette,
+    ) -> impl View<MonitorState> + use<> {
+        let rows = state.list.list();
+        let (snapshot, query, filter) = (rows.snapshot.get(), rows.query.get(), rows.filter.get());
+        let snapshot = listed(snapshot, &filter);
         let (filtering, sorting) = (Arc::clone(rows), Arc::clone(rows));
         let user_sort = state.user_sort;
         let taps = StageTableTaps {
@@ -748,80 +923,80 @@ impl MonitorScreen {
             on_user_sort: Rc::new(move |direction| user_sort.set(Some(direction))),
             on_open: Rc::new(|row| dock_process(row.pid)),
         };
-        if cpu_view {
-            let detail = dimmed(scroll_view(self.cpu_page(state, colors)), link.is_stale());
-            return any(FlexView::new(
-                Axis::Vertical,
-                vec![inflexible(status), flexible(1, detail)],
-            )
-            .cross_axis(CrossAxisAlignment::Stretch));
-        }
-        let opener_cpu = state.nav.clone();
-        let body = stage_body::<MonitorState>(
-            &StageBody {
-                overview: Overview {
-                    sample: readings.sample.as_ref(),
-                    host: readings.host.as_ref(),
-                    live: &readings.live,
-                    cores: &readings.cores,
-                    meters: &controller.meters,
-                    disks: &disks,
-                    processes: snapshot.as_ref(),
-                },
-                cpu: readings.detail(now_ms()),
-                table: StageTable {
-                    snapshot: snapshot.as_ref(),
-                    sort: query.sort,
-                    reverse: query.reverse,
-                    user_sort: state.user_sort.get(),
-                    filter: &filter,
-                    docked,
-                },
-                full,
-                on_cpu: Rc::new(move || opener_cpu.push(monitor_location(MonitorView::Cpu))),
+        stage_processes::<MonitorState>(
+            &StageTable {
+                snapshot: snapshot.as_ref(),
+                sort: query.sort,
+                reverse: query.reverse,
+                user_sort: state.user_sort.get(),
+                filter: &filter,
+                docked: docked_process(),
             },
             &taps,
+            state.controller.latest.get().as_ref(),
+            full,
             colors,
-        );
+        )
+    }
+
+    /// `body` with the docked inspector over its trailing edge (Full) or in a side sheet
+    /// (Collapsed); only the mount on top draws either.
+    fn docked_over(
+        &self,
+        state: &MonitorState,
+        body: AnyView<MonitorState>,
+        full: bool,
+    ) -> AnyView<MonitorState> {
+        let on_top = state.nav.route_observer().path() == monitor_location(self.view);
+        let open = docked_process().is_some() && on_top;
         let opener = SheetOpener::new(
             self.overlays.clone(),
-            Arc::clone(rows),
+            Arc::clone(state.list.list()),
             Arc::clone(&state.connection),
             true,
         );
         state
             .panel_sheet
             .0
-            .sync(&self.overlays, &opener, !full && docked.is_some());
-        let dashboard = dimmed(body, link.is_stale());
-        let content: AnyView<MonitorState> = if full {
-            let open = docked.is_some();
-            let panel: AnyView<MonitorState> = if open {
-                any(component(ProcessPanelScreen {
-                    opener,
-                    header: true,
-                }))
-            } else {
-                any(SizedBox::<MonitorState>(Some(0.0), Some(0.0)))
-            };
-            any(glyph_docked(dashboard, panel)
-                .side(GlyphDockSide::Trailing)
-                .mode(GlyphDockMode::Overlay)
-                .width(PANEL_WIDTH)
-                .open(open)
-                .animate(false)
-                .semantics_label(PANEL_LABEL)
-                .on_request_close(|_: &mut MonitorState| {
-                    close_docked_process();
-                }))
+            .sync(&self.overlays, &opener, !full && open);
+        if !full {
+            return body;
+        }
+        let panel: AnyView<MonitorState> = if open {
+            any(component(ProcessPanelScreen {
+                opener,
+                header: true,
+            }))
         } else {
-            any(dashboard)
+            any(SizedBox::<MonitorState>(Some(0.0), Some(0.0)))
         };
-        any(FlexView::new(
-            Axis::Vertical,
-            vec![inflexible(status), flexible(1, content)],
-        )
-        .cross_axis(CrossAxisAlignment::Stretch))
+        any(glyph_docked(body, panel)
+            .side(GlyphDockSide::Trailing)
+            .mode(GlyphDockMode::Overlay)
+            .width(PANEL_WIDTH)
+            .open(open)
+            .animate(false)
+            .semantics_label(PANEL_LABEL)
+            .on_request_close(|_: &mut MonitorState| {
+                close_docked_process();
+            }))
+    }
+
+    /// Over the overview's dimmed tiles while the stream reconnects.
+    fn overview_notice(&self, link: Link) -> Option<AnyView<MonitorState>> {
+        let Link::Stale { since_unix_ms } = link else {
+            return None;
+        };
+        if self.view != MonitorView::Overview {
+            return None;
+        }
+        let elapsed = u64::try_from(now_ms().saturating_sub(since_unix_ms)).unwrap_or(0);
+        let spec = NoticeSpec::<MonitorState>::new(NoticeTone::Link, RECONNECT_TITLE)
+            .detail(format::stale_detail(Duration::from_millis(elapsed)));
+        Some(any(Padding(
+            EdgeInsets::symmetric(spacing::XL, spacing::SM),
+            notice(spec),
+        )))
     }
 
     fn publish_menu(&self, controller: &Arc<MonitorController>) {
@@ -851,7 +1026,7 @@ impl MonitorScreen {
         stage: bool,
         colors: &Palette,
     ) -> AnyView<MonitorState> {
-        self.run_lists(state, full, stage);
+        self.run_lists(state, stage);
         if stage {
             return self.stage_page(state, link, full, colors);
         }
@@ -871,6 +1046,20 @@ impl MonitorScreen {
                 let snapshot = state.list.list().snapshot.get();
                 (processes_identity(snapshot.as_ref()), None)
             }
+            MonitorView::Memory => {
+                let sample = state.controller.latest.get();
+                let total = sample.map(|s| s.memory.total).filter(|total| *total > 0);
+                (total.map(format::installed), None)
+            }
+            MonitorView::Disks => {
+                let sample = state.controller.latest.get();
+                let volumes = sample.map(|s| s.disks.len()).filter(|count| *count > 0);
+                (volumes.map(format::volume_count), None)
+            }
+            MonitorView::Network => {
+                let sample = state.controller.latest.get();
+                (sample.and_then(|s| s.net).and_then(|net| net.address), None)
+            }
             MonitorView::Overview => (None, None),
         };
         let strip = host_strip::<MonitorState>(
@@ -886,25 +1075,45 @@ impl MonitorScreen {
             colors,
         );
         let content: AnyView<MonitorState> = match (self.view, &state.top) {
-            _ if full => any(safe_area(self.dashboard_page(state, colors)).top(false)),
             (MonitorView::Overview, Some(top)) => {
-                any(safe_area(scroll_view(self.overview_page(state, top, colors))).top(false))
+                let form = if full {
+                    OverviewForm::Wide
+                } else {
+                    OverviewForm::Phone
+                };
+                let page = self.overview_page(state, top, form, colors);
+                any(safe_area(scroll_view(page)).top(false))
             }
-            (MonitorView::Cpu, _) => {
-                any(safe_area(scroll_view(self.cpu_page(state, colors))).top(false))
+            (MonitorView::Processes, _) if full => {
+                any(safe_area(self.table_page(state, colors)).top(false))
             }
             (MonitorView::Processes, _) => {
                 any(safe_area(self.processes_page(state, colors)).top(false))
             }
-            _ => any(SizedBox::<MonitorState>(Some(0.0), Some(0.0))),
+            _ => match self.detail_page(state, colors) {
+                Some(page) => any(safe_area(scroll_view(page)).top(false)),
+                None => any(SizedBox::<MonitorState>(Some(0.0), Some(0.0))),
+            },
         };
-        any(FlexView::new(
-            Axis::Vertical,
-            vec![
-                inflexible(strip),
-                flexible(1, dimmed(content, link.is_stale())),
-            ],
-        )
-        .cross_axis(CrossAxisAlignment::Stretch))
+        let mut items = vec![inflexible(any(strip))];
+        if let Some(notice) = self.overview_notice(link) {
+            items.push(inflexible(notice));
+        }
+        items.push(flexible(1, any(dimmed(content, link.is_stale()))));
+        any(FlexView::new(Axis::Vertical, items).cross_axis(CrossAxisAlignment::Stretch))
     }
+}
+
+/// The fetched history of the range on show; none on the live minute.
+fn fetched_range(controller: &MonitorController) -> Option<RangeHistory> {
+    let history = controller.history.get();
+    controller
+        .range_series
+        .get()
+        .and_then(|shown| history.filter(|fetched| fetched.range == shown.range))
+}
+
+/// No rows with nothing filtering them means none have arrived, not that none match.
+fn listed(snapshot: Option<ProcessSnapshot>, filter: &str) -> Option<ProcessSnapshot> {
+    snapshot.filter(|snapshot| !snapshot.rows.is_empty() || !filter.is_empty())
 }

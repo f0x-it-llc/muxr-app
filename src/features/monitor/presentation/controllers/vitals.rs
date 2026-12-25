@@ -25,11 +25,12 @@ pub const METER_MEMORY_CACHE: usize = 1;
 pub const METER_SWAP_USED: usize = 2;
 const METERS: usize = 3;
 
-const LIVE_KINDS: [SeriesKind; 4] = [
+const LIVE_KINDS: [SeriesKind; 5] = [
     SeriesKind::CpuTotal,
     SeriesKind::CpuSystem,
     SeriesKind::NetRxBps,
     SeriesKind::NetTxBps,
+    SeriesKind::MemoryUsedFraction,
 ];
 
 pub fn live_capacity(interval_ms: u32) -> usize {
@@ -43,6 +44,8 @@ pub struct LiveSeries {
     pub cpu_system: Series,
     pub net_rx: Series,
     pub net_tx: Series,
+    /// Percent of memory used.
+    pub memory: Series,
 }
 
 impl LiveSeries {
@@ -52,26 +55,28 @@ impl LiveSeries {
             cpu_system: Series::new(capacity),
             net_rx: Series::new(capacity),
             net_tx: Series::new(capacity),
+            memory: Series::new(capacity),
         }
     }
 
-    fn handles(&self) -> [&Series; 4] {
+    fn handles(&self) -> [&Series; 5] {
         [
             &self.cpu_total,
             &self.cpu_system,
             &self.net_rx,
             &self.net_tx,
+            &self.memory,
         ]
     }
 
-    fn push(&self, point: [Option<f32>; 4]) {
+    fn push(&self, point: [Option<f32>; 5]) {
         for (series, slot) in self.handles().into_iter().zip(point) {
             series.push_slot(slot);
         }
     }
 
     fn push_gap(&self) {
-        self.push([None; 4]);
+        self.push([None; 5]);
     }
 
     fn clear(&self) {
@@ -88,6 +93,11 @@ impl LiveSeries {
                 || vec![None; slots],
                 |past| resample(past, history.step_ms, interval_ms, slots),
             );
+            if kind == SeriesKind::MemoryUsedFraction {
+                for value in values.iter_mut().flatten() {
+                    *value *= 100.0;
+                }
+            }
             let tail = series.len().saturating_sub(kept.min(slots));
             series.with_slots(|live| values.extend(live.iter().skip(tail)));
             series.replace(values);
@@ -95,13 +105,14 @@ impl LiveSeries {
     }
 }
 
-fn live_point(sample: &VitalsSample) -> [Option<f32>; 4] {
+fn live_point(sample: &VitalsSample) -> [Option<f32>; 5] {
     let net = sample.net.as_ref();
     [
         Some(sample.cpu_percent),
         sample.cpu_system_percent,
         net.and_then(|net| net.rx_bps).map(|bps| bps as f32),
         net.and_then(|net| net.tx_bps).map(|bps| bps as f32),
+        percent(sample.memory.used, sample.memory.total),
     ]
 }
 
@@ -674,5 +685,57 @@ impl Aged for MonitorController {
 impl AsRef<ControllerCore<AppFailure>> for MonitorController {
     fn as_ref(&self) -> &ControllerCore<AppFailure> {
         &self.base.core
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::monitor::domain::entities::Memory;
+
+    fn sample(used: u64, total: u64) -> VitalsSample {
+        VitalsSample {
+            memory: Memory {
+                total,
+                used,
+                ..Memory::default()
+            },
+            ..VitalsSample::default()
+        }
+    }
+
+    fn slots(series: &Series) -> Vec<Option<f32>> {
+        series.with_slots(|slots| slots.iter().collect())
+    }
+
+    #[test]
+    fn the_live_memory_line_is_one_percent_per_sample_with_gaps_kept() {
+        let live = LiveSeries::new(20);
+        live.push(live_point(&sample(10, 100)));
+        live.push_gap();
+        live.push(live_point(&sample(1, 0)));
+        live.push(live_point(&sample(50, 200)));
+        assert_eq!(slots(&live.memory), [Some(10.0), None, None, Some(25.0)]);
+        live.clear();
+        assert!(live.memory.is_empty());
+    }
+
+    #[test]
+    fn the_seed_scales_only_memory_to_percent_and_goes_in_front_of_the_kept_slots() {
+        let live = LiveSeries::new(20);
+        live.push(live_point(&sample(50, 100)));
+        let history = VitalsHistory {
+            step_ms: 3_000,
+            series: vec![
+                (SeriesKind::MemoryUsedFraction, vec![Some(0.25); 20]),
+                (SeriesKind::NetRxBps, vec![Some(900.0); 20]),
+            ],
+            ..VitalsHistory::default()
+        };
+        live.seed(&history, 3_000, 1);
+        let memory = slots(&live.memory);
+        assert_eq!(memory.len(), live.memory.capacity());
+        assert_eq!(memory[memory.len() - 2..], [Some(25.0), Some(50.0)]);
+        assert_eq!(slots(&live.net_rx)[0], Some(900.0));
     }
 }

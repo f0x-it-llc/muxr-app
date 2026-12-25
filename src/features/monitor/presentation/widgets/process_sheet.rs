@@ -1,15 +1,16 @@
-//! The process sheet's body: identity and state, the command line, the numbers, the process's
-//! cpu graph and its signals. Page-agnostic: a row and a cpu handle in, `Rc` callbacks out.
+//! The process sheet's body, and the pieces it shares with the docked inspector: the name and state,
+//! the command line, the facts and the signal controls. Page-agnostic: a row in, `Rc` callbacks out.
 
 use std::rc::Rc;
 
 use frust::authoring::text::TextOverflow;
 use frust::{
-    ButtonStyle, CrossAxisAlignment, EdgeInsets, GestureDetector, Padding, SizedBox, View, button,
-    column, container, divider, icon, icons, row, semantics, text,
+    Alignment, AnyView, ButtonStyle, ButtonView, Color, ConstrainedBox, CrossAxisAlignment,
+    EdgeInsets, GestureDetector, Padding, SizedBox, View, any, button, column, container, icon,
+    icons, row, semantics, text,
 };
 use frust_charts::{PlotStyle, Series, SeriesStyle, Tone, YDomain, time_series};
-use frust_glyph::{BadgeVariant, avatar, badge};
+use frust_glyph::{BadgeVariant, badge};
 
 use crate::features::monitor::domain::entities::{ProcessRow, ProcessSignal, ProcessState};
 use crate::features::monitor::presentation::format::{self, NO_READING};
@@ -17,24 +18,36 @@ use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
-use super::card::key_value;
 use super::process_row::process_memory;
 
-pub const SIGNAL_HINT: &str = "SIGTERM asks the process to exit \u{b7} SIGKILL ends it now";
-pub const OTHER_SIGNALS: &str = "other signals";
-pub const READ_ONLY_BADGE: &str = "read-only";
+pub const OTHER_SIGNALS: &str = "Other signals: interrupt, hang up, pause";
+/// The row's words on a server that cannot pause.
+pub const OTHER_SIGNALS_BASIC: &str = "Other signals: interrupt, hang up";
 pub const READ_ONLY_NOTE: &str = "This token can watch but cannot signal processes.";
 pub const EXITED: &str = "exited";
 pub const PROCESS_CHART_TITLE: &str = "cpu \u{b7} last 60s";
 pub const PROCESS_CHART_LABEL: &str = "process cpu";
+/// The two signals with a button of their own.
 pub const SIGNALS: [ProcessSignal; 2] = [ProcessSignal::Term, ProcessSignal::Kill];
+/// Behind the other-signals row on every server.
 pub const OTHER_SIGNAL_SET: [ProcessSignal; 2] = [ProcessSignal::Int, ProcessSignal::Hup];
+/// Added behind it by the `signals-extended` capability.
+pub const EXTENDED_SIGNAL_SET: [ProcessSignal; 5] = [
+    ProcessSignal::Stop,
+    ProcessSignal::Cont,
+    ProcessSignal::Quit,
+    ProcessSignal::Usr1,
+    ProcessSignal::Usr2,
+];
 
-const TILE: f64 = 40.0;
 const COMMAND_PAD: f64 = spacing::MD;
 const COMMAND_RADIUS: f64 = 6.0;
 const CHART_HEIGHT: f32 = 44.0;
 const CHART_GRID: [f32; 2] = [0.0, 1.0];
+const NAME_WIDTH: f64 = 220.0;
+const KEY_WIDTH: f64 = 86.0;
+const BUTTON_HEIGHT: f64 = 48.0;
+const LIST_HEIGHT: f64 = 44.0;
 const LINK_CHEVRON: f64 = 14.0;
 const SEPARATOR: &str = " \u{b7} ";
 
@@ -43,10 +56,10 @@ pub struct ProcessSheet<'a> {
     pub row: &'a ProcessRow,
     pub parent: Option<&'a str>,
     pub exited: bool,
-    pub now_ms: i64,
     pub utc_offset_s: i64,
     pub cpu: &'a Series,
     pub read_only: bool,
+    pub extended: bool,
     pub busy: bool,
     pub others: bool,
 }
@@ -123,14 +136,38 @@ pub fn sent_toast(signal: ProcessSignal, name: &str) -> String {
     format!("Sent {} to {name}", signal_name(signal))
 }
 
-/// `pid N · parent <name> (<pid>)`, the parent's name only when the snapshot lists it.
-pub fn parent_line(row: &ProcessRow, parent: Option<&str>) -> String {
-    let pid = format!("pid {}", row.pid);
-    match (row.parent_pid, parent) {
-        (Some(ppid), Some(name)) => format!("{pid}{SEPARATOR}parent {name} ({ppid})"),
-        (Some(ppid), None) => format!("{pid}{SEPARATOR}parent {ppid}"),
-        (None, _) => pid,
+/// The signals behind the other-signals row, by what the server delivers.
+pub fn other_signals(extended: bool) -> Vec<ProcessSignal> {
+    let mut signals = OTHER_SIGNAL_SET.to_vec();
+    if extended {
+        signals.extend(EXTENDED_SIGNAL_SET);
     }
+    signals
+}
+
+pub fn others_label(extended: bool) -> &'static str {
+    if extended {
+        OTHER_SIGNALS
+    } else {
+        OTHER_SIGNALS_BASIC
+    }
+}
+
+/// `N · T threads`, the threads only when reported.
+pub fn pid_value(row: &ProcessRow) -> String {
+    match row.threads {
+        Some(threads) => format!("{}{SEPARATOR}{threads} threads", row.pid),
+        None => row.pid.to_string(),
+    }
+}
+
+/// `name (pid)` when the listing has the parent, else the pid alone.
+pub fn parent_value(row: &ProcessRow, parent: Option<&str>) -> Option<String> {
+    let ppid = row.parent_pid?;
+    Some(match parent {
+        Some(name) => format!("{name} ({ppid})"),
+        None => ppid.to_string(),
+    })
 }
 
 pub fn state_badge(state: ProcessState) -> (&'static str, BadgeVariant) {
@@ -146,139 +183,136 @@ pub fn state_badge(state: ProcessState) -> (&'static str, BadgeVariant) {
     }
 }
 
-fn initial(name: &str) -> String {
-    name.chars()
-        .find(|c| c.is_alphanumeric())
-        .map_or_else(|| "?".to_string(), |c| c.to_uppercase().to_string())
-}
-
 pub fn process_sheet<S: 'static>(
     data: &ProcessSheet<'_>,
     taps: &SheetTaps,
     colors: &Palette,
 ) -> impl View<S> + use<S> {
-    let tone = Tone::load(colors.success, colors.warning, colors.error);
     let mut body = column()
-        .child(identity(data, colors))
+        .child(title_line::<S>(data.row, data.exited, colors))
         .gap(spacing::LG)
         .cross_axis(CrossAxisAlignment::Stretch);
     if !data.row.command.is_empty() {
-        body = body.child(command_box(&data.row.command, colors));
+        body = body.child(command_box::<S>(&data.row.command, colors.fg_dim, colors));
     }
-    body = if data.exited {
-        body.child(small(EXITED, colors.fg_dim))
-    } else {
-        body.child(cells(data, &tone, colors))
-    };
-    body.child(cpu_chart(data, &tone, colors))
-        .child(divider(colors.rule))
-        .child(actions(data, taps, colors))
+    body.child(facts::<S>(
+        data.row,
+        data.parent,
+        data.exited,
+        data.utc_offset_s,
+        colors,
+    ))
+    .child(cpu_chart(data, colors))
+    .child(signal_controls::<S>(
+        &SignalControls {
+            read_only: data.read_only,
+            disabled: data.exited || data.busy,
+            extended: data.extended,
+            others: data.others,
+        },
+        &taps.on_signal,
+        &taps.on_others,
+        colors,
+    ))
 }
 
-fn small<S: 'static>(line: &str, ink: frust::Color) -> impl View<S> + use<S> {
+fn small<S: 'static>(line: &str, ink: Color) -> impl View<S> + use<S> {
     text(line.to_string()).style(inked(&active_theme().type_scale.body_small, ink))
 }
 
-fn identity<S: 'static>(data: &ProcessSheet<'_>, colors: &Palette) -> impl View<S> + use<S> {
-    let theme = active_theme();
-    let tile = avatar(initial(&data.row.name))
-        .size(TILE)
-        .background(colors.base)
-        .foreground(colors.amber)
-        .border_color(colors.base)
-        .decorative();
-    let names = column()
-        .child(
-            text(data.row.name.clone())
-                .style(inked(&theme.type_scale.title_small_emphasized, colors.fg))
-                .max_lines(1)
-                .overflow(TextOverflow::Ellipsis),
-        )
-        .child(small(&parent_line(data.row, data.parent), colors.fg_dim))
-        .gap(spacing::TIGHT)
-        .cross_axis(CrossAxisAlignment::Stretch);
-    let (state, variant) = if data.exited {
+/// The process's name with its state badge beside it.
+pub(super) fn title_line<S: 'static>(
+    process: &ProcessRow,
+    exited: bool,
+    colors: &Palette,
+) -> impl View<S> + use<S> {
+    let (state, variant) = if exited {
         (EXITED, BadgeVariant::Neutral)
     } else {
-        state_badge(data.row.state)
+        state_badge(process.state)
     };
+    let name = text(process.name.clone())
+        .style(inked(
+            &active_theme().type_scale.title_small_emphasized,
+            colors.fg,
+        ))
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis);
     row()
-        .child(tile)
-        .flex(1, names)
+        .child(ConstrainedBox().max_width(NAME_WIDTH).child(name))
         .child(badge(state, variant))
         .gap(spacing::BASE)
         .cross_axis(CrossAxisAlignment::Center)
 }
 
-fn command_box<S: 'static>(command: &str, colors: &Palette) -> impl View<S> + use<S> {
-    container(Padding(
-        EdgeInsets::all(COMMAND_PAD),
-        small(command, colors.fg_dim),
-    ))
-    .fill(colors.base)
-    .border(colors.rule, HAIRLINE)
-    .radius(COMMAND_RADIUS)
-}
-
-fn cells<S: 'static>(
-    data: &ProcessSheet<'_>,
-    tone: &Tone,
+/// The command line on the void surface.
+pub(super) fn command_box<S: 'static>(
+    line: &str,
+    ink: Color,
     colors: &Palette,
 ) -> impl View<S> + use<S> {
-    let theme = active_theme();
-    let value = |line: String, ink| text(line).style(inked(&theme.type_scale.label_large, ink));
-    let process = data.row;
-    let cpu = process.cpu_percent;
-    let threads = process
-        .threads
-        .map_or_else(|| NO_READING.to_string(), |n| n.to_string());
+    container(Padding(EdgeInsets::all(COMMAND_PAD), small(line, ink)))
+        .fill(colors.base)
+        .border(colors.rule, HAIRLINE)
+        .radius(COMMAND_RADIUS)
+}
+
+fn fact<S: 'static>(key: &str, value: String, colors: &Palette) -> impl View<S> + use<S> {
+    let shown = text(value)
+        .style(inked(&active_theme().type_scale.body_small, colors.fg))
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis);
+    row()
+        .child(SizedBox::<S>(Some(KEY_WIDTH), None).child(small(key, colors.fg_dim)))
+        .flex(1, shown)
+        .gap(spacing::SM)
+        .cross_axis(CrossAxisAlignment::Center)
+}
+
+/// The fact rows; a process that has left the list keeps only what cannot change.
+pub(super) fn facts<S: 'static>(
+    process: &ProcessRow,
+    parent: Option<&str>,
+    exited: bool,
+    utc_offset_s: i64,
+    colors: &Palette,
+) -> impl View<S> + use<S> {
+    let mut body = column()
+        .child(fact::<S>("pid", pid_value(process), colors))
+        .gap(spacing::TIGHT)
+        .cross_axis(CrossAxisAlignment::Stretch);
+    if let Some(parent) = parent_value(process, parent) {
+        body = body.child(fact("parent", parent, colors));
+    }
     let user = if process.user.is_empty() {
         NO_READING.to_string()
     } else {
         process.user.clone()
     };
-    let numbers = row()
-        .flex(
-            1,
-            key_value(
-                "cpu",
-                value(format!("{cpu:.1}%"), tone.color_at(cpu)),
-                colors,
-            ),
-        )
-        .flex(
-            1,
-            key_value("memory", value(process_memory(process), colors.fg), colors),
-        )
-        .flex(1, key_value("threads", value(threads, colors.fg), colors))
-        .flex(1, key_value("user", value(user, colors.fg), colors))
-        .cross_axis(CrossAxisAlignment::Start);
-    let started = format::started(process.start_unix_s, data.now_ms, data.utc_offset_s);
-    let times = row()
-        .flex(2, key_value("started", value(started, colors.fg), colors))
-        .flex(
-            1,
-            key_value(
-                "cpu time",
-                value(format::cpu_time(process.cpu_time_ms), colors.fg),
-                colors,
-            ),
-        )
-        .flex(1, SizedBox::<S>(None, Some(0.0)))
-        .cross_axis(CrossAxisAlignment::Start);
-    column()
-        .child(numbers)
-        .child(times)
-        .gap(spacing::BASE)
-        .cross_axis(CrossAxisAlignment::Stretch)
+    body = body.child(fact("user", user, colors));
+    if !exited {
+        let started = format!(
+            "{}{SEPARATOR}cpu time {}",
+            format::clock(process.start_unix_s, utc_offset_s),
+            format::cpu_time(process.cpu_time_ms)
+        );
+        let load = format!(
+            "{:.1}%{SEPARATOR}{}",
+            process.cpu_percent,
+            process_memory(process)
+        );
+        body = body.child(fact("started", started, colors)).child(fact(
+            "cpu \u{b7} mem",
+            load,
+            colors,
+        ));
+    }
+    body
 }
 
-fn cpu_chart<S: 'static>(
-    data: &ProcessSheet<'_>,
-    tone: &Tone,
-    colors: &Palette,
-) -> impl View<S> + use<S> {
+fn cpu_chart<S: 'static>(data: &ProcessSheet<'_>, colors: &Palette) -> impl View<S> + use<S> {
     let theme = active_theme();
+    let tone = Tone::load(colors.success, colors.warning, colors.error);
     let cpu = data.row.cpu_percent;
     let spoken = if data.exited {
         EXITED.to_string()
@@ -304,13 +338,18 @@ fn cpu_chart<S: 'static>(
         .cross_axis(CrossAxisAlignment::Stretch)
 }
 
+/// One signal's button, `Kill` in the danger look.
 pub(super) fn signal_button<S: 'static>(
     signal: ProcessSignal,
-    style: ButtonStyle,
     disabled: bool,
     on_signal: &Rc<dyn Fn(ProcessSignal)>,
-) -> impl View<S> + use<S> {
+) -> ButtonView<S> {
     let on_signal = Rc::clone(on_signal);
+    let style = if signal == ProcessSignal::Kill {
+        ButtonStyle::Danger
+    } else {
+        ButtonStyle::Secondary
+    };
     button(signal_label(signal), move |_: &mut S| {
         if !disabled {
             on_signal(signal);
@@ -320,74 +359,84 @@ pub(super) fn signal_button<S: 'static>(
     .disabled(disabled)
 }
 
-fn signal_pair<S: 'static>(
-    pair: [ProcessSignal; 2],
-    style: ButtonStyle,
+/// A signal's button filling its share of the row at `height`.
+fn tall_signal_button<S: 'static>(
+    signal: ProcessSignal,
     disabled: bool,
-    taps: &SheetTaps,
+    height: f64,
+    on_signal: &Rc<dyn Fn(ProcessSignal)>,
 ) -> impl View<S> + use<S> {
-    row()
-        .flex(1, signal_button(pair[0], style, disabled, &taps.on_signal))
-        .flex(1, signal_button(pair[1], style, disabled, &taps.on_signal))
-        .gap(spacing::BASE)
-        .cross_axis(CrossAxisAlignment::Center)
+    SizedBox::<S>(None, Some(height))
+        .child(signal_button(signal, disabled, on_signal).label_alignment(Alignment::CENTER))
 }
 
-fn actions<S: 'static>(
-    data: &ProcessSheet<'_>,
-    taps: &SheetTaps,
+/// What the signal controls show.
+pub(super) struct SignalControls {
+    pub read_only: bool,
+    pub disabled: bool,
+    pub extended: bool,
+    /// The other signals are listed in place of their row.
+    pub others: bool,
+}
+
+/// `Terminate` and `Kill` over the row that opens the rest; a read-only token gets the note alone.
+pub(super) fn signal_controls<S: 'static>(
+    data: &SignalControls,
+    on_signal: &Rc<dyn Fn(ProcessSignal)>,
+    on_others: &Rc<dyn Fn()>,
+    colors: &Palette,
+) -> AnyView<S> {
+    if data.read_only {
+        return any(small::<S>(READ_ONLY_NOTE, colors.cyan));
+    }
+    let [term, kill] = SIGNALS
+        .map(|signal| tall_signal_button::<S>(signal, data.disabled, BUTTON_HEIGHT, on_signal));
+    let pair = row()
+        .flex(1, term)
+        .flex(1, kill)
+        .gap(spacing::BASE)
+        .cross_axis(CrossAxisAlignment::Center);
+    let mut block = column()
+        .child(pair)
+        .gap(spacing::SM)
+        .cross_axis(CrossAxisAlignment::Stretch);
+    if data.others {
+        for signal in other_signals(data.extended) {
+            let button = tall_signal_button::<S>(signal, data.disabled, LIST_HEIGHT, on_signal);
+            block = block.child(row().flex(1, button));
+        }
+    } else {
+        block = block.child(others_row::<S>(
+            others_label(data.extended),
+            on_others,
+            colors,
+        ));
+    }
+    any(block)
+}
+
+fn others_row<S: 'static>(
+    label: &'static str,
+    on_others: &Rc<dyn Fn()>,
     colors: &Palette,
 ) -> impl View<S> + use<S> {
-    if data.read_only {
-        return frust::Either::Left(
-            row()
-                .child(badge(READ_ONLY_BADGE, BadgeVariant::Info))
-                .flex(1, small(READ_ONLY_NOTE, colors.fg_dim))
-                .gap(spacing::BASE)
-                .cross_axis(CrossAxisAlignment::Center),
-        );
-    }
-    let disabled = data.exited || data.busy;
-    let mut block = column()
-        .child(signal_pair(SIGNALS, ButtonStyle::Danger, disabled, taps))
-        .child(small(SIGNAL_HINT, colors.fg_faintest))
-        .gap(spacing::MD)
-        .cross_axis(CrossAxisAlignment::Stretch);
-    block = if data.others {
-        block.child(signal_pair(
-            OTHER_SIGNAL_SET,
-            ButtonStyle::Secondary,
-            disabled,
-            taps,
-        ))
-    } else {
-        block.child(row().child(others_link(taps, colors)))
-    };
-    frust::Either::Right(block)
-}
-
-fn others_link<S: 'static>(taps: &SheetTaps, colors: &Palette) -> impl View<S> + use<S> {
-    let theme = active_theme();
-    let on_others = Rc::clone(&taps.on_others);
-    semantics(
-        GestureDetector(
-            row()
-                .child(
-                    text(OTHER_SIGNALS.to_string())
-                        .style(inked(&theme.type_scale.label_large, colors.amber)),
-                )
-                .child(
-                    icon(icons::CHEVRON_RIGHT)
-                        .size(LINK_CHEVRON)
-                        .color(colors.amber),
-                )
-                .gap(spacing::MICRO)
-                .cross_axis(CrossAxisAlignment::Center),
+    let on_others = Rc::clone(on_others);
+    let face = row()
+        .flex(1, small::<S>(label, colors.fg_dim))
+        .child(
+            icon(icons::CHEVRON_RIGHT)
+                .size(LINK_CHEVRON)
+                .color(colors.fg_dim),
         )
-        .on_tap(move |_: &mut S| on_others()),
+        .gap(spacing::SM)
+        .cross_axis(CrossAxisAlignment::Center);
+    semantics(
+        GestureDetector(SizedBox::<S>(None, Some(LIST_HEIGHT)).child(face))
+            .on_tap(move |_: &mut S| on_others()),
     )
-    .label(OTHER_SIGNALS)
+    .label(label)
     .button()
+    .merged(true)
 }
 
 #[cfg(test)]
@@ -414,21 +463,40 @@ mod tests {
     }
 
     #[test]
-    fn the_parent_line_names_the_parent_only_when_listed() {
+    fn the_pid_reads_with_its_threads_when_known() {
         let mut process = ProcessRow {
             pid: 48_213,
+            threads: Some(17),
+            ..ProcessRow::default()
+        };
+        assert_eq!(pid_value(&process), "48213 \u{b7} 17 threads");
+        process.threads = None;
+        assert_eq!(pid_value(&process), "48213");
+    }
+
+    #[test]
+    fn the_parent_reads_as_name_and_pid_or_the_pid_alone() {
+        let mut process = ProcessRow {
             parent_pid: Some(47_120),
             ..ProcessRow::default()
         };
         assert_eq!(
-            parent_line(&process, Some("zsh")),
-            "pid 48213 \u{b7} parent zsh (47120)"
+            parent_value(&process, Some("zsh")).as_deref(),
+            Some("zsh (47120)")
         );
-        assert_eq!(parent_line(&process, None), "pid 48213 \u{b7} parent 47120");
+        assert_eq!(parent_value(&process, None).as_deref(), Some("47120"));
         process.parent_pid = None;
-        assert_eq!(parent_line(&process, Some("zsh")), "pid 48213");
-        assert_eq!(initial("cargo"), "C");
-        assert_eq!(initial("[kworker]"), "K");
-        assert_eq!(initial(""), "?");
+        assert_eq!(parent_value(&process, Some("zsh")), None);
+    }
+
+    #[test]
+    fn every_signal_is_offered_once_and_the_extended_ones_need_the_capability() {
+        assert_eq!(other_signals(false), OTHER_SIGNAL_SET.to_vec());
+        let mut all = SIGNALS.to_vec();
+        all.extend(other_signals(true));
+        assert_eq!(all.len(), 9);
+        for (index, signal) in all.iter().enumerate() {
+            assert!(!all[index + 1..].contains(signal), "{signal:?}");
+        }
     }
 }
