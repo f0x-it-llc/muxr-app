@@ -8,7 +8,7 @@ use frust_charts::Series;
 
 use crate::failure::AppFailure;
 use crate::features::monitor::domain::entities::{
-    ProcessItem, ProcessQuery, ProcessSignal, ProcessSnapshot, ProcessSort,
+    ProcessItem, ProcessQuery, ProcessRow, ProcessSignal, ProcessSnapshot, ProcessSort,
 };
 
 use super::stream::{
@@ -54,6 +54,8 @@ pub struct ProcessesController {
     filter_seq: AtomicU64,
     signal_claim: AtomicBool,
     starts: Mutex<usize>,
+    /// The pinned row another list vouched for, with its server epoch, until this one reports.
+    carried: Mutex<Option<(ProcessRow, u64)>>,
     pub query: RwSignal<ProcessQuery>,
     pub filter: RwSignal<String>,
     pub snapshot: RwSignal<Option<ProcessSnapshot>>,
@@ -79,6 +81,7 @@ impl ProcessesController {
             filter_seq: AtomicU64::new(0),
             signal_claim: AtomicBool::new(false),
             starts: Mutex::new(0),
+            carried: Mutex::new(None),
             query: RwSignal::new(query),
             filter: RwSignal::new(String::new()),
             snapshot: RwSignal::new(None),
@@ -165,9 +168,43 @@ impl ProcessesController {
         if self.base.core.is_disposed() || self.selected.try_get_untracked() == Some(pick) {
             return;
         }
+        *lock(&self.carried) = None;
         put(self.selected, pick);
         self.selected_cpu.clear();
         self.requery(|query| query.pinned = pick);
+    }
+
+    /// Pins a process picked on another list; `live` stands for its row until a snapshot arrives.
+    pub fn adopt(self: &Arc<Self>, pick: (u32, i64), live: Option<ProcessRow>) {
+        // Settled first: a server change noticed later would drop the pin just taken.
+        if self.base.epoch.moved(&self.base.env) {
+            self.forget_server();
+        }
+        self.select(Some(pick));
+        *lock(&self.carried) = live.zip(self.base.env.epoch());
+    }
+
+    /// The adopted row of `pick`, while no snapshot has arrived and the server is the same.
+    pub fn carried(&self, pick: (u32, i64)) -> Option<ProcessRow> {
+        let epoch = self.base.env.epoch();
+        lock(&self.carried)
+            .as_ref()
+            .filter(|(row, taken)| (row.pid, row.start_unix_s) == pick && Some(*taken) == epoch)
+            .map(|(row, _)| row.clone())
+    }
+
+    /// `pick`'s row as last listed, else as adopted.
+    pub fn row(&self, pick: (u32, i64)) -> Option<ProcessRow> {
+        self.snapshot
+            .try_get_untracked()
+            .flatten()
+            .and_then(|snapshot| {
+                snapshot
+                    .rows
+                    .into_iter()
+                    .find(|row| (row.pid, row.start_unix_s) == pick)
+            })
+            .or_else(|| self.carried(pick))
     }
 
     /// Single-flight through [`signalling`](Self::signalling); nothing is sent while monitoring is unavailable.
@@ -189,8 +226,9 @@ impl ProcessesController {
                         .iter()
                         .any(|row| row.pid == pid && row.start_unix_s == start_unix_s)
                 });
+        let known = listed || self.carried((pid, start_unix_s)).is_some();
         let usable =
-            listed && env.gate() == Gate::Open && !self.base.is_disabled() && env.permitted();
+            known && env.gate() == Gate::Open && !self.base.is_disabled() && env.permitted();
         if self.base.core.is_disposed() || !usable {
             return Err(AppFailure::Internal(MONITOR_UNAVAILABLE.to_string()));
         }
@@ -229,6 +267,7 @@ impl ProcessesController {
         self.base.disabled.store(false, Ordering::SeqCst);
         *lock(&self.last_received_ms) = None;
         *lock(&self.snapshot_epoch) = None;
+        *lock(&self.carried) = None;
         put(self.snapshot, None);
         put(self.selected, None);
         self.selected_cpu.clear();
@@ -239,6 +278,7 @@ impl ProcessesController {
     fn record(&self, snapshot: &ProcessSnapshot) {
         *lock(&self.last_received_ms) = Some(self.base.env.now_ms());
         *lock(&self.snapshot_epoch) = self.base.env.epoch();
+        *lock(&self.carried) = None;
         let Some(Some((pid, start_unix_s))) = self.selected.try_get_untracked() else {
             return;
         };

@@ -23,7 +23,7 @@ use kurbo::{Point, Size};
 use muxr::connection::CAP_SIGNALS_EXTENDED;
 use muxr::connection::{CAP_HOST_VITALS, ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::failure::AppFailure;
-use muxr::features::monitor::di::{docked_process, stage_host};
+use muxr::features::monitor::di::{docked_process, expect_process_lists, stage_host};
 use muxr::features::monitor::di::{
     expect_mock_monitor_repository, expect_monitor_controller, expect_vitals_summary,
 };
@@ -33,7 +33,7 @@ use muxr::features::monitor::domain::entities::{
     VitalsDetail, VitalsSample,
 };
 use muxr::features::monitor::presentation::controllers::{
-    FILTER_DEBOUNCE, INTERVALS_MS, LiveSeries, PROCESS_LIMIT,
+    FILTER_DEBOUNCE, INTERVALS_MS, LiveSeries, MONITOR_UNAVAILABLE, PROCESS_LIMIT,
 };
 use muxr::features::monitor::presentation::pages::{DECIDING_LIMIT, RECONNECT_TITLE};
 use muxr::features::monitor::presentation::widgets::STAGE_CPU_TITLE;
@@ -3277,6 +3277,195 @@ fn a_phone_process_sheet_docks_over_the_stage_overview_on_unfolding() {
     h.until("the docked inspector", |h| h.shows(PANEL_CLOSE));
     assert_eq!(docked_process(), Some(overview_snapshot().rows[0].pid));
     assert!(h.shows(TOP_PROCESSES_TITLE), "{:?}", h.texts());
+}
+
+const CARGO_FACTS: &str = "48213 \u{b7} 17 threads";
+
+impl Harness {
+    /// The stage's overview folded to the phone, its top rows carrying real start times.
+    fn folded_with_table() -> Self {
+        let mut h = Harness::stage_with_readings(Layout::WorkbenchFull);
+        h.resize(Layout::Compact);
+        expect_mock_monitor_repository().push_snapshot(process_table());
+        h.until("the phone rows", |h| {
+            node_center_by_label(&h.root, &label_of("zsh")).is_some()
+        });
+        h
+    }
+
+    fn unfold_with_sheet(&mut self, row: &str) {
+        self.tap(row);
+        self.until("the process sheet", |h| h.shows(OTHER_SIGNALS_BASIC));
+        self.resize(Layout::WorkbenchFull);
+        self.until("the docked inspector", |h| h.shows(PANEL_CLOSE));
+    }
+
+    fn terminate(&mut self, name: &str) {
+        self.tap("Terminate");
+        self.until("the confirmation", |h| {
+            h.shows(&confirm_title(ProcessSignal::Term, name))
+        });
+        self.confirm("Terminate");
+    }
+}
+
+fn shared_opens() -> Vec<ProcessQuery> {
+    let mut opens = expect_mock_monitor_repository().process_opens();
+    opens.retain(|query| query.limit == PROCESS_LIMIT);
+    opens
+}
+
+fn assert_docked_cargo_signals_once(h: &mut Harness) {
+    assert_eq!(docked_process(), Some(CARGO_PID));
+    assert_eq!(
+        shared_opens().last().and_then(|query| query.pinned),
+        Some((CARGO_PID, CARGO_START))
+    );
+    assert!(h.shows(CARGO_FACTS), "{:?}", h.texts());
+    assert!(h.shows("running") && !h.shows(EXITED), "{:?}", h.texts());
+
+    h.terminate("cargo");
+    h.until("the sent toast", |h| {
+        h.toasted(&sent_toast(ProcessSignal::Term, "cargo"))
+    });
+    assert_eq!(
+        expect_mock_monitor_repository().signals(),
+        [(CARGO_PID, CARGO_START, ProcessSignal::Term)]
+    );
+}
+
+#[test]
+fn a_top_rows_sheet_docks_pinned_and_signals_before_the_shared_list_reports() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::folded_with_table();
+    assert!(shared_opens().is_empty(), "the processes page never ran");
+
+    h.unfold_with_sheet(&label_of("cargo"));
+
+    assert_docked_cargo_signals_once(&mut h);
+    let top = expect_process_lists().top;
+    assert_eq!(top.selected.get_untracked(), None);
+    assert_eq!(top.query.get_untracked().pinned, None);
+}
+
+#[test]
+fn the_largest_rows_sheet_docks_on_the_stage_memory_page_and_signals() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_readings(Layout::WorkbenchFull);
+    h.resize(Layout::Compact);
+    h.push(monitor_location(MonitorView::Memory));
+    expect_mock_monitor_repository().push_snapshot(process_table());
+    h.until("the largest process", |h| h.shows(LARGEST_CARGO));
+
+    h.unfold_with_sheet("open cargo");
+
+    assert!(h.shows(STAGE_MEMORY_TITLE), "{:?}", h.texts());
+    assert_docked_cargo_signals_once(&mut h);
+    let largest = expect_process_lists().largest;
+    assert_eq!(largest.selected.get_untracked(), None);
+    assert_eq!(largest.query.get_untracked().pinned, None);
+}
+
+#[test]
+fn the_docked_inspector_stays_on_the_stage_memory_disks_and_network_pages() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::folded_with_table();
+    h.unfold_with_sheet(&label_of("cargo"));
+
+    for (view, title) in [
+        (MonitorView::Memory, STAGE_MEMORY_TITLE),
+        (MonitorView::Disks, STAGE_DISKS_TITLE),
+        (MonitorView::Network, STAGE_NETWORK_TITLE),
+    ] {
+        h.push(monitor_location(view));
+        h.until("the detail page", |h| h.shows(title));
+        h.until("the inspector", |h| h.shows(PANEL_CLOSE));
+        assert!(h.shows(CARGO_FACTS), "{title}: {:?}", h.texts());
+        h.tap(BACK);
+        h.until("the overview stage", |h| h.shows(TOP_PROCESSES_TITLE));
+    }
+}
+
+#[test]
+fn a_docked_process_outside_the_shared_rows_reads_live_until_the_pinned_list_drops_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage_with_readings(Layout::WorkbenchFull);
+    h.resize(Layout::Compact);
+    h.push(monitor_location(MonitorView::Processes));
+    h.show_table(process_table());
+    h.tap(BACK);
+    h.until("the overview", |h| h.shows(MENU_BUTTON));
+    let rustc = listed(999, Some(1), "rustc", "ed", "rustc", 90.0, None, Some(8));
+    let mut snapshot = process_table();
+    snapshot.rows.insert(0, rustc.clone());
+    expect_mock_monitor_repository().push_snapshot(snapshot);
+    h.until("the new row", |h| {
+        node_center_by_label(&h.root, &row_label(&rustc)).is_some()
+    });
+
+    h.unfold_with_sheet(&row_label(&rustc));
+
+    assert!(h.shows("999 \u{b7} 8 threads"), "{:?}", h.texts());
+    assert!(!h.shows(EXITED), "{:?}", h.texts());
+    assert!(!h.disabled("Terminate"));
+    h.terminate("rustc");
+    h.until("the sent toast", |h| {
+        h.toasted(&sent_toast(ProcessSignal::Term, "rustc"))
+    });
+    assert_eq!(
+        expect_mock_monitor_repository().signals(),
+        [(999, rustc.start_unix_s, ProcessSignal::Term)]
+    );
+
+    expect_mock_monitor_repository().push_snapshot(process_table());
+    h.until("the process gone", |h| h.shows(EXITED));
+}
+
+#[test]
+fn a_server_switch_under_the_docked_confirmation_sends_nothing_and_says_so() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::folded_with_table();
+    h.unfold_with_sheet(&label_of("cargo"));
+    h.tap("Terminate");
+    h.until("the confirmation", |h| {
+        h.shows(&confirm_title(ProcessSignal::Term, "cargo"))
+    });
+
+    expect_connection_controller().switch_to(target(OTHER_HOST), |_| {});
+    give_host_vitals();
+    h.settle();
+    h.pump();
+    h.confirm("Terminate");
+
+    let refusal = AppFailure::Internal(MONITOR_UNAVAILABLE.to_string()).user_message();
+    h.until("the failure toast", |h| h.toasted(&refusal));
+    assert!(expect_mock_monitor_repository().signals().is_empty());
+}
+
+#[test]
+fn folding_before_the_shared_list_reports_reopens_the_live_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::folded_with_table();
+    h.unfold_with_sheet(&label_of("cargo"));
+
+    h.resize(Layout::Compact);
+    h.until("the process sheet", |h| h.shows(CARGO_FACTS));
+    assert_eq!(docked_process(), None);
+    assert!(!h.shows(EXITED), "{:?}", h.texts());
+    h.terminate("cargo");
+    h.until("the sent toast", |h| {
+        h.toasted(&sent_toast(ProcessSignal::Term, "cargo"))
+    });
+    assert_eq!(
+        expect_mock_monitor_repository().signals(),
+        [(CARGO_PID, CARGO_START, ProcessSignal::Term)]
+    );
 }
 
 /// The range tabs' and the pause button's bounds.

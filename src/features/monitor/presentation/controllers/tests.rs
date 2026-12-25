@@ -896,6 +896,37 @@ fn selecting_after_a_server_switch_does_not_vouch_for_the_old_snapshot() {
 }
 
 #[test]
+fn an_adopted_pick_outlives_a_late_epoch_look_and_signals_until_a_snapshot_drops_it() {
+    run(async {
+        let rig = Rig::capable();
+        let processes = rig.processes();
+        processes.start();
+        settle().await;
+        processes.stop();
+        rig.land(Some(server("other:7777", true)));
+        let row = snapshot(4211, 7, 10.0).rows.remove(0);
+
+        processes.adopt((4211, 7), Some(row.clone()));
+        processes.start();
+        settle().await;
+
+        assert_eq!(processes.selected.get_untracked(), Some((4211, 7)));
+        assert_eq!(processes.row((4211, 7)), Some(row));
+        let sent = processes.signal(4211, 7, ProcessSignal::Term).await;
+        assert_eq!(sent, Ok(()));
+
+        rig.mock.push_snapshot(snapshot(9, 9, 1.0));
+        settle().await;
+        assert_eq!(processes.row((4211, 7)), None);
+        let refused = processes.signal(4211, 7, ProcessSignal::Term).await;
+        assert_eq!(
+            refused,
+            Err(AppFailure::Internal(MONITOR_UNAVAILABLE.to_string()))
+        );
+    });
+}
+
+#[test]
 fn slot_math_survives_extreme_server_timestamps() {
     for (last, now) in [
         (i64::MIN, i64::MAX),
