@@ -16,7 +16,6 @@ use frust::{
     AnyView, Component, GetUntracked, HapticFeedback, NavigatorController, RwSignal, Set, SizedBox,
     Stack, any, navigator, provide_context,
 };
-use frust_core::accesskit::Role;
 use frust_core::{RenderRoot, WindowEdgeInsets, WindowInsets};
 // A test-only peek at the system-UI slot; `Cargo.toml` says why it is not reached via `frust::`.
 use frust_shell_common::{SystemUiMode, current_system_ui_mode};
@@ -41,7 +40,7 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
 };
 use muxr::features::terminal::di::{SharedTerminalRepository, expect_terminal_repository};
 use muxr::features::terminal::domain::entities::{
-    AgentEntry, AgentEventEntry, AgentStatus, Space, TabEntry, TermLine,
+    AgentEntry, AgentEventEntry, AgentStatus, Space, TabEntry, TermLine, TerminalCommand,
 };
 use muxr::features::terminal::domain::feed::{LinkStatus, TerminalFeed};
 use muxr::features::terminal::domain::repositories::{Created, TerminalRepository, WatchEnd};
@@ -49,8 +48,8 @@ use muxr::features::terminal::presentation::controller::{
     AttachTarget, TerminalController, advance_agents_clock_for_tests,
 };
 use muxr::features::terminal::presentation::pages::{
-    debug_controller, debug_grid_hooks, debug_live_probe, open_terminal_menu, set_demo_copy_sink,
-    terminal_page,
+    debug_controller, debug_grid_hooks, debug_live_probe, open_session_sheet, run_terminal_command,
+    set_demo_copy_sink, terminal_page,
 };
 use muxr::features::terminal::presentation::term::CursorStyle as GridCursorStyle;
 use muxr::features::terminal::presentation::term::chip::{CHIP_H, CHIP_W};
@@ -76,12 +75,13 @@ const SURFACE: Size = Size::new(800.0, 700.0);
 const SCRIM_POINT: Point = Point::new(4.0, 4.0);
 const PUMP_DEADLINE: Duration = Duration::from_secs(5);
 const SESSION_ID: &str = "s-1";
-/// `SHEET_CLOSE_DELAY`, private in `presentation::pages`: how long a commit leaves the sheet up.
-const CLOSE_DELAY: Duration = Duration::from_millis(260);
 
-const SHEET_LABEL: &str = "panes & tabs";
+/// A heading only the session sheet draws.
+const SHEET_SECTION: &str = "Tabs";
+const TABLET: (f64, f64) = (1024.0, 720.0);
+/// The docked rail's width plus its hairline.
+const RAIL_EDGE: f64 = 265.0;
 
-const EXPAND: &str = "Fullscreen";
 const COLLAPSE: &str = "Exit fullscreen";
 
 type Logic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
@@ -213,11 +213,6 @@ impl Harness {
         self.tap(point);
     }
 
-    fn open_menu(&mut self) -> RecScene {
-        open_terminal_menu(&mut self.state);
-        self.settle()
-    }
-
     /// `enter_live` only flips the flag; the settle builds the live session under the screen.
     fn enter_demo(&mut self) {
         debug_controller()
@@ -251,14 +246,6 @@ impl Harness {
                 1,
             );
         }
-    }
-
-    fn pump_until_closed(&mut self, what: &str, done: impl Fn(&Harness) -> bool) {
-        self.pump_for(2 * CLOSE_DELAY);
-        self.frame_at(0.0);
-        self.frame_at(300.0);
-        self.frame_at(300.0);
-        assert!(done(self), "timed out waiting for {what}");
     }
 
     fn await_load(&mut self) {
@@ -652,15 +639,15 @@ fn resize_reaches_the_feed_only_on_an_actual_cell_grid_delta() {
         "an unchanged box records nothing new"
     );
 
-    h.tap_label(EXPAND);
-    h.settle_motion(1_000.0);
-    let fullscreen = feed
+    publish_link(&mut h, Some(LinkStatus::Reconnecting));
+    h.settle();
+    let banded = feed
         .borrow()
         .last_resize()
-        .expect("fullscreen is a real resize");
-    assert_ne!(
-        fullscreen, windowed,
-        "fullscreen's box is a different cell grid"
+        .expect("the band over the grid is a real resize");
+    assert!(
+        banded.1 < windowed.1 && banded.0 == windowed.0,
+        "the band takes rows and no columns: {banded:?} from {windowed:?}"
     );
 }
 
@@ -672,7 +659,7 @@ fn fullscreen_with_the_live_pane_still_fills_the_screen() {
     h.enter_demo();
     h.frame();
 
-    h.tap_label(EXPAND);
+    enter_immersive();
     let scene = h.settle_motion(1_000.0);
     let (origin, size, radius) = card(&scene);
 
@@ -751,12 +738,19 @@ fn the_key_rail_mounts_only_while_live_and_the_keyboard_is_up() {
 
 // The link strip is driven through `TerminalController::link`, the signal a live feed writes.
 
-/// Transcribed from `presentation::pages`, where they are private.
-const LINK_RECONNECTING: &str = "reconnecting\u{2026}";
-const LINK_DISCONNECTED: &str = "disconnected";
-const LINK_CLOSED: &str = "session ended";
+/// Transcribed from `presentation::widgets::link_strip`, where they are private.
+const LINK_RECONNECTING: &str = "Reconnecting to mock.example";
+const LINK_DISCONNECTED: &str = "Disconnected from mock.example";
+const LINK_CLOSED: &str = "This session has ended";
+const LINK_DETAIL: &str = "the last frame stays readable";
+const LINK_CLOSED_DETAIL: &str = "It was closed on the server.";
 const LINK_RETRY: &str = "Retry";
 const LINK_LEAVE: &str = "Back to sessions";
+
+/// A phone enters immersive from the session sheet; this is that row's verb.
+fn enter_immersive() {
+    assert!(run_terminal_command(TerminalCommand::ToggleImmersive));
+}
 
 fn publish_link(h: &mut Harness, status: Option<LinkStatus>) {
     debug_controller()
@@ -800,10 +794,9 @@ fn a_reconnecting_link_says_so_and_offers_nothing_to_interrupt_it() {
     publish_link(&mut h, Some(LinkStatus::Reconnecting));
 
     let values = support::node_values(&h.root);
-    assert!(
-        values.iter().any(|value| value == LINK_RECONNECTING),
-        "{values:?}"
-    );
+    for text in [LINK_RECONNECTING, LINK_DETAIL] {
+        assert!(values.iter().any(|value| value == text), "{values:?}");
+    }
     assert!(
         !node_labels(&h.root)
             .iter()
@@ -844,11 +837,10 @@ fn a_closed_link_offers_the_only_thing_left_the_way_back_to_the_list() {
     h.enter_demo();
     publish_link(&mut h, Some(LinkStatus::Closed));
 
-    assert!(
-        support::node_values(&h.root)
-            .iter()
-            .any(|value| value == LINK_CLOSED)
-    );
+    let values = support::node_values(&h.root);
+    for text in [LINK_CLOSED, LINK_CLOSED_DETAIL] {
+        assert!(values.iter().any(|value| value == text), "{values:?}");
+    }
     assert!(node_labels(&h.root).iter().any(|label| label == LINK_LEAVE));
     assert!(
         !node_labels(&h.root).iter().any(|label| label == LINK_RETRY),
@@ -895,7 +887,7 @@ fn unmounting_drops_the_published_chrome_and_the_live_probe() {
     assert!(debug_live_probe().is_some());
 
     // Unmounting while fullscreen must not strand hidden OS bars on the screen that comes back.
-    h.tap_label(EXPAND);
+    enter_immersive();
     h.settle_motion(1_000.0);
     assert_eq!(current_system_ui_mode().1, SystemUiMode::ImmersiveSticky);
 
@@ -1439,9 +1431,10 @@ fn tree_pane_rows(scene: &RecScene) -> Vec<(Point, Size)> {
     let mut candidates: Vec<(Point, Size)> = scene
         .rounded_fills
         .iter()
-        .filter(|(_, size, r, color)| {
+        .filter(|(origin, size, r, color)| {
             (*r - size.width.min(size.height) / 2.0).abs() < EPSILON
                 && *color != peniko::Color::TRANSPARENT
+                && origin.x + size.width <= RAIL_EDGE
         })
         .map(|(origin, size, _, _)| (*origin, *size))
         .collect();
@@ -1454,33 +1447,27 @@ fn tree_pane_rows(scene: &RecScene) -> Vec<(Point, Size)> {
     candidates
 }
 
-/// Waits for the first workspace load: a sheet opened before the tab world lands lists nothing.
-fn open_sheet(h: &mut Harness) {
-    h.pump_until("the workspace to load", |_| {
-        debug_controller().is_some_and(|c| c.loaded.get_untracked())
-    });
-    h.settle();
-    h.open_menu();
+fn mount_tablet(session: &str) -> Harness {
+    let metrics = Some(support::metrics_at(TABLET.0, TABLET.1));
+    support::mount_with_metrics(metrics, || Harness::mount_session(session))
 }
 
 #[test]
 fn a_pane_commit_moves_the_session_without_disturbing_the_live_pane() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID);
     h.enter_demo();
     let emulator = Rc::clone(&debug_live_probe().expect("a live pane is mounted").emulator);
     let feed = demo_feed();
 
-    open_sheet(&mut h);
+    await_workspace(&mut h);
     let rows = tree_pane_rows(&h.frame());
     assert_eq!(rows.len(), 2, "devbox's own panes, pre-expanded: {rows:?}");
+    clear_verb_log_for_tests();
     h.tap(center(rows[1]));
-    h.pump_until_closed("the sheet to close", |h| {
-        !support::node_values(&h.root)
-            .iter()
-            .any(|v| v == SHEET_LABEL)
-    });
+    h.pump_until("the commit", |_| !verb_log_for_tests().is_empty());
+    h.pump_for(Duration::from_millis(100));
 
     let probe = debug_live_probe().expect("the live pane survived the commit");
     assert!(
@@ -1489,12 +1476,12 @@ fn a_pane_commit_moves_the_session_without_disturbing_the_live_pane() {
     );
     assert!(
         Rc::ptr_eq(&demo_feed(), &feed),
-        "…and the very same feed, so nothing re-attached behind the sheet"
+        "…and the very same feed, so nothing re-attached behind the rail"
     );
     assert_eq!(
         h.session(),
         (false, false),
-        "committing from the sheet summons no keyboard"
+        "committing from the rail summons no keyboard"
     );
 }
 
@@ -1503,14 +1490,16 @@ fn the_trees_nested_tab_rect_follows_the_attached_sessions_own_backend() {
     let _g = serial();
     let _ambient = setup();
 
-    let mut zellij = Harness::mount();
-    open_sheet(&mut zellij);
+    let mut zellij = mount_tablet(SESSION_ID);
+    await_workspace(&mut zellij);
     let scene = zellij.frame();
     assert!(
         scene
             .rounded_fills
             .iter()
-            .filter(|(_, _, r, _)| (*r - TREE_TAB_RADIUS).abs() < EPSILON)
+            .filter(|(origin, size, r, _)| {
+                (*r - TREE_TAB_RADIUS).abs() < EPSILON && origin.x + size.width <= RAIL_EDGE
+            })
             .count()
             == 0,
         "zellij has no spaces, so its tabs are promoted to the card shape \
@@ -1518,14 +1507,13 @@ fn the_trees_nested_tab_rect_follows_the_attached_sessions_own_backend() {
     );
     drop(zellij);
 
-    let mut herdr = Harness::mount_session("herdr:work");
-    open_sheet(&mut herdr);
+    let mut herdr = mount_tablet("herdr:work");
+    await_workspace(&mut herdr);
     let scene = herdr.frame();
     assert!(
-        scene
-            .rounded_fills
-            .iter()
-            .any(|(_, _, r, _)| (*r - TREE_TAB_RADIUS).abs() < EPSILON),
+        scene.rounded_fills.iter().any(|(origin, size, r, _)| {
+            (*r - TREE_TAB_RADIUS).abs() < EPSILON && origin.x + size.width <= RAIL_EDGE
+        }),
         "herdr has spaces, so its tabs wear the nested tab rect"
     );
 }
@@ -1673,27 +1661,30 @@ fn a_layout_poll_tick_picks_up_a_tab_opened_elsewhere_and_an_idle_one_writes_not
 }
 
 #[test]
-fn opening_the_sheet_re_reads_the_layout_without_blocking_the_open_on_it() {
+fn opening_the_session_sheet_re_reads_the_layout_without_blocking_the_open_on_it() {
     let _g = serial();
     let _ambient = setup();
     clear_test_tabs();
     let mut h = Harness::mount();
     await_workspace(&mut h);
+    let lists = |h: &Harness, wanted: &str| {
+        node_labels(&h.root)
+            .into_iter()
+            .chain(support::node_values(&h.root))
+            .any(|text| text == wanted)
+    };
 
     add_test_tab(SCRATCH_TAB);
-    open_sheet(&mut h);
+    open_session_sheet(&mut h.state);
+    h.settle();
 
     assert!(
-        support::node_values(&h.root)
-            .iter()
-            .any(|v| v == SHEET_LABEL),
+        lists(&h, SHEET_SECTION),
         "the sheet is up on the state it already had — the open is never \
          blocked on the round trip behind it"
     );
     h.pump_until("the sheet to list the tab opened elsewhere", |h| {
-        support::node_values(&h.root)
-            .iter()
-            .any(|v| v == SCRATCH_PILL)
+        lists(h, SCRATCH_PILL)
     });
 
     clear_test_tabs();
@@ -1731,20 +1722,6 @@ fn the_first_content_tap_that_resolves_to_nothing_re_reads_the_layout_once() {
     );
 
     clear_test_tabs();
-}
-
-#[test]
-fn the_sheet_body_composes_a_scroll_container() {
-    // Headless has no `WindowMetrics`, so this pins structure, a `Role::ScrollView` node, not size.
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount_session("zellij:dev");
-    open_sheet(&mut h);
-    assert!(
-        support::node_roles(&h.root).contains(&Role::ScrollView),
-        "the sheet body has no scroll container: {:?}",
-        support::node_roles(&h.root)
-    );
 }
 
 fn focused_pane_of(key: &str) -> Option<u32> {
@@ -2815,7 +2792,8 @@ fn pinch_converge_restores_the_fullscreen_pane_and_is_a_no_op_without_one() {
 }
 
 const NO_PANE: &str = "No pane open";
-const PANES_BUTTON: &str = "Panes & tabs";
+const PANES_BUTTON: &str = "Pick a tab";
+const MORE_ROW: &str = "More: float, rename, detach, close, kill";
 const ENDED_ID: &str = "c-1";
 const FRESH_ID: &str = "c-2";
 
@@ -2935,7 +2913,7 @@ fn assert_no_pane(h: &Harness, button: bool) {
 }
 
 #[test]
-fn a_gone_pane_on_a_phone_says_no_pane_open_and_offers_the_panes_sheet() {
+fn a_gone_pane_on_a_phone_says_no_pane_open_and_offers_the_session_sheet() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::mount();
@@ -2947,14 +2925,12 @@ fn a_gone_pane_on_a_phone_says_no_pane_open_and_offers_the_panes_sheet() {
     clear_verb_log_for_tests();
     h.tap_label(PANES_BUTTON);
     h.settle();
+    let labels = node_labels(&h.root);
     assert!(
-        support::node_values(&h.root)
-            .iter()
-            .any(|v| v == SHEET_LABEL),
-        "the button opens the panes-and-tabs sheet"
+        labels.iter().any(|l| l == MORE_ROW),
+        "the button opens the session sheet: {labels:?}"
     );
-    let rows = tree_pane_rows(&h.frame());
-    h.tap(center(rows[1]));
+    h.tap_label("ed@devbox zsh");
     h.pump_until("the pick to ask for a fresh attach", |_| {
         c.revive_requests.get_untracked() == 1
     });

@@ -100,7 +100,7 @@ fn platform_preferences_repository() -> SharedPreferencesRepository {
         Err(err) => {
             // Falls back to in-memory, so nothing persists.
             log::warn!("preferences: falling back to the in-memory store: {err}");
-            Arc::new(MockPreferencesRepository::seeded())
+            Arc::new(MockPreferencesRepository::first_run())
         }
     }
 }

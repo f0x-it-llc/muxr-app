@@ -25,6 +25,8 @@ use crate::failure::AppFailure;
 use crate::features::settings::di::{
     SharedPreferencesRepository, WorkbenchPrefsHandle, workbench_prefs_handle,
 };
+use crate::features::settings::domain::entities::HintPrefs;
+use crate::features::settings::domain::use_cases::UpdateHintPrefs;
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::data::feeds::grpc_feed::{GrpcTerminalFeed, ResumeSlot};
 use crate::features::terminal::di::SharedPaneStreamFeed;
@@ -114,6 +116,9 @@ pub struct TerminalController {
     pub font_family: RwSignal<FontFamily>,
     /// Resolved once by the factory, never per poll tick.
     preferences: Arc<dyn PreferencesRepository + Send + Sync>,
+    save_hint: UpdateHintPrefs,
+    /// Whether this install has seen the long-press hint; `None` until the store answers.
+    long_press_hint_seen: RwSignal<Option<bool>>,
     appearance_writes: AtomicU64,
     /// Bumped before a round trip, re-checked before commit, so a slower fetch never rolls back a newer one.
     layout_generation: AtomicU64,
@@ -162,6 +167,7 @@ pub struct TerminalController {
     revived: AtomicBool,
     /// zellij ignores resume hints, so the picked pane is focused once the fresh stream binds.
     revive_focus: Mutex<Option<(u32, bool)>>,
+    leaving: AtomicBool,
 }
 
 /// What the mirrors need from the page's owner, which the pump that ticks them does not have.
@@ -435,7 +441,9 @@ impl TerminalController {
             pane_gap_px: RwSignal::new(DEFAULT_PANE_GAP_PX),
             pane_inset_px: RwSignal::new(DEFAULT_PANE_INSET_PX),
             font_family: RwSignal::new(fonts::default_terminal_family()),
+            save_hint: UpdateHintPrefs::new(Arc::clone(&preferences)),
             preferences,
+            long_press_hint_seen: RwSignal::new(None),
             appearance_writes: AtomicU64::new(0),
             layout_generation: AtomicU64::new(0),
             agents_generation: AtomicU64::new(0),
@@ -465,6 +473,7 @@ impl TerminalController {
             reviving: Mutex::new(None),
             revived: AtomicBool::new(false),
             revive_focus: Mutex::new(None),
+            leaving: AtomicBool::new(false),
         }
     }
 
@@ -917,6 +926,48 @@ impl TerminalController {
         }
         // No reload: one could land before the enqueue-ack applies and revert the badge.
         true
+    }
+
+    /// With no pane open there is no relay to switch: `space_id`'s tabs are listed and its pane is
+    /// revived. A pick made while the list was out wins.
+    pub async fn revive_in_space(&self, space_id: String) -> bool {
+        let Some(requests) = self.revive_requests.try_get_untracked() else {
+            return false;
+        };
+        let Ok(tabs) = self
+            .core
+            .run(
+                &self.list_space_tabs,
+                space_id.clone(),
+                RunOptions::default(),
+            )
+            .await
+        else {
+            return false;
+        };
+        if self.revive_requests.try_get_untracked() != Some(requests) || !self.is_pane_gone() {
+            return false;
+        }
+        let shown = tabs
+            .iter()
+            .find(|tab| tab.active && !tab.panes.is_empty())
+            .or_else(|| tabs.iter().find(|tab| !tab.panes.is_empty()));
+        let Some((tab_key, pane_id, is_plugin)) = shown.and_then(|tab| {
+            let focused = tab.panes.iter().find(|pane| pane.focused);
+            let pane = focused.or_else(|| tab.panes.first())?;
+            Some((tab.key.clone(), pane.id, pane.is_plugin))
+        }) else {
+            app_toasts().show(NO_PANE_TOAST);
+            return false;
+        };
+        let revived = self
+            .commit_pane_in_space_with(space_id.clone(), tabs.clone(), tab_key, pane_id, is_plugin)
+            .await;
+        if revived && self.is_pane_gone() {
+            self.select_space_locally(&space_id);
+            self.promote_browsed_tabs(tabs);
+        }
+        revived
     }
 
     /// Fail-closed on a lost cache: the browsed tabs are read before the first await, and with none
@@ -2161,10 +2212,23 @@ impl TerminalController {
         let Some(id) = self.session_id.clone() else {
             return false;
         };
-        self.core
+        if !self.claim_leave() {
+            return false;
+        }
+        let detached = self
+            .core
             .run(&self.detach, id, RunOptions::default())
             .await
-            .is_ok()
+            .is_ok();
+        if !detached {
+            self.leaving.store(false, Ordering::SeqCst);
+        }
+        detached
+    }
+
+    /// `true` for the one caller that may take this terminal's page off: a detach or a kill.
+    pub fn claim_leave(&self) -> bool {
+        !self.leaving.swap(true, Ordering::SeqCst)
     }
 
     pub fn toggle_fullscreen(&self) -> bool {
@@ -2542,6 +2606,47 @@ impl TerminalController {
         } else {
             None
         }
+    }
+
+    pub async fn load_long_press_hint(&self) {
+        let Ok(prefs) = self.preferences.load_preferences().await else {
+            return;
+        };
+        // A press that marked the hint while the read was out wins.
+        if self.long_press_hint_seen.try_get_untracked() == Some(None) {
+            self.long_press_hint_seen
+                .set(Some(prefs.hint.pane_long_press_seen));
+        }
+    }
+
+    /// Tracked. False until the store has answered.
+    pub fn long_press_hint_unseen(&self) -> bool {
+        self.long_press_hint_seen.get() == Some(false)
+    }
+
+    /// Hides the hint at once and writes the flag; a failed write is logged and not retried.
+    pub fn mark_long_press_hint_seen(self: &Arc<Self>) {
+        if !self.signals_alive() || self.long_press_hint_seen.get_untracked() == Some(true) {
+            return;
+        }
+        self.long_press_hint_seen.set(Some(true));
+        let controller = Arc::clone(self);
+        spawn_local(async move {
+            let prefs = HintPrefs {
+                pane_long_press_seen: true,
+            };
+            let options = RunOptions {
+                emit_failure: false,
+                ..RunOptions::default()
+            };
+            if let Err(failure) = controller
+                .core
+                .run(&controller.save_hint, prefs, options)
+                .await
+            {
+                log::warn!("terminal: the long-press hint was not saved: {failure}");
+            }
+        });
     }
 
     /// Read-compare-then-write, since all three are tracked in `build`. Each tick spawns detached

@@ -1,4 +1,4 @@
-//! The echo pill, the ctrl chord chips, the editor row and the mux panel: overlay slots the band
+//! The echo pill, the ctrl chord chips and the editor row: overlay slots the band
 //! owns, so none takes layout height. A non-modal float gets a screen reader's Click only as a tap,
 //! so the owner publishes and answers the buttons.
 
@@ -12,8 +12,8 @@ use frust::authoring::{
     Action, BoxConstraints, Brush, BuildCtx, ChangeFlags, ChildPod, Color, EventCtx, EventResult,
     InputEvent, Key, KeyEvent, LayoutCtx, Modifiers, NamedKey, OverlayAlign, OverlayInput,
     OverlayPlacement, OverlaySide, OverlaySlot, PaintCtx, PaintScene, Point, PointerPhase, Rect,
-    Role, RoundedRect, SemanticsCtx, Shape, Size, View, Widget, build_child,
-    mark_pending_result_flush, rebuild_child, route_event_single, teardown_child,
+    Role, RoundedRect, SemanticsCtx, Shape, Size, View, Widget, build_child, rebuild_child,
+    route_event_single, teardown_child,
 };
 use frust::input::TOUCH_SLOP;
 use frust::{AnyView, FrameTime, GetUntracked, PageReach, any};
@@ -26,7 +26,6 @@ use super::super::term::{
 };
 use super::KeyRail;
 use super::band::typed;
-use super::mux_panel::{PANEL_MARGIN, fire};
 
 /// How long a note stays up after the last one.
 pub const ECHO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -236,7 +235,6 @@ pub(super) struct FloatsView<State: 'static> {
     child: AnyView<State>,
     keys: &'static [FloatKey],
     row: Option<AnyView<State>>,
-    panel: Option<AnyView<State>>,
     pill: AnyView<State>,
     pill_text: TextStyle,
     seam: InputSeam,
@@ -248,7 +246,6 @@ pub(super) fn floats<State: 'static>(
     seam: &InputSeam,
     rail: &KeyRail,
     row: Option<(&'static [FloatKey], RowLook)>,
-    panel: Option<AnyView<State>>,
     pill: PillLook,
 ) -> FloatsView<State> {
     let keys = row.as_ref().map_or(&[][..], |(keys, _)| *keys);
@@ -264,7 +261,6 @@ pub(super) fn floats<State: 'static>(
         child: any(child),
         keys,
         row,
-        panel,
         pill: any(PillView {
             fill: pill.fill,
             border: pill.border,
@@ -276,29 +272,19 @@ pub(super) fn floats<State: 'static>(
     }
 }
 
-/// What one of the owner's semantics slots stands for.
-#[derive(Clone, Copy)]
-enum Published {
-    Chip(FloatKey),
-    Panel(usize),
-}
-
 pub(super) struct FloatsWidget<State: 'static> {
     child: ChildPod,
     row: OverlaySlot<State>,
-    panel: OverlaySlot<State>,
     pill: OverlaySlot<State>,
     keys: &'static [FloatKey],
-    /// The targets behind this widget's semantics slots, in push order.
-    published: RefCell<Vec<Published>>,
+    /// The chips behind this widget's semantics slots, in push order.
+    published: RefCell<Vec<FloatKey>>,
     pill_text: TextStyle,
     shaped: Vec<(String, Rc<TextLayout>)>,
     seen: u64,
     until: Option<FrameTime>,
     /// The page the band was built on; covered, it withholds every float.
     reach: Option<PageReach>,
-    /// A sheet or dialog covered the open panel: the next housekeeping pass closes it.
-    close_owed: bool,
     seam: InputSeam,
     rail: KeyRail,
 }
@@ -359,20 +345,7 @@ impl<State: 'static> FloatsWidget<State> {
             return Some(EventResult::Ignored);
         }
         match published {
-            Some(Published::Chip(key)) => key.send(&self.seam, &self.rail),
-            Some(Published::Panel(index)) => {
-                let target = self
-                    .rail
-                    .panel
-                    .hits
-                    .borrow()
-                    .get(index)
-                    .map(|(t, _)| t.clone());
-                match target {
-                    Some(target) => fire(&self.rail, &target),
-                    None => return Some(EventResult::Ignored),
-                }
-            }
+            Some(key) => key.send(&self.seam, &self.rail),
             None => return Some(EventResult::Ignored),
         }
         ctx.request_redraw();
@@ -380,7 +353,7 @@ impl<State: 'static> FloatsWidget<State> {
     }
 
     fn gate(&mut self) {
-        for slot in [&mut self.row, &mut self.panel, &mut self.pill] {
+        for slot in [&mut self.row, &mut self.pill] {
             slot.set_page_reach(self.reach.clone());
         }
     }
@@ -393,9 +366,6 @@ impl<State: 'static> View<State> for FloatsView<State> {
         let mut row = OverlaySlot::new();
         row.set_placement(above(OverlayAlign::Start, ROW_LIFT));
         row.rebuild(None, self.row.as_ref(), ctx);
-        let mut panel = OverlaySlot::new();
-        panel.set_placement(above(OverlayAlign::Start, 0.0));
-        panel.rebuild(None, self.panel.as_ref(), ctx);
         let mut pill = OverlaySlot::new();
         pill.set_input(OverlayInput::Transparent);
         pill.set_placement(above(OverlayAlign::Center, PILL_LIFT));
@@ -403,7 +373,6 @@ impl<State: 'static> View<State> for FloatsView<State> {
         let mut element = FloatsWidget {
             child: build_child(&self.child, ctx),
             row,
-            panel,
             pill,
             keys: self.keys,
             published: RefCell::new(Vec::new()),
@@ -413,7 +382,6 @@ impl<State: 'static> View<State> for FloatsView<State> {
             seen: self.rail.echo.get_untracked().map_or(0, |note| note.seq),
             until: None,
             reach: PageReach::capture(),
-            close_owed: false,
             seam: self.seam.clone(),
             rail: self.rail.clone(),
         };
@@ -438,9 +406,6 @@ impl<State: 'static> View<State> for FloatsView<State> {
             .row
             .rebuild(prev.row.as_ref(), self.row.as_ref(), ctx)
             | element
-                .panel
-                .rebuild(prev.panel.as_ref(), self.panel.as_ref(), ctx)
-            | element
                 .pill
                 .rebuild(Some(&prev.pill), Some(&self.pill), ctx)
             | rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
@@ -457,7 +422,6 @@ impl<State: 'static> View<State> for FloatsView<State> {
 
     fn teardown(&self, element: &mut FloatsWidget<State>, ctx: &mut BuildCtx<'_>) {
         element.row.rebuild(self.row.as_ref(), None, ctx);
-        element.panel.rebuild(self.panel.as_ref(), None, ctx);
         element.pill.rebuild(Some(&self.pill), None, ctx);
         teardown_child(&self.child, &mut element.child, ctx);
     }
@@ -469,7 +433,6 @@ impl<State: 'static> Widget for FloatsWidget<State> {
         self.child.set_origin(Point::ZERO);
         self.shape(ctx);
         self.row.layout(ctx);
-        self.panel.layout(ctx);
         self.pill.layout(ctx);
         bc.constrain(size)
     }
@@ -486,16 +449,9 @@ impl<State: 'static> Widget for FloatsWidget<State> {
             ctx.request_frame_paced_at(until.saturating_sub(now));
         }
         let shown = !self.seam.read_only();
-        let reachable = self.reach.as_ref().is_none_or(PageReach::is_reachable);
-        if !(shown && reachable) && self.panel.is_open() && !self.close_owed {
-            self.close_owed = true;
-            mark_pending_result_flush();
-        }
         let size = ctx.size();
         self.row.set_visible(shown);
         self.row.paint(ctx, size);
-        self.panel.set_visible(shown);
-        self.panel.paint(ctx, size);
         let layout = text.and_then(|text| {
             let layout = self.shaped.iter().find(|(held, _)| *held == text);
             if layout.is_none() {
@@ -507,9 +463,7 @@ impl<State: 'static> Widget for FloatsWidget<State> {
         if let Some(layout) = layout {
             *self.rail.floats.pill.borrow_mut() = Some(layout);
         }
-        let lift = if self.panel.is_shown() {
-            PILL_LIFT + self.rail.panel.height.get() + PANEL_MARGIN
-        } else if self.row.is_shown() {
+        let lift = if self.row.is_shown() {
             PILL_LIFT + CHIP_HEIGHT + ROW_LIFT
         } else {
             PILL_LIFT
@@ -519,12 +473,6 @@ impl<State: 'static> Widget for FloatsWidget<State> {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        if matches!(event, InputEvent::Housekeeping) && std::mem::take(&mut self.close_owed) {
-            self.rail.close_mux();
-        }
-        if let Some(result) = self.panel.event_ambient(ctx, event) {
-            return result;
-        }
         if let Some(result) = self.row.event_ambient(ctx, event) {
             return result;
         }
@@ -539,19 +487,6 @@ impl<State: 'static> Widget for FloatsWidget<State> {
         self.child.semantics_child(ctx);
         let mut published = self.published.borrow_mut();
         published.clear();
-        if self.panel.is_shown() {
-            for (index, (target, rect)) in self.rail.panel.hits.borrow().iter().enumerate() {
-                ctx.push_node(Role::Button, |node| {
-                    node.set_label(target.label());
-                    node.add_action(Action::Click);
-                    if let Some(selected) = target.selected() {
-                        node.set_selected(selected);
-                    }
-                    node.set_bounds(bounds(rect));
-                });
-                published.push(Published::Panel(index));
-            }
-        }
         if !self.row.is_shown() {
             return;
         }
@@ -562,7 +497,7 @@ impl<State: 'static> Widget for FloatsWidget<State> {
                 node.add_action(Action::Click);
                 node.set_bounds(bounds(rect));
             });
-            published.push(Published::Chip(*key));
+            published.push(*key);
         }
     }
 

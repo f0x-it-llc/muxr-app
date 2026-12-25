@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use crate::failure::AppFailure;
 use crate::features::settings::domain::entities::{
-    AppearancePrefs, CursorStyle, PANE_GAP_MAX_PX, PANE_INSET_MAX_PX, PollPrefs, Preferences,
-    WorkbenchPrefs,
+    AppearancePrefs, CursorStyle, HintPrefs, PANE_GAP_MAX_PX, PANE_INSET_MAX_PX, PollPrefs,
+    Preferences, WorkbenchPrefs,
 };
 use crate::features::settings::domain::repositories::PreferencesRepository;
 
@@ -18,7 +18,17 @@ pub struct MockPreferencesRepository {
 }
 
 impl MockPreferencesRepository {
+    /// The defaults with every one-time hint already seen, so a suite shows no card unasked.
     pub fn seeded() -> Self {
+        let mut prefs = Preferences::defaults();
+        prefs.hint.pane_long_press_seen = true;
+        Self {
+            prefs: Mutex::new(prefs),
+        }
+    }
+
+    /// A fresh install: exactly [`Preferences::defaults`].
+    pub fn first_run() -> Self {
         Self {
             prefs: Mutex::new(Preferences::defaults()),
         }
@@ -128,6 +138,12 @@ impl PreferencesRepository for MockPreferencesRepository {
         self.lock().workbench = prefs;
         Ok(prefs)
     }
+
+    async fn save_hint_prefs(&self, prefs: HintPrefs) -> Result<HintPrefs, AppFailure> {
+        clean_signals::time::sleep(MOCK_LATENCY).await;
+        self.lock().hint = prefs;
+        Ok(prefs)
+    }
 }
 
 #[cfg(test)]
@@ -143,8 +159,17 @@ mod tests {
     }
 
     #[test]
-    fn the_seed_is_the_shipped_defaults() {
-        let repo = MockPreferencesRepository::seeded();
+    fn a_first_run_store_is_the_shipped_defaults_and_the_seed_differs_only_in_the_hints() {
+        let seeded = MockPreferencesRepository::seeded().snapshot();
+        assert!(seeded.hint.pane_long_press_seen);
+        assert_eq!(
+            Preferences {
+                hint: HintPrefs::default(),
+                ..seeded
+            },
+            Preferences::defaults()
+        );
+        let repo = MockPreferencesRepository::first_run();
         let loaded = block_on(repo.load_preferences()).expect("the mock never fails to load");
 
         assert_eq!(loaded, Preferences::defaults());
@@ -269,7 +294,7 @@ mod tests {
 
     #[test]
     fn a_value_outside_the_domains_own_choice_set_is_rejected() {
-        let repo = MockPreferencesRepository::seeded();
+        let repo = MockPreferencesRepository::first_run();
 
         let no_family = AppearancePrefs {
             font_family: "  ".to_string(),

@@ -1,27 +1,31 @@
 //! The `/terminal` route page: [`terminal_page`] hosts a [`TerminalController`] and arranges
-//! [`super::widgets`] around it. The app bar's menu press reaches [`open_terminal_menu`]; on a
-//! Tablet the tree docks beside the card.
+//! [`super::widgets`] around it. The app bar reaches [`open_session_sheet`] on a phone and
+//! [`open_terminal_menu`] on a Tablet, where the tree docks beside the card.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use clean_signals_frust::{use_controller, use_failure_listener};
-use frust::authoring::text::FontStyle;
-use frust::authoring::{Point, Rect, Size, WindowInsets};
+use frust::authoring::{Point, Rect, WindowInsets};
 use frust::{
     AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3, FlexView,
-    GestureDetector, Get, GetUntracked, IconData, NavigatorController, Owner, PopResult, RwSignal,
-    Set, SystemUiMode, View, WindowMetrics, any, column, component, container, flexible, icons,
-    inflexible, on_cleanup, row, set_system_ui_mode, spawn_local, text, use_context,
+    GestureDetector, Get, GetUntracked, NavigatorController, Owner, Padding, PopResult, RwSignal,
+    Set, SizedBox, SystemUiMode, View, WindowMetrics, any, column, component, container, flexible,
+    inflexible, on_cleanup, row, safe_area, set_system_ui_mode, spawn_local, stack, use_context,
 };
 use frust_glyph::{show_glyph_dialog, show_glyph_menu};
 
 use crate::AppState;
-use crate::connection::{CAP_MOUSE_INPUT, ConnectionController, expect_connection_controller};
+use crate::connection::{
+    CAP_MOUSE_INPUT, ConnectionController, expect_connection_controller, host_of,
+};
 use crate::failure::AppFailure;
-use crate::features::sessions::di::expect_sessions_repository;
+use crate::features::attention::di::{AttentionController, expect_attention_controller};
+use crate::features::sessions::di::{
+    SharedSessionsRepository, all_agents_opener, expect_sessions_repository,
+};
 use crate::features::settings::di::{expect_preferences_repository, workbench_prefs};
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::di::{
@@ -38,53 +42,46 @@ use crate::routes::{Nav, app_nav};
 use crate::ui::dialogs::name_input_dialog;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::SheetHandle;
-use crate::ui::side_sheet::show_side_sheet;
-use crate::ui::spacing;
 use crate::ui::toasts::app_toasts;
-use crate::ui::topbar::{BAR_HEIGHT, icon_button};
+use crate::ui::topbar::BAR_HEIGHT;
 
-use super::actions::{AfterCommit, rail_view};
-use super::chrome::WRAP_PAD;
+use super::actions::rail_view;
+use super::chrome::{WRAP_PAD, dimmed, immersive_controls};
 use super::controller::{LiveSession, TerminalController, pinch_opens_map, tab_shows_fullscreen};
 use super::keybar;
-use super::keyrail::{KeyRail, key_rail};
+use super::keyrail::{KeyRail, key_rail, locked_key_rail};
 use super::mirrors::{HandOver, PaneMirrorSnapshot, PaneMirrors};
 use super::pane_marks::{AreaCells, PaneGap};
 use super::term;
 use super::term::mirror_stage::{
     MirrorStageView, PaneTileView, StagePane, StageSeam, StageSpec, TileBody,
 };
-use super::widgets::agents_section::{
-    AgentsData, FocusedPane, PressAgent, agents_section, tree_split,
-};
-use super::widgets::card::{CardInk, card_body};
+use super::widgets::agents_section::{AgentsData, FocusedPane, PressAgent, agents_section};
+use super::widgets::attention_host;
+use super::widgets::card::{CardInk, card_body, pane_lines};
+use super::widgets::hint::long_press_hint;
 use super::widgets::link_strip::{
-    empty_stage_body, link_strip, no_pane_body, read_only_band, workbench_link_band,
+    empty_stage_body, link_strip, no_pane_body, phone_link_band, phone_read_only_band,
+    read_only_band, workbench_link_band,
 };
 use super::widgets::new_tab_dialog::new_tab_dialog;
 use super::widgets::pane_marks_view::{MarksInk, MarksSpec, PaneMarksView, now_unix_s};
 use super::widgets::pane_menu::{
-    PaneMenuChoice, PaneMenuFacts, pane_header, pane_menu, pane_menu_choice,
+    PaneMenuChoice, PaneMenuFacts, close_grid_off_compact, pane_header, pane_menu,
+    pane_menu_choice, show_pane_grid,
 };
 use super::widgets::rail::MiniActions;
+use super::widgets::session_sheet::{close_dialogs_off_compact, show_session_sheet};
 use super::widgets::side_sheet_tree::{
-    PressMenu, RowTarget, TabPath, TreeActions, TreeData, TreeMode, TreeMutations,
-    auto_expand_after_cascade, tree_body,
+    RowTarget, TabPath, TreeActions, TreeData, TreeMutations, auto_expand_after_cascade, tree_body,
 };
 use super::widgets::status::{
-    PanesControl, StatusOptions, TerminalMenuChoice, status_row, terminal_menu,
-    terminal_menu_choice,
+    PhoneTitle, StatusOptions, TerminalMenuChoice, status_row, terminal_menu, terminal_menu_choice,
 };
-use super::widgets::util::{centered_row, h_gap, sized, stretch_column, v_gap};
 use super::workbench_keybar::{BarSpec, ExitPress, STAGE_FOOT, workbench_key_bar};
 
 /// `setTimeout(closeSheet, 260)` in the mock: the selection visibly moves before the sheet closes.
-pub(super) const SHEET_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(260);
-
-const SHEET_TITLE: &str = "panes & tabs";
-const FOOTER_RENAME_LABEL: &str = "Rename session";
-const FOOTER_DETACH_LABEL: &str = "Detach session";
-const FOOTER_TIP: &str = "hold a row to rename";
+const SHEET_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(260);
 
 const RENAME_TITLE: &str = "Rename session";
 const CREATE_SPACE_TITLE: &str = "New space";
@@ -92,7 +89,7 @@ const RENAME_SPACE_TITLE: &str = "Rename space";
 const RENAME_TAB_TITLE: &str = "Rename tab";
 const RENAME_PANE_TITLE: &str = "Rename pane";
 const DETACHED_TOAST: &str = "detached";
-/// The sheet has no disabled row state, so a row a read-only credential may not use says this.
+/// A menu entry has no disabled state, so one a read-only credential may not use says this.
 const READ_ONLY_TOAST: &str = "read-only session";
 
 /// The stage's padding around the pane frames, as the design's `padding:14px 8px 6px`.
@@ -113,13 +110,7 @@ pub(super) fn workbench_grid_insets(inset: PaneGap) -> EdgeInsets {
 /// A gutter the stage animates to zero with `WRAP_PAD`, not a wider `WRAP_PAD`.
 const WIDE_WRAP_PAD_PX: f64 = 22.0;
 
-/// Top-only; the sides keep [`WRAP_PAD`] and fullscreen takes neither.
-const PORTRAIT_TOP_GAP_PX: f64 = WIDE_WRAP_PAD_PX - WRAP_PAD;
-
-const _: () = {
-    assert!(WIDE_WRAP_PAD_PX > WRAP_PAD);
-    assert!(PORTRAIT_TOP_GAP_PX > 0.0);
-};
+const _: () = assert!(WIDE_WRAP_PAD_PX > WRAP_PAD);
 
 /// A `Component` under [`AppState`], so its `init` runs under a real reactive `Owner`.
 pub fn terminal_page(overlays: NavigatorController<AppState>) -> impl View<AppState> {
@@ -135,7 +126,7 @@ pub struct TerminalState {
     pub actions: Actions,
     /// `Some` from the first `build` that observes `TerminalController::live`, never `None` again.
     pub(super) live: Option<Rc<LiveSession>>,
-    /// The phone's key rail; its `mux_open` outlives the rail's own mounts.
+    /// The phone's key rail, kept across the rail's own mounts.
     pub rail: KeyRail,
     holding: Rc<Holding>,
     /// A session adopted from another page, taken by the first `build`.
@@ -177,17 +168,22 @@ fn detached_owner() -> Owner {
 /// Published in a `thread_local!` for the app bar, since `provide_context` needs `Send + Sync`.
 #[derive(Clone)]
 pub struct Actions {
-    id: u64,
+    pub(super) id: u64,
     pub overlays: NavigatorController<AppState>,
     pub app_nav: Nav,
     pub controller: Arc<TerminalController>,
     pub connection: Arc<ConnectionController>,
+    /// Resolved in `init`: a press handler has no owner to look it up from.
+    pub(super) sessions: SharedSessionsRepository,
+    pub(super) attention: Arc<AttentionController>,
+    /// Opens the list of every session's agents; `None` when no list sits under this page.
+    pub(super) all_agents: Option<Rc<dyn Fn()>>,
     /// Shared by every clone, so one mount leaves `/terminal` at most once.
     detaching: Rc<Cell<bool>>,
     /// A shared cell: `Actions` is cloned into [`TERMINAL_CHROME`] before any `LiveSession` exists.
     live_probe: Rc<RefCell<Option<LiveProbe>>>,
     grid_hooks: Rc<RefCell<Option<GridHooks>>>,
-    tablet: Rc<Cell<bool>>,
+    pub(super) tablet: Rc<Cell<bool>>,
     menu_anchor: Rc<Cell<Rect>>,
     /// The window metrics the last build read: what the stage handed this page.
     seen_metrics: Rc<Cell<Option<WindowMetrics>>>,
@@ -289,7 +285,7 @@ pub fn mounted_controllers_for_tests() -> Vec<Arc<TerminalController>> {
     })
 }
 
-fn is_top_mount(id: u64) -> bool {
+pub(super) fn is_top_mount(id: u64) -> bool {
     MOUNT_ORDER.with(|order| order.borrow().last().is_some_and(|(top, _)| *top == id))
 }
 
@@ -426,16 +422,40 @@ pub fn run_terminal_command(command: TerminalCommand) -> bool {
     true
 }
 
-/// A press with no terminal screen mounted is ignored.
+/// The Tablet's bar menu; a press with no Tablet terminal mounted is ignored.
 pub fn open_terminal_menu(_state: &mut AppState) {
     let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone());
-    // The Tablet's docked rail is the tree already, so its kebab is a menu.
-    if let Some(actions) = actions {
-        if actions.tablet.get() {
-            actions.open_terminal_menu();
-        } else {
-            actions.open_sheet();
-        }
+    if let Some(actions) = actions.filter(|actions| actions.tablet.get()) {
+        actions.open_terminal_menu();
+    }
+}
+
+/// What the phone's bar names; `None` without a mounted terminal. Tracked.
+pub(crate) fn phone_title() -> Option<PhoneTitle> {
+    let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone())?;
+    let controller = &actions.controller;
+    if !controller.signals_alive() {
+        return None;
+    }
+    let tabs = controller.tabs.get();
+    let active = controller.active_tab.get();
+    let session = controller
+        .session_name
+        .get()
+        .or_else(|| controller.session_id());
+    Some(PhoneTitle::new(session, &tabs, &active))
+}
+
+/// The phone bar's pill for the agents waiting outside the pane on screen. Tracked.
+pub(crate) fn phone_needs_you_pill() -> Option<AnyView<AppState>> {
+    let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone())?;
+    attention_host::needs_you_pill_of(&actions)
+}
+
+/// Opens the session sheet over the mounted terminal; a press with none mounted is ignored.
+pub fn open_session_sheet(_state: &mut AppState) {
+    if let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) {
+        show_session_sheet(&actions);
     }
 }
 
@@ -514,6 +534,9 @@ impl Component for TerminalScreen {
             app_nav,
             controller,
             connection,
+            sessions: expect_sessions_repository(),
+            attention: expect_attention_controller(),
+            all_agents: all_agents_opener(&self.overlays),
             detaching: Rc::new(Cell::new(false)),
             live_probe: Rc::new(RefCell::new(None)),
             grid_hooks: Rc::new(RefCell::new(None)),
@@ -528,6 +551,10 @@ impl Component for TerminalScreen {
                 .borrow_mut()
                 .push((actions.id, Arc::clone(&actions.controller)));
         });
+
+        let watching = Arc::new(AtomicBool::new(true));
+        attention_host::watch(&actions, expect_preferences_repository(), &watching);
+        on_cleanup(move || watching.store(false, Ordering::SeqCst));
 
         // `on_cleanup` needs `Send + Sync`, which the `Rc`-backed `Nav` cannot satisfy.
         let bar_fullscreen = actions.app_nav.fullscreen();
@@ -548,6 +575,9 @@ impl Component for TerminalScreen {
             leave_mount_order(id);
         });
 
+        let hint = Arc::clone(&actions.controller);
+        spawn_local(async move { hint.load_long_press_hint().await });
+
         let holding = Rc::new(Holding {
             session: actions.controller.session_id(),
             placement,
@@ -557,7 +587,7 @@ impl Component for TerminalScreen {
             born: Cell::new(0),
         });
         register_mounted(&holding);
-        let rail = KeyRail::new().with_mux(actions.clone());
+        let rail = KeyRail::new().with_session(actions.clone());
         TerminalState {
             actions,
             live: None,
@@ -757,6 +787,8 @@ impl Component for TerminalScreen {
         let workbench = on_stage || (tablet && workbench_prefs().enabled);
         let empty_stage = on_stage && controller.session_id().is_none();
         state.actions.tablet.set(tablet);
+        close_dialogs_off_compact(&state.actions, tablet);
+        close_grid_off_compact(&state.actions.overlays, state.actions.owner(), tablet);
         // With the attach's pane nowhere in the layout, the single grid stays.
         let mirrors = (workbench && !pane_gone && state.live.is_some())
             .then(|| controller.pane_mirrors.get())
@@ -783,17 +815,6 @@ impl Component for TerminalScreen {
                 }
             });
         }
-        let gutters = if responsive.wide_clamp {
-            EdgeInsets::all(WIDE_WRAP_PAD_PX - WRAP_PAD)
-        } else {
-            EdgeInsets {
-                left: 0.0,
-                top: PORTRAIT_TOP_GAP_PX,
-                right: 0.0,
-                bottom: 0.0,
-            }
-        };
-
         let inset = if workbench {
             PaneGap::of(controller.pane_inset_px.get())
         } else {
@@ -833,13 +854,15 @@ impl Component for TerminalScreen {
                 if let Some(sink) = demo_copy_sink() {
                     chip = chip.copy_sink(sink);
                 }
-                // Only the workbench stage has the menu; elsewhere the seam keeps its old gestures.
-                session.selection.set_pane_menu(workbench.then(|| {
-                    let actions = state.actions.clone();
-                    Rc::new(move |selection: &term::SelectionSeam, at: Point| {
-                        actions.open_pane_menu(at, selection);
-                    }) as term::PaneMenuSink
-                }));
+                // The workbench stage and the phone have the menu; a plain tablet keeps the chip.
+                session
+                    .selection
+                    .set_pane_menu((workbench || !tablet).then(|| {
+                        let actions = state.actions.clone();
+                        Rc::new(move |selection: &term::SelectionSeam, at: Point| {
+                            actions.open_pane_menu(at, selection);
+                        }) as term::PaneMenuSink
+                    }));
                 let surface =
                     term::terminal_surface_with_pinch(session.selection.clone(), grid, chip, pinch);
                 if workbench {
@@ -865,7 +888,7 @@ impl Component for TerminalScreen {
                             spec,
                             placed: None,
                         };
-                        EitherOf3::A(any(frust::stack().child(surface).child(marks)))
+                        EitherOf3::A(any(stack().child(surface).child(marks)))
                     }
                 } else {
                     EitherOf3::A(surface)
@@ -898,23 +921,41 @@ impl Component for TerminalScreen {
                     .cross_axis(CrossAxisAlignment::Stretch),
             )
             .fill(colors.void))
+        } else if !tablet {
+            // Tracked, so the card goes the moment the flag is set.
+            let unseen = controller.long_press_hint_unseen();
+            let attached = state.live.as_ref().is_some_and(|session| match link {
+                Some(status) => status == LinkStatus::Connected,
+                // The fixture replay reports no link.
+                None => session.feed.demo().is_some(),
+            });
+            let hint = unseen && attached && !read_only;
+            any(phone_page(
+                state,
+                PhoneSurface {
+                    body: any(body),
+                    title,
+                    link,
+                    read_only,
+                    fullscreen,
+                    pane_gone,
+                    hint,
+                },
+                &colors,
+                &ink,
+            ))
         } else {
             let crumbs = if tablet && responsive.is_full() {
                 controller.crumb_labels()
             } else {
                 Vec::new()
             };
-            let panes = (fullscreen && !tablet).then(|| {
-                PanesControl::new(|state: &mut TerminalState| state.actions.open_sheet())
-                    .with_attention(controller.has_blocked_agent())
-            });
             let mut card_children = vec![inflexible(status_row(
                 &title,
                 &crumbs,
                 StatusOptions {
                     fullscreen,
                     read_only,
-                    panes,
                 },
                 &colors,
                 &ink,
@@ -925,6 +966,8 @@ impl Component for TerminalScreen {
             }
             card_children.push(flexible(1, body));
 
+            // A Tablet window is always past the wide clamp.
+            let gutters = EdgeInsets::all(WIDE_WRAP_PAD_PX - WRAP_PAD);
             let card = FlexView::new(Axis::Vertical, card_children)
                 .cross_axis(CrossAxisAlignment::Stretch);
 
@@ -933,17 +976,12 @@ impl Component for TerminalScreen {
 
             // Outside the stage, so the bar band never flashes the shell's clear colour.
             let page = container(stage).fill(colors.void);
-            let page: AnyView<TerminalState> = if tablet {
-                let mini = fullscreen || !responsive.is_full();
-                let rail = rail_view(&state.actions, mini, fullscreen, read_only, link);
-                any(row()
-                    .child(rail)
-                    .flex(1, page)
-                    .cross_axis(CrossAxisAlignment::Stretch))
-            } else {
-                any(page)
-            };
-            page
+            let mini = fullscreen || !responsive.is_full();
+            let rail = rail_view(&state.actions, mini, fullscreen, read_only, link);
+            any(row()
+                .child(rail)
+                .flex(1, page)
+                .cross_axis(CrossAxisAlignment::Stretch))
         };
 
         match state.live.as_ref() {
@@ -981,7 +1019,22 @@ impl Component for TerminalScreen {
                         && !pane_gone;
                     // Tracked here too: the context key reads the alternate screen in this build.
                     let _generation = session.generation.get();
-                    EitherOf3::C(key_rail(keyboard_up, &session.input, &state.rail))
+                    let answered = (!read_only && !pane_gone)
+                        .then(|| attention_host::on_screen_agent(&state.actions))
+                        .flatten();
+                    let locked = read_only && !pane_gone;
+                    let rail = if locked {
+                        Either::Left(locked_key_rail(&session.input, &state.rail))
+                    } else {
+                        Either::Right(key_rail(keyboard_up, &session.input, &state.rail))
+                    };
+                    EitherOf3::C(attention_host::bottom_chrome(
+                        &state.actions.attention,
+                        answered,
+                        rail,
+                        keyboard_up || locked,
+                        &ink,
+                    ))
                 };
                 Either::Left(
                     column()
@@ -993,6 +1046,144 @@ impl Component for TerminalScreen {
             None => Either::Right(page),
         }
     }
+}
+
+/// The terminal's inset inside the phone page.
+const PHONE_GRID_PAD: f64 = 8.0;
+/// The terminal stays readable under a link band.
+const BANDED_ALPHA: f32 = 0.45;
+
+struct PhoneSurface {
+    body: AnyView<TerminalState>,
+    /// The active tab's pane title.
+    title: String,
+    link: Option<LinkStatus>,
+    read_only: bool,
+    fullscreen: bool,
+    pane_gone: bool,
+    /// The long-press hint is due.
+    hint: bool,
+}
+
+/// The panes a phone titles: the tiled ones, and the floating ones while their layer shows. A lone
+/// pane gets no title.
+fn titled_panes(tab: &TabEntry) -> Vec<PaneEntry> {
+    let panes: Vec<PaneEntry> = tab
+        .panes
+        .iter()
+        .filter(|pane| !pane.is_plugin && (!pane.floating || tab.floating_panes_visible))
+        .cloned()
+        .collect();
+    if panes.len() < 2 { Vec::new() } else { panes }
+}
+
+/// The Compact page: bands under the bar, then the terminal edge to edge. Every slot is always
+/// mounted, so the grid keeps its place in the tree as bands and title lines come and go.
+fn phone_page(
+    state: &TerminalState,
+    surface: PhoneSurface,
+    colors: &Palette,
+    ink: &CardInk,
+) -> impl View<TerminalState> + use<> {
+    let PhoneSurface {
+        body,
+        title,
+        link,
+        read_only,
+        fullscreen,
+        pane_gone,
+        hint,
+    } = surface;
+    let controller = &state.actions.controller;
+    let host = state
+        .actions
+        .connection
+        .server_info
+        .get()
+        .map(|info| host_of(&info.endpoint).to_string())
+        .unwrap_or_default();
+    let band = phone_link_band(link, controller.reconnect.get(), &host, colors);
+    let alpha = if band.is_some() { BANDED_ALPHA } else { 1.0 };
+
+    let tabs = controller.tabs.get();
+    let active = controller.active_tab.get();
+    let panes = tabs
+        .iter()
+        .find(|tab| tab.key == active)
+        .filter(|_| !pane_gone)
+        .map(titled_panes)
+        .unwrap_or_default();
+    let front = controller
+        .pane_in_front()
+        .map(|pane| (pane.id, pane.is_plugin));
+    // One grid shows one pane on a pane-attached backend, so the titles after the one in front
+    // follow it; zellij draws the whole tab, so all of them head it.
+    let split = panes
+        .iter()
+        .position(|pane| front == Some((pane.id, pane.is_plugin)))
+        .filter(|_| controller.is_pane_attached())
+        .map_or(panes.len(), |at| at + 1);
+    let (above, below) = panes.split_at(split);
+    let now = now_unix_s();
+    let content = FlexView::new(
+        Axis::Vertical,
+        vec![
+            inflexible(pane_lines(above, front, false, now)),
+            // The pane's title stays readable to assistive tech though a lone pane draws no line.
+            flexible(
+                1,
+                Padding(
+                    EdgeInsets::all(PHONE_GRID_PAD),
+                    frust::semantics(body).value(title),
+                ),
+            ),
+            inflexible(pane_lines(below, front, true, now)),
+        ],
+    )
+    .cross_axis(CrossAxisAlignment::Stretch);
+
+    let controls = if fullscreen {
+        Either::Left(immersive_controls(
+            controller.has_blocked_agent(),
+            |state: &mut TerminalState| state.actions.open_sheet(),
+            toggle_fullscreen,
+        ))
+    } else {
+        Either::Right(SizedBox::<TerminalState>(Some(0.0), Some(0.0)))
+    };
+    // Stacked over the terminal, so the grid keeps its size with and without it.
+    let hint = if hint {
+        Either::Left(frust::Align(
+            frust::Alignment::new(0.0, 1.0),
+            long_press_hint::<TerminalState>(Arc::clone(controller)),
+        ))
+    } else {
+        Either::Right(SizedBox::<TerminalState>(Some(0.0), Some(0.0)))
+    };
+    let column = FlexView::new(
+        Axis::Vertical,
+        vec![
+            inflexible(if read_only {
+                phone_read_only_band(colors)
+            } else {
+                any(SizedBox::<TerminalState>(None, Some(0.0)))
+            }),
+            inflexible(band.unwrap_or_else(|| any(SizedBox::<TerminalState>(None, Some(0.0))))),
+            // Under the bands, so the floating controls never cover a band's button.
+            flexible(
+                1,
+                stack()
+                    .child(dimmed(content, alpha, false))
+                    .child(controls)
+                    .child(hint),
+            ),
+        ],
+    )
+    .cross_axis(CrossAxisAlignment::Stretch);
+    // A locked rail below clears the home indicator itself.
+    let locked = read_only && !pane_gone && state.live.is_some();
+    let inset = safe_area(column).top(fullscreen).bottom(!locked);
+    container(inset).fill(ink.card)
 }
 
 /// Deferred a tick, out of the build or layout that asked.
@@ -1359,22 +1550,9 @@ impl Actions {
         }
     }
 
-    /// Refreshes the layout without blocking the open: a slow link costs a late row, never a
-    /// stuck sheet. Dismissal resets the whole browse.
+    /// The phone's one secondary surface.
     pub fn open_sheet(&self) {
-        self.controller.seed_expansion();
-        let body_actions = self.clone();
-        let footer_actions = self.clone();
-        let reset_controller = Arc::clone(&self.controller);
-        show_side_sheet(
-            &self.overlays,
-            SHEET_TITLE,
-            move |sheet| sheet_tree_body(&body_actions, sheet),
-            move |sheet| sheet_footer(&footer_actions, sheet),
-            move || reset_controller.reset_browse(),
-        );
-        let controller = Arc::clone(&self.controller);
-        spawn_local(async move { controller.reload_tabs().await });
+        show_session_sheet(self);
     }
 
     pub fn toggle_tree_space(&self, id: &str, expanded: bool) {
@@ -1422,24 +1600,21 @@ impl Actions {
 
     /// `SwitchSpace` has no read-only gate on the wire, so a read-only credential reaches this; a
     /// server refusal surfaces as a toast.
-    fn commit_tree_pane(&self, after: &AfterCommit, path: &TabPath, pane_id: u32, is_plugin: bool) {
+    fn commit_tree_pane(&self, path: &TabPath, pane_id: u32, is_plugin: bool) {
         let Some(space_id) = &path.space_id else {
-            self.commit_pane_then(after, &path.tab_key, pane_id, is_plugin);
+            self.commit_pane_then(None, &path.tab_key, pane_id, is_plugin);
             return;
         };
         let controller = Arc::clone(&self.controller);
-        let after = after.clone();
-        let stamp = after.stamp();
         let space_id = space_id.clone();
         let tab_key = path.tab_key.clone();
         spawn_local(async move {
-            if !controller
+            if controller
                 .commit_pane_in_space(space_id, tab_key, pane_id, is_plugin)
                 .await
             {
-                return;
+                controller.settle_rest();
             }
-            after.land(&controller, stamp).await;
         });
     }
 
@@ -1447,37 +1622,40 @@ impl Actions {
     /// beat, which re-times the one pending close. Read-only reaches it: neither `GoToTab` nor
     /// `FocusPane` has a read-only gate on the wire.
     pub fn commit_pane(&self, sheet: &SheetHandle, tab_key: &str, pane_id: u32, is_plugin: bool) {
-        self.commit_pane_then(
-            &AfterCommit::Close(sheet.clone()),
-            tab_key,
-            pane_id,
-            is_plugin,
-        );
+        self.commit_pane_then(Some(sheet), tab_key, pane_id, is_plugin);
     }
 
-    fn commit_agent(&self, after: &AfterCommit, agent: &AgentEntry) {
+    fn commit_agent(&self, agent: &AgentEntry) {
         let controller = Arc::clone(&self.controller);
-        let after = after.clone();
-        let stamp = after.stamp();
         let agent = agent.clone();
         spawn_local(async move {
             if controller.commit_agent(&agent).await {
-                after.land(&controller, stamp).await;
+                controller.settle_rest();
             }
         });
     }
 
-    fn commit_pane_then(&self, after: &AfterCommit, tab_key: &str, pane_id: u32, is_plugin: bool) {
+    /// A landed commit closes `sheet` a beat later; with none, the docked rail re-rests.
+    fn commit_pane_then(
+        &self,
+        sheet: Option<&SheetHandle>,
+        tab_key: &str,
+        pane_id: u32,
+        is_plugin: bool,
+    ) {
         let controller = Arc::clone(&self.controller);
-        let after = after.clone();
-        let stamp = after.stamp();
+        // Stamped at the tap, before the commit's first await: see [`SheetHandle::close_after`].
+        let close = sheet.map(|sheet| (sheet.clone(), sheet.overlay_stamp()));
         let tab_key = tab_key.to_string();
         spawn_local(async move {
             if !controller.commit_pane(tab_key, pane_id, is_plugin).await {
                 // A refused verb toasts on its own; a dropped tap leaves the close to the first.
                 return;
             }
-            after.land(&controller, stamp).await;
+            match close {
+                Some((sheet, stamp)) => sheet.close_after(SHEET_CLOSE_DELAY, stamp).await,
+                None => controller.settle_rest(),
+            }
         });
     }
 
@@ -1521,12 +1699,12 @@ impl Actions {
             on_tab: Rc::new(move |_state: &mut TerminalState, target: &TabEntry| {
                 let focused = target.panes.iter().find(|pane| pane.focused);
                 if let Some(pane) = focused.or_else(|| target.panes.first()) {
-                    tab.commit_pane_then(&AfterCommit::Rest, &target.key, pane.id, pane.is_plugin);
+                    tab.commit_pane_then(None, &target.key, pane.id, pane.is_plugin);
                 }
             }),
             on_pane: Rc::new(
                 move |_state: &mut TerminalState, key: &str, target: &PaneEntry| {
-                    pane.commit_pane_then(&AfterCommit::Rest, key, target.id, target.is_plugin);
+                    pane.commit_pane_then(None, key, target.id, target.is_plugin);
                 },
             ),
             on_exit_immersive: Rc::new(move |_state: &mut TerminalState| exit.toggle_fullscreen()),
@@ -1550,6 +1728,9 @@ impl Actions {
             RENAME_TITLE,
             current,
             move |_app: &mut AppState, name: String| {
+                if !controller.signals_alive() {
+                    return;
+                }
                 let handle = Arc::clone(&controller);
                 spawn_local(async move {
                     if let Some(name) = handle.rename(name).await {
@@ -1570,6 +1751,9 @@ impl Actions {
         let detaching = Rc::clone(&self.detaching);
         spawn_local(async move {
             if controller.detach().await {
+                if !controller.signals_alive() {
+                    return;
+                }
                 nav.pop();
                 app_toasts().show(DETACHED_TOAST);
             } else {
@@ -1585,6 +1769,9 @@ impl Actions {
             CREATE_SPACE_TITLE,
             "",
             move |_app: &mut AppState, label: String| {
+                if !controller.signals_alive() {
+                    return;
+                }
                 let controller = Arc::clone(&controller);
                 spawn_local(async move {
                     controller.create_space(label).await;
@@ -1594,24 +1781,17 @@ impl Actions {
     }
 
     /// A row under a browsed space switches to it first, so the tab lands where the user pointed;
-    /// this is also the only way into an empty space. `admit` is asked at the moment the dialog
-    /// would open, after the switch: the tree that was tapped may be a sheet on its way out.
-    pub fn open_new_tab_dialog_in(
-        &self,
-        space_id: Option<&str>,
-        admit: impl Fn() -> bool + 'static,
-    ) {
+    /// this is also the only way into an empty space.
+    pub fn open_new_tab_dialog_in(&self, space_id: Option<&str>) {
         let Some(space_id) = space_id.map(str::to_string) else {
-            if admit() {
-                self.open_new_tab_dialog();
-            }
+            self.open_new_tab_dialog();
             return;
         };
         let controller = Arc::clone(&self.controller);
         let actions = self.clone();
         spawn_local(async move {
             // Opening behind a refused or dropped switch would create in the wrong space.
-            if controller.adopt_space(space_id).await && admit() {
+            if controller.adopt_space(space_id).await {
                 actions.open_new_tab_dialog();
             }
         });
@@ -1626,7 +1806,9 @@ impl Actions {
             &self.overlays,
             move || new_tab_dialog(value, &page_nav),
             move |_app: &mut AppState, result: PopResult| {
-                if let Some(name) = result.take::<String>() {
+                if let Some(name) = result.take::<String>()
+                    && controller.signals_alive()
+                {
                     let controller = Arc::clone(&controller);
                     spawn_local(async move {
                         controller.new_tab(name).await;
@@ -1644,6 +1826,9 @@ impl Actions {
             RENAME_SPACE_TITLE,
             label,
             move |_app: &mut AppState, label: String| {
+                if !controller.signals_alive() {
+                    return;
+                }
                 let controller = Arc::clone(&controller);
                 let id = id.clone();
                 spawn_local(async move {
@@ -1661,6 +1846,9 @@ impl Actions {
             RENAME_TAB_TITLE,
             name,
             move |_app: &mut AppState, name: String| {
+                if !controller.signals_alive() {
+                    return;
+                }
                 let controller = Arc::clone(&controller);
                 spawn_local(async move {
                     controller.rename_tab(tab_id, name).await;
@@ -1669,7 +1857,12 @@ impl Actions {
         );
     }
 
-    /// The workbench's pane menu at a window point. It targets the pane under the point, or the
+    /// Which terminal an overlay belongs to; a remount of the page keeps its controller.
+    fn owner(&self) -> usize {
+        Arc::as_ptr(&self.controller) as usize
+    }
+
+    /// The pane menu at a window point. It targets the pane under the point, or the
     /// one in front when the point maps to none, and focuses it before a verb that acts on the
     /// focused pane. Read-only and pane-attached backends drop the rows they refuse.
     pub(super) fn open_pane_menu(&self, at: Point, selection: &term::SelectionSeam) {
@@ -1758,9 +1951,24 @@ impl Actions {
         let focus =
             (!target.focused || off_attach).then(|| (tab.key.clone(), target.id, target.is_plugin));
         let renaming = (target.id, target.is_plugin, target.title.clone());
-        let (entries, decode) = (facts.clone(), facts);
-        let (actions, selection) = (self.clone(), selection.clone());
         let anchor = Rect::new(at.x, at.y, at.x + 1.0, at.y + 1.0);
+        let (actions, selection) = (self.clone(), selection.clone());
+        if !self.tablet.get() {
+            self.controller.mark_long_press_hint_seen();
+            show_pane_grid(
+                &self.overlays,
+                self.owner(),
+                anchor,
+                &facts,
+                move |choice| {
+                    if actions.controller.signals_alive() {
+                        actions.run_pane_choice(choice, &selection, focus.clone(), &renaming);
+                    }
+                },
+            );
+            return;
+        }
+        let (entries, decode) = (facts.clone(), facts);
         show_glyph_menu(
             &self.overlays,
             anchor,
@@ -1826,7 +2034,7 @@ impl Actions {
         };
         let controller = Arc::clone(&self.controller);
         spawn_local(async move {
-            if controller.commit_pane(key, pane_id, is_plugin).await {
+            if controller.commit_pane(key, pane_id, is_plugin).await && controller.signals_alive() {
                 run_terminal_command(command);
             }
         });
@@ -1839,6 +2047,9 @@ impl Actions {
             RENAME_PANE_TITLE,
             title,
             move |_app: &mut AppState, name: String| {
+                if !controller.signals_alive() {
+                    return;
+                }
                 let controller = Arc::clone(&controller);
                 spawn_local(async move {
                     controller.rename_pane(pane_id, is_plugin, name).await;
@@ -1856,24 +2067,7 @@ impl Actions {
     }
 }
 
-fn sheet_tree_body(actions: &Actions, sheet: &SheetHandle) -> impl View<AppState> + use<> {
-    // A root overlay page can outlive the screen: one untracked liveness check guards the
-    // tracked reads below, which panic on a disposed owner.
-    if !actions.controller.signals_alive() {
-        return Either::Left(stretch_column(Vec::new()));
-    }
-    let after = AfterCommit::Close(sheet.clone());
-    let agents = agents_view(actions, after.clone());
-    Either::Right(tree_split(
-        tree_view(actions, TreeMode::Sheet, after),
-        agents,
-    ))
-}
-
-pub(super) fn agents_view<S: 'static>(
-    actions: &Actions,
-    after: AfterCommit,
-) -> Option<impl View<S> + use<S>> {
+pub(super) fn agents_view<S: 'static>(actions: &Actions) -> Option<impl View<S> + use<S>> {
     let controller = &actions.controller;
     let agents = controller.agents.get();
     if agents.is_empty() {
@@ -1900,7 +2094,7 @@ pub(super) fn agents_view<S: 'static>(
         });
     let jump = actions.clone();
     let on_agent: PressAgent<S> = Rc::new(move |_state: &mut S, agent: &AgentEntry| {
-        jump.commit_agent(&after, agent);
+        jump.commit_agent(agent);
     });
     let data = AgentsData {
         agents: &agents,
@@ -1909,11 +2103,7 @@ pub(super) fn agents_view<S: 'static>(
     Some(agents_section(&data, &on_agent))
 }
 
-pub(super) fn tree_view<S: 'static>(
-    actions: &Actions,
-    mode: TreeMode,
-    after: AfterCommit,
-) -> impl View<S> + use<S> {
+pub(super) fn tree_view<S: 'static>(actions: &Actions) -> impl View<S> + use<S> {
     let controller = &actions.controller;
     let spaces = controller.spaces.get();
     let tabs = controller.tabs.get();
@@ -1929,11 +2119,10 @@ pub(super) fn tree_view<S: 'static>(
         expanded_tab: expanded_tab.as_deref(),
         has_spaces,
     };
-    let docked = mode == TreeMode::Docked;
-    tree_body(&data, &tree_actions(actions, after, docked), mode)
+    tree_body(&data, &tree_actions(actions))
 }
 
-fn tree_actions<S: 'static>(actions: &Actions, after: AfterCommit, docked: bool) -> TreeActions<S> {
+fn tree_actions<S: 'static>(actions: &Actions) -> TreeActions<S> {
     let read_only = actions.read_only();
 
     let toggle_space_actions = actions.clone();
@@ -1948,50 +2137,30 @@ fn tree_actions<S: 'static>(actions: &Actions, after: AfterCommit, docked: bool)
         let new_tab_actions = actions.clone();
         let new_pane_actions = actions.clone();
         let menu_actions = actions.clone();
-        // Every dialog this tree opens asks first: one pushed over a sheet that is closing is
-        // popped in the sheet's place and strands the sheet's page (see `SheetHandle::admit_overlay`).
-        let (space_gate, tab_gate, pane_gate, new_space_gate, new_tab_gate) = (
-            after.clone(),
-            after.clone(),
-            after.clone(),
-            after.clone(),
-            after.clone(),
-        );
         TreeMutations {
             on_rename_space: Rc::new(move |_app: &mut S, id: &str, label: &str| {
-                if space_gate.admits_overlay() {
-                    rename_space_actions.open_rename_space_dialog(id, label);
-                }
+                rename_space_actions.open_rename_space_dialog(id, label);
             }),
             on_rename_tab: Rc::new(move |_app: &mut S, tab_id: u64, label: &str| {
-                if tab_gate.admits_overlay() {
-                    rename_tab_actions.open_rename_tab_dialog(tab_id, label);
-                }
+                rename_tab_actions.open_rename_tab_dialog(tab_id, label);
             }),
             on_rename_pane: Rc::new(
                 move |_app: &mut S, pane_id: u32, is_plugin: bool, title: &str| {
-                    if pane_gate.admits_overlay() {
-                        rename_pane_actions.open_rename_pane_dialog(pane_id, is_plugin, title);
-                    }
+                    rename_pane_actions.open_rename_pane_dialog(pane_id, is_plugin, title);
                 },
             ),
             on_new_space: Rc::new(move |_app: &mut S| {
-                if new_space_gate.admits_overlay() {
-                    new_space_actions.open_create_space_dialog();
-                }
+                new_space_actions.open_create_space_dialog();
             }),
             // A create lands where the connection is, so targeting is a switch, not a flag.
             on_new_tab: Rc::new(move |_app: &mut S, space: Option<&str>| {
-                let gate = new_tab_gate.clone();
-                new_tab_actions.open_new_tab_dialog_in(space, move || gate.admits_overlay());
+                new_tab_actions.open_new_tab_dialog_in(space);
             }),
             on_new_pane: Rc::new(move |_app: &mut S, path: &TabPath| {
                 new_pane_actions.new_tree_pane(path);
             }),
-            on_menu: docked.then(|| {
-                Rc::new(move |_app: &mut S, anchor: Rect, target: &RowTarget| {
-                    menu_actions.open_row_menu(anchor, target);
-                }) as PressMenu<S>
+            on_menu: Rc::new(move |_app: &mut S, anchor: Rect, target: &RowTarget| {
+                menu_actions.open_row_menu(anchor, target);
             }),
         }
     });
@@ -2005,85 +2174,11 @@ fn tree_actions<S: 'static>(actions: &Actions, after: AfterCommit, docked: bool)
         }),
         on_pane: Rc::new(
             move |_app: &mut S, path: &TabPath, pane_id: u32, is_plugin: bool| {
-                commit_actions.commit_tree_pane(&after, path, pane_id, is_plugin);
+                commit_actions.commit_tree_pane(path, pane_id, is_plugin);
             },
         ),
         mutations,
     }
-}
-
-/// Both presses check [`TerminalController::signals_alive`]: this root overlay page outlives
-/// the screen, and an orphaned press would read a disposed signal or pop the wrong stack.
-fn sheet_footer(actions: &Actions, sheet: &SheetHandle) -> impl View<AppState> + use<> {
-    let theme = active_theme();
-    let colors = Palette::from_theme(&theme);
-
-    let mut tip_style = sized(&theme.type_scale.body_small, FOOTER_TIP_SIZE, colors.fg_dim);
-    tip_style.style = FontStyle::Italic;
-
-    let rename = {
-        let actions = actions.clone();
-        let sheet = sheet.clone();
-        footer_action(
-            icons::EDIT,
-            FOOTER_RENAME_LABEL,
-            &colors,
-            move |_app: &mut AppState| {
-                if !actions.controller.signals_alive() {
-                    return;
-                }
-                // `close_then`: an unchained dialog push lands ahead of the sheet's staged exit.
-                let actions = actions.clone();
-                sheet.close_then(move || actions.open_rename_dialog());
-            },
-        )
-    };
-    let detach = {
-        let actions = actions.clone();
-        let sheet = sheet.clone();
-        footer_action(
-            icons::LOGOUT,
-            FOOTER_DETACH_LABEL,
-            &colors,
-            move |_app: &mut AppState| {
-                if !actions.controller.signals_alive() {
-                    return;
-                }
-                // Detach pops the route stack, not this overlay host, so a plain close has no ordering hazard.
-                sheet.close();
-                actions.detach();
-            },
-        )
-    };
-
-    column()
-        .child(text(FOOTER_TIP).style(tip_style))
-        .child(v_gap(spacing::SM))
-        .child(centered_row(vec![
-            inflexible(rename),
-            h_gap(spacing::MD),
-            inflexible(detach),
-        ]))
-        .cross_axis(CrossAxisAlignment::Stretch)
-}
-
-/// The connect screen's delete affordance size.
-const FOOTER_ICON_SIZE: f64 = 18.0;
-/// The platform-minimum touch target.
-const FOOTER_TARGET: f64 = 44.0;
-const FOOTER_TIP_SIZE: f32 = 10.0;
-
-fn footer_action(
-    mark: impl Into<IconData>,
-    label: &'static str,
-    colors: &Palette,
-    on_press: impl Fn(&mut AppState) + 'static,
-) -> impl View<AppState> {
-    icon_button(mark, label, on_press)
-        .ink(colors.fg_dim)
-        .icon_size(FOOTER_ICON_SIZE)
-        .box_size(Size::new(FOOTER_TARGET, FOOTER_TARGET))
-        .radius(FOOTER_TARGET / 2.0)
 }
 
 #[cfg(test)]

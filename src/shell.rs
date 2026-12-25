@@ -23,13 +23,18 @@ use crate::features::servers::presentation::controller::{
     ReconnectBanner, ServersSwitcherController, SwitchGate, update_notice_text,
 };
 use crate::features::servers::presentation::widgets::{bar::servers_bar, faces, label_row};
+use crate::features::sessions::di::request_goto;
 use crate::features::sessions::presentation::widgets::{
     dialing_host, server_title, sessions_snapshot, shell_responsive, shell_window_metrics,
     switcher_fab,
 };
 use crate::features::settings::presentation::token_pages::open_new_token;
 use crate::features::terminal::di::announce_arrangement_swap;
-use crate::features::terminal::presentation::pages::open_terminal_menu;
+use crate::features::terminal::presentation::pages::{
+    open_session_sheet, open_terminal_menu, phone_needs_you_pill, phone_title,
+};
+use crate::features::terminal::presentation::widgets::attention_host::PILL_ROOM;
+use crate::features::terminal::presentation::widgets::status::phone_title_row;
 use crate::responsive::Responsive;
 use crate::routes::{
     BarAction, BarDirection, BarLeading, BarTitle, CONNECT_LOCATION, Nav, SETTINGS_ROUTE, app_nav,
@@ -42,6 +47,7 @@ use crate::workbench::presentation::workbench_prefs;
 use crate::workbench::shell::{Arrangement, WorkbenchUi, workbench_page};
 
 const SETTINGS_LABEL: &str = "Settings";
+const GOTO_LABEL: &str = "Go to";
 /// The design's value.
 const TABLET_CARD_SCALE: f64 = 0.58;
 /// The scaffold's default (16 px) is the Compact parity.
@@ -276,7 +282,12 @@ fn shell_bar(
             app_bar::<AppState>("")
                 .title_direction(direction)
                 .title_position(TitlePosition::Center)
-                .leading(server_title(overlays, nav, host)),
+                .leading(server_title(overlays, nav, host))
+                .actions(vec![bar_icon(
+                    icons::SEARCH,
+                    GOTO_LABEL,
+                    |_: &mut AppState| request_goto(),
+                )]),
         );
     }
     let banner = switcher
@@ -294,6 +305,35 @@ fn shell_bar(
         .or_else(|| {
             notice.map(|version| banner_spec(update_notice_text(&version), BannerVariant::Warning))
         });
+    // The phone's terminal bar is its title button: no fixed title and no menu.
+    let phone_terminal = !rule.is_tablet() && meta.action == Some(BarAction::TerminalMenu);
+    if phone_terminal {
+        let back = {
+            let nav = nav.clone();
+            bar_icon(
+                icons::CHEVRON_LEFT,
+                BACK_LABEL,
+                move |_state: &mut AppState| nav.pop(),
+            )
+        };
+        let pill = phone_needs_you_pill();
+        let taken = if pill.is_some() { PILL_ROOM } else { 0.0 };
+        let name = phone_title().map(|title| {
+            phone_title_row(&title, shell_window_metrics(), taken, open_session_sheet)
+        });
+        let leading = frust::row()
+            .child(back)
+            .children(name)
+            .cross_axis(frust::CrossAxisAlignment::Center);
+        return Some(
+            app_bar::<AppState>("")
+                .banner(banner)
+                .title_direction(direction)
+                .title_position(TitlePosition::Center)
+                .leading(leading)
+                .actions(pill.into_iter().collect::<Vec<_>>()),
+        );
+    }
     let mut bar = app_bar::<AppState>(title)
         .banner(banner)
         .title_direction(direction)

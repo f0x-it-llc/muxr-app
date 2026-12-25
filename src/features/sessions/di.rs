@@ -3,9 +3,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use frust::{Owner, provide_context, spawn_local, use_context};
+use clean_signals::UseCase;
+use frust::{GetUntracked, NavigatorController, Owner, provide_context, spawn_local, use_context};
+
+use crate::AppState;
 
 use crate::connection::{ConnectionController, expect_connection_controller};
+use crate::failure::AppFailure;
 use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::sessions::data::repositories::{
     GrpcSessionsRepository, MockGroupCollapseRepository, MockRecencyRepository,
@@ -14,8 +18,12 @@ use crate::features::sessions::data::repositories::{
 use crate::features::sessions::domain::repositories::{
     GroupCollapseRepository, RecencyRepository, SessionsRepository,
 };
+use crate::features::sessions::domain::use_cases::KillSession;
 pub use crate::features::sessions::presentation::controllers::SessionsController;
-pub use crate::features::sessions::presentation::pages::{NavigatorActions, start_shell_sessions};
+use crate::features::sessions::presentation::controllers::forget_killed;
+pub use crate::features::sessions::presentation::pages::{
+    NavigatorActions, request_goto, resolve_poll_interval, start_shell_sessions, waiting_location,
+};
 use crate::ui::SheetHandle;
 
 pub type SharedSessionsRepository = Arc<dyn SessionsRepository + Send + Sync>;
@@ -88,6 +96,25 @@ pub fn note_session_opened(endpoint: &str, session_id: &str) {
     };
     let (endpoint, id) = (endpoint.to_string(), session_id.to_string());
     spawn_local(async move { repository.touch(&endpoint, &id, now_ms).await });
+}
+
+/// The kill for a caller with no list of its own: once it lands, the session's recency entry for
+/// `endpoint` goes and every live list reads again.
+pub async fn kill_session(
+    repository: SharedSessionsRepository,
+    endpoint: Option<String>,
+    id: String,
+) -> Result<(), AppFailure> {
+    KillSession::new(repository).execute(id.clone()).await?;
+    let lists = slot_controllers();
+    let held: Vec<&SessionsController> = lists.iter().map(Arc::as_ref).collect();
+    forget_killed(&held, endpoint, id).await;
+    for list in lists {
+        if !list.core().is_disposed() {
+            spawn_local(async move { list.refresh_background().await });
+        }
+    }
+    Ok(())
 }
 
 pub fn forget_server_recency(endpoint: &str) {
@@ -403,6 +430,38 @@ pub fn leave_frame_sessions(controller: &Arc<SessionsController>) {
     {
         owner.cleanup();
     }
+}
+
+/// The sessions the shell holds, for a page with no list of its own.
+pub fn shell_sessions() -> Option<ShellSessions> {
+    SHARED.with(|slot| slot.borrow().as_ref().map(|shared| shared.sessions.clone()))
+}
+
+/// One list poll for a page that covers the list: the list's own poll holds while covered.
+pub async fn refresh_covered_sessions(sessions: &ShellSessions) {
+    let controller = &sessions.controller;
+    if controller.core().is_disposed()
+        || controller.list_may_poll()
+        || controller.is_offline()
+        || !sessions.connection.connected.get_untracked()
+    {
+        return;
+    }
+    // `refresh_from_poll` releases the poll claim whoever holds it, so take it as a poll would.
+    controller.set_poll_while_covered(true);
+    let claimed = controller.take_poll_tick();
+    controller.set_poll_while_covered(false);
+    if claimed {
+        controller.refresh_from_poll().await;
+    }
+}
+
+/// The grouped list of every session's agents on `overlays`. Call where an owner is ambient; the
+/// returned opener needs none. `None` without shell sessions.
+pub fn all_agents_opener(overlays: &NavigatorController<AppState>) -> Option<Rc<dyn Fn()>> {
+    let actions = NavigatorActions::new(overlays, shell_sessions()?.controller);
+    let overlays = overlays.clone();
+    Some(Rc::new(move || actions.open_all_agents(&overlays)))
 }
 
 /// Whether `controller` is still the shared one.

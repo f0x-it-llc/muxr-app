@@ -3,6 +3,8 @@
 //! [`frame`] paints at `FrameTime::ZERO`; use [`settle`] for anything on the frame clock.
 #![allow(dead_code)]
 
+pub mod terminal;
+
 use std::any::Any;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};

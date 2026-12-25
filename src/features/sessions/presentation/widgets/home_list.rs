@@ -77,7 +77,7 @@ pub(in crate::features::sessions::presentation) fn home_pieces(
         &list.needs_you.elsewhere,
         |state: &mut SessionsState, agent: &WaitingAgent| {
             feedback::tick();
-            pages::attach_waiting(state, agent);
+            pages::open_needs_you(state, agent);
         },
         |state: &mut SessionsState, endpoint: &str| pages::switch_server(state, endpoint),
     );

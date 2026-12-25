@@ -1,5 +1,5 @@
-//! Hand-rolled Terminal primitives: the link notice strip, the expand button, the animated card
-//! stage and the card body's text run. Every piece takes resolved colours and styles.
+//! Hand-rolled Terminal primitives: the link notice strip, the expand button, the card stage, the
+//! card body's text run, and the phone's dim wrapper and immersive controls.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -12,16 +12,19 @@ use frust::authoring::{
     PointerPhase, Rect, Role, RoundedRect, SemanticsCtx, Shape, Size, Vec2, View, Widget,
     build_child, erase_callback, rebuild_child, route_event_single, teardown_child,
 };
+use frust::icons;
 use frust::{
-    AnimationController, Axis, CrossAxisAlignment, Curve, EdgeInsets, FlexView, FrameTime,
-    IconData, Padding, Theme, container, flexible, icon, inflexible, text,
+    Align, Alignment, AnimationController, Axis, CrossAxisAlignment, Curve, EdgeInsets, Either,
+    FlexView, FrameTime, GestureDetector, IconData, Padding, SizedBox, Theme, container, flexible,
+    icon, inflexible, row, stack, text,
 };
 
 use crate::features::terminal::domain::entities::{TermLine, TermLineKind};
-use crate::ui::palette::active_theme;
+use crate::ui::palette::{Palette, active_theme};
 use crate::ui::topbar::BAR_HEIGHT;
 
 use super::widgets::card::CardInk;
+use super::widgets::status::PANES_LABEL;
 
 use crate::ui::paint::{HAIRLINE, RADIUS_FULL};
 
@@ -323,6 +326,170 @@ impl Widget for ExpandButtonWidget {
             }
         });
     }
+}
+
+/// Draws its child at `alpha`; an inert one also hands it no event.
+pub(super) struct DimView<V> {
+    child: V,
+    alpha: f32,
+    inert: bool,
+}
+
+pub(super) fn dimmed<V>(child: V, alpha: f32, inert: bool) -> DimView<V> {
+    DimView {
+        child,
+        alpha,
+        inert,
+    }
+}
+
+pub(super) struct DimWidget {
+    child: ChildPod,
+    alpha: f32,
+    inert: bool,
+}
+
+impl<State: 'static, V: View<State>> View<State> for DimView<V> {
+    type Element = DimWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> DimWidget {
+        DimWidget {
+            child: build_child(&self.child, ctx),
+            alpha: self.alpha,
+            inert: self.inert,
+        }
+    }
+
+    fn rebuild(&self, prev: &Self, element: &mut DimWidget, ctx: &mut BuildCtx<'_>) -> ChangeFlags {
+        let mut flags = rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
+        element.inert = self.inert;
+        if prev.alpha != self.alpha {
+            element.alpha = self.alpha;
+            flags |= ChangeFlags::PAINT;
+        }
+        flags
+    }
+
+    fn teardown(&self, element: &mut DimWidget, ctx: &mut BuildCtx<'_>) {
+        teardown_child(&self.child, &mut element.child, ctx);
+    }
+}
+
+impl Widget for DimWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let size = self.child.layout_child(ctx, bc);
+        self.child.set_origin(Point::ORIGIN);
+        size
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        let faded = self.alpha < 1.0;
+        if faded {
+            scene.push_layer(ctx.origin(), ctx.size(), self.alpha);
+        }
+        self.child.paint_child(ctx, scene);
+        if faded {
+            scene.pop_layer();
+        }
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if self.inert {
+            return EventResult::Ignored;
+        }
+        route_event_single(&mut self.child, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.child.semantics_child(ctx);
+    }
+
+    fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        visitor(&self.child);
+    }
+
+    fn hit_test_self(&self) -> bool {
+        false
+    }
+}
+
+const IMMERSIVE_TARGET: f64 = 44.0;
+const IMMERSIVE_INSET: f64 = 8.0;
+const IMMERSIVE_EXIT_LABEL: &str = "Exit fullscreen";
+const ATTENTION_DOT: f64 = 8.0;
+
+/// What floats over an immersive phone terminal: the app bar and its title are gone, so these are
+/// the way back and the way to the session sheet. `attention` marks the latter.
+pub(super) fn immersive_controls<State: 'static>(
+    attention: bool,
+    on_panes: impl Fn(&mut State) + 'static,
+    on_exit: impl Fn(&mut State) + 'static,
+) -> impl View<State> {
+    let theme = active_theme();
+    let colors = Palette::from_theme(&theme);
+    let ink = CardInk::from_theme(&theme);
+    let dot = if attention {
+        Either::Left(
+            SizedBox::<State>(Some(IMMERSIVE_TARGET), Some(IMMERSIVE_TARGET)).child(Align(
+                Alignment::TOP_RIGHT,
+                container(SizedBox::<State>(Some(ATTENTION_DOT), Some(ATTENTION_DOT)))
+                    .fill(colors.warning)
+                    .radius(RADIUS_FULL),
+            )),
+        )
+    } else {
+        Either::Right(SizedBox::<State>(Some(0.0), Some(0.0)))
+    };
+    let panes = stack()
+        .child(floating_button(
+            icons::MORE_VERT,
+            PANES_LABEL,
+            &colors,
+            &ink,
+            on_panes,
+        ))
+        .child(dot);
+    let exit = floating_button(
+        icons::FULLSCREEN_EXIT,
+        IMMERSIVE_EXIT_LABEL,
+        &colors,
+        &ink,
+        on_exit,
+    );
+    Align(
+        Alignment::TOP_RIGHT,
+        Padding(
+            EdgeInsets::all(IMMERSIVE_INSET),
+            row().gap(IMMERSIVE_INSET).child(panes).child(exit),
+        ),
+    )
+}
+
+/// A 44px press target around the 28px button, each press firing once.
+fn floating_button<State: 'static>(
+    mark: impl Into<IconData>,
+    label: &str,
+    colors: &Palette,
+    ink: &CardInk,
+    on_press: impl Fn(&mut State) + 'static,
+) -> impl View<State> {
+    let on_press = Rc::new(on_press);
+    let on_button = Rc::clone(&on_press);
+    let button = expand_button(mark, label, move |state: &mut State| on_button(state)).tones(
+        colors.raised,
+        colors.fg,
+        ink.card_border,
+    );
+    let target = SizedBox::<State>(Some(IMMERSIVE_TARGET), Some(IMMERSIVE_TARGET));
+    stack()
+        .child(
+            GestureDetector(SizedBox::<State>(
+                Some(IMMERSIVE_TARGET),
+                Some(IMMERSIVE_TARGET),
+            ))
+            .on_tap(move |state: &mut State| on_press(state)),
+        )
+        .child(target.child(Align(Alignment::CENTER, button)))
 }
 
 /// `.term-wrap{padding:14px}`; fullscreen animates it to zero.
@@ -850,6 +1017,52 @@ impl Widget for TermBodyWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The layer alphas a dimmed filled box pushes, and whether a press reaches it.
+    fn dimmed_box(alpha: f32, inert: bool) -> (Vec<f32>, bool) {
+        use frust::authoring::{PointerButton, PointerEvent};
+        use frust_core::{PaintScene, RenderRoot};
+
+        #[derive(Default)]
+        struct Layers(Vec<f32>);
+        impl PaintScene for Layers {
+            fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+            fn draw_text(&mut self, _origin: Point, _text: &str) {}
+            fn push_layer(&mut self, _origin: Point, _size: Size, alpha: f32) {
+                self.0.push(alpha);
+            }
+        }
+
+        let mut logic = |_state: &mut bool| {
+            let press = GestureDetector(SizedBox::<bool>(Some(40.0), Some(40.0)))
+                .on_tap(|pressed: &mut bool| *pressed = true);
+            dimmed(press, alpha, inert)
+        };
+        let mut pressed = false;
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut logic, &mut pressed);
+        let mut tcx = frust_text::TextContext::new();
+        let tcx_any: &mut dyn std::any::Any = &mut tcx;
+        root.layout_with_text(Size::new(40.0, 40.0), tcx_any);
+        let mut layers = Layers::default();
+        root.paint(&mut layers, FrameTime::from_nanos(0));
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let event = InputEvent::Pointer(PointerEvent {
+                phase,
+                position: Point::new(20.0, 20.0),
+                button: PointerButton::Primary,
+            });
+            root.event(&mut pressed, &event);
+        }
+        (layers.0, pressed)
+    }
+
+    #[test]
+    fn a_dimmed_child_paints_in_a_layer_and_an_inert_one_takes_no_press() {
+        assert_eq!(dimmed_box(1.0, false), (vec![], true));
+        assert_eq!(dimmed_box(0.45, false), (vec![0.45], true));
+        assert_eq!(dimmed_box(0.4, true), (vec![0.4], false));
+    }
 
     #[test]
     fn a_full_radius_collapses_to_a_pill_rather_than_overshooting() {

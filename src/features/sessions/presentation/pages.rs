@@ -109,6 +109,35 @@ pub struct BodyInput {
 pub type BodySlot = Rc<dyn Fn(&BodyInput) -> Option<AnyView<SessionsState>>>;
 
 thread_local! {
+    /// The mounted page's Go to signal, with the number of the mount that set it.
+    static GOTO: Cell<Option<(u64, RwSignal<u64>)>> = const { Cell::new(None) };
+}
+
+static GOTO_MOUNTS: AtomicU64 = AtomicU64::new(0);
+
+/// Asks the mounted `/sessions` page to open Go to; nothing without one.
+pub fn request_goto() {
+    if let Some((_, asked)) = GOTO.get()
+        && let Some(count) = asked.try_get_untracked()
+    {
+        asked.set(count + 1);
+    }
+}
+
+/// Registers this mount's signal for as long as it lives.
+fn goto_signal() -> RwSignal<u64> {
+    let mount = GOTO_MOUNTS.fetch_add(1, Ordering::SeqCst);
+    let asked = RwSignal::new(0);
+    GOTO.set(Some((mount, asked)));
+    on_cleanup(move || {
+        if GOTO.get().is_some_and(|(at, _)| at == mount) {
+            GOTO.set(None);
+        }
+    });
+    asked
+}
+
+thread_local! {
     static BODY_SLOT: RefCell<Option<BodySlot>> = const { RefCell::new(None) };
 }
 
@@ -146,6 +175,9 @@ pub struct SessionsState {
     /// What the notice's Servers action opens; `None` without a switcher.
     server_sheet: Option<widgets::ServerSheetEnv>,
     held_dial: HeldDial,
+    goto_asked: RwSignal<u64>,
+    goto_seen: u64,
+    goto_switch: widgets::GotoSwitch,
     attention: Arc<AttentionController>,
     pub(super) heartbeat: HeartbeatState,
     pub(super) back: BackConfirm,
@@ -812,6 +844,9 @@ impl Component for SessionsScreen {
                 .map(|_| widgets::ServerSheetEnv::resolve(&self.overlays, &app_nav())),
             held_dial: HeldDial::new(use_servers_controller().as_deref()),
             switcher: use_servers_controller(),
+            goto_asked: goto_signal(),
+            goto_seen: 0,
+            goto_switch: widgets::GotoSwitch::default(),
             attention: expect_attention_controller(),
             heartbeat,
             back: BackConfirm::new(),
@@ -933,6 +968,7 @@ impl Component for SessionsScreen {
         let offline = dialing.is_some()
             || state.seeded.is_some() && !state.connection.connected.get_untracked();
         state.actions.controller.set_offline(offline);
+        follow_goto(state, rule, depth);
         let seeded_page = state.seeded_page.clone().filter(|_| offline);
         let (sessions, loaded, settled) = match dialing {
             Some(_) => (Vec::new(), false, false),
@@ -1098,6 +1134,27 @@ impl Component for SessionsScreen {
             &colors,
         )
     }
+}
+
+/// Opens Go to when the phone's bar asked for it, and follows a switch it left waiting.
+fn follow_goto(state: &mut SessionsState, rule: Responsive, depth: usize) {
+    let asked = state.goto_asked.get();
+    if std::mem::replace(&mut state.goto_seen, asked) != asked && !rule.is_tablet() {
+        widgets::open_goto(
+            &state.actions,
+            &state.attention,
+            &state.connection,
+            state.switcher.as_ref(),
+            &state.switch_gate,
+            &state.goto_switch,
+        );
+    }
+    state.goto_switch.follow(
+        &state.actions,
+        &state.connection,
+        state.switcher.as_deref(),
+        depth,
+    );
 }
 
 /// The host a switch is dialing, which the phone's list shows as loading: the old server is gone and
@@ -1390,19 +1447,12 @@ impl Actions {
     /// Attach to a waiting agent's session at its tab and pane, or just to the session for an agent
     /// the layout could not place.
     pub fn attach_waiting(&self, agent: &WaitingAgent) {
-        let Some(tab) = agent.tab else {
-            return self.attach(&agent.session_id);
-        };
         if self.controller.is_offline() {
             return;
         }
         self.note_opened(&agent.session_id);
         self.pause_for_push();
-        self.app_nav.open_terminal(&terminal_agent_location(
-            &agent.session_id,
-            (tab, agent.pane_id),
-            agent.space_id.as_deref(),
-        ));
+        self.app_nav.open_terminal(&waiting_location(agent));
     }
 
     /// Attach to `id` as a watcher for this attach alone.
@@ -1733,6 +1783,22 @@ impl NavigatorActions {
         self.actions(state).attach_pane(id, tab, pane);
     }
 
+    /// [`Actions::open_all_agents`] over the frame's controller, on `overlays`.
+    pub(in crate::features::sessions) fn open_all_agents(
+        &self,
+        overlays: &NavigatorController<AppState>,
+    ) {
+        let actions = Actions {
+            nav: self.nav.clone(),
+            overlays: overlays.clone(),
+            app_nav: self.app_nav.clone(),
+            controller: Arc::clone(&self.controller),
+            keyring: self.keyring.clone(),
+            vitals: Arc::clone(&self.vitals),
+        };
+        actions.open_all_agents();
+    }
+
     /// Whether rename and kill apply: not read-only, and not herdr, which the server refuses.
     pub fn can_change(session: &Session, read_only: bool) -> bool {
         widgets::mutable(session, read_only)
@@ -1773,8 +1839,25 @@ pub(super) fn select(state: &mut SessionsState, id: &str) {
     state.actions.controller.select_and_refresh_agents(id);
 }
 
-pub(super) fn attach_waiting(state: &mut SessionsState, agent: &WaitingAgent) {
-    state.actions.attach_waiting(agent);
+pub(super) fn open_needs_you(state: &mut SessionsState, agent: &WaitingAgent) {
+    widgets::open_needs_you_sheet(
+        &state.actions,
+        &state.attention,
+        &state.connection,
+        &agent.key,
+    );
+}
+
+/// Where `agent` waits: its pane, or just its session for an agent the layout could not place.
+pub fn waiting_location(agent: &WaitingAgent) -> String {
+    match agent.tab {
+        Some(tab) => terminal_agent_location(
+            &agent.session_id,
+            (tab, agent.pane_id),
+            agent.space_id.as_deref(),
+        ),
+        None => terminal_location(&agent.session_id, None),
+    }
 }
 
 pub(super) fn open_servers(state: &mut SessionsState) {
@@ -1786,6 +1869,7 @@ pub(super) fn open_servers(state: &mut SessionsState) {
 /// Switches to another saved server as the strip does: the paywall, the add-server page and the
 /// keyring prompt apply.
 pub(super) fn switch_server(state: &mut SessionsState, endpoint: &str) {
+    state.goto_switch.cancel();
     if let Some(switcher) = &state.switcher {
         switcher.select_endpoint(endpoint.to_string(), &state.switch_gate);
     }
