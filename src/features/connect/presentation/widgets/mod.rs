@@ -17,6 +17,7 @@ pub mod qr_sheet;
 pub mod saved;
 pub mod tablet;
 pub mod trust;
+pub mod unlock;
 pub mod workbench;
 pub mod workbench_form;
 

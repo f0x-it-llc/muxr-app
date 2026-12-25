@@ -8,12 +8,12 @@ use std::sync::Arc;
 use clean_signals_frust::use_controller;
 use frust::authoring::text::TextAlign;
 use frust::{
-    Align, Alignment, AnyView, Component, CrossAxisAlignment, Either, EitherOf3, Get, GetUntracked,
+    Align, Alignment, AnyView, Component, CrossAxisAlignment, Either, EitherOf4, Get, GetUntracked,
     SizedBox, Theme, View, WindowMetrics, any, column, component, icons, row, scroll_view, stack,
     text, use_context,
 };
 
-use super::controller::{ConnectController, ConnectMode};
+use super::controller::{ConnectController, ConnectMode, unlock_screen_at_launch};
 use super::widgets::credential_dialogs::{
     confirm_credential_reset, credential_offer_prompt, handle_saved_row_delete,
 };
@@ -26,6 +26,9 @@ use super::widgets::pro_gate::{gated_keyring_unlock, gated_saved_row_tap, server
 use super::widgets::qr_affordance::{qr_button, qr_scan_action, splash_qr_button};
 use super::widgets::tablet::{tablet_screen, tablet_splash_layout, tablet_splash_pieces};
 use super::widgets::trust::remember_row;
+use super::widgets::unlock::{
+    UnlockActions, UnlockGate, UnlockStatus, unlock_layout, unlock_pieces, unlock_screen,
+};
 use super::widgets::workbench::{
     Wiring, workbench_connect_on, workbench_layout, workbench_pieces, workbench_screen,
 };
@@ -43,7 +46,7 @@ use crate::features::pro::presentation::controller::ProController;
 use crate::features::pro::presentation::{UpgradeContext, show_upgrade_sheet};
 use crate::features::settings::di::expect_auth_tokens_repository;
 use crate::responsive::Responsive;
-use crate::routes::{Nav, app_nav};
+use crate::routes::{ADD_SERVER_LOCATION, Nav, app_nav};
 use crate::ui::backdrop::page_backdrop;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
@@ -84,6 +87,13 @@ pub fn splash_assembly<S: 'static>(
     saved: &[SavedServer],
 ) -> (Vec<AnyView<S>>, SplashLayout<S>) {
     let rule = Responsive::of(use_context::<WindowMetrics>());
+    if unlock_screen_at_launch(saved) {
+        let (tablet, wide_clamp) = (rule.is_tablet(), rule.wide_clamp);
+        return (
+            unlock_pieces(theme, saved, tablet, &UnlockStatus::idle(), None),
+            Box::new(move |pieces| unlock_layout(pieces, tablet, wide_clamp)),
+        );
+    }
     if workbench_connect_on(rule.is_tablet()) {
         let full = rule.is_full();
         let assemble_theme = theme.clone();
@@ -138,6 +148,7 @@ pub struct ConnectState {
     qr_permission_pending: Rc<Cell<bool>>,
     prefill: Option<String>,
     open_gate: OpenGate,
+    unlock_gate: UnlockGate,
 }
 
 impl ConnectState {
@@ -231,6 +242,7 @@ impl Component for ConnectScreen {
             qr_permission_pending: Rc::new(Cell::new(false)),
             prefill: self.prefill.clone(),
             open_gate: OpenGate::Clear,
+            unlock_gate: UnlockGate::default(),
         };
         if mode == ConnectMode::Add && state.add_blocked() {
             state.open_gate = OpenGate::Pending;
@@ -255,6 +267,7 @@ impl Component for ConnectScreen {
             state.controller.clear_token();
             // A stashed pairing's pin belonged to the session that just ended.
             state.controller.clear_pending_pairing();
+            state.unlock_gate.reopen();
         }
         state.was_connected = connected;
 
@@ -313,15 +326,45 @@ impl Component for ConnectScreen {
             ),
         };
 
+        // Ahead of the list read: it re-reads a list that moved behind this page.
+        let dock = state.controller.dock_state();
         // The one tracked read of the list, so the splash can hand the builder its own snapshot.
         let saved = state.controller.saved.get();
         let workbench = workbench_connect_on(rule.is_tablet());
+        if mode == ConnectMode::Home
+            && state
+                .unlock_gate
+                .shows(&state.controller, &saved, connected)
+        {
+            let status = UnlockStatus {
+                state: dock,
+                canceled: state.controller.unlock_canceled(),
+                busy: state.controller.busy(),
+            };
+            let actions = UnlockActions {
+                on_unlock: Rc::clone(&live.on_unlock),
+                on_add: {
+                    let nav = state.app_nav.clone();
+                    Rc::new(move || nav.push(ADD_SERVER_LOCATION))
+                },
+                on_token: state.unlock_gate.dismiss_action(),
+                on_reset: Rc::clone(&live.on_reset_credentials),
+            };
+            return EitherOf4::D(unlock_screen(
+                &theme,
+                &saved,
+                rule.is_tablet(),
+                rule.wide_clamp,
+                &status,
+                &actions,
+            ));
+        }
         if mode == ConnectMode::Add && !workbench {
             let content = clamped_layout(
                 add_server_pieces(&theme, &live),
                 rule.wide_clamp || rule.is_tablet(),
             );
-            return EitherOf3::A(
+            return EitherOf4::A(
                 stack()
                     .child(page_backdrop::<ConnectState>())
                     .child(scroll_view(content)),
@@ -340,7 +383,7 @@ impl Component for ConnectScreen {
                     nav: Some(&state.app_nav),
                     overlays: Some(&state.overlays),
                 };
-                return EitherOf3::B(Either::Left(workbench_screen(
+                return EitherOf4::B(Either::Left(workbench_screen(
                     &theme,
                     &wiring,
                     &saved,
@@ -350,7 +393,7 @@ impl Component for ConnectScreen {
                 )));
             }
             // Collapsed, the tablet screen mounts the info mark itself, so the gear steps beside it.
-            return EitherOf3::B(Either::Right(
+            return EitherOf4::B(Either::Right(
                 stack()
                     .child(tablet_screen(
                         &theme,
@@ -368,7 +411,7 @@ impl Component for ConnectScreen {
             rule.wide_clamp,
         );
 
-        EitherOf3::C(
+        EitherOf4::C(
             stack()
                 .child(page_backdrop::<ConnectState>())
                 .child(scroll_view(content))

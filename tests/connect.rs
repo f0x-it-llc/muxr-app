@@ -63,6 +63,9 @@ use muxr::features::connect::presentation::widgets::tablet::{
     tablet_splash_layout, tablet_splash_pieces,
 };
 use muxr::features::connect::presentation::widgets::trust::{PAIRED_CAPTION, PINNED_CAPTION};
+use muxr::features::connect::presentation::widgets::unlock::{
+    ADD_A_SERVER_LABEL, TOKEN_INSTEAD_LABEL, TOKEN_LABEL, UNLOCK_HEADLINE,
+};
 use muxr::features::connect::presentation::widgets::{Live, connect_pieces, connect_pieces_with};
 use muxr::features::pro::data::repositories::MockEntitlementRepository;
 use muxr::features::pro::di::{
@@ -4730,6 +4733,25 @@ fn button_labelled(label: &'static str) -> impl Fn(&Node) -> bool {
     move |node| node.role() == Role::Button && node.label() == Some(label)
 }
 
+/// Dismisses the unlock screen's prompt and takes the way to the form; costs one prompt.
+fn reach_the_form(harness: &mut Harness) {
+    let credentials = dock_credentials();
+    let before = credentials.prompts().len();
+    credentials.set_gate(CredentialStatus::Canceled);
+    harness.tap_node("the unlock button", |node| {
+        node.role() == Role::Button
+            && node
+                .label()
+                .is_some_and(|label| label.starts_with("Unlock"))
+    });
+    harness.pump_until("the canceled unlock", |harness| {
+        count(harness, button_labelled(TRY_AGAIN)) == 1
+    });
+    credentials.set_gate(CredentialStatus::Success);
+    harness.tap_node("the way to the form", button_labelled(TOKEN_INSTEAD_LABEL));
+    assert_eq!(credentials.prompts().len(), before + 1);
+}
+
 fn connected() -> bool {
     expect_connection_controller().connected.get_untracked()
 }
@@ -4783,6 +4805,7 @@ fn the_dock_unlocks_every_row_behind_one_prompt_and_lands_on_the_most_recent_one
         seed_both_in_the_vault,
     );
     let before = harness.nav.depth();
+    assert!(harness.field_values().is_empty(), "no form field");
 
     harness.tap_node("the dock", button_labelled(UNLOCK_TWO));
     harness.pump_until("the dock's connect", |_| connected());
@@ -4864,7 +4887,7 @@ fn a_free_install_with_two_rows_raises_the_paywall_before_any_prompt() {
 }
 
 #[test]
-fn a_canceled_dock_unlock_is_silent_and_leaves_the_dock_idle() {
+fn a_canceled_dock_unlock_is_silent_and_offers_another_try() {
     let _g = serial();
     let _ambient = setup();
     let _bio = Biometrics::available();
@@ -4876,8 +4899,10 @@ fn a_canceled_dock_unlock_is_silent_and_leaves_the_dock_idle() {
 
     harness.tap_node("the dock", button_labelled(UNLOCK_TWO));
     harness.pump_until("the canceled unlock to settle", |harness| {
-        dock_credentials().prompts().len() == 1 && count(harness, button_labelled(UNLOCK_TWO)) == 1
+        dock_credentials().prompts().len() == 1 && count(harness, button_labelled(TRY_AGAIN)) == 1
     });
+    assert_eq!(count(&harness, button_labelled(TOKEN_INSTEAD_LABEL)), 1);
+    assert!(harness.field_values().is_empty(), "no form field yet");
 
     assert!(!connected());
     assert!(
@@ -4890,9 +4915,13 @@ fn a_canceled_dock_unlock_is_silent_and_leaves_the_dock_idle() {
         .semantics()
         .nodes
         .iter()
-        .find(|(_, node)| button_labelled(UNLOCK_TWO)(node))
+        .find(|(_, node)| button_labelled(TRY_AGAIN)(node))
         .map(|(_, node)| node.is_disabled());
-    assert_eq!(disabled, Some(false), "the idle dock takes the next tap");
+    assert_eq!(disabled, Some(false), "the button takes the next tap");
+
+    harness.tap_node("the way to the form", button_labelled(TOKEN_INSTEAD_LABEL));
+    assert_eq!(harness.field_values().len(), 2, "the form is up");
+    assert_eq!(dock_credentials().prompts().len(), 1, "and asked nothing");
 }
 
 #[test]
@@ -4983,12 +5012,16 @@ fn a_vault_invalidated_by_re_enrollment_is_reset_and_every_row_cleared() {
     );
     assert_eq!(credentials.writes(), 0);
     assert!(!connected());
-    assert_eq!(count(&harness, button_labelled(TRY_AGAIN)), 1);
+    assert_eq!(count(&harness, button_labelled(TRY_AGAIN)), 0);
     assert_eq!(
         count(&harness, button_labelled(RESET_ACTION)),
         0,
         "nothing left to reset"
     );
+    assert!(harness.field_values().is_empty());
+
+    harness.tap_node("the token way in", button_labelled(TOKEN_LABEL));
+    assert_eq!(harness.field_values().len(), 2, "the form is up");
 }
 
 #[test]
@@ -5005,9 +5038,11 @@ fn a_failed_unlock_offers_the_reset_only_behind_its_confirm() {
 
     harness.tap_node("the dock", button_labelled(UNLOCK_TWO));
     harness.pump_until("the failed dock", |harness| {
-        count(harness, button_labelled(RESET_ACTION)) == 1
+        count(harness, button_labelled(TRY_AGAIN)) == 1
     });
-    assert_eq!(count(&harness, button_labelled(TRY_AGAIN)), 1);
+    assert_eq!(count(&harness, button_labelled(RESET_ACTION)), 1);
+    assert_eq!(count(&harness, button_labelled(TOKEN_INSTEAD_LABEL)), 1);
+    assert!(harness.shows_value(CredentialStatus::Failed.message().expect("it has copy")));
     assert!(
         app_toasts()
             .pending_untracked()
@@ -5040,6 +5075,7 @@ fn a_failed_unlock_offers_the_reset_only_behind_its_confirm() {
     );
     assert!(!saved_row(DOCK_A).has_credential && !saved_row(DOCK_B).has_credential);
     assert_eq!(dock_credentials().prompts().len(), 1);
+    assert_eq!(count(&harness, button_labelled(TOKEN_LABEL)), 1);
 }
 
 fn save_through_the_offer(creds: &Creds) {
@@ -5144,6 +5180,7 @@ fn rows_are_informational_while_the_dock_can_unlock_and_delete_stays_ungated() {
         dock_rows(TrustMode::System),
         seed_both_in_the_vault,
     );
+    reach_the_form(&mut harness);
 
     harness.tap_node("the older row", |node| node.value() == Some(DOCK_B));
     harness.flush();
@@ -5152,14 +5189,15 @@ fn rows_are_informational_while_the_dock_can_unlock_and_delete_stays_ungated() {
         Some(""),
         "the row tap refills nothing"
     );
-    assert!(dock_credentials().prompts().is_empty() && !connected());
+    assert_eq!(dock_credentials().prompts().len(), 1);
+    assert!(!connected());
 
     harness.tap_node("the older row's delete", button_labelled("Delete Dock B"));
     harness.tap_node("the remove confirm", button_labelled(REMOVE_CONFIRM));
     harness.pump_until("the row to go", |_| {
         app_saved_endpoints() == vec![DOCK_A.to_string()]
     });
-    assert!(dock_credentials().prompts().is_empty(), "delete is ungated");
+    assert_eq!(dock_credentials().prompts().len(), 1, "delete is ungated");
 }
 
 #[test]
@@ -5175,15 +5213,21 @@ fn the_tablet_list_closes_on_the_same_dock_with_informational_rows() {
         )
     });
 
+    reach_the_form(&mut harness);
+
     harness.tap_node("the older tablet row", |node| {
         node.value() == Some("Dock B")
     });
     harness.flush();
-    assert!(dock_credentials().prompts().is_empty() && !connected());
+    assert_eq!(dock_credentials().prompts().len(), 1);
+    assert!(!connected());
 
     harness.tap_node("the dock", button_labelled(UNLOCK_TWO));
     harness.pump_until("the dock's connect", |_| connected());
-    assert_eq!(dock_credentials().prompts(), vec![UNLOCK_TWO.to_string()]);
+    assert_eq!(
+        dock_credentials().prompts(),
+        vec![UNLOCK_TWO.to_string(), UNLOCK_TWO.to_string()]
+    );
 }
 
 #[derive(Default)]
@@ -6360,6 +6404,7 @@ fn the_workbench_unlock_button_runs_the_dock_path_on_both_bands() {
                 (WB_C, "wb-token-c"),
             ]);
         });
+        reach_the_form(&mut harness);
         assert!(
             harness.shows_value("locked"),
             "{size:?}: the card names the keyring state"
@@ -6553,7 +6598,8 @@ fn the_workbench_dock_shows_only_while_a_row_holds_a_credential() {
         assert!(!wb_has_dock(&bare), "{size:?}: nothing to unlock");
         assert!(!bare.shows_value("locked"), "{size:?}");
 
-        let held = wb_mount(size, Tier::Pro, wb_rows(true), || {});
+        let mut held = wb_mount(size, Tier::Pro, wb_rows(true), || {});
+        reach_the_form(&mut held);
         assert!(wb_has_dock(&held), "{size:?}");
         let dock = held.bounds("the dock", button_labelled("Unlock 3 servers"));
         assert!(
@@ -6893,4 +6939,160 @@ fn a_reconnect_reports_its_steps() {
             (!succeed).then_some(ConnectStep::Reaching)
         );
     }
+}
+
+/// Distinct ages, so the list's order is the index order.
+fn many_rows(count: usize) -> Vec<SavedServer> {
+    (0..count)
+        .map(|index| SavedServer {
+            last_used_ms: epoch_millis() - 60_000 * index as i64,
+            ..limit_row(
+                &format!("many-{index}.example:50051"),
+                &format!("Many {index}"),
+                true,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_locked_keyring_shows_the_unlock_screen_on_every_size_and_no_form() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    for (size, workbench, tablet) in [
+        (Size::new(390.0, 844.0), false, false),
+        (FULL_TABLET, false, true),
+        (COLLAPSED_TABLET, false, true),
+        (WB_LANDSCAPE, true, true),
+    ] {
+        let harness = sized(size, || {
+            Harness::mount_tiered(Tier::Pro, || {
+                support::set_workbench(workbench);
+                only_saved(many_rows(7));
+            })
+        });
+
+        assert!(harness.field_values().is_empty(), "{size:?}: no form field");
+        assert!(harness.shows_value(UNLOCK_HEADLINE), "{size:?}");
+        let device = match (tablet, cfg!(target_os = "ios")) {
+            (false, _) => "phone",
+            (true, true) => "iPad",
+            (true, false) => "tablet",
+        };
+        let line = format!("7 servers are saved on this {device}. Many 0 opens first.");
+        assert!(
+            harness.shows_value(&line),
+            "{size:?}: {:?}",
+            harness
+                .root
+                .semantics()
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.value().map(str::to_string))
+                .collect::<Vec<_>>()
+        );
+        for label in ["Unlock 7 servers", ADD_A_SERVER_LABEL, RESET_ACTION] {
+            assert!(
+                harness
+                    .center(
+                        &|node: &Node| node.role() == Role::Button && node.label() == Some(label)
+                    )
+                    .is_some(),
+                "{size:?}: {label}"
+            );
+        }
+        assert_eq!(harness.shows_value("Many 4"), tablet, "{size:?}");
+        assert!(
+            !harness.shows_value("Many 5"),
+            "{size:?}: five rows at most"
+        );
+        assert_eq!(harness.shows_value("+2 more"), tablet, "{size:?}");
+    }
+}
+
+#[test]
+fn the_form_stays_when_there_is_nothing_to_unlock() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    for rows in [Vec::new(), dock_rows(TrustMode::System)] {
+        let unlocked = !rows.is_empty();
+        let harness = Harness::mount_tiered(Tier::Pro, move || {
+            only_saved(rows);
+            if unlocked {
+                expect_keyring().publish(Keyring::new());
+            }
+        });
+        assert_eq!(harness.field_values().len(), 2);
+        assert!(!harness.shows_value(UNLOCK_HEADLINE));
+    }
+}
+
+#[test]
+fn a_lock_brings_the_unlock_screen_back_over_a_dismissed_one() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    let mut harness = mount_dock(
+        Tier::Pro,
+        dock_rows(TrustMode::System),
+        seed_both_in_the_vault,
+    );
+    reach_the_form(&mut harness);
+    harness.tap_node("the dock", button_labelled(UNLOCK_TWO));
+    harness.pump_until("the dock's connect", |_| connected());
+    harness.settle();
+
+    expect_connection_controller().lock_and_disconnect(&expect_keyring());
+    harness.settle();
+
+    assert!(harness.field_values().is_empty());
+    assert!(harness.shows_value(UNLOCK_HEADLINE));
+}
+
+#[test]
+fn add_a_server_pushes_the_add_page_and_reset_still_confirms() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    let mut harness = mount_dock(
+        Tier::Pro,
+        dock_rows(TrustMode::System),
+        seed_both_in_the_vault,
+    );
+    let before = harness.nav.depth();
+
+    harness.tap_node("the reset", button_labelled(RESET_ACTION));
+    assert!(shows_text(&harness, RESET_TITLE));
+    assert!(dock_credentials().vault_endpoints().is_some());
+    harness.nav.pop();
+    harness.flush();
+
+    harness.tap_node("add a server", button_labelled(ADD_A_SERVER_LABEL));
+    assert_eq!(harness.nav.depth(), before + 1);
+    assert!(harness.shows_value(ADD_SERVER_HEADING));
+    assert!(dock_credentials().prompts().is_empty());
+}
+
+#[test]
+fn a_free_installs_add_a_server_still_raises_the_upgrade_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    let mut harness = mount_dock(
+        Tier::Free,
+        vec![limit_row(DOCK_A, "Dock A", true)],
+        seed_both_in_the_vault,
+    );
+    assert!(harness.shows_value("Dock A is saved on this phone."));
+
+    harness.tap_node("add a server", button_labelled(ADD_A_SERVER_LABEL));
+    harness.flush();
+
+    assert!(
+        shows_text(&harness, UPGRADE_TITLE),
+        "{:?}",
+        node_labels(&harness.root)
+    );
 }

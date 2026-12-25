@@ -16,7 +16,9 @@ use kurbo::{Rect, Size};
 use peniko::Color;
 
 use muxr::connection::expect_connection_controller;
+use muxr::features::connect::di::expect_saved_servers;
 use muxr::features::connect::domain::entities::SavedServer;
+use muxr::features::connect::presentation::controller::set_biometrics_available_for_tests;
 use muxr::features::connect::presentation::pages::{connect_layout, connect_page, splash_assembly};
 use muxr::features::connect::presentation::widgets::connect_pieces;
 use muxr::features::connect::presentation::widgets::getting_started::GETTING_STARTED_BODY;
@@ -833,4 +835,135 @@ fn the_workbench_splash_assembly_lands_on_the_routes_first_frame() {
             );
         }
     }
+}
+
+const HANDOFF_SIZES: [(Size, bool); 4] = [
+    (Size::new(390.0, 844.0), false),
+    (Size::new(720.0, 720.0), false),
+    (Size::new(1194.0, 834.0), false),
+    (Size::new(834.0, 1194.0), true),
+];
+
+fn text_boxes<S: 'static, V: View<S>>(root: &RenderRoot<S, V>) -> Vec<(String, [f64; 4])> {
+    let mut boxes: Vec<(String, [f64; 4])> = root
+        .semantics()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let name = node.label().or_else(|| node.value())?.to_string();
+            let b = node.bounds()?;
+            Some((name, [b.x0, b.y0, b.x1, b.y1]))
+        })
+        .collect();
+    boxes.sort_by(|a, b| a.partial_cmp(b).expect("finite bounds"));
+    boxes
+}
+
+/// The splash's assembled pieces and the route's first frame at `size`.
+fn handoff_boxes(state: &mut AppState, size: Size) -> [Vec<(String, [f64; 4])>; 2] {
+    provide_context(support::metrics_at(size.width, size.height));
+    let theme = frust_glyph::baseline();
+    let saved = splash_saved_servers();
+    let mut splash_logic = |_: &mut ()| {
+        let (pieces, assemble) = splash_assembly::<()>(&theme, &saved);
+        AnyView::new(Stack(vec![assemble(pieces)]))
+    };
+    let mut splash_root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
+    let mut splash_tcx = TextContext::new();
+    support::frame_sized(
+        &mut splash_root,
+        &mut splash_logic,
+        &mut (),
+        &mut splash_tcx,
+        size,
+    );
+
+    let nav: NavigatorController<AppState> = NavigatorController::new();
+    let _router = install_app_router(&nav, &nav, expect_connection_controller());
+    let (page_nav, host_nav) = (nav.clone(), nav.clone());
+    let mut route_logic = move |_: &mut AppState| {
+        AnyView::new(Stack(vec![
+            AnyView::new(connect_page(page_nav.clone())),
+            AnyView::new(navigator(&host_nav, || {
+                AnyView::new(SizedBox::<AppState>(Some(0.0), Some(0.0)))
+            })),
+        ]))
+    };
+    let mut route_root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
+    let mut route_tcx = TextContext::new();
+    support::settle_sized(
+        &mut route_root,
+        &mut route_logic,
+        state,
+        &mut route_tcx,
+        size,
+    );
+    [text_boxes(&splash_root), text_boxes(&route_root)]
+}
+
+fn assert_lands(splash: &[(String, [f64; 4])], route: &[(String, [f64; 4])], name: &str) {
+    let at = |boxes: &[(String, [f64; 4])]| {
+        boxes
+            .iter()
+            .find(|(found, _)| found == name)
+            .map(|(_, b)| *b)
+            .unwrap_or_else(|| panic!("{name:?} is painted: {boxes:?}"))
+    };
+    let (a, b) = (at(splash), at(route));
+    assert!(
+        a.iter()
+            .zip(&b)
+            .all(|(x, y)| (x - y).abs() < support::EPSILON),
+        "{name:?} is where the route paints it: {a:?} vs {b:?}"
+    );
+}
+
+#[test]
+fn the_splash_lands_on_the_unlock_screen_when_the_route_paints_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut state = MuxrApp.init();
+    set_biometrics_available_for_tests(Some(true));
+    let store = expect_saved_servers();
+    let mut row = store.list().expect("mock store")[0].clone();
+    row.has_credential = true;
+    store.save(row).expect("mock store");
+
+    for (size, workbench) in HANDOFF_SIZES {
+        support::set_workbench(workbench);
+        let [splash, route] = handoff_boxes(&mut state, size);
+        let button = splash
+            .iter()
+            .map(|(name, _)| name.clone())
+            .find(|name| name.starts_with("Unlock "))
+            .expect("the unlock button assembles");
+        for name in [
+            "Welcome back",
+            button.as_str(),
+            "Add a server",
+            "Reset saved credentials",
+        ] {
+            assert_lands(&splash, &route, name);
+        }
+        assert!(
+            !splash.iter().any(|(name, _)| name == "SERVER URL"),
+            "{size:?}: no form under the splash"
+        );
+    }
+    set_biometrics_available_for_tests(Some(false));
+}
+
+#[test]
+fn the_splash_lands_on_the_form_when_there_is_nothing_to_unlock() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut state = MuxrApp.init();
+    set_biometrics_available_for_tests(Some(true));
+
+    let [splash, route] = handoff_boxes(&mut state, HANDOFF_SIZES[0].0);
+    for name in ["Connect to server", "\u{2192} connect", "SERVER URL"] {
+        assert_lands(&splash, &route, name);
+    }
+    assert!(!splash.iter().any(|(name, _)| name == "Welcome back"));
+    set_biometrics_available_for_tests(Some(false));
 }
