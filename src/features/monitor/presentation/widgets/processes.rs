@@ -1,21 +1,28 @@
-//! The processes route's body: the filter field, the sort chips and the column header over the
-//! scrolling process lines. Page-agnostic: a snapshot and the query in, `Rc` callbacks out.
+//! The processes route's body: the filter field and the sort button over the scrolling process
+//! lines. Page-agnostic: a snapshot and the query in, `Rc` callbacks out.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
+use frust::authoring::{
+    BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
+    PaintCtx, PaintScene, Point, Rect, SemanticsCtx, Size, Widget, build_child, rebuild_child,
+    route_event_single, teardown_child,
+};
 use frust::{
-    AnyView, Axis, CrossAxisAlignment, EdgeInsets, FlexView, GestureDetector, Padding, View, any,
-    column, divider, flexible, inflexible, scroll_view, semantics, text, text_input,
+    AnyView, Axis, CrossAxisAlignment, EdgeInsets, FlexView, GestureDetector, IconSource, Padding,
+    SizedBox, View, any, column, container, divider, flexible, icon, inflexible, row, scroll_view,
+    semantics, text, text_input,
 };
 use frust_charts::Tone;
 
 use crate::features::monitor::domain::entities::{ProcessRow, ProcessSnapshot, ProcessSort};
 use crate::features::monitor::presentation::format::NO_READING;
+use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
-use super::process_row::{process_header, process_row};
-use super::range_chips::range_chips;
+use super::process_row::process_row;
 
 pub const FILTER_PLACEHOLDER: &str = "filter by name, user or pid";
 pub const NO_MATCHES: &str = "No matching processes";
@@ -31,7 +38,15 @@ pub const ASCENDING: &str = "\u{25b4}";
 const PAGE_PAD: f64 = spacing::XL;
 const HEAD_GAP: f64 = spacing::MD;
 const ROW_PAD: f64 = spacing::MD;
+const SORT_HEIGHT: f64 = 36.0;
+const SORT_PAD_X: f64 = spacing::MD;
+const SORT_RADIUS: f64 = 10.0;
+const SORT_CHEVRON: f64 = 14.0;
 const SEPARATOR: &str = " \u{b7} ";
+const CHEVRON_DOWN: IconSource = IconSource {
+    d: "M 12 15.4 L 6 9.4 L 7.4 8 L 12 12.6 L 16.6 8 L 18 9.4 Z",
+    design: 24.0,
+};
 
 pub struct ProcessList<'a> {
     pub snapshot: Option<&'a ProcessSnapshot>,
@@ -43,6 +58,13 @@ pub struct ProcessList<'a> {
 pub struct ProcessTaps {
     pub on_filter: Rc<dyn Fn(String)>,
     pub on_sort: Rc<dyn Fn(ProcessSort)>,
+    pub on_open: Rc<dyn Fn(&ProcessRow)>,
+}
+
+/// What the phone list reports: `on_sort_menu` carries the sort button's window rect.
+pub struct ListTaps {
+    pub on_filter: Rc<dyn Fn(String)>,
+    pub on_sort_menu: Rc<dyn Fn(Rect)>,
     pub on_open: Rc<dyn Fn(&ProcessRow)>,
 }
 
@@ -65,12 +87,17 @@ pub fn sort_marker(sort: ProcessSort, reverse: bool) -> &'static str {
     }
 }
 
-pub fn sort_chip(sort: ProcessSort, active: ProcessSort, reverse: bool) -> String {
+/// A sort key's menu entry: the active one carries its direction.
+pub fn sort_label(sort: ProcessSort, active: ProcessSort, reverse: bool) -> String {
     if sort == active {
         format!("{} {}", sort_name(sort), sort_marker(sort, reverse))
     } else {
         sort_name(sort).to_string()
     }
+}
+
+pub fn sort_button_label(sort: ProcessSort, reverse: bool) -> String {
+    format!("Sort: {}", sort_label(sort, sort, reverse))
 }
 
 pub fn processes_identity(snapshot: Option<&ProcessSnapshot>) -> Option<String> {
@@ -83,28 +110,18 @@ pub fn row_label(row: &ProcessRow) -> String {
 
 pub fn processes_view<S: 'static>(
     data: &ProcessList<'_>,
-    taps: &ProcessTaps,
+    taps: &ListTaps,
     colors: &Palette,
 ) -> impl View<S> + use<S> {
-    let labels: Vec<String> = SORTS
-        .iter()
-        .map(|sort| sort_chip(*sort, data.sort, data.reverse))
-        .collect();
-    let shown: Vec<&str> = labels.iter().map(String::as_str).collect();
-    let selected = SORTS.iter().position(|s| *s == data.sort).unwrap_or(0);
-    let on_sort = Rc::clone(&taps.on_sort);
-    let chips = range_chips::<S>(
-        &shown,
-        selected,
-        Rc::new(move |index| on_sort(SORTS[index])),
-        colors,
-    );
     let on_filter = Rc::clone(&taps.on_filter);
     let field = text_input(data.filter.to_string(), move |_: &mut S, typed: String| {
         on_filter(typed)
     })
     .placeholder(FILTER_PLACEHOLDER)
     .submit_on_enter(false);
+    let sorter = row()
+        .flex(1, SizedBox::<S>(None, Some(0.0)))
+        .child(sort_button::<S>(data, taps, colors));
     let head = Padding(
         EdgeInsets {
             left: PAGE_PAD,
@@ -114,12 +131,7 @@ pub fn processes_view<S: 'static>(
         },
         column()
             .child(field)
-            .child(chips)
-            .child(process_header(
-                data.sort,
-                Some(sort_marker(data.sort, data.reverse)),
-                colors,
-            ))
+            .child(sorter)
             .gap(HEAD_GAP)
             .cross_axis(CrossAxisAlignment::Stretch),
     );
@@ -138,6 +150,95 @@ pub fn processes_view<S: 'static>(
     .cross_axis(CrossAxisAlignment::Stretch)
 }
 
+fn sort_button<S: 'static>(
+    data: &ProcessList<'_>,
+    taps: &ListTaps,
+    colors: &Palette,
+) -> impl View<S> + use<S> {
+    let label = sort_button_label(data.sort, data.reverse);
+    let face = row()
+        .child(text(label.clone()).style(inked(&active_theme().type_scale.label_large, colors.fg)))
+        .child(icon(CHEVRON_DOWN).size(SORT_CHEVRON).color(colors.fg_dim))
+        .gap(spacing::SM)
+        .cross_axis(CrossAxisAlignment::Center);
+    let boxed = container(Padding(EdgeInsets::symmetric(SORT_PAD_X, 0.0), face))
+        .border(colors.outline, HAIRLINE)
+        .radius(SORT_RADIUS);
+    let anchor = Rc::new(Cell::new(Rect::ZERO));
+    let (on_menu, at) = (Rc::clone(&taps.on_sort_menu), Rc::clone(&anchor));
+    let button = semantics(
+        GestureDetector(SizedBox::<S>(None, Some(SORT_HEIGHT)).child(boxed))
+            .on_tap(move |_: &mut S| on_menu(at.get())),
+    )
+    .label(label)
+    .button()
+    .merged(true);
+    AnchorProbe {
+        child: button,
+        anchor,
+    }
+}
+
+/// A Glyph menu anchors in window space, and only paint learns where a widget landed.
+struct AnchorProbe<V> {
+    child: V,
+    anchor: Rc<Cell<Rect>>,
+}
+
+struct AnchorProbeWidget {
+    child: ChildPod,
+    anchor: Rc<Cell<Rect>>,
+}
+
+impl<State: 'static, V: View<State>> View<State> for AnchorProbe<V> {
+    type Element = AnchorProbeWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> AnchorProbeWidget {
+        AnchorProbeWidget {
+            child: build_child(&self.child, ctx),
+            anchor: Rc::clone(&self.anchor),
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut AnchorProbeWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        // A press can land before the next paint: carry the last rect over.
+        self.anchor.set(element.anchor.get());
+        element.anchor = Rc::clone(&self.anchor);
+        rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
+    }
+
+    fn teardown(&self, element: &mut AnchorProbeWidget, ctx: &mut BuildCtx<'_>) {
+        teardown_child(&self.child, &mut element.child, ctx);
+    }
+}
+
+impl Widget for AnchorProbeWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let size = self.child.layout_child(ctx, bc);
+        self.child.set_origin(Point::ZERO);
+        size
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        self.anchor
+            .set(Rect::from_origin_size(ctx.origin(), self.child.size()));
+        self.child.paint_child(ctx, scene);
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        route_event_single(&mut self.child, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.child.semantics_child(ctx);
+    }
+}
+
 /// The listed rows, or the line shown instead: no snapshot yet, or none matching.
 pub(super) fn listed_rows<'a, S: 'static>(
     snapshot: Option<&'a ProcessSnapshot>,
@@ -154,7 +255,7 @@ pub(super) fn listed_rows<'a, S: 'static>(
     )))
 }
 
-fn lines<S: 'static>(data: &ProcessList<'_>, taps: &ProcessTaps, colors: &Palette) -> AnyView<S> {
+fn lines<S: 'static>(data: &ProcessList<'_>, taps: &ListTaps, colors: &Palette) -> AnyView<S> {
     let rows = match listed_rows(data.snapshot, colors) {
         Ok(rows) => rows,
         Err(notice) => return notice,
@@ -171,7 +272,7 @@ fn lines<S: 'static>(data: &ProcessList<'_>, taps: &ProcessTaps, colors: &Palett
 
 fn line<S: 'static>(
     process: &ProcessRow,
-    taps: &ProcessTaps,
+    taps: &ListTaps,
     tone: &Tone,
     colors: &Palette,
 ) -> impl View<S> + use<S> {
@@ -193,26 +294,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_active_chip_carries_its_direction() {
+    fn the_active_key_carries_its_direction() {
         assert_eq!(
-            sort_chip(ProcessSort::Cpu, ProcessSort::Cpu, false),
+            sort_label(ProcessSort::Cpu, ProcessSort::Cpu, false),
             "cpu \u{25be}"
         );
         assert_eq!(
-            sort_chip(ProcessSort::Cpu, ProcessSort::Cpu, true),
+            sort_label(ProcessSort::Cpu, ProcessSort::Cpu, true),
             "cpu \u{25b4}"
         );
         assert_eq!(
-            sort_chip(ProcessSort::Name, ProcessSort::Name, false),
+            sort_label(ProcessSort::Name, ProcessSort::Name, false),
             "name \u{25b4}"
         );
         assert_eq!(
-            sort_chip(ProcessSort::Pid, ProcessSort::Pid, true),
+            sort_label(ProcessSort::Pid, ProcessSort::Pid, true),
             "pid \u{25be}"
         );
         assert_eq!(
-            sort_chip(ProcessSort::Memory, ProcessSort::Cpu, false),
+            sort_label(ProcessSort::Memory, ProcessSort::Cpu, false),
             "memory"
+        );
+        assert_eq!(
+            sort_button_label(ProcessSort::Memory, false),
+            "Sort: memory \u{25be}"
         );
     }
 

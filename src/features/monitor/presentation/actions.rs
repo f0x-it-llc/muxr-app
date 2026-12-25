@@ -6,11 +6,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use frust::authoring::Rect;
 use frust::{
-    Component, Get, GetUntracked, NavigatorController, RwSignal, Set, SizedBox, View, any,
-    component, on_cleanup, spawn_local,
+    Component, Get, GetUntracked, NavigatorController, PopResult, RwSignal, Set, SizedBox, View,
+    any, component, on_cleanup, spawn_local,
 };
-use frust_glyph::{GlyphSideSheetHandle, glyph_side_sheet, show_glyph_side_sheet};
+use frust_glyph::{
+    GlyphSideSheetHandle, glyph_side_sheet, menu_item, show_glyph_menu, show_glyph_side_sheet,
+};
 
 use crate::AppState;
 use crate::connection::{CAP_SIGNALS_EXTENDED, ConnectionController, host_of};
@@ -21,12 +24,12 @@ use crate::features::monitor::domain::entities::{ProcessRow, ProcessSignal, Proc
 use crate::features::monitor::presentation::controllers::ProcessesController;
 use crate::ui::dialogs::confirm_dialog;
 use crate::ui::palette::{Palette, active_theme};
-use crate::ui::sheet::{SheetHandle, show_sheet};
+use crate::ui::sheet::{SheetHandle, show_scroll_sheet};
 use crate::ui::toasts::app_toasts;
 
 use super::widgets::{
-    PANEL_LABEL, PanelTaps, ProcessPanel, ProcessSheet, SheetTaps, confirm_body, confirm_title,
-    process_panel, process_sheet, sent_toast, signal_label,
+    PANEL_LABEL, PanelTaps, ProcessPanel, ProcessSheet, SORTS, SheetTaps, confirm_body,
+    confirm_title, process_panel, process_sheet, sent_toast, signal_label, sort_label,
 };
 
 /// No local time zone reaches the app, so a process's start clock reads in UTC.
@@ -48,6 +51,34 @@ pub fn choose_sort(controller: &Arc<ProcessesController>, sort: ProcessSort) {
     } else {
         controller.set_order(sort, false);
     }
+}
+
+/// The phone list's sort keys as a Glyph menu under `anchor`; picking the active one flips it.
+pub fn open_sort_menu(
+    overlays: &NavigatorController<AppState>,
+    controller: &Arc<ProcessesController>,
+    anchor: Rect,
+) {
+    let Some(query) = controller.query.try_get_untracked() else {
+        return;
+    };
+    let (active, reverse) = (query.sort, query.reverse);
+    let sorting = Arc::clone(controller);
+    show_glyph_menu(
+        overlays,
+        anchor,
+        move || {
+            SORTS
+                .iter()
+                .map(|sort| menu_item(sort_label(*sort, active, reverse)))
+                .collect()
+        },
+        move |_app: &mut AppState, result: PopResult| {
+            if let Some(sort) = result.take::<usize>().and_then(|i| SORTS.get(i).copied()) {
+                choose_sort(&sorting, sort);
+            }
+        },
+    );
 }
 
 /// Opens the process sheet and carries a confirmed signal, from the sheet or the dashboard's action
@@ -79,7 +110,7 @@ impl SheetOpener {
         self.controller.select(Some((row.pid, row.start_unix_s)));
         let (opener, opened) = (self.clone(), row.clone());
         let pid = row.pid;
-        show_sheet(&self.overlays, move |sheet| {
+        show_scroll_sheet(&self.overlays, move |sheet| {
             track_process_sheet(pid, sheet.clone());
             component(ProcessSheetScreen {
                 opener: opener.clone(),
@@ -243,15 +274,19 @@ impl Component for ProcessSheetScreen {
         };
         let (opener, opened) = (self.opener.clone(), self.opened.clone());
         let others = state.others;
+        let extended = connection
+            .server_info
+            .get()
+            .is_some_and(|info| info.supports(CAP_SIGNALS_EXTENDED));
         process_sheet(
             &ProcessSheet {
                 row,
                 parent,
                 exited: listed.is_none(),
-                now_ms: now_ms(),
                 utc_offset_s: CLOCK_OFFSET_S,
                 cpu: &controller.selected_cpu,
                 read_only: connection.is_read_only.get(),
+                extended,
                 busy: controller.signalling.try_get().unwrap_or(true) || state.pending.get(),
                 others: state.others.get(),
             },
@@ -325,7 +360,6 @@ impl Component for ProcessPanelScreen {
                 row,
                 parent,
                 exited: listed.is_none(),
-                now_ms: now_ms(),
                 utc_offset_s: CLOCK_OFFSET_S,
                 read_only: connection.is_read_only.get(),
                 extended: info

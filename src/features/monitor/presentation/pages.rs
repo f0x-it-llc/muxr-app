@@ -45,17 +45,19 @@ use crate::ui::toasts::app_toasts;
 
 use super::actions::{
     CLOCK_OFFSET_S, PanelSheetGuard, ProcessPanelScreen, SheetOpener, choose_sort, now_ms,
+    open_sort_menu,
 };
 use super::widgets::{
-    ControlTaps, CpuReadings, DisksDetail, HostStrip, MemoryDetail, MemoryTaps, NetworkDetail,
-    Overview, OverviewForm, OverviewTaps, PANEL_LABEL, PANEL_WIDTH, ProcessList, ProcessTable,
-    ProcessTaps, STAGE_CPU_TITLE, STAGE_DISKS_TITLE, STAGE_MEMORY_TITLE, STAGE_NETWORK_TITLE,
-    STAGE_PROCESSES_TITLE, StageControls, StageStatus, StageTable, StageTableTaps, TableTaps,
-    branded_identity, cpu_detail, cpu_identity, cpu_reading, deciding_state, dimmed,
-    disabled_state, disks_detail, host_strip, largest_process, memory_detail, memory_range_series,
-    menu_body, network_detail, network_range_series, offline_state, overview, process_table,
-    processes_identity, processes_meta, processes_view, stage_controls, stage_processes,
-    stage_status, unsupported_state, unverified_state, uptime_label,
+    ControlTaps, CpuReadings, DisksDetail, HostStrip, ListTaps, MemoryDetail, MemoryTaps,
+    NetworkDetail, Overview, OverviewForm, OverviewTaps, PANEL_LABEL, PANEL_WIDTH, ProcessList,
+    ProcessTable, ProcessTaps, STAGE_CPU_TITLE, STAGE_DISKS_TITLE, STAGE_MEMORY_TITLE,
+    STAGE_NETWORK_TITLE, STAGE_PROCESSES_TITLE, StageControls, StageStatus, StageTable,
+    StageTableTaps, TableTaps, branded_identity, cpu_detail, cpu_identity, cpu_reading,
+    deciding_state, dimmed, disabled_state, disks_detail, host_strip, largest_process,
+    memory_detail, memory_range_series, menu_body, network_detail, network_range_series,
+    offline_state, overview, process_table, processes_identity, processes_meta, processes_view,
+    stage_controls, stage_processes, stage_status, unsupported_state, unverified_state,
+    uptime_label,
 };
 
 const CLAMP_WIDTH: f64 = 640.0;
@@ -757,6 +759,7 @@ impl MonitorScreen {
             controller.filter.get(),
         );
         let (filtering, sorting) = (Arc::clone(controller), Arc::clone(controller));
+        let overlays = self.overlays.clone();
         let opener = SheetOpener::new(
             self.overlays.clone(),
             Arc::clone(controller),
@@ -771,15 +774,15 @@ impl MonitorScreen {
                 sort: query.sort,
                 reverse: query.reverse,
             },
-            &ProcessTaps {
+            &ListTaps {
                 on_filter: Rc::new(move |typed| {
                     if live {
                         filtering.set_filter(typed);
                     }
                 }),
-                on_sort: Rc::new(move |sort| {
+                on_sort_menu: Rc::new(move |anchor| {
                     if live {
-                        choose_sort(&sorting, sort);
+                        open_sort_menu(&overlays, &sorting, anchor);
                     }
                 }),
                 on_open: Rc::new(move |row| {

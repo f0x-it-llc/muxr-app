@@ -1,6 +1,6 @@
 //! The monitor screens' widget clusters: the host strip, the full-page states, the overflow menu,
 //! the card chrome, the overview tiles, the cpu, memory, disks and network cards, the range chips, the process line, list,
-//! sheet and table, and the workbench stage's chrome.
+//! sheet, inspector and table, and the workbench stage's chrome.
 
 mod card;
 mod cpu_detail;
@@ -51,18 +51,16 @@ pub use overview::{
     TOP_PROCESSES_TITLE, overview, processes_meta,
 };
 pub use process_panel::{
-    BASIC_SIGNALS, COMMAND_HIDDEN, MORE_SIGNALS, OTHER_SIGNALS_LINK, PANEL_CLOSE, PANEL_LABEL,
-    PANEL_WIDTH, PAUSE_SIGNAL, PanelTaps, ProcessPanel, SEND_A_SIGNAL, offered, parent_value,
-    pinned_line, process_panel,
+    COMMAND_HIDDEN, PANEL_CLOSE, PANEL_LABEL, PANEL_WIDTH, PanelTaps, ProcessPanel, process_panel,
 };
 pub use process_row::{
-    CPU_HEADING, MEM_HEADING, PROCESS_HEADING, process_header, process_memory, process_row,
-    process_subtitle,
+    CPU_HEADING, MEM_HEADING, PROCESS_HEADING, process_memory, process_row, process_subtitle,
 };
 pub use process_sheet::{
-    EXITED, OTHER_SIGNAL_SET, OTHER_SIGNALS, PROCESS_CHART_LABEL, PROCESS_CHART_TITLE,
-    ProcessSheet, READ_ONLY_BADGE, READ_ONLY_NOTE, SIGNAL_HINT, SIGNALS, SheetTaps, confirm_body,
-    confirm_title, parent_line, process_sheet, sent_toast, signal_label, signal_name, state_badge,
+    EXITED, EXTENDED_SIGNAL_SET, OTHER_SIGNAL_SET, OTHER_SIGNALS, OTHER_SIGNALS_BASIC,
+    PROCESS_CHART_LABEL, PROCESS_CHART_TITLE, ProcessSheet, READ_ONLY_NOTE, SIGNALS, SheetTaps,
+    confirm_body, confirm_title, other_signals, others_label, parent_value, pid_value,
+    process_sheet, sent_toast, signal_label, signal_name, state_badge,
 };
 pub use process_table::{
     DETAILS, PID_HEADING, ProcessTable, SELECTED, StageTable, StageTableTaps, TableTaps,
@@ -70,8 +68,9 @@ pub use process_table::{
     sorted_by_user, stage_rows, stage_table,
 };
 pub use processes::{
-    ASCENDING, DESCENDING, FILTER_PLACEHOLDER, NO_MATCHES, ProcessList, ProcessTaps, SORTS,
-    processes_identity, processes_view, row_label, sort_chip, sort_marker, sort_name,
+    ASCENDING, DESCENDING, FILTER_PLACEHOLDER, ListTaps, NO_MATCHES, ProcessList, ProcessTaps,
+    SORTS, processes_identity, processes_view, row_label, sort_button_label, sort_label,
+    sort_marker, sort_name,
 };
 pub use range_chips::{SelectableView, SelectableWidget, range_chips};
 pub use states::{
