@@ -9,8 +9,8 @@ use frust::authoring::text::{FontWeight, TextOverflow};
 use frust::authoring::{Rect, Size};
 use frust::{
     ConstrainedBox, CrossAxisAlignment, EdgeInsets, GestureDetector, GetUntracked, IconSource,
-    Padding, PopResult, SizedBox, View, column, container, divider, icon, icons, row, scroll_view,
-    semantics, text,
+    Padding, PopResult, SizedBox, View, any, column, container, divider, icon, icons, row,
+    scroll_view, semantics, text,
 };
 use frust_glyph::{
     BadgeVariant, MenuEntry, menu_header, menu_item, menu_item_danger, menu_separator,
@@ -36,6 +36,7 @@ use crate::ui::topbar::icon_button;
 use super::super::commands::{CommandContext, CommandId, Runner, command};
 use super::super::navigator::source::NavigatorSource;
 use super::super::session_info::InfoAnchor;
+use super::super::shell::{hold_popover, is_current_source};
 use super::super::sidebar::view::{SidebarActions, live_actions, live_model, session_row};
 use super::{AnchorProbe, StageEnv};
 
@@ -210,7 +211,10 @@ fn open_sessions(
     actions: &Rc<SidebarActions<AppState>>,
 ) {
     let (source, actions) = (Rc::clone(source), Rc::clone(actions));
-    show_popover(&state.overlays, anchor, move |popover| {
+    let popover = show_popover(&state.overlays, anchor, move |popover| {
+        if !is_current_source(&source) {
+            return any(SizedBox::<AppState>(Some(0.0), Some(0.0)));
+        }
         let colors = Palette::from_theme(&active_theme());
         let actions = closing_actions(popover, &actions);
         let rows: Vec<_> = live_model(&source)
@@ -222,12 +226,15 @@ fn open_sessions(
                     .collect()
             })
             .unwrap_or_default();
-        scroll_view(
+        any(scroll_view(
             column::<AppState>()
                 .children(rows)
                 .cross_axis(CrossAxisAlignment::Stretch),
         )
-        .shrink_wrap(true)
+        .shrink_wrap(true))
+    });
+    hold_popover(move || {
+        popover.close();
     });
 }
 
@@ -487,8 +494,11 @@ fn actions_button(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppS
 fn live_kill(env: &StageEnv<'_>) -> impl Fn(&mut AppState) + 'static {
     let actions = NavigatorActions::new(env.inner, env.source.sessions().controller);
     let source = Rc::clone(env.source);
+    // The menu that calls this can outlive the frame.
     move |state: &mut AppState| {
-        if let Some(view) = source.attached.get_untracked() {
+        if is_current_source(&source)
+            && let Some(view) = source.attached.get_untracked()
+        {
             actions.open_kill_dialog(state, &view.session_id);
         }
     }

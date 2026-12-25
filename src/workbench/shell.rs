@@ -120,6 +120,28 @@ pub struct Arrangement {
 
 thread_local! {
     static UI: RefCell<Option<WorkbenchUi>> = const { RefCell::new(None) };
+    static POPOVER: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+/// Whether `source` still feeds the mounted frame. A popover sits on the root overlay host, which
+/// outlives the frame, so its body asks before it reads a signal of the source it captured.
+pub(super) fn is_current_source(source: &Rc<NavigatorSource>) -> bool {
+    NavigatorSource::current().is_some_and(|current| Rc::ptr_eq(&current, source))
+}
+
+/// Keeps the way to close the popover the frame just opened, for the frame's teardown and a
+/// class change. `close` must do nothing once the popover has left.
+pub(super) fn hold_popover(close: impl Fn() + 'static) {
+    let previous = POPOVER.with(|cell| cell.borrow_mut().replace(Box::new(close)));
+    if let Some(previous) = previous {
+        previous();
+    }
+}
+
+fn close_popover() {
+    if let Some(close) = POPOVER.with(|cell| cell.borrow_mut().take()) {
+        close();
+    }
 }
 
 impl WorkbenchUi {
@@ -191,6 +213,7 @@ impl WorkbenchUi {
     /// Nothing here navigates.
     pub fn on_class_change(&self, from: SizeClass, to: SizeClass) {
         debug_assert_ne!(from, to);
+        close_popover();
         match to {
             SizeClass::Compact => {
                 if self.palette_open.get_untracked() {
@@ -469,7 +492,10 @@ fn needs_you_popover(
             Rc::clone(&source),
             server.clone(),
         );
-        show_popover(&state.overlays, anchor, move |popover| {
+        let popover = show_popover(&state.overlays, anchor, move |popover| {
+            if !is_current_source(&source) {
+                return any(SizedBox::<AppState>(Some(0.0), Some(0.0)));
+            }
             let sessions = source.sessions();
             let items = attention.waiting(&sessions);
             let working = attention.working_count(&sessions);
@@ -487,7 +513,10 @@ fn needs_you_popover(
                 let show_all = Rc::clone(&show_all);
                 all.close_then(move || show_all());
             });
-            scroll_view(body).shrink_wrap(true)
+            any(scroll_view(body).shrink_wrap(true))
+        });
+        hold_popover(move || {
+            popover.close();
         });
     })
 }
@@ -808,6 +837,7 @@ struct SourceGuard(
 impl Drop for SourceGuard {
     fn drop(&mut self) {
         self.0.dispose();
+        close_popover();
         self.1.set_strip_mounted(false);
         if self.2.overlay_open.try_get_untracked() == Some(true) {
             self.2.overlay_open.set(false);

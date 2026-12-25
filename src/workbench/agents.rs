@@ -29,6 +29,7 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
 use super::navigator::source::NavigatorSource;
+use super::shell::{hold_popover, is_current_source};
 use super::sidebar::view::open_agent_pane;
 
 pub const ALL_AGENTS_LABEL: &str = "All agents";
@@ -72,6 +73,10 @@ pub fn open_all_agents(
     nav: &Nav,
     source: &Rc<NavigatorSource>,
 ) {
+    // The working row asks once the needs-you popover has left, which may be after the frame has.
+    if !is_current_source(source) {
+        return;
+    }
     let handle: Rc<RefCell<Option<GlyphPopoverHandle>>> = Rc::default();
     let (nav, source, closing) = (nav.clone(), Rc::clone(source), Rc::clone(&handle));
     let shown = show_glyph_popover(
@@ -93,6 +98,11 @@ pub fn open_all_agents(
         |_: &mut AppState, _: PopResult| {},
     );
     *handle.borrow_mut() = Some(shown);
+    hold_popover(move || {
+        if let Some(shown) = handle.borrow().as_ref() {
+            shown.close();
+        }
+    });
 }
 
 struct AllAgents {
@@ -131,6 +141,9 @@ impl Component for AllAgents {
     }
 
     fn build(&self, state: &mut AllAgentsState) -> impl View<AllAgentsState> {
+        if !is_current_source(&self.source) {
+            return any(SizedBox::<AllAgentsState>(Some(0.0), Some(0.0)));
+        }
         let sessions = self.source.sessions();
         let attention = expect_attention_controller();
         attention.refresh(&sessions.controller);
@@ -171,7 +184,7 @@ impl Component for AllAgents {
                 list = list.child(any(self.row(entry.clone(), &colors)));
             }
         }
-        scroll_view(list).shrink_wrap(true)
+        any(scroll_view(list).shrink_wrap(true))
     }
 }
 

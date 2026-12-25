@@ -56,6 +56,7 @@ use muxr::routes::{
     app_nav,
 };
 use muxr::ui::topbar::BACK_LABEL;
+use muxr::workbench::agents::ALL_AGENTS_LABEL;
 use muxr::workbench::mode::{self, StageMode};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
@@ -1095,6 +1096,137 @@ fn crossing_the_line_navigates_nowhere_while_the_workbench_is_off() {
         assert!(drawn(&h), "{size:?}: {:?}", h.texts());
     }
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
+}
+
+const PANE_KEYS_HINT: &str = "keys go straight to the pane";
+const WORKING_ROW_SUFFIX: &str = "working, show all agents";
+
+fn label_where(h: &Harness, wanted: impl Fn(&str) -> bool) -> Option<String> {
+    node_labels(&h.root).into_iter().find(|label| wanted(label))
+}
+
+fn is_switcher(label: &str) -> bool {
+    label.ends_with(". Switch session")
+}
+
+fn is_pill(label: &str) -> bool {
+    label.starts_with(char::is_numeric)
+        && (label.ends_with("needs you") || label.ends_with("need you"))
+}
+
+/// The workbench on a terminal with its sidebar folded, so the top bar has the switcher and pill.
+fn folded_sidebar_terminal() -> Harness {
+    let mut h = Harness::at(TABLET, &[TERMINAL_AT]);
+    workbench_prefs_handle().publish(WorkbenchPrefs {
+        enabled: true,
+        rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
+        ..WorkbenchPrefs::default()
+    });
+    h.settle();
+    h.pump_until("the switcher", |h| label_where(h, is_switcher).is_some());
+    h
+}
+
+fn tap_where(h: &mut Harness, what: &str, wanted: impl Fn(&str) -> bool + Copy) {
+    h.pump_until(what, |h| label_where(h, wanted).is_some());
+    let label = label_where(h, wanted).expect("just seen");
+    h.tap_label(&label);
+}
+
+/// Each popover's opener, answering a text only its open body shows.
+fn open_session_switcher(h: &mut Harness) -> &'static str {
+    tap_where(h, "the switcher", is_switcher);
+    h.pump_until("the session rows", |h| h.reads("herdr"));
+    "herdr"
+}
+
+fn open_needs_you(h: &mut Harness) -> &'static str {
+    tap_where(h, "the pill", is_pill);
+    h.pump_until("the needs-you popover", |h| h.reads(PANE_KEYS_HINT));
+    PANE_KEYS_HINT
+}
+
+fn open_every_agent(h: &mut Harness) -> &'static str {
+    open_needs_you(h);
+    tap_where(h, "the working row", |l| l.ends_with(WORKING_ROW_SUFFIX));
+    h.pump_until("every agent", |h| {
+        h.shown(ALL_AGENTS_LABEL) && !h.reads(PANE_KEYS_HINT)
+    });
+    h.settle();
+    ALL_AGENTS_LABEL
+}
+
+/// Opens a popover, leaves the frame by `leave`, and comes back by `back`.
+fn assert_popover_leaves_with_the_frame(
+    open: fn(&mut Harness) -> &'static str,
+    leave: fn(&mut Harness),
+    back: fn(&mut Harness),
+) {
+    let mut h = folded_sidebar_terminal();
+    let rest = h.state.overlays.depth();
+    let mark = open(&mut h);
+    assert_eq!(h.state.overlays.depth(), rest + 1, "{:?}", h.texts());
+
+    leave(&mut h);
+    h.pump_for(Duration::from_millis(500));
+    assert!(!h.workbench_mounted(), "the phone page is up");
+    assert!(!h.shown(SIDEBAR_LABEL));
+    assert_eq!(h.state.overlays.depth(), rest, "{:?}", h.texts());
+    assert_eq!(terminal_leaves(), 1);
+
+    back(&mut h);
+    h.pump_for(Duration::from_millis(300));
+    assert!(h.workbench_mounted(), "the frame is back");
+    assert!(NavigatorSource::current().is_some());
+    assert_eq!(h.state.overlays.depth(), rest);
+    assert_eq!(open(&mut h), mark);
+    assert_eq!(h.state.overlays.depth(), rest + 1);
+}
+
+fn fold(h: &mut Harness) {
+    h.resize(PHONE);
+}
+
+fn unfold(h: &mut Harness) {
+    h.resize(TABLET);
+}
+
+#[test]
+fn an_open_session_switcher_leaves_on_fold() {
+    let _g = serial();
+    let _ambient = setup();
+    assert_popover_leaves_with_the_frame(open_session_switcher, fold, unfold);
+}
+
+#[test]
+fn an_open_needs_you_popover_leaves_on_fold() {
+    let _g = serial();
+    let _ambient = setup();
+    assert_popover_leaves_with_the_frame(open_needs_you, fold, unfold);
+}
+
+#[test]
+fn an_open_all_agents_popover_leaves_on_fold() {
+    let _g = serial();
+    let _ambient = setup();
+    assert_popover_leaves_with_the_frame(open_every_agent, fold, unfold);
+}
+
+#[test]
+fn an_open_session_switcher_leaves_when_the_workbench_is_turned_off() {
+    let _g = serial();
+    let _ambient = setup();
+    assert_popover_leaves_with_the_frame(
+        open_session_switcher,
+        |h| {
+            set_workbench(false);
+            h.settle();
+        },
+        |h| {
+            set_workbench(true);
+            h.settle();
+        },
+    );
 }
 
 fn focus_verbs() -> Vec<String> {
