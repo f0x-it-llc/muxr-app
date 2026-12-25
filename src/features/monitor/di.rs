@@ -18,7 +18,7 @@ pub use crate::features::monitor::presentation::format::{LoadTone, load_tone, wh
 pub use crate::features::monitor::presentation::pages::{
     monitor_bar_controls, monitor_bar_summary,
 };
-use crate::features::monitor::presentation::widgets::OVERVIEW_ROWS;
+use crate::features::monitor::presentation::widgets::TABLET_ROWS;
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
 pub use crate::stage_host::{StageHost, StageHostGuard, register_stage_host, stage_host};
@@ -100,7 +100,7 @@ pub fn expect_monitor_controller() -> Arc<MonitorController> {
     )
 }
 
-/// The list every monitor route shares, and the phone overview's top rows by cpu.
+/// The list every monitor route shares, and the overview's top rows by cpu.
 #[derive(Clone)]
 pub struct ProcessLists {
     pub shared: Arc<ProcessesController>,
@@ -114,7 +114,7 @@ pub struct ProcessLists {
 pub fn provide_process_lists() -> ProcessLists {
     let top = ProcessQuery {
         sort: ProcessSort::Cpu,
-        limit: OVERVIEW_ROWS,
+        limit: TABLET_ROWS,
         ..default_process_query()
     };
     let lists = ProcessLists {

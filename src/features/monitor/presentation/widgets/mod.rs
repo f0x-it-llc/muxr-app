@@ -1,10 +1,9 @@
 //! The monitor screens' widget clusters: the host strip, the full-page states, the overflow menu,
-//! the card chrome, the overview and cpu cards, the range chips, the process line, list, sheet and
-//! table, and the tablet dashboard.
+//! the card chrome, the overview tiles, the cpu cards, the range chips, the process line, list,
+//! sheet and table, and the workbench stage's chrome.
 
 mod card;
 mod cpu_detail;
-mod dashboard;
 mod host_strip;
 mod menu;
 mod overview;
@@ -23,18 +22,15 @@ pub use cpu_detail::{
     MAX_SYSTEM_TEMPERATURES, RANGE_CHIPS, RANGES, SYSTEM_TITLE, USAGE_CHART_LABEL, USAGE_TITLE,
     cpu_detail, span_label, system_facts, usage_split,
 };
-pub use dashboard::{Dashboard, DashboardTaps, dashboard};
 pub use host_strip::{
     HostStrip, branded_identity, cpu_identity, cpu_reading, frequency_label, host_strip,
     uptime_label,
 };
 pub use menu::{MENU_TITLE, PAUSE_LABEL, RESUME_LABEL, menu_body};
 pub use overview::{
-    ALL_PROCESSES, CORE_HEAT_LABEL, CORE_STRIP_LABEL, CPU_CARD_LABEL, CPU_CHART_LABEL, CPU_TITLE,
-    DISKS_TITLE, IO_KEY, LOAD_KEY, MAX_DISK_ROWS, MAX_STRIP_CORES, MEMORY_METER_LABEL,
-    MEMORY_TITLE, NETWORK_CHART_LABEL, NETWORK_TITLE, OVERVIEW_ROWS, Overview, OverviewTaps,
-    PROCESSES_CARD_LABEL, PROCESSES_TITLE, SWAP_KEY, SWAP_METER_LABEL, cpu_meta, io_line,
-    network_totals, overview, processes_meta, volumes_meta,
+    CPU_CARD_LABEL, CPU_CHART_LABEL, CPU_TITLE, DISKS_TITLE, MEMORY_METER_LABEL, MEMORY_TITLE,
+    NETWORK_CHART_LABEL, NETWORK_TITLE, OVERVIEW_ROWS, Overview, OverviewForm, OverviewTaps,
+    PROCESSES_TITLE, TABLET_ROWS, TOP_PROCESSES_TITLE, overview, processes_meta,
 };
 pub use process_panel::{
     BASIC_SIGNALS, COMMAND_HIDDEN, MORE_SIGNALS, OTHER_SIGNALS_LINK, PANEL_CLOSE, PANEL_LABEL,
@@ -66,7 +62,7 @@ pub use states::{
     placeholder, unsupported_body, unsupported_state, unverified_state,
 };
 pub use workbench_stage::{
-    BACK_BUTTON, ControlTaps, PAUSE_BUTTON, RESUME_BUTTON, STAGE_CPU_TITLE, STAGE_RANGE_LABELS,
-    STAGE_RANGES, StageBody, StageControls, StageStatus, TASKS_KEY, link_label, stage_body,
-    stage_controls, stage_cpu_meta, stage_status, tasks_line,
+    BACK_BUTTON, ControlTaps, PAUSE_BUTTON, RESUME_BUTTON, STAGE_CPU_TITLE, STAGE_PROCESSES_TITLE,
+    STAGE_RANGE_LABELS, STAGE_RANGES, StageControls, StageStatus, link_label, stage_controls,
+    stage_processes, stage_status,
 };
