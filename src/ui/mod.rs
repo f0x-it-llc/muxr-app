@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 pub mod agent_marks;
+pub mod anchor;
 pub mod backdrop;
 pub mod backend_mark;
 pub mod backend_pill;

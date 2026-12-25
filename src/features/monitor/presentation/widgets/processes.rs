@@ -4,11 +4,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use frust::authoring::{
-    BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
-    PaintCtx, PaintScene, Point, Rect, SemanticsCtx, Size, Widget, build_child, rebuild_child,
-    route_event_single, teardown_child,
-};
+use frust::authoring::Rect;
 use frust::{
     AnyView, Axis, CrossAxisAlignment, EdgeInsets, FlexView, GestureDetector, IconSource, Padding,
     SizedBox, View, any, column, container, divider, flexible, icon, inflexible, row, scroll_view,
@@ -18,6 +14,7 @@ use frust_charts::Tone;
 
 use crate::features::monitor::domain::entities::{ProcessRow, ProcessSnapshot, ProcessSort};
 use crate::features::monitor::presentation::format::NO_READING;
+use crate::ui::anchor::AnchorProbe;
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
@@ -176,66 +173,6 @@ fn sort_button<S: 'static>(
     AnchorProbe {
         child: button,
         anchor,
-    }
-}
-
-/// A Glyph menu anchors in window space, and only paint learns where a widget landed.
-struct AnchorProbe<V> {
-    child: V,
-    anchor: Rc<Cell<Rect>>,
-}
-
-struct AnchorProbeWidget {
-    child: ChildPod,
-    anchor: Rc<Cell<Rect>>,
-}
-
-impl<State: 'static, V: View<State>> View<State> for AnchorProbe<V> {
-    type Element = AnchorProbeWidget;
-
-    fn build(&self, ctx: &mut BuildCtx<'_>) -> AnchorProbeWidget {
-        AnchorProbeWidget {
-            child: build_child(&self.child, ctx),
-            anchor: Rc::clone(&self.anchor),
-        }
-    }
-
-    fn rebuild(
-        &self,
-        prev: &Self,
-        element: &mut AnchorProbeWidget,
-        ctx: &mut BuildCtx<'_>,
-    ) -> ChangeFlags {
-        // A press can land before the next paint: carry the last rect over.
-        self.anchor.set(element.anchor.get());
-        element.anchor = Rc::clone(&self.anchor);
-        rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
-    }
-
-    fn teardown(&self, element: &mut AnchorProbeWidget, ctx: &mut BuildCtx<'_>) {
-        teardown_child(&self.child, &mut element.child, ctx);
-    }
-}
-
-impl Widget for AnchorProbeWidget {
-    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let size = self.child.layout_child(ctx, bc);
-        self.child.set_origin(Point::ZERO);
-        size
-    }
-
-    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
-        self.anchor
-            .set(Rect::from_origin_size(ctx.origin(), self.child.size()));
-        self.child.paint_child(ctx, scene);
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        route_event_single(&mut self.child, ctx, event)
-    }
-
-    fn semantics(&self, ctx: &mut SemanticsCtx) {
-        self.child.semantics_child(ctx);
     }
 }
 
