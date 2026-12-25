@@ -2639,7 +2639,11 @@ fn the_settings_rows_close_the_sheet_and_open_their_pages() {
     h.tap_label(&h.sheet_row("Server settings"));
     h.settle();
     sheet_gone(&h);
-    assert!(bar_shows(&h, "server settings"), "{:?}", h.labels());
+    assert!(
+        bar_shows(&h, A_HOST) && bar_shows(&h, "Lock & disconnect"),
+        "{:?}",
+        h.labels()
+    );
 
     frust::push_back_press();
     h.settle();

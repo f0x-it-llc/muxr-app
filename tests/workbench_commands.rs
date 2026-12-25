@@ -403,11 +403,7 @@ fn the_overview_chord_lands_on_sessions_and_the_settings_chord_on_settings() {
     );
 
     h.press(character(","), false, false);
-    assert_eq!(
-        title_of_route(),
-        Some(BarTitle::Fixed("server settings")),
-        "settings"
-    );
+    assert_eq!(title_of_route(), Some(BarTitle::ServerLabel), "settings");
 }
 
 #[test]

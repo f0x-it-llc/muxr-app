@@ -474,7 +474,7 @@ fn enter_on_a_tab_goes_there_and_closes_and_enter_on_an_action_runs_it() {
     h.type_text("settings");
     h.key(Key::Named(NamedKey::Enter), plain());
     h.pump_until("settings", |_| {
-        app_nav().bar().meta.map(|meta| meta.title) == Some(BarTitle::Fixed("server settings"))
+        app_nav().bar().meta.map(|meta| meta.title) == Some(BarTitle::ServerLabel)
     });
     assert!(!h.palette_open());
 }
