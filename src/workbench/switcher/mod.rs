@@ -1,5 +1,5 @@
-//! The workbench switcher (go to anything): `model` indexes agents, tabs, panes, other servers'
-//! cached tabs and commands, and matches a query over them. Framework-free.
+//! The workbench's Go to sheet: `model` lists what needs the user, recent and every server's
+//! sessions, or matches a query over actions, places and settings. Framework-free.
 
 pub mod model;
 pub mod preview;

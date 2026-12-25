@@ -1,83 +1,46 @@
-//! The switcher's index: agents, tabs, panes, other servers' cached tabs and commands, matched
-//! against a query. Framework-free; the view layer executes the [`Activation`] a row yields.
+//! The Go to index. An empty query lists what needs the user, what was opened last and each
+//! server's sessions; a query lists matching actions, places and settings. Framework-free; the
+//! view layer executes the [`Activation`] a row yields.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use crate::agents::AgentStatus;
-use crate::features::attention::di::{Peek, PeekRequest, quick_replies};
-use crate::features::sessions::domain::entities::SessionBackend;
+use crate::features::attention::di::{Peek, PeekRequest, WaitingAgent, quick_replies, waiting_for};
+use crate::features::sessions::domain::entities::{Session, SessionBackend};
+use crate::features::sessions::domain::goto::{self, Connected, GotoServer, SectionKind};
+use crate::features::sessions::domain::home::build_home;
+use crate::features::settings::di::settings_sections;
 use crate::routes::{
     TERMINAL_PANE_QUERY_KEY, TERMINAL_ROUTE, TERMINAL_SESSION_QUERY_KEY, TERMINAL_SPACE_QUERY_KEY,
     TERMINAL_TAB_QUERY_KEY,
 };
-use crate::workbench::commands::{COMMANDS, CommandContext, CommandId, command};
+use crate::workbench::commands::{COMMANDS, CommandContext, CommandId};
 
-const PLACE_SEPARATOR: &str = " \u{203a} ";
-const MAX_HINTED_TABS: usize = 9;
+pub use crate::features::sessions::domain::goto::{NEEDS_YOU_TITLE, RECENT_TITLE};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SwitcherAgent {
-    pub session_id: String,
-    pub session_name: String,
-    pub space: Option<String>,
-    pub tab: Option<u32>,
-    pub tab_name: String,
-    pub pane: Option<u32>,
-    pub pane_label: String,
-    pub kind: String,
-    pub status: AgentStatus,
-    /// Stamps the state the agent is in.
-    pub change_seq: u64,
-    /// Time in state, already formatted.
-    pub in_state: Option<String>,
-    pub backend: SessionBackend,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SwitcherPane {
-    pub id: u32,
-    pub label: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SwitcherTab {
-    pub index: u32,
-    pub name: String,
-    pub panes: Vec<SwitcherPane>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SwitcherSession {
-    pub id: String,
-    pub name: String,
-    pub tabs: Vec<SwitcherTab>,
-}
-
-/// The attached session: its tabs, and which one is active.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SwitcherAttached {
-    pub session: SwitcherSession,
-    pub active_tab: Option<u32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SwitcherServer {
-    pub endpoint: String,
-    pub label: String,
-    pub kind: String,
-    /// Cached sessions; nothing is fetched for a server that is not connected.
-    pub sessions: Vec<SwitcherSession>,
-}
+pub const ACTIONS_TITLE: &str = "ACTIONS";
+pub const PLACES_TITLE: &str = "PLACES";
+pub const SETTINGS_TITLE: &str = "SETTINGS";
+pub const OVERVIEW_LABEL: &str = "Overview: every session as a map";
+const OVERVIEW_MARK: &str = "\u{203a}";
+const PLACE_SEPARATOR: &str = " \u{b7} ";
+const SETTINGS_WORD: &str = "Settings";
 
 pub struct SwitcherInput<'a> {
+    /// The connected server's label.
     pub server_label: &'a str,
-    pub agents: &'a [SwitcherAgent],
-    pub attached: Option<&'a SwitcherAttached>,
-    /// The connected server's other sessions.
-    pub sessions: &'a [SwitcherSession],
-    pub servers: &'a [SwitcherServer],
+    /// The connected server's sessions.
+    pub sessions: &'a [Session],
+    /// Who waits, over every session of the connected server.
+    pub waiting: &'a [WaitingAgent],
+    /// When this device last opened each session, in milliseconds.
+    pub recency: &'a HashMap<String, u64>,
+    /// Other saved servers' cached sessions, `host` being the label; nothing is fetched.
+    pub servers: &'a [GotoServer],
+    pub now_unix_s: u64,
     pub context: &'a CommandContext,
 }
 
@@ -89,6 +52,9 @@ pub enum Target {
         tab: Option<u32>,
         pane: Option<u32>,
     },
+    Session {
+        session: String,
+    },
     Tab {
         session: String,
         tab: u32,
@@ -98,23 +64,28 @@ pub enum Target {
         tab: u32,
         pane: u32,
     },
-    ServerTab {
+    /// A place on another saved server.
+    Remote {
         endpoint: String,
         session: String,
-        tab: u32,
+        tab: Option<u32>,
+        pane: Option<u32>,
     },
     Command(CommandId),
+    Settings {
+        location: String,
+    },
+    Overview,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
-    pub id: String,
     pub target: Target,
     pub primary: String,
     pub secondary: String,
-    /// A `Mod+n` hint, a chord, or an agent's time in state.
+    /// A server or multiplexer word, with the time in state on a needs-you row.
     pub trailing: Option<String>,
-    pub group: String,
+    pub chord: Option<&'static str>,
     pub status: Option<AgentStatus>,
     pub backend: Option<SessionBackend>,
     /// The block an agent row was made for; `None` unless its agent is blocked.
@@ -134,18 +105,8 @@ pub struct Section {
 pub enum Activation {
     Navigate { location: String },
     SwitchServer { endpoint: String, location: String },
+    Open { location: String },
     Run(CommandId),
-}
-
-fn place(session: &str, tab: &str) -> String {
-    format!("{session}{PLACE_SEPARATOR}{tab}")
-}
-
-fn pane_count_text(count: usize) -> String {
-    match count {
-        1 => "1 pane".to_string(),
-        count => format!("{count} panes"),
-    }
 }
 
 fn encode(value: &str) -> String {
@@ -175,6 +136,20 @@ fn terminal_location(
 }
 
 impl Row {
+    fn new(target: Target, primary: impl Into<String>, secondary: impl Into<String>) -> Row {
+        Row {
+            target,
+            primary: primary.into(),
+            secondary: secondary.into(),
+            trailing: None,
+            chord: None,
+            status: None,
+            backend: None,
+            blocked_at: None,
+            match_ranges: Vec::new(),
+        }
+    }
+
     pub fn activate(&self) -> Activation {
         match &self.target {
             Target::Agent {
@@ -185,21 +160,29 @@ impl Row {
             } => Activation::Navigate {
                 location: terminal_location(session, space.as_deref(), *tab, *pane),
             },
+            Target::Session { session } => Activation::Navigate {
+                location: terminal_location(session, None, None, None),
+            },
             Target::Tab { session, tab } => Activation::Navigate {
                 location: terminal_location(session, None, Some(*tab), None),
             },
             Target::Pane { session, tab, pane } => Activation::Navigate {
                 location: terminal_location(session, None, Some(*tab), Some(*pane)),
             },
-            Target::ServerTab {
+            Target::Remote {
                 endpoint,
                 session,
                 tab,
+                pane,
             } => Activation::SwitchServer {
                 endpoint: endpoint.clone(),
-                location: terminal_location(session, None, Some(*tab), None),
+                location: terminal_location(session, None, *tab, *pane),
             },
             Target::Command(id) => Activation::Run(*id),
+            Target::Settings { location } => Activation::Open {
+                location: location.clone(),
+            },
+            Target::Overview => Activation::Run(CommandId::Map),
         }
     }
 
@@ -233,190 +216,242 @@ impl Row {
 
 struct Candidate {
     row: Row,
-}
-
-fn candidate(
-    id: String,
-    target: Target,
-    primary: String,
-    secondary: String,
-    trailing: Option<String>,
-    group: &str,
-) -> Candidate {
-    Candidate {
-        row: Row {
-            id,
-            target,
-            primary,
-            secondary,
-            trailing,
-            group: group.to_string(),
-            status: None,
-            backend: None,
-            blocked_at: None,
-            match_ranges: Vec::new(),
-        },
-    }
+    /// Searchable text the row's title does not print.
+    hidden: Vec<String>,
 }
 
 /// Builds the sections for `query`. Sections without a row are omitted.
 pub fn build(input: &SwitcherInput<'_>, query: &str) -> Vec<Section> {
     let query = query.trim();
-    let sections = [
-        (
-            format!("agents on {}", input.server_label),
-            agent_rows(input),
-        ),
-        ("tabs & panes".to_string(), tab_rows(input)),
-        ("actions".to_string(), action_rows(input)),
-    ];
+    if query.is_empty() {
+        return resting(input);
+    }
+    [
+        (ACTIONS_TITLE, action_rows(input)),
+        (PLACES_TITLE, place_rows(input)),
+        (SETTINGS_TITLE, settings_rows()),
+    ]
+    .into_iter()
+    .filter_map(|(title, candidates)| {
+        let rows = rank(candidates, query);
+        (!rows.is_empty()).then(|| Section {
+            title: title.to_string(),
+            rows,
+        })
+    })
+    .collect()
+}
+
+/// The empty query: needs you, recent, each server, and the way to the Overview page last.
+fn resting(input: &SwitcherInput<'_>) -> Vec<Section> {
+    let mut sections = Vec::new();
+    if !input.waiting.is_empty() {
+        sections.push(Section {
+            title: NEEDS_YOU_TITLE.to_string(),
+            rows: input
+                .waiting
+                .iter()
+                .map(|item| waiting_row(input, item))
+                .collect(),
+        });
+    }
+    // Recency and each server's order are the sessions feature's own.
+    let home = build_home(input.sessions, input.recency);
+    let connected = Connected {
+        host: input.server_label,
+        sessions: input.sessions,
+        rows: &home,
+    };
+    let found = goto::build_goto("", input.waiting, &connected, input.recency, input.servers);
+    for section in found {
+        if section.kind == SectionKind::NeedsYou {
+            continue;
+        }
+        sections.push(Section {
+            title: section.title.text,
+            rows: section.rows.into_iter().filter_map(session_row).collect(),
+        });
+    }
+    let overview = Row {
+        trailing: Some(OVERVIEW_MARK.to_string()),
+        ..Row::new(Target::Overview, OVERVIEW_LABEL, "")
+    };
+    match sections.last_mut() {
+        Some(last) => last.rows.push(overview),
+        None => sections.push(Section {
+            title: String::new(),
+            rows: vec![overview],
+        }),
+    }
     sections
-        .into_iter()
-        .filter_map(|(title, candidates)| {
-            let rows = rank(candidates, query);
-            (!rows.is_empty()).then_some(Section { title, rows })
-        })
-        .collect()
 }
 
-fn agent_rows(input: &SwitcherInput<'_>) -> Vec<Candidate> {
-    let mut agents: Vec<&SwitcherAgent> = input.agents.iter().collect();
-    // Stable: agents that need the user first, the source order otherwise.
-    agents.sort_by_key(|agent| std::cmp::Reverse(agent.status.priority()));
-    agents
-        .into_iter()
-        .map(|agent| {
-            let mut candidate = candidate(
-                format!(
-                    "agent:{}:{}:{}",
-                    agent.session_id,
-                    agent.tab.map_or(-1, i64::from),
-                    agent.pane.map_or(-1, i64::from)
-                ),
-                Target::Agent {
-                    session: agent.session_id.clone(),
-                    space: agent.space.clone(),
-                    tab: agent.tab,
-                    pane: agent.pane,
-                },
-                format!(
-                    "{} \u{b7} {}",
-                    agent.kind,
-                    place(&agent.session_name, &agent.tab_name)
-                ),
-                agent.pane_label.clone(),
-                agent.in_state.clone(),
-                "agents",
-            );
-            candidate.row.status = Some(agent.status);
-            candidate.row.backend = Some(agent.backend);
-            candidate.row.blocked_at =
-                (agent.status == AgentStatus::Blocked).then_some(agent.change_seq);
-            candidate
-        })
-        .collect()
+fn waiting_row(input: &SwitcherInput<'_>, item: &WaitingAgent) -> Row {
+    let trailing = match waiting_for(item.state_since_unix_s, input.now_unix_s) {
+        Some(age) => format!("{}{PLACE_SEPARATOR}{age}", input.server_label),
+        None => input.server_label.to_string(),
+    };
+    Row {
+        trailing: Some(trailing),
+        status: Some(AgentStatus::Blocked),
+        backend: Some(item.backend),
+        blocked_at: Some(item.change_seq),
+        ..Row::new(
+            Target::Agent {
+                session: item.session_id.clone(),
+                space: item.space_id.clone(),
+                tab: item.tab,
+                pane: Some(item.pane_id),
+            },
+            item.title(),
+            item.ask(),
+        )
+    }
 }
 
-fn tab_candidate(session: &SwitcherSession, tab: &SwitcherTab, hint: Option<String>) -> Candidate {
-    candidate(
-        format!("tab:{}:{}", session.id, tab.index),
-        Target::Tab {
-            session: session.id.clone(),
-            tab: tab.index,
+fn session_row(row: goto::Row) -> Option<Row> {
+    let target = match row.target {
+        goto::Target::Attach { session } => Target::Session { session },
+        goto::Target::Switch { endpoint, session } => Target::Remote {
+            endpoint,
+            session,
+            tab: None,
+            pane: None,
         },
-        place(&session.name, &tab.name),
-        pane_count_text(tab.panes.len()),
-        hint,
-        "tabs",
-    )
+        goto::Target::Waiting { .. } => return None,
+    };
+    Some(Row {
+        trailing: Some(row.trailing.text).filter(|text| !text.is_empty()),
+        ..Row::new(target, row.title.text, row.sub.text)
+    })
 }
 
-fn tab_rows(input: &SwitcherInput<'_>) -> Vec<Candidate> {
+/// Every session, tab and pane: the connected server's in home order, then the others'.
+fn place_rows(input: &SwitcherInput<'_>) -> Vec<Candidate> {
     let mut rows = Vec::new();
-    if let Some(attached) = input.attached {
-        let session = &attached.session;
-        for (position, tab) in session.tabs.iter().enumerate() {
-            let hint = (position < MAX_HINTED_TABS)
-                .then(|| command(CommandId::Tab(position as u8 + 1)).and_then(|c| c.chord))
-                .flatten()
-                .map(str::to_string);
-            rows.push(tab_candidate(session, tab, hint));
-        }
-        if let Some(tab) = session
-            .tabs
-            .iter()
-            .find(|tab| Some(tab.index) == attached.active_tab)
-        {
-            for pane in &tab.panes {
-                rows.push(candidate(
-                    format!("pane:{}:{}:{}", session.id, tab.index, pane.id),
-                    Target::Pane {
-                        session: session.id.clone(),
-                        tab: tab.index,
-                        pane: pane.id,
-                    },
-                    pane.label.clone(),
-                    place(&session.name, &tab.name),
-                    None,
-                    "panes",
-                ));
-            }
-        }
-    }
-    let attached_id = input.attached.map(|attached| attached.session.id.as_str());
-    for session in input
-        .sessions
-        .iter()
-        .filter(|session| Some(session.id.as_str()) != attached_id)
-    {
-        for tab in &session.tabs {
-            rows.push(tab_candidate(session, tab, None));
-        }
-    }
+    push_places(&mut rows, input, None, input.server_label, input.sessions);
     for server in input.servers {
-        for session in &server.sessions {
-            for tab in &session.tabs {
-                rows.push(candidate(
-                    format!("server:{}:{}:{}", server.endpoint, session.id, tab.index),
-                    Target::ServerTab {
-                        endpoint: server.endpoint.clone(),
-                        session: session.id.clone(),
-                        tab: tab.index,
-                    },
-                    place(&session.name, &tab.name),
-                    format!("{} \u{b7} switches server", server.label),
-                    None,
-                    &server.kind,
-                ));
-            }
-        }
+        push_places(
+            &mut rows,
+            input,
+            Some(&server.endpoint),
+            &server.host,
+            &server.sessions,
+        );
     }
     rows
+}
+
+fn push_places(
+    rows: &mut Vec<Candidate>,
+    input: &SwitcherInput<'_>,
+    endpoint: Option<&str>,
+    label: &str,
+    sessions: &[Session],
+) {
+    let place = |target: Target, title: String, kind: &str, mut hidden: Vec<String>| {
+        hidden.push(label.to_string());
+        Candidate {
+            row: Row {
+                trailing: Some(label.to_string()),
+                ..Row::new(target, title, kind)
+            },
+            hidden,
+        }
+    };
+    let remote = |session: &str, tab: Option<u32>, pane: Option<u32>| {
+        endpoint.map(|endpoint| Target::Remote {
+            endpoint: endpoint.to_string(),
+            session: session.to_string(),
+            tab,
+            pane,
+        })
+    };
+    let order = build_home(sessions, input.recency);
+    for session in order
+        .iter()
+        .filter_map(|row| sessions.iter().find(|session| session.id == row.id))
+    {
+        let target = remote(&session.id, None, None).unwrap_or_else(|| Target::Session {
+            session: session.id.clone(),
+        });
+        rows.push(place(target, session.name.clone(), "session", Vec::new()));
+        for tab in &session.layout.tabs_detail {
+            let target =
+                remote(&session.id, Some(tab.index), None).unwrap_or_else(|| Target::Tab {
+                    session: session.id.clone(),
+                    tab: tab.index,
+                });
+            let title = format!("{}{PLACE_SEPARATOR}{}", session.name, tab.name);
+            rows.push(place(target, title.clone(), "tab", Vec::new()));
+            for pane in &tab.panes {
+                let target =
+                    remote(&session.id, Some(tab.index), Some(pane.id)).unwrap_or_else(|| {
+                        Target::Pane {
+                            session: session.id.clone(),
+                            tab: tab.index,
+                            pane: pane.id,
+                        }
+                    });
+                // A waiting agent is also found by its own name in the pane it waits in.
+                let agents = input
+                    .waiting
+                    .iter()
+                    .filter(|item| {
+                        endpoint.is_none()
+                            && item.session_id == session.id
+                            && item.pane_id == pane.id
+                    })
+                    .flat_map(|item| {
+                        item.agent_name
+                            .iter()
+                            .chain(std::iter::once(&item.kind))
+                            .cloned()
+                    })
+                    .collect();
+                let title = format!("{title}{PLACE_SEPARATOR}{}", pane.title);
+                rows.push(place(target, title, "pane", agents));
+            }
+        }
+    }
 }
 
 fn action_rows(input: &SwitcherInput<'_>) -> Vec<Candidate> {
     COMMANDS
         .iter()
         .filter(|command| (command.enabled)(input.context))
-        .map(|command| {
-            candidate(
-                format!("cmd:{:?}", command.id),
-                Target::Command(command.id),
-                command.label.to_string(),
-                command.group.name().to_string(),
-                command.chord.map(str::to_string),
-                command.group.name(),
-            )
+        .map(|command| Candidate {
+            row: Row {
+                chord: command.chord,
+                ..Row::new(
+                    Target::Command(command.id),
+                    command.label,
+                    command.group.name(),
+                )
+            },
+            hidden: vec![command.group.name().to_string()],
         })
         .collect()
 }
 
-/// An empty query keeps every candidate in order; otherwise only hits, best first (ties keep
-/// their order).
+fn settings_rows() -> Vec<Candidate> {
+    settings_sections()
+        .into_iter()
+        .map(|section| Candidate {
+            row: Row::new(
+                Target::Settings {
+                    location: section.location,
+                },
+                section.title,
+                SETTINGS_WORD,
+            ),
+            hidden: Vec::new(),
+        })
+        .collect()
+}
+
+/// Only hits, best first (ties keep their order).
 fn rank(candidates: Vec<Candidate>, query: &str) -> Vec<Row> {
-    if query.is_empty() {
-        return candidates.into_iter().map(|c| c.row).collect();
-    }
     let mut hits: Vec<(i32, Row)> = candidates
         .into_iter()
         .filter_map(|mut candidate| {
@@ -424,8 +459,13 @@ fn rank(candidates: Vec<Candidate>, query: &str) -> Vec<Row> {
                 candidate.row.match_ranges = ranges;
                 return Some((score, candidate.row));
             }
-            // A hit in the secondary text keeps the row, below every primary hit.
-            fuzzy(&candidate.row.secondary, query).map(|(score, _)| (score - 1_000, candidate.row))
+            // A hit in the hidden text keeps the row, below every title hit.
+            let score = candidate
+                .hidden
+                .iter()
+                .filter_map(|text| fuzzy(text, query).map(|(score, _)| score))
+                .max()?;
+            Some((score - 1_000, candidate.row))
         })
         .collect();
     hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
@@ -576,46 +616,74 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::attention::di::QuickReply;
+    use crate::features::attention::di::{PanePreview, QuickReply};
+    use crate::features::sessions::domain::entities::{
+        LayoutSummary, PaneSummary, SessionStatus, TabSummary, ThirdMetric,
+    };
     use crate::workbench::mode::StageMode;
 
-    fn pane(id: u32, label: &str) -> SwitcherPane {
-        SwitcherPane {
+    const NOW: u64 = 1_000;
+
+    fn pane(id: u32, title: &str) -> PaneSummary {
+        PaneSummary {
             id,
-            label: label.to_string(),
+            title: title.to_string(),
+            cwd: None,
+            focused: false,
+            floating: false,
+            exited: false,
+            rect: None,
         }
     }
 
-    fn tab(index: u32, name: &str, panes: Vec<SwitcherPane>) -> SwitcherTab {
-        SwitcherTab {
+    fn tab(index: u32, name: &str, panes: Vec<PaneSummary>) -> TabSummary {
+        TabSummary {
             index,
             name: name.to_string(),
+            focused: index == 0,
+            has_bell: false,
             panes,
         }
     }
 
-    fn session(id: &str, name: &str, tabs: Vec<SwitcherTab>) -> SwitcherSession {
-        SwitcherSession {
+    fn session(id: &str, name: &str, tabs: Vec<TabSummary>) -> Session {
+        Session {
             id: id.to_string(),
             name: name.to_string(),
-            tabs,
+            status: SessionStatus::Running,
+            backend: SessionBackend::Tmux,
+            age_secs: 0,
+            has_bell: false,
+            is_current: false,
+            layout: LayoutSummary {
+                tabs: tabs.len() as u32,
+                panes: 1,
+                third: ThirdMetric::Clients(0),
+                preview: Vec::new(),
+                tabs_detail: tabs,
+                space: None,
+            },
+            agents: None,
         }
     }
 
-    fn agent(status: AgentStatus, backend: SessionBackend, pane: Option<u32>) -> SwitcherAgent {
-        SwitcherAgent {
-            session_id: "s1".to_string(),
-            session_name: "main".to_string(),
-            space: Some("sp".to_string()),
+    fn waiting(session: &str, pane: u32, agent: &str) -> WaitingAgent {
+        WaitingAgent {
+            key: format!("{session}:{pane}"),
+            session_id: session.to_string(),
+            session_name: format!("name-{session}"),
+            backend: SessionBackend::Herdr,
+            space_id: Some("sp".to_string()),
             tab: Some(1),
             tab_name: "build".to_string(),
-            pane,
-            pane_label: "claude".to_string(),
+            pane_id: pane,
             kind: "claude".to_string(),
-            status,
+            agent_name: Some(agent.to_string()),
+            summary: Some("asks y / n".to_string()),
             change_seq: 9,
-            in_state: Some("2m".to_string()),
-            backend,
+            state_since_unix_s: Some(NOW - 120),
+            preview: PanePreview::Unsupported,
+            replies: Vec::new(),
         }
     }
 
@@ -630,27 +698,18 @@ mod tests {
     }
 
     struct Fixture {
-        agents: Vec<SwitcherAgent>,
-        attached: SwitcherAttached,
-        sessions: Vec<SwitcherSession>,
-        servers: Vec<SwitcherServer>,
+        sessions: Vec<Session>,
+        waiting: Vec<WaitingAgent>,
+        recency: HashMap<String, u64>,
+        servers: Vec<GotoServer>,
         context: CommandContext,
     }
 
     impl Fixture {
         fn new() -> Fixture {
             Fixture {
-                agents: vec![
-                    agent(AgentStatus::Working, SessionBackend::Herdr, Some(4)),
-                    {
-                        let mut blocked =
-                            agent(AgentStatus::Blocked, SessionBackend::Herdr, Some(5));
-                        blocked.kind = "codex".to_string();
-                        blocked
-                    },
-                ],
-                attached: SwitcherAttached {
-                    session: session(
+                sessions: vec![
+                    session(
                         "s1",
                         "main",
                         vec![
@@ -658,18 +717,23 @@ mod tests {
                             tab(1, "agent", vec![pane(4, "claude"), pane(5, "logs")]),
                         ],
                     ),
-                    active_tab: Some(1),
-                },
-                sessions: vec![session(
-                    "s2",
-                    "other",
-                    vec![tab(0, "staging", vec![pane(9, "zsh")])],
-                )],
-                servers: vec![SwitcherServer {
+                    session("s2", "other", vec![tab(0, "staging", vec![pane(9, "zsh")])]),
+                    session("s3", "third", vec![]),
+                    session("s4", "fourth", vec![]),
+                    session("s5", "fifth", vec![]),
+                ],
+                waiting: vec![waiting("s2", 9, "reviewer")],
+                recency: [("s2", 50), ("s1", 40), ("s3", 30), ("s4", 20), ("s5", 10)]
+                    .map(|(id, at)| (id.to_string(), at))
+                    .into(),
+                servers: vec![GotoServer {
                     endpoint: "https://box:7000".to_string(),
-                    label: "box".to_string(),
-                    kind: "zellij".to_string(),
-                    sessions: vec![session("r1", "remote", vec![tab(2, "deploy", vec![])])],
+                    host: "box".to_string(),
+                    sessions: vec![session(
+                        "r1",
+                        "remote",
+                        vec![tab(2, "deploy", vec![pane(7, "htop")])],
+                    )],
                 }],
                 context: live(),
             }
@@ -679,10 +743,11 @@ mod tests {
             build(
                 &SwitcherInput {
                     server_label: "home",
-                    agents: &self.agents,
-                    attached: Some(&self.attached),
                     sessions: &self.sessions,
+                    waiting: &self.waiting,
+                    recency: &self.recency,
                     servers: &self.servers,
+                    now_unix_s: NOW,
                     context: &self.context,
                 },
                 query,
@@ -690,65 +755,171 @@ mod tests {
         }
     }
 
+    fn titles(sections: &[Section]) -> Vec<&str> {
+        sections.iter().map(|s| s.title.as_str()).collect()
+    }
+
+    fn names(section: &Section) -> Vec<&str> {
+        section.rows.iter().map(|r| r.primary.as_str()).collect()
+    }
+
+    fn section<'a>(sections: &'a [Section], title: &str) -> &'a Section {
+        sections
+            .iter()
+            .find(|s| s.title == title)
+            .unwrap_or_else(|| panic!("no {title} in {:?}", titles(sections)))
+    }
+
     #[test]
-    fn an_empty_query_lists_every_section_in_order() {
+    fn an_empty_query_runs_needs_you_recent_each_server_and_the_overview() {
         let sections = Fixture::new().build("");
-        let titles: Vec<&str> = sections.iter().map(|s| s.title.as_str()).collect();
-        assert_eq!(titles, ["agents on home", "tabs & panes", "actions"]);
-        // The blocked agent leads.
-        assert_eq!(sections[0].rows[0].status, Some(AgentStatus::Blocked));
         assert_eq!(
-            sections[0].rows[0].primary,
-            "codex \u{b7} main \u{203a} build"
+            titles(&sections),
+            [NEEDS_YOU_TITLE, RECENT_TITLE, "home", "box"]
         );
-        let tabs: Vec<(&str, Option<&str>)> = sections[1]
+        assert_eq!(names(&sections[3]), ["remote", OVERVIEW_LABEL]);
+        let first = &sections[2].rows[0];
+        assert_eq!(first.primary, "other");
+        assert_eq!(first.secondary, "1 tab");
+        assert_eq!(first.trailing.as_deref(), Some("tmux"));
+        assert_eq!(
+            sections[3].rows[1].activate(),
+            Activation::Run(CommandId::Map)
+        );
+    }
+
+    #[test]
+    fn needs_you_lists_a_blocked_agent_of_any_session_with_its_age() {
+        let sections = Fixture::new().build("");
+        let row = &sections[0].rows[0];
+        assert_eq!(row.primary, "name-s2 \u{b7} reviewer");
+        assert_eq!(row.secondary, "asks y / n");
+        assert_eq!(row.trailing.as_deref(), Some("home \u{b7} 2m"));
+        assert_eq!(row.status, Some(AgentStatus::Blocked));
+        assert_eq!(
+            row.activate(),
+            Activation::Navigate {
+                location: "/terminal?session=s2&space=sp&tab=1&pane=9".to_string()
+            }
+        );
+        let mut fixture = Fixture::new();
+        fixture.waiting[0].state_since_unix_s = None;
+        assert_eq!(
+            fixture.build("")[0].rows[0].trailing.as_deref(),
+            Some("home")
+        );
+    }
+
+    #[test]
+    fn recent_is_three_sessions_and_leaves_out_those_needing_you() {
+        let sections = Fixture::new().build("");
+        let recent = section(&sections, RECENT_TITLE);
+        assert_eq!(
+            names(recent),
+            ["main \u{b7} shell", "third", "fourth"],
+            "s2 is listed above"
+        );
+        assert_eq!(recent.rows[0].trailing.as_deref(), Some("home"));
+        assert!(names(section(&sections, "home")).contains(&"other"));
+    }
+
+    #[test]
+    fn with_nothing_to_list_only_the_overview_is_left() {
+        let mut fixture = Fixture::new();
+        fixture.sessions.clear();
+        fixture.waiting.clear();
+        fixture.servers.clear();
+        let sections = fixture.build("");
+        assert_eq!(titles(&sections), [""]);
+        assert_eq!(sections[0].rows[0].target, Target::Overview);
+    }
+
+    #[test]
+    fn a_query_yields_actions_places_and_settings_with_match_ranges() {
+        let sections = Fixture::new().build("se");
+        assert_eq!(
+            titles(&sections),
+            [ACTIONS_TITLE, PLACES_TITLE, SETTINGS_TITLE]
+        );
+        for found in &sections {
+            let row = &found.rows[0];
+            let matched: String = row
+                .match_ranges
+                .iter()
+                .map(|r| &row.primary[r.clone()])
+                .collect();
+            assert_eq!(matched.to_lowercase(), "se", "{}", row.primary);
+        }
+        let places = section(&sections, PLACES_TITLE);
+        let shell = places
             .rows
             .iter()
-            .map(|r| (r.primary.as_str(), r.trailing.as_deref()))
-            .collect();
-        assert_eq!(
-            tabs,
-            [
-                ("main \u{203a} shell", Some("Mod+1")),
-                ("main \u{203a} agent", Some("Mod+2")),
-                ("claude", None),
-                ("logs", None),
-                ("other \u{203a} staging", None),
-                ("remote \u{203a} deploy", None),
-            ]
-        );
-        assert_eq!(sections[1].rows[1].secondary, "2 panes");
-        assert_eq!(sections[1].rows[5].secondary, "box \u{b7} switches server");
-        let focus = sections[2]
-            .rows
-            .iter()
-            .find(|r| r.target == Target::Command(CommandId::Focus))
+            .find(|r| r.primary == "main \u{b7} shell")
             .unwrap();
-        assert_eq!(focus.trailing.as_deref(), Some("Mod+|"));
+        assert_eq!(shell.secondary, "tab");
+        assert_eq!(shell.trailing.as_deref(), Some("home"));
+        let settings = section(&sections, SETTINGS_TITLE);
+        assert!(settings.rows.iter().all(|r| r.secondary == "Settings"));
+
+        let actions = Fixture::new().build("split right");
+        let split = &section(&actions, ACTIONS_TITLE).rows[0];
+        assert_eq!(split.chord, Some("Mod+D"));
+        assert_eq!(split.activate(), Activation::Run(CommandId::SplitRight));
+    }
+
+    #[test]
+    fn a_settings_hit_opens_its_section() {
+        let sections = Fixture::new().build("behaviour");
+        assert_eq!(titles(&sections), [SETTINGS_TITLE]);
+        assert_eq!(
+            sections[0].rows[0].activate(),
+            Activation::Open {
+                location: "/settings/app?section=behaviour".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn places_reach_panes_and_agents_of_every_server() {
+        let fixture = Fixture::new();
+        let found = fixture.build("htop");
+        assert_eq!(names(&found[0]), ["remote \u{b7} deploy \u{b7} htop"]);
+        assert_eq!(
+            found[0].rows[0].activate(),
+            Activation::SwitchServer {
+                endpoint: "https://box:7000".to_string(),
+                location: "/terminal?session=r1&tab=2&pane=7".to_string()
+            }
+        );
+        let found = fixture.build("reviewer");
+        assert_eq!(names(&found[0]), ["other \u{b7} staging \u{b7} zsh"]);
+    }
+
+    #[test]
+    fn sections_without_a_hit_are_omitted() {
+        let sections = Fixture::new().build("deploy");
+        assert_eq!(titles(&sections), [PLACES_TITLE]);
+        assert!(Fixture::new().build("qqqzzz").is_empty());
     }
 
     #[test]
     fn disabled_commands_are_left_out() {
         let mut fixture = Fixture::new();
         fixture.context.read_only = true;
-        let sections = fixture.build("");
-        assert!(
-            !sections[2]
-                .rows
+        assert!(fixture.build("split").iter().all(|s| {
+            s.rows
                 .iter()
-                .any(|r| r.target == Target::Command(CommandId::SplitRight))
-        );
+                .all(|r| r.target != Target::Command(CommandId::SplitRight))
+        }));
     }
 
     #[test]
     fn prefix_and_word_start_hits_outrank_scattered_ones() {
-        let fixture = Fixture::new();
-        let sections = fixture.build("ag");
-        let tabs = sections.iter().find(|s| s.title == "tabs & panes").unwrap();
-        let names: Vec<&str> = tabs.rows.iter().map(|r| r.primary.as_str()).collect();
-        let agent = names.iter().position(|n| n.ends_with("agent")).unwrap();
-        let staging = names.iter().position(|n| n.ends_with("staging")).unwrap();
-        assert!(agent < staging, "{names:?}");
+        let sections = Fixture::new().build("ag");
+        let places = names(section(&sections, PLACES_TITLE));
+        let agent = places.iter().position(|n| n.ends_with("agent")).unwrap();
+        let staging = places.iter().position(|n| n.ends_with("staging")).unwrap();
+        assert!(agent < staging, "{places:?}");
     }
 
     #[test]
@@ -777,106 +948,69 @@ mod tests {
     }
 
     #[test]
-    fn sections_without_a_hit_are_omitted() {
-        let sections = Fixture::new().build("deploy");
-        assert_eq!(sections.len(), 1);
-        assert_eq!(sections[0].title, "tabs & panes");
-        assert_eq!(sections[0].rows[0].primary, "remote \u{203a} deploy");
-        assert!(Fixture::new().build("qqqzzz").is_empty());
-    }
-
-    #[test]
     fn selection_wraps_and_jumps_sections() {
         let sections = Fixture::new().build("");
+        let last = sections.len() - 1;
         let first = Selection::first(&sections).unwrap();
         let up = first.up(&sections);
-        assert_eq!(up.section, 2);
-        assert_eq!(up.row, sections[2].rows.len() - 1);
+        assert_eq!(up.section, last);
+        assert_eq!(up.row, sections[last].rows.len() - 1);
         assert_eq!(up.down(&sections), first);
 
-        let last_agent = Selection { section: 0, row: 1 };
-        assert_eq!(last_agent.down(&sections), Selection { section: 1, row: 0 });
-        assert_eq!(Selection { section: 1, row: 0 }.up(&sections), last_agent);
-
+        let only_waiting = Selection { section: 0, row: 0 };
+        assert_eq!(
+            only_waiting.down(&sections),
+            Selection { section: 1, row: 0 }
+        );
+        assert_eq!(Selection { section: 1, row: 0 }.up(&sections), only_waiting);
         assert_eq!(
             first.next_section(&sections),
             Selection { section: 1, row: 0 }
         );
         assert_eq!(
-            Selection { section: 2, row: 3 }.next_section(&sections),
+            Selection {
+                section: last,
+                row: 1
+            }
+            .next_section(&sections),
             first
         );
+        assert!(matches!(
+            first.activate(&sections),
+            Some(Activation::Navigate { .. })
+        ));
         assert_eq!(Selection::first(&[]), None);
         assert_eq!(Selection::default().down(&[]), Selection::default());
     }
 
     #[test]
-    fn every_target_kind_activates() {
-        let sections = Fixture::new().build("");
-        let find = |pred: &dyn Fn(&Target) -> bool| {
-            sections
-                .iter()
-                .flat_map(|s| &s.rows)
-                .find(|r| pred(&r.target))
-                .unwrap()
-                .activate()
+    fn every_place_activates() {
+        let fixture = Fixture::new();
+        let location = |query: &str| fixture.build(query)[0].rows[0].activate();
+        let to = |location: &str| Activation::Navigate {
+            location: location.to_string(),
         };
+        assert_eq!(location("third"), to("/terminal?session=s3"));
+        assert_eq!(location("staging"), to("/terminal?session=s2&tab=0"));
+        assert_eq!(location("logs"), to("/terminal?session=s1&tab=1&pane=5"));
         assert_eq!(
-            find(&|t| matches!(t, Target::Agent { pane: Some(5), .. })),
-            Activation::Navigate {
-                location: "/terminal?session=s1&space=sp&tab=1&pane=5".to_string()
-            }
-        );
-        assert_eq!(
-            find(&|t| matches!(t, Target::Tab { session, .. } if session == "s2")),
-            Activation::Navigate {
-                location: "/terminal?session=s2&tab=0".to_string()
-            }
-        );
-        assert_eq!(
-            find(&|t| matches!(t, Target::Pane { .. })),
-            Activation::Navigate {
-                location: "/terminal?session=s1&tab=1&pane=4".to_string()
-            }
-        );
-        assert_eq!(
-            find(&|t| matches!(t, Target::ServerTab { .. })),
+            fixture.build("")[3].rows[0].activate(),
             Activation::SwitchServer {
                 endpoint: "https://box:7000".to_string(),
-                location: "/terminal?session=r1&tab=2".to_string()
+                location: "/terminal?session=r1".to_string()
             }
         );
-        assert_eq!(
-            find(&|t| matches!(t, Target::Command(CommandId::Map))),
-            Activation::Run(CommandId::Map)
-        );
-        let selected = Selection { section: 0, row: 0 };
-        assert!(matches!(
-            selected.activate(&sections),
-            Some(Activation::Navigate { .. })
-        ));
-    }
-
-    fn peek_of(agent: SwitcherAgent, read_write: bool, refused: &[SessionBackend]) -> Option<Peek> {
-        let mut fixture = Fixture::new();
-        fixture.agents = vec![agent];
-        fixture
-            .build("")
-            .remove(0)
-            .rows
-            .remove(0)
-            .peek(read_write, refused)
     }
 
     #[test]
-    fn quick_replies_need_a_blocked_agent_read_write_and_an_accepting_backend() {
-        let blocked = agent(AgentStatus::Blocked, SessionBackend::Herdr, Some(5));
-        let peek = peek_of(blocked.clone(), true, &[]).unwrap();
+    fn quick_replies_need_a_waiting_agent_read_write_and_an_accepting_backend() {
+        let row = Fixture::new().build("").remove(0).rows.remove(0);
+        let peek = row.peek(true, &[]).unwrap();
         assert_eq!(
             peek.request,
             PeekRequest {
-                session: "s1".to_string(),
-                pane: 5,
+                session: "s2".to_string(),
+                pane: 9,
                 change_seq: Some(9),
             }
         );
@@ -884,43 +1018,22 @@ mod tests {
             peek.quick_replies,
             [QuickReply::ONE, QuickReply::TWO, QuickReply::ESC]
         );
-        assert!(
-            peek_of(blocked.clone(), false, &[])
-                .unwrap()
-                .quick_replies
-                .is_empty()
-        );
-        assert!(
-            peek_of(blocked.clone(), true, &[SessionBackend::Herdr])
-                .unwrap()
-                .quick_replies
-                .is_empty()
-        );
-        assert!(
-            !peek_of(blocked, true, &[SessionBackend::Tmux])
-                .unwrap()
-                .quick_replies
-                .is_empty()
-        );
-        let working = agent(AgentStatus::Working, SessionBackend::Herdr, Some(5));
-        let peek = peek_of(working, true, &[]).unwrap();
-        assert!(peek.quick_replies.is_empty());
-        assert_eq!(peek.request.change_seq, None);
-        let paneless = agent(AgentStatus::Blocked, SessionBackend::Herdr, None);
-        assert!(peek_of(paneless, true, &[]).is_none());
+        assert!(row.peek(false, &[]).unwrap().quick_replies.is_empty());
+        let refused = row.peek(true, &[SessionBackend::Herdr]).unwrap();
+        assert!(refused.quick_replies.is_empty());
     }
 
     #[test]
-    fn a_pane_row_peeks_without_replies_and_a_command_does_not_peek() {
-        let sections = Fixture::new().build("");
-        let pane_row = sections[1]
-            .rows
-            .iter()
-            .find(|r| matches!(r.target, Target::Pane { .. }))
-            .unwrap();
+    fn a_pane_row_peeks_without_replies_and_other_rows_do_not_peek() {
+        let fixture = Fixture::new();
+        let pane_row = &fixture.build("logs")[0].rows[0];
         let peek = pane_row.peek(true, &[]).unwrap();
-        assert_eq!(peek.request.pane, 4);
+        assert_eq!(peek.request.pane, 5);
+        assert_eq!(peek.request.change_seq, None);
         assert!(peek.quick_replies.is_empty());
-        assert!(sections[2].rows[0].peek(true, &[]).is_none());
+        let sections = fixture.build("");
+        for found in &section(&sections, "home").rows {
+            assert!(found.peek(true, &[]).is_none());
+        }
     }
 }
