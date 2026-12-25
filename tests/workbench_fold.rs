@@ -35,7 +35,7 @@ use muxr::features::sessions::domain::entities::{
 use muxr::features::sessions::domain::repositories::SessionsRepository;
 use muxr::features::settings::di::{SharedPreferencesRepository, expect_preferences_repository};
 use muxr::features::settings::domain::entities::{
-    AppearancePrefs, PollPrefs, Preferences, RailState, WorkbenchPrefs,
+    AppearancePrefs, PollPrefs, Preferences, RailMemory, RailState, WorkbenchPrefs,
 };
 use muxr::features::settings::domain::repositories::PreferencesRepository;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
@@ -59,7 +59,7 @@ use muxr::ui::topbar::BACK_LABEL;
 use muxr::workbench::mode::{self, StageMode};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
-use muxr::workbench::shell::{SIDEBAR_LABEL, STRIP_LABEL, WorkbenchUi};
+use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -377,9 +377,8 @@ impl Harness {
         node_values(&self.root).iter().any(|v| v == value)
     }
 
-    /// The frame's own marker is the strip: the sidebar column joins it only in session mode.
     fn workbench_mounted(&self) -> bool {
-        self.shown(STRIP_LABEL)
+        WorkbenchUi::ensure().workbench_mounted()
     }
 }
 
@@ -1414,7 +1413,7 @@ fn the_empty_stage_opens_the_navigator_over_any_remembered_rail_until_it_is_fold
     assert_eq!(remembered(), before, "nothing is written");
 
     toggle_navigator_chord(&mut h);
-    assert!(!h.shown(SIDEBAR_LABEL) && h.shown(STRIP_LABEL), "folded");
+    assert!(!h.shown(SIDEBAR_LABEL), "folded");
     assert_eq!(remembered().portrait, RailState::Strip);
     toggle_navigator_chord(&mut h);
     assert!(h.shown(SIDEBAR_LABEL), "and back");
@@ -1469,17 +1468,29 @@ fn a_fold_from_the_empty_stage_leaves_the_phone_on_sessions() {
     assert!(!h.workbench_mounted());
 }
 
+/// The frame's mode switch, resuming the terminal the stage last left.
+fn open_mode(h: &mut Harness, target: StageMode) {
+    mode::go(
+        &app_nav(),
+        target,
+        muxr::features::terminal::di::terminal_facts().is_some(),
+        muxr::workbench::shell::resumable_terminal(),
+    );
+    h.settle();
+    h.pump_for(Duration::from_millis(300));
+}
+
 #[test]
 fn sessions_with_nothing_attached_opens_the_empty_stage_and_map_the_map() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected_from_connect(TABLET);
-    h.tap_label("Map");
+    open_mode(&mut h, StageMode::Map);
     assert_eq!(paths(), [SESSIONS_ROUTE], "the map");
-    h.tap_label("Sessions");
+    open_mode(&mut h, StageMode::Session);
     assert_empty_stage(&h, "from the map");
     assert!(h.shown(SIDEBAR_LABEL));
-    h.tap_label("Sessions");
+    open_mode(&mut h, StageMode::Session);
     assert_empty_stage(&h, "a second tap stays");
 }
 
@@ -1495,11 +1506,11 @@ fn the_empty_stage_is_never_the_terminal_sessions_goes_back_to() {
     h.settle();
     h.pump_for(Duration::from_millis(300));
     assert_empty_stage(&h, "the bare route");
-    h.tap_label("Sessions");
+    open_mode(&mut h, StageMode::Session);
     assert_empty_stage(&h, "Sessions leaves the stage it is on");
 
-    h.tap_label("Map");
-    h.tap_label("Sessions");
+    open_mode(&mut h, StageMode::Map);
+    open_mode(&mut h, StageMode::Session);
     let top = stack().pop().unwrap_or_default();
     assert!(
         top.contains("session=zellij:dev") && top.contains("pane=31"),
@@ -1734,6 +1745,11 @@ fn a_navigator_revealed_in_one_mode_is_taken_back_in_another() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    let prefs = workbench_prefs_handle();
+    prefs.publish(WorkbenchPrefs {
+        rail: RailMemory::new(RailState::Strip, RailState::Strip),
+        ..prefs.get_untracked()
+    });
     mode::go(&app_nav(), StageMode::Monitor, true, None);
     h.settle();
     support::reveal_navigator();
@@ -1745,7 +1761,7 @@ fn a_navigator_revealed_in_one_mode_is_taken_back_in_another() {
     h.pump_until("the reveal dropped", |_| !ui.rail_revealed.get_untracked());
     assert!(
         muxr::stage_host::stage_host().is_some_and(|host| !host.rail_expanded()),
-        "the map lays out the strip alone again"
+        "the map lays out no sidebar again"
     );
 }
 

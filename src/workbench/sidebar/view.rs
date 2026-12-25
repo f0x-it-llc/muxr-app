@@ -40,8 +40,8 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 use crate::workbench::mode::{StageMode, mode_of};
 use crate::workbench::navigator::source::NavigatorSource;
+use crate::workbench::server_menu::{ServerMenuActions, go_to, monitor_allowed, open_server_menu};
 use crate::workbench::shell::WorkbenchUi;
-use crate::workbench::strip::{open_mode, open_server_menu};
 
 use super::model::{
     LinkState, NoticeKind, NoticeTarget, SessionEntry, SidebarInputs, SidebarModel, SidebarNotice,
@@ -535,9 +535,11 @@ pub fn live_actions(
     );
     let agent_link = connection;
     let switcher = expect_servers_controller();
+    let pro = expect_pro_controller();
+    let menu = ServerMenuActions::on_stage(nav);
     SidebarActions {
-        open_server_menu: Rc::new(move |state: &mut AppState, _| {
-            open_server_menu(state, &menu_nav)
+        open_server_menu: Rc::new(move |state: &mut AppState, anchor| {
+            open_server_menu(state, &menu_nav, anchor, menu.clone());
         }),
         open_session_info: Rc::new(|_: &mut AppState, _, id: &str| open_inspector(id)),
         attach: Rc::new(move |state: &mut AppState, id: &str| {
@@ -554,11 +556,11 @@ pub fn live_actions(
         open_new_session: Rc::new(move |state: &mut AppState| {
             create.open_new_session_dialog(state)
         }),
-        open_settings: Rc::new(move |state: &mut AppState| {
-            open_mode(state, &settings_nav, StageMode::Settings)
-        }),
+        open_settings: Rc::new(move |_: &mut AppState| go_to(&settings_nav, StageMode::Settings)),
         open_monitor: Rc::new(move |state: &mut AppState| {
-            open_mode(state, &monitor_nav, StageMode::Monitor)
+            if monitor_allowed(&pro, &state.overlays) {
+                go_to(&monitor_nav, StageMode::Monitor);
+            }
         }),
         open_agent: Rc::new(move |_: &mut AppState, agent: &WaitingAgent| {
             let endpoint = agent_link.server_info.get_untracked();

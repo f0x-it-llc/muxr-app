@@ -5,15 +5,13 @@ use frust::{WindowInsets, WindowMetrics};
 
 use crate::features::settings::domain::entities::{Orientation, RailMemory, RailState};
 use crate::responsive::WidthBand;
-use crate::workbench::mode::StageMode;
 
-pub use crate::features::servers::di::STRIP_WIDTH;
 pub use crate::workbench::sidebar::view::SIDEBAR_WIDTH;
 pub const TAB_BAR_HEIGHT: f32 = 44.0;
 pub const STATUS_LINE_HEIGHT: f32 = 28.0;
 
-/// The rail's overlay form, strip and sidebar side by side: the peek and the drawer.
-pub const OVERLAY_WIDTH: f64 = STRIP_WIDTH as f64 + SIDEBAR_WIDTH;
+/// The rail's overlay form, the sidebar over the stage: the peek and the drawer.
+pub const OVERLAY_WIDTH: f64 = SIDEBAR_WIDTH;
 /// How deep the left-edge zone is, in logical px.
 pub const EDGE_ZONE: f32 = 24.0;
 /// Release speed, in px/s, past which a swipe decides open or closed whatever its travel.
@@ -33,7 +31,7 @@ pub fn settles_open(progress: f32, velocity: f32) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reveal {
     Nothing,
-    /// A Strip rail shows its sidebar too, without becoming the remembered state.
+    /// A Strip rail docks its sidebar, without that becoming the remembered state.
     ExpandRail,
     /// A hidden rail comes over the stage: the peek or the drawer.
     Overlay,
@@ -56,17 +54,6 @@ pub fn shown_rail(rail: RailState, revealed: bool) -> RailState {
     }
 }
 
-/// The rail a mode lays out: only a session shows the sidebar column, so Expanded reads as Strip
-/// elsewhere. The remembered state is untouched.
-pub fn rail_for_mode(rail: RailState, mode: Option<StageMode>) -> RailState {
-    match (rail, mode) {
-        (RailState::Expanded, Some(StageMode::Map | StageMode::Monitor | StageMode::Settings)) => {
-            RailState::Strip
-        }
-        _ => rail,
-    }
-}
-
 /// The empty stage has only the sidebar to offer, so the Full band lays it out whatever the
 /// memory says, until the user folds it there. The Collapsed band keeps its drawer.
 pub fn empty_stage_rail(rail: RailState, band: WidthBand, folded: bool) -> RailState {
@@ -74,14 +61,6 @@ pub fn empty_stage_rail(rail: RailState, band: WidthBand, folded: bool) -> RailS
         RailState::Expanded
     } else {
         rail
-    }
-}
-
-/// The strip column's width: it stays with a collapsed sidebar and goes only with the rail.
-pub fn strip_width(rail: RailState) -> f64 {
-    match rail {
-        RailState::Expanded | RailState::Strip => f64::from(STRIP_WIDTH),
-        RailState::Hidden => 0.0,
     }
 }
 
@@ -93,9 +72,9 @@ pub fn sidebar_width(rail: RailState) -> f64 {
 }
 
 /// How far the stage starts below the window's top edge: the top-trailing corner always, the
-/// top-leading one only when no strip column stands there to clear it.
-pub fn corner_clearance(top_leading: f64, top_trailing: f64, strip_shown: bool) -> f64 {
-    let leading = if strip_shown { 0.0 } else { top_leading };
+/// top-leading one only when no docked sidebar stands there to clear it.
+pub fn corner_clearance(top_leading: f64, top_trailing: f64, leading_covered: bool) -> f64 {
+    let leading = if leading_covered { 0.0 } else { top_leading };
     leading.max(top_trailing).max(0.0)
 }
 
@@ -112,13 +91,13 @@ pub fn stage_insets(mut insets: WindowInsets) -> WindowInsets {
 pub fn stage_metrics(window: WindowMetrics, rail: RailState) -> WindowMetrics {
     let pad = window.insets.padding();
     let corners = window.insets.corner_insets;
-    let strip = strip_width(rail);
+    let sidebar = sidebar_width(rail);
     let top = corner_clearance(
         corners.top_left.height,
         corners.top_right.height,
-        strip > 0.0,
+        sidebar > 0.0,
     );
-    let width = window.size.width - pad.left - pad.right - strip - sidebar_width(rail);
+    let width = window.size.width - pad.left - pad.right - sidebar;
     let height = window.size.height - pad.top - pad.bottom - top;
     let insets = stage_insets(window.insets.consuming(true, true, true, true));
     WindowMetrics::new(
@@ -182,7 +161,7 @@ mod tests {
         assert!(!settles_open(0.9, -900.0));
         assert!(settles_open(0.5, 0.0));
         assert!(!settles_open(0.49, 100.0));
-        assert_eq!(OVERLAY_WIDTH, 304.0);
+        assert_eq!(OVERLAY_WIDTH, 248.0);
     }
 
     #[test]
@@ -208,48 +187,15 @@ mod tests {
     }
 
     #[test]
-    fn only_a_session_shows_the_sidebar_column() {
-        for mode in [StageMode::Map, StageMode::Monitor, StageMode::Settings] {
-            assert_eq!(
-                rail_for_mode(RailState::Expanded, Some(mode)),
-                RailState::Strip
-            );
-            assert_eq!(
-                rail_for_mode(RailState::Strip, Some(mode)),
-                RailState::Strip
-            );
-            assert_eq!(
-                rail_for_mode(RailState::Hidden, Some(mode)),
-                RailState::Hidden
-            );
-        }
-        for rail in [RailState::Expanded, RailState::Strip, RailState::Hidden] {
-            assert_eq!(rail_for_mode(rail, Some(StageMode::Session)), rail);
-            assert_eq!(rail_for_mode(rail, None), rail);
-        }
-    }
-
-    #[test]
     fn the_empty_stage_opens_the_sidebar_until_it_is_folded() {
         for rail in [RailState::Expanded, RailState::Strip, RailState::Hidden] {
-            let shown = rail_for_mode(rail, Some(StageMode::Session));
             assert_eq!(
-                empty_stage_rail(shown, WidthBand::Full, false),
+                empty_stage_rail(rail, WidthBand::Full, false),
                 RailState::Expanded
             );
-            assert_eq!(empty_stage_rail(shown, WidthBand::Full, true), rail);
-            assert_eq!(empty_stage_rail(shown, WidthBand::Collapsed, false), rail);
+            assert_eq!(empty_stage_rail(rail, WidthBand::Full, true), rail);
+            assert_eq!(empty_stage_rail(rail, WidthBand::Collapsed, false), rail);
         }
-    }
-
-    #[test]
-    fn a_stage_mode_gets_the_width_beside_the_strip_alone() {
-        let window = WindowMetrics::new(Size::new(1194.0, 834.0), 1.0, WindowInsets::default());
-        let shown = rail_for_mode(RailState::Expanded, Some(StageMode::Settings));
-        assert_eq!(
-            stage_metrics(window, shown).size.width,
-            1194.0 - f64::from(STRIP_WIDTH)
-        );
     }
 
     #[test]
@@ -372,7 +318,7 @@ mod tests {
         );
         let window = WindowMetrics::new(Size::new(1000.0, 700.0), 2.0, insets);
         let stage = stage_metrics(window, RailState::Expanded);
-        assert_eq!(stage.size, Size::new(1000.0 - 40.0 - 56.0 - 248.0, 640.0));
+        assert_eq!(stage.size, Size::new(1000.0 - 40.0 - 248.0, 640.0));
         assert_eq!(stage.scale, 2.0);
         assert_eq!(stage.insets.padding(), WindowEdgeInsets::ZERO);
         let hidden = stage_metrics(window, RailState::Hidden);
@@ -398,12 +344,12 @@ mod tests {
     fn the_stage_orientation_follows_its_own_size() {
         let window = WindowMetrics::new(Size::new(700.0, 600.0), 1.0, WindowInsets::default());
         let stage = stage_metrics(window, RailState::Expanded);
-        assert_eq!(stage.size, Size::new(396.0, 600.0));
+        assert_eq!(stage.size, Size::new(452.0, 600.0));
         assert_eq!(stage.orientation, frust::Orientation::Portrait);
     }
 
     #[test]
-    fn the_corner_clearance_skips_a_leading_corner_a_strip_covers() {
+    fn the_corner_clearance_skips_a_leading_corner_the_sidebar_covers() {
         assert_eq!(corner_clearance(30.0, 20.0, true), 20.0);
         assert_eq!(corner_clearance(30.0, 20.0, false), 30.0);
         assert_eq!(corner_clearance(0.0, 0.0, false), 0.0);
