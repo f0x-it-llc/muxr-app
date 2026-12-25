@@ -4192,6 +4192,17 @@ fn go_to_opens_on_a_focused_field_filters_as_typed_and_cancel_closes_it() {
 }
 
 #[test]
+fn a_pane_title_typed_in_go_to_leaves_its_sessions_row() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut shell = Shell::mount(PHONE);
+    open_goto(&mut shell);
+
+    type_query(&mut shell, "tail -f");
+    assert_eq!(goto_rows(&shell), ["dev, tail -f, zellij"]);
+}
+
+#[test]
 fn a_go_to_row_of_the_connected_server_attaches() {
     let _g = serial();
     let _ambient = setup();
