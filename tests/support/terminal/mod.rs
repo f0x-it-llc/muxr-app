@@ -30,6 +30,19 @@ const SETTLE_MS: f64 = 1_000.0;
 
 type Logic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
 
+fn connect() {
+    expect_connection_controller().connect(ConnectTarget {
+        host: "mock.example".to_string(),
+        port: 7777,
+        trust_mode: TrustMode::System,
+        label: "Mock rig".to_string(),
+        offer_credential: false,
+        token: zeroize::Zeroizing::new(String::new()),
+        remember: false,
+        fingerprint: None,
+    });
+}
+
 pub struct Phone {
     pub nav: NavigatorController<AppState>,
     pub root: RenderRoot<AppState, AnyView<AppState>>,
@@ -50,16 +63,7 @@ impl Phone {
         let nav: NavigatorController<AppState> = NavigatorController::new();
         let record_only: NavigatorController<AppState> = NavigatorController::new();
         let _router = install_app_router(&record_only, &nav, expect_connection_controller());
-        expect_connection_controller().connect(ConnectTarget {
-            host: "mock.example".to_string(),
-            port: 7777,
-            trust_mode: TrustMode::System,
-            label: "Mock rig".to_string(),
-            offer_credential: false,
-            token: zeroize::Zeroizing::new(String::new()),
-            remember: false,
-            fingerprint: None,
-        });
+        connect();
         app_nav().push(&format!("/terminal?session={session}"));
 
         let mounted = Rc::new(Cell::new(true));
@@ -82,6 +86,43 @@ impl Phone {
                 })),
             ]))
         });
+        Self::start(state, nav, logic, mounted)
+    }
+
+    /// As [`Self::mount`], but the router's own navigator is drawn too, so the terminal is the page
+    /// the app would build and a push or pop of it shows. `nav` is still the overlay navigator.
+    pub fn mount_routed(session: &str, prepare: impl FnOnce()) -> Self {
+        provide_context(metrics_at(PHONE.width, PHONE.height));
+        let state = MuxrApp.init();
+        prepare();
+        let nav: NavigatorController<AppState> = NavigatorController::new();
+        let pages: NavigatorController<AppState> = NavigatorController::new();
+        let _router = install_app_router(&pages, &nav, expect_connection_controller());
+        connect();
+        app_nav().push(&format!("/terminal?session={session}"));
+
+        let overlay_nav = nav.clone();
+        let logic: Logic = Box::new(move |_state: &mut AppState| {
+            let blank = || {
+                any(SizedBox::<AppState>(
+                    Some(f64::INFINITY),
+                    Some(f64::INFINITY),
+                ))
+            };
+            any(Stack(vec![
+                any(navigator(&pages, blank)),
+                any(navigator(&overlay_nav, blank)),
+            ]))
+        });
+        Self::start(state, nav, logic, Rc::new(Cell::new(true)))
+    }
+
+    fn start(
+        state: AppState,
+        nav: NavigatorController<AppState>,
+        logic: Logic,
+        mounted: Rc<Cell<bool>>,
+    ) -> Self {
         let mut root = RenderRoot::new();
         root.set_theme(Box::new(frust_glyph::baseline()));
         let mut phone = Phone {

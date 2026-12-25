@@ -28,6 +28,27 @@ use crate::net::wake::WakeReason;
 /// Sentinel `SessionsController::resume_at` holds while polling runs; no real navigator depth reaches it.
 const NOT_PAUSED: usize = usize::MAX;
 
+/// What a landed kill leaves to do: `id`'s recency entry for `endpoint` goes, from every one of
+/// `lists` and from the store.
+pub(in crate::features::sessions) async fn forget_killed(
+    lists: &[&SessionsController],
+    endpoint: Option<String>,
+    id: String,
+) {
+    let Some(endpoint) = endpoint else {
+        return;
+    };
+    let ids = [id];
+    for list in lists {
+        list.forget_opened(&endpoint, &ids).await;
+    }
+    if lists.iter().all(|list| list.recency_store.is_none())
+        && let Some(store) = recency_repository()
+    {
+        store.forget(&endpoint, &ids[0]).await;
+    }
+}
+
 /// Source of [`SessionsController::list_stamp`]: process-wide, so no two controllers share a stamp.
 static LIST_STAMPS: AtomicU64 = AtomicU64::new(0);
 
@@ -781,9 +802,7 @@ impl SessionsController {
             .await
             .is_ok()
         {
-            if let Some(endpoint) = endpoint {
-                self.forget_opened(&endpoint, &[id]).await;
-            }
+            forget_killed(&[self], endpoint, id).await;
             self.refresh().await;
         }
     }

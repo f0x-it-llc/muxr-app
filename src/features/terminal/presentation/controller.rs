@@ -167,6 +167,7 @@ pub struct TerminalController {
     revived: AtomicBool,
     /// zellij ignores resume hints, so the picked pane is focused once the fresh stream binds.
     revive_focus: Mutex<Option<(u32, bool)>>,
+    leaving: AtomicBool,
 }
 
 /// What the mirrors need from the page's owner, which the pump that ticks them does not have.
@@ -472,6 +473,7 @@ impl TerminalController {
             reviving: Mutex::new(None),
             revived: AtomicBool::new(false),
             revive_focus: Mutex::new(None),
+            leaving: AtomicBool::new(false),
         }
     }
 
@@ -924,6 +926,48 @@ impl TerminalController {
         }
         // No reload: one could land before the enqueue-ack applies and revert the badge.
         true
+    }
+
+    /// With no pane open there is no relay to switch: `space_id`'s tabs are listed and its pane is
+    /// revived. A pick made while the list was out wins.
+    pub async fn revive_in_space(&self, space_id: String) -> bool {
+        let Some(requests) = self.revive_requests.try_get_untracked() else {
+            return false;
+        };
+        let Ok(tabs) = self
+            .core
+            .run(
+                &self.list_space_tabs,
+                space_id.clone(),
+                RunOptions::default(),
+            )
+            .await
+        else {
+            return false;
+        };
+        if self.revive_requests.try_get_untracked() != Some(requests) || !self.is_pane_gone() {
+            return false;
+        }
+        let shown = tabs
+            .iter()
+            .find(|tab| tab.active && !tab.panes.is_empty())
+            .or_else(|| tabs.iter().find(|tab| !tab.panes.is_empty()));
+        let Some((tab_key, pane_id, is_plugin)) = shown.and_then(|tab| {
+            let focused = tab.panes.iter().find(|pane| pane.focused);
+            let pane = focused.or_else(|| tab.panes.first())?;
+            Some((tab.key.clone(), pane.id, pane.is_plugin))
+        }) else {
+            app_toasts().show(NO_PANE_TOAST);
+            return false;
+        };
+        let revived = self
+            .commit_pane_in_space_with(space_id.clone(), tabs.clone(), tab_key, pane_id, is_plugin)
+            .await;
+        if revived && self.is_pane_gone() {
+            self.select_space_locally(&space_id);
+            self.promote_browsed_tabs(tabs);
+        }
+        revived
     }
 
     /// Fail-closed on a lost cache: the browsed tabs are read before the first await, and with none
@@ -2168,10 +2212,23 @@ impl TerminalController {
         let Some(id) = self.session_id.clone() else {
             return false;
         };
-        self.core
+        if !self.claim_leave() {
+            return false;
+        }
+        let detached = self
+            .core
             .run(&self.detach, id, RunOptions::default())
             .await
-            .is_ok()
+            .is_ok();
+        if !detached {
+            self.leaving.store(false, Ordering::SeqCst);
+        }
+        detached
+    }
+
+    /// `true` for the one caller that may take this terminal's page off: a detach or a kill.
+    pub fn claim_leave(&self) -> bool {
+        !self.leaving.swap(true, Ordering::SeqCst)
     }
 
     pub fn toggle_fullscreen(&self) -> bool {
