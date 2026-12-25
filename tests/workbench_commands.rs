@@ -23,7 +23,7 @@ use muxr::features::terminal::presentation::pages::{debug_controller, debug_live
 use muxr::routes::{BarTitle, MONITOR_ROUTE, SETTINGS_ROUTE, app_nav};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
-use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
+use muxr::workbench::shell::{SIDEBAR_LABEL, STRIP_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -254,22 +254,22 @@ fn the_navigator_and_focus_chords_change_the_laid_out_columns() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::attached(TABLET);
-    assert!(h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL), "expanded");
+    assert!(h.shown(STRIP_LABEL) && h.shown(SIDEBAR_LABEL), "expanded");
 
     h.press(character("\\"), false, false);
     assert!(h.shown(STRIP_LABEL), "the strip stays");
-    assert!(!h.shown(NAVIGATOR_LABEL), "the navigator column closed");
+    assert!(!h.shown(SIDEBAR_LABEL), "the sidebar column closed");
 
     h.press(character("\\"), false, false);
-    assert!(h.shown(NAVIGATOR_LABEL), "and opens again");
+    assert!(h.shown(SIDEBAR_LABEL), "and opens again");
 
     h.press(character("|"), true, false);
     assert!(
-        !h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL),
+        !h.shown(STRIP_LABEL) && !h.shown(SIDEBAR_LABEL),
         "focus hides the rail"
     );
     h.press(character("|"), true, false);
-    assert!(h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL));
+    assert!(h.shown(STRIP_LABEL) && h.shown(SIDEBAR_LABEL));
 }
 
 #[test]
@@ -279,27 +279,24 @@ fn only_a_session_shows_the_navigator_column_and_the_memory_stays() {
     let mut h = Harness::attached(TABLET);
     let remembered = || workbench_prefs_handle().get_untracked().rail;
     let before = remembered();
-    assert!(h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL));
+    assert!(h.shown(STRIP_LABEL) && h.shown(SIDEBAR_LABEL));
 
     h.press(character("m"), true, false);
     assert!(app_nav().on_sessions());
-    assert!(h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL), "map");
+    assert!(h.shown(STRIP_LABEL) && !h.shown(SIDEBAR_LABEL), "map");
 
     app_nav().push(MONITOR_ROUTE);
     h.settle();
-    assert!(h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL), "monitor");
+    assert!(h.shown(STRIP_LABEL) && !h.shown(SIDEBAR_LABEL), "monitor");
 
     app_nav().push(SETTINGS_ROUTE);
     h.settle();
-    assert!(
-        h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL),
-        "settings"
-    );
+    assert!(h.shown(STRIP_LABEL) && !h.shown(SIDEBAR_LABEL), "settings");
     assert_eq!(remembered(), before, "a mode change writes no memory");
 
     app_nav().push(&format!("/terminal?session={SESSION}"));
     h.settle();
-    assert!(h.shown(STRIP_LABEL) && h.shown(NAVIGATOR_LABEL), "session");
+    assert!(h.shown(STRIP_LABEL) && h.shown(SIDEBAR_LABEL), "session");
     assert_eq!(remembered(), before);
 }
 
@@ -368,8 +365,10 @@ fn the_later_surfaces_only_raise_their_signals() {
 
     h.press(character("k"), false, false);
     assert!(ui.palette_open.get_untracked());
+    ui.palette_open.set(false);
+    h.settle();
     h.press(character("p"), false, false);
-    assert_eq!(ui.filter_focus_requests.get_untracked(), 1);
+    assert!(ui.palette_open.get_untracked(), "filtering is Go to");
     h.press(character("i"), false, false);
     assert!(ui.inspector_open.get_untracked());
 }

@@ -1,6 +1,6 @@
 //! The new-session dialog's multiplexer choice and the view-only attach, through the whole app at
-//! tablet size over the mocks: the map header and server menu offer the choice, a group row keeps
-//! its backend, and `attach view only` reaches the terminal as a watcher.
+//! tablet size over the mocks: the map header, server menu and sidebar offer the choice, and
+//! `attach view only` reaches the terminal as a watcher.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -39,14 +39,12 @@ const TABLET: Size = Size::new(1194.0, 834.0);
 const DEADLINE: Duration = Duration::from_secs(5);
 const MAP_NEW: &str = "new session";
 const MENU_NEW: &str = "New session\u{2026}";
-const SERVER_MENU: &str = "mock.example server menu";
+const SERVER_MENU: &str = "mock.example, connected. Switch server";
 const PICK_SUBMIT: &str = "Create & attach";
-const FIXED_NEW: &str = "New zellij session";
-const OPS_ACTIONS: &str = "ops actions";
+const SIDEBAR_NEW: &str = "New session";
 const BAR_ACTIONS: &str = "Session and pane actions";
 /// The session header and its four rows, then the pane header, come first.
 const SPLIT_RIGHT_ROW: usize = 6;
-const MENU_VIEW_ONLY: &str = "Attach view only";
 const BACKENDS: [&str; 4] = ["zellij", "herdr", "tmux", "rex"];
 
 fn mock_target() -> ConnectTarget {
@@ -155,10 +153,10 @@ impl Harness {
         self.frame_now();
     }
 
-    /// The map shows the strip alone: the navigator comes out on the reveal request.
+    /// The map shows the strip alone: the sidebar comes out on the reveal request.
     fn reveal_navigator(&mut self) {
         reveal_navigator();
-        self.pump_until("the navigator revealed", |_| {
+        self.pump_until("the sidebar revealed", |_| {
             WorkbenchUi::ensure().rail_revealed.get_untracked()
         });
         self.settle();
@@ -378,17 +376,14 @@ fn choosing_tmux_creates_a_tmux_session_and_lands_on_its_terminal() {
 }
 
 #[test]
-fn a_group_plus_keeps_its_fixed_backend_with_no_choice() {
+fn the_sidebar_row_opens_the_same_dialog() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::new(TABLET);
     h.serve_all_backends();
 
-    h.tap_label(FIXED_NEW);
-    h.wait_for("Create");
-
-    assert!(!h.shown(PICK_SUBMIT));
-    assert_eq!(h.counts(), [0, 0, 0, 0], "no backend segments");
+    h.open_pick(|h| h.tap_label(SIDEBAR_NEW));
+    assert_choice_offers_creatable(&h);
 }
 
 #[test]
@@ -400,7 +395,7 @@ fn read_only_shows_neither_entry() {
     h.make_read_only();
 
     assert!(!h.shown(MAP_NEW));
-    assert!(!h.shown(FIXED_NEW));
+    assert!(!h.shown(SIDEBAR_NEW));
     h.tap_label(SERVER_MENU);
     h.wait_for("Lock keyring");
     assert!(!h.shown(MENU_NEW));
@@ -412,36 +407,13 @@ fn view_only_attach_needs_the_capability() {
     let _ambient = setup();
     let mut h = Harness::new(TABLET);
 
-    h.tap_label(OPS_ACTIONS);
-    h.wait_for("Info");
-    assert!(!h.shown(MENU_VIEW_ONLY));
-    h.state.overlays.pop();
-    h.settle();
-
     WorkbenchUi::ensure()
         .inspected
         .set(Some("tmux:ops".to_string()));
     WorkbenchUi::ensure().inspector_open.set(true);
     h.settle();
+    h.wait_for("clients \u{b7} 1");
     assert!(!h.shown(VIEW_ONLY_LABEL));
-}
-
-#[test]
-fn the_row_menu_attaches_view_only_and_the_status_line_says_so() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::new(TABLET);
-    h.allow_view_only();
-
-    h.tap_label(OPS_ACTIONS);
-    h.wait_for(MENU_VIEW_ONLY);
-    h.choose(1);
-
-    h.lands_on("tmux:ops");
-    let controller = debug_controller().expect("a terminal");
-    assert!(controller.is_view_only(), "the attach asks for a watcher");
-    h.wait_for("VIEW ONLY");
-    assert!(!h.shown("RW"));
 }
 
 #[test]
@@ -462,6 +434,7 @@ fn the_inspector_attaches_view_only() {
     h.lands_on("tmux:ops");
     assert!(debug_controller().is_some_and(|c| c.is_view_only()));
     h.wait_for("VIEW ONLY");
+    assert!(!h.shown("RW"));
 }
 
 #[test]

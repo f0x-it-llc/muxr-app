@@ -1,4 +1,4 @@
-//! The workbench frame `shell_page` mounts on a tablet: a strip and a navigator column beside a
+//! The workbench frame `shell_page` mounts on a tablet: a strip and the sidebar column beside a
 //! stage hosting the inner navigator, whose pages read the stage's own size. Which columns show
 //! follows the rail state for the window's orientation, read at layout, not at build.
 
@@ -12,9 +12,10 @@ use frust::authoring::{
     rebuild_child, route_event_single, teardown_child,
 };
 use frust::{
-    Component, CrossAxisAlignment, Get, GetUntracked, NavigatorController, Owner, RwSignal, Set,
-    SizedBox, WindowInsets, WindowMetrics, any, column, component, container, navigator,
-    provide_context, row, safe_area, scroll_view, semantics, shortcuts, spawn_local, stack,
+    AnyView, Component, CrossAxisAlignment, Get, GetUntracked, NavigatorController, Owner,
+    RwSignal, Set, SizedBox, WindowInsets, WindowMetrics, any, column, component, container,
+    navigator, provide_context, row, safe_area, scroll_view, semantics, shortcuts, spawn_local,
+    stack,
 };
 
 use crate::AppState;
@@ -49,56 +50,54 @@ use super::inspector::{InspectorEnv, InspectorFeed, InspectorSync, dock, inspect
 use super::map::view::HEADER_HEIGHT as MAP_HEADER_HEIGHT;
 use super::mode::{StageMode, mode_of};
 use super::navigator::source::NavigatorSource;
-use super::navigator::view::navigator_view;
 use super::needs_you::{band_reserve, needs_you_host};
 use super::presentation::workbench_prefs_handle;
 use super::rail::{
     self, OverlayEnv, animated_column, back_host, overlay_frame, rail_column, with_exit_row,
 };
-use super::sidebar::view::live_actions;
+use super::sidebar::model::SidebarModel;
+use super::sidebar::view::{SidebarActions, live_actions, live_model, sidebar, sidebar_pending};
 use super::stage::{OpenAnchored, StageEnv, bars, server_facts, session_chrome};
 use super::state::{
-    NAVIGATOR_WIDTH, Reveal, STRIP_WIDTH, corner_clearance, effective_rail, empty_stage_rail,
-    navigator_width, rail_for_mode, reveal_for, shown_rail, stage_insets, stage_metrics,
-    strip_width, without_bars,
+    Reveal, SIDEBAR_WIDTH, STRIP_WIDTH, corner_clearance, effective_rail, empty_stage_rail,
+    rail_for_mode, reveal_for, shown_rail, sidebar_width, stage_insets, stage_metrics, strip_width,
+    without_bars,
 };
 use super::strip::strip_view;
 use super::switcher::view::{PaletteSync, palette_host};
 
 pub const STRIP_LABEL: &str = "Servers and modes";
-pub const NAVIGATOR_LABEL: &str = "Navigator";
+pub const SIDEBAR_LABEL: &str = "Sidebar";
 
 /// What the commands that open a later surface ask for. The palette renders from `palette_open`;
-/// the sessions filter and the inspector read the rest when they land.
+/// the inspector reads the rest.
 #[derive(Clone, Copy)]
 pub struct WorkbenchUi {
     pub palette_open: RwSignal<bool>,
-    /// Bumped by each request, so a repeat request is seen.
-    pub filter_focus_requests: RwSignal<u64>,
     pub inspector_open: RwSignal<bool>,
     /// The panel is docked over the frame's trailing edge, not closed or a side sheet: the map
     /// keeps that width clear.
     pub inspector_docked: RwSignal<bool>,
-    /// The session the navigator's Info chose for the inspector; `None` follows the attached one.
+    /// The session a sidebar row chose for the inspector; `None` follows the attached one.
     pub inspected: RwSignal<Option<String>>,
     /// The attaches the server last listed, with the session they belong to.
     pub inspector_clients: RwSignal<Option<(String, Vec<SessionClient>)>>,
     /// Set once a workbench chord has fired: evidence of a hardware keyboard, which nothing else
     /// reports, so the status line's shortcut hint waits for it.
     pub chord_fired: RwSignal<bool>,
-    /// Bumped once each time the mounted terminal loses its pane: the navigator opens on that
-    /// session's tabs to pick another.
+    /// Bumped once each time the mounted terminal loses its pane: the sidebar comes out to pick
+    /// another.
     pub reveal_navigator_requests: RwSignal<u64>,
     pane_gone_seen: RwSignal<bool>,
     /// The rail's overlay form (the peek, or the drawer on the Collapsed band) is open.
     pub overlay_open: RwSignal<bool>,
     /// While a finger drags the overlay, how far out it is, `0.0..=1.0`.
     pub overlay_progress: RwSignal<Option<f64>>,
-    /// A Strip rail shows its navigator too, without being the remembered state.
+    /// A Strip rail shows its sidebar too, without being the remembered state.
     pub rail_revealed: RwSignal<bool>,
-    /// The stage mode the navigator was revealed in: another mode drops the reveal.
+    /// The stage mode the sidebar was revealed in: another mode drops the reveal.
     revealed_in: RwSignal<Option<StageMode>>,
-    /// The rail was changed on the empty stage, which until then lays out its navigator.
+    /// The rail was changed on the empty stage, which until then lays out its sidebar.
     pub empty_stage_folded: RwSignal<bool>,
     /// The terminal location the stage last showed, and the server it belongs to, so Sessions
     /// can go back to it once the stage has left it.
@@ -144,7 +143,6 @@ impl WorkbenchUi {
             }
             let ui = in_root_owner(|| WorkbenchUi {
                 palette_open: RwSignal::new(false),
-                filter_focus_requests: RwSignal::new(0),
                 inspector_open: RwSignal::new(false),
                 inspector_docked: RwSignal::new(false),
                 inspected: RwSignal::new(None),
@@ -424,6 +422,17 @@ fn needs_you_popover(
     })
 }
 
+/// The sidebar over the frame's source, or its loading form while no server is known.
+fn sidebar_column(
+    model: Option<&SidebarModel>,
+    actions: &SidebarActions<AppState>,
+) -> AnyView<AppState> {
+    match model {
+        Some(model) => any(sidebar(model, actions)),
+        None => any(sidebar_pending(actions)),
+    }
+}
+
 /// No app bar, FAB or card-switcher stage: the frame replaces all three.
 pub(crate) fn workbench_page(
     inner: &NavigatorController<AppState>,
@@ -613,6 +622,8 @@ pub(crate) fn workbench_page(
         },
     };
     let panel_source = Rc::clone(&source);
+    let model = live_model(&source);
+    let actions = live_actions(nav, inner, &source);
     let columns = safe_area(
         row()
             .child(animated_column(
@@ -624,9 +635,9 @@ pub(crate) fn workbench_page(
                 &orientation,
             ))
             .child(animated_column(
-                semantics(navigator_view(nav, inner, &source)).label(NAVIGATOR_LABEL),
-                f64::from(NAVIGATOR_WIDTH),
-                navigator_width(rails[index]),
+                semantics(sidebar_column(model.as_ref(), &actions)).label(SIDEBAR_LABEL),
+                SIDEBAR_WIDTH,
+                sidebar_width(rails[index]),
                 false,
                 &colors,
                 &orientation,
@@ -649,8 +660,8 @@ pub(crate) fn workbench_page(
                 &orientation,
             ))
             .child(rail_column(
-                semantics(navigator_view(nav, inner, &panel_source)).label(NAVIGATOR_LABEL),
-                f64::from(NAVIGATOR_WIDTH),
+                semantics(sidebar_column(model.as_ref(), &actions)).label(SIDEBAR_LABEL),
+                SIDEBAR_WIDTH,
                 false,
                 &colors,
                 &orientation,
@@ -698,7 +709,7 @@ pub(crate) fn workbench_page(
         }))
 }
 
-/// Lends the monitor the frame's rail state and a way to ask for the navigator while the frame is
+/// Lends the monitor the frame's rail state and a way to ask for the sidebar while the frame is
 /// mounted. Zero size.
 struct StageHostSync {
     expanded: bool,
@@ -965,9 +976,9 @@ mod tests {
     }
 
     #[test]
-    fn the_navigator_column_shows_only_when_expanded() {
-        assert_eq!(navigator_width(RailState::Expanded), 272.0);
-        assert_eq!(navigator_width(RailState::Strip), 0.0);
-        assert_eq!(navigator_width(RailState::Hidden), 0.0);
+    fn the_sidebar_column_shows_only_when_expanded() {
+        assert_eq!(sidebar_width(RailState::Expanded), 248.0);
+        assert_eq!(sidebar_width(RailState::Strip), 0.0);
+        assert_eq!(sidebar_width(RailState::Hidden), 0.0);
     }
 }

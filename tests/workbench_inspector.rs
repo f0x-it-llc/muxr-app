@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers};
-use frust::{AnyView, Component, GetUntracked, PopResult, Set, Update};
-use frust_core::{RenderRoot, WindowInsets, WindowMetrics};
+use frust::{AnyView, Component, GetUntracked, Update};
+use frust_core::{PointerButton, PointerPhase, RenderRoot, WindowInsets, WindowMetrics};
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
 use kurbo::Size;
@@ -15,9 +15,7 @@ use kurbo::Size;
 use muxr::connection::{
     CAP_SESSION_CLIENTS, ConnectTarget, TrustMode, expect_connection_controller,
 };
-use muxr::features::sessions::data::repositories::mock_sessions_repository::{
-    SEEDED_HERDR_ID, SEEDED_TMUX_ID,
-};
+use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_TMUX_ID;
 use muxr::features::sessions::di::expect_mock_sessions_repository;
 use muxr::features::sessions::domain::entities::SessionClient;
 use muxr::features::terminal::di::TerminalCommand;
@@ -34,7 +32,7 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, SETTLE_MS, frame_at_sized, metrics_at, ms, node_centers_by_label, node_labels,
-    node_values, reprovide_metrics, serial, set_workbench, setup, tap,
+    node_values, pointer, reprovide_metrics, serial, set_workbench, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
@@ -43,8 +41,7 @@ const NARROW_TABLET: Size = Size::new(700.0, 900.0);
 const PHONE: Size = Size::new(390.0, 844.0);
 const DEADLINE: Duration = Duration::from_secs(5);
 const TERMINAL_AT: &str = "/terminal?session=zellij:dev&tab=2&pane=31";
-const OPS_ACTIONS: &str = "ops actions";
-const INFO: &str = "Info";
+const OPS_ROW: &str = "ops";
 const PHONE_SHEET_ONLY: &str = "LAYOUT";
 
 fn mock_target() -> ConnectTarget {
@@ -222,12 +219,20 @@ impl Harness {
         self.pump_for(Duration::from_millis(100));
     }
 
-    /// The navigator's Info on a session row.
-    fn info_on(&mut self, actions: &str) {
-        self.tap_label(actions);
-        self.wait_for(INFO);
-        // A menu item has no bounds of its own to tap, so its choice is made as its page pops.
-        self.state.overlays.pop_with_result(PopResult::of(0usize));
+    /// A secondary click on a sidebar session row, which opens that session's info.
+    fn info_on(&mut self, row: &str) {
+        let at = *node_centers_by_label(&self.root, row)
+            .first()
+            .unwrap_or_else(|| panic!("no row {row:?}: {:?}", node_labels(&self.root)));
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let mut event = pointer(phase, at);
+            if let InputEvent::Pointer(click) = &mut event {
+                click.button = PointerButton::Secondary;
+            }
+            self.root.event(&mut self.state, &event);
+        }
+        self.settle();
+        self.pump_for(Duration::from_millis(100));
         self.pump_until("the inspector", |_| open());
     }
 
@@ -350,7 +355,7 @@ fn a_grid_cell_of_another_session_attaches_at_that_pane() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
-    h.info_on(OPS_ACTIONS);
+    h.info_on(OPS_ROW);
 
     h.tap_label("Pane ed@ops:~");
 
@@ -375,13 +380,13 @@ fn the_focused_panes_cell_leaves_the_attach_as_it_is() {
 }
 
 #[test]
-fn the_navigator_rows_info_opens_the_inspector_on_that_session() {
+fn a_sidebar_rows_info_opens_the_inspector_on_that_session() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
     assert!(!h.shown("Pane htop"), "ops's grid is not shown yet");
 
-    h.info_on(OPS_ACTIONS);
+    h.info_on(OPS_ROW);
 
     assert!(open());
     assert!(h.shown(INSPECTOR_LABEL));
@@ -397,12 +402,7 @@ fn agent_rows_show_by_label_for_a_session_that_reports_them() {
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
 
-    // The herdr row's trailing agent pills push its menu button to the column's clipped edge, so
-    // the choice Info makes is made directly; the menu itself is covered by the ops rows.
-    let ui = WorkbenchUi::ensure();
-    ui.inspected.set(Some(SEEDED_HERDR_ID.to_string()));
-    ui.inspector_open.set(true);
-    h.pump_for(Duration::from_millis(200));
+    h.info_on("herdr");
 
     h.wait_for("agents \u{b7} 4");
     h.wait_for("reviewer");
@@ -423,7 +423,7 @@ fn clients_list_with_the_capability_and_count_alone_without() {
         vec![client(false, true, 200), client(true, false, 100)],
     );
 
-    h.info_on(OPS_ACTIONS);
+    h.info_on(OPS_ROW);
     assert!(h.shown("clients \u{b7} 1"), "the count the poll carries");
     h.pump_for(Duration::from_millis(300));
     assert!(!h.shown("this device"), "no rows without the capability");
@@ -438,7 +438,7 @@ fn kill_opens_the_confirm_and_confirming_kills_the_session() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
-    h.info_on(OPS_ACTIONS);
+    h.info_on(OPS_ROW);
     assert!(h.shown(RENAME_LABEL));
 
     h.tap_label(KILL_LABEL);
@@ -457,7 +457,7 @@ fn read_only_hides_rename_and_kill() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
-    h.info_on(OPS_ACTIONS);
+    h.info_on(OPS_ROW);
     assert!(h.shown(KILL_LABEL));
 
     expect_connection_controller().server_info.update(|info| {
@@ -482,7 +482,7 @@ fn detach_shows_for_the_attached_session_only() {
     h.chord_inspector();
     assert!(h.shown(DETACH_LABEL), "the attached session");
 
-    h.info_on(OPS_ACTIONS);
+    h.info_on(OPS_ROW);
     assert!(!h.shown(DETACH_LABEL), "another session");
 }
 

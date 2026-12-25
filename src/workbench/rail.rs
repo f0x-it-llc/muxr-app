@@ -97,7 +97,7 @@ pub struct OverlayEnv<'a> {
     pub colors: &'a Palette,
 }
 
-/// The panel's foot while immersive: the strip and navigator above, an "Exit immersive" row
+/// The panel's foot while immersive: the strip and sidebar above, an "Exit immersive" row
 /// below. The press runs the command the palette runs, then closes the overlay.
 pub fn with_exit_row<P: View<AppState>>(
     panel: P,

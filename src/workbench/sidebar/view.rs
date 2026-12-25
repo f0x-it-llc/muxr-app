@@ -13,7 +13,7 @@ use frust::authoring::{
 use frust::icons::{ADD, SETTINGS};
 use frust::{
     AnyView, CrossAxisAlignment, EdgeInsets, GestureDetector, Get, GetUntracked, IconSource,
-    MainAxisAlignment, NavigatorController, Padding, SizedBox, View, any, colored_box, column,
+    MainAxisAlignment, NavigatorController, Padding, Set, SizedBox, View, any, colored_box, column,
     container, icon, row, scroll_view, semantics, text,
 };
 
@@ -38,8 +38,9 @@ use crate::ui::notice::{NoticeSpec, NoticeTone, notice};
 use crate::ui::paint::RADIUS_FULL;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
-use crate::workbench::mode::StageMode;
+use crate::workbench::mode::{StageMode, mode_of};
 use crate::workbench::navigator::source::NavigatorSource;
+use crate::workbench::shell::WorkbenchUi;
 use crate::workbench::strip::{open_mode, open_server_menu};
 
 use super::model::{
@@ -140,17 +141,6 @@ pub fn sidebar<S: 'static>(
             .on_press(move |state: &mut S| on_new(state))));
     }
 
-    let on_settings = Rc::clone(&actions.open_settings);
-    let settings = list_row(SETTINGS_LABEL)
-        .leading(icon(SETTINGS).size(GEAR_SIZE).color(colors.fg_muted))
-        .height(ROW_HEIGHT)
-        .title_size(TITLE_SIZE)
-        .on_press(move |state: &mut S| on_settings(state));
-    let foot = column::<S>()
-        .child(SizedBox::<S>(None, Some(HAIRLINE)).child(colored_box::<S>().fill(colors.hairline)))
-        .child(Padding(EdgeInsets::all(spacing::SM), settings))
-        .cross_axis(CrossAxisAlignment::Stretch);
-
     let body = column::<S>()
         .child(server_row(model, actions, server_anchor, &colors))
         .flex(
@@ -163,9 +153,39 @@ pub fn sidebar<S: 'static>(
                     .cross_axis(CrossAxisAlignment::Stretch),
             )),
         )
-        .child(foot)
+        .child(foot(actions, &colors))
         .cross_axis(CrossAxisAlignment::Stretch);
     SizedBox::<S>(Some(SIDEBAR_WIDTH), None).child(container(body).fill(colors.surface))
+}
+
+/// The column before a server is known: the list still loading above the Settings foot.
+pub fn sidebar_pending<S: 'static>(actions: &SidebarActions<S>) -> impl View<S> + use<S> {
+    let colors = Palette::from_theme(&active_theme());
+    let list = column::<S>()
+        .child(section_header(&colors))
+        .child(empty_line(false, &colors))
+        .cross_axis(CrossAxisAlignment::Stretch);
+    let body = column::<S>()
+        .flex(
+            1,
+            Padding(EdgeInsets::symmetric(spacing::SM, spacing::XS), list),
+        )
+        .child(foot(actions, &colors))
+        .cross_axis(CrossAxisAlignment::Stretch);
+    SizedBox::<S>(Some(SIDEBAR_WIDTH), None).child(container(body).fill(colors.surface))
+}
+
+fn foot<S: 'static>(actions: &SidebarActions<S>, colors: &Palette) -> impl View<S> + use<S> {
+    let on_settings = Rc::clone(&actions.open_settings);
+    let settings = list_row(SETTINGS_LABEL)
+        .leading(icon(SETTINGS).size(GEAR_SIZE).color(colors.fg_muted))
+        .height(ROW_HEIGHT)
+        .title_size(TITLE_SIZE)
+        .on_press(move |state: &mut S| on_settings(state));
+    column::<S>()
+        .child(SizedBox::<S>(None, Some(HAIRLINE)).child(colored_box::<S>().fill(colors.hairline)))
+        .child(Padding(EdgeInsets::all(spacing::SM), settings))
+        .cross_axis(CrossAxisAlignment::Stretch)
 }
 
 fn bottom(gap: f64) -> EdgeInsets {
@@ -504,7 +524,8 @@ pub fn live_actions(
         connection,
     } = source.sessions();
     let actions = NavigatorActions::new(inner, controller);
-    let (info, attach, create) = (actions.clone(), actions.clone(), actions);
+    let (attach, create) = (actions.clone(), actions);
+    let (attach_nav, attach_source) = (nav.clone(), Rc::clone(source));
     let (menu_nav, settings_nav, monitor_nav, agent_nav, switch_nav) = (
         nav.clone(),
         nav.clone(),
@@ -512,16 +533,24 @@ pub fn live_actions(
         nav.clone(),
         nav.clone(),
     );
-    let (info_link, agent_link) = (connection.clone(), connection);
+    let agent_link = connection;
     let switcher = expect_servers_controller();
     SidebarActions {
         open_server_menu: Rc::new(move |state: &mut AppState, _| {
             open_server_menu(state, &menu_nav)
         }),
-        open_session_info: Rc::new(move |state: &mut AppState, _, id: &str| {
-            info.open_info_sheet(state, id, info_link.is_read_only.get_untracked());
+        open_session_info: Rc::new(|_: &mut AppState, _, id: &str| open_inspector(id)),
+        attach: Rc::new(move |state: &mut AppState, id: &str| {
+            // The session already on the stage is where the press would lead.
+            let on_stage = mode_of(&attach_nav.route_observer().path()) == Some(StageMode::Session)
+                && attach_source
+                    .attached
+                    .get_untracked()
+                    .is_some_and(|view| view.session_id == id);
+            if !on_stage {
+                attach.attach(state, id);
+            }
         }),
-        attach: Rc::new(move |state: &mut AppState, id: &str| attach.attach(state, id)),
         open_new_session: Rc::new(move |state: &mut AppState| {
             create.open_new_session_dialog(state)
         }),
@@ -543,6 +572,13 @@ pub fn live_actions(
             switcher.select_endpoint(endpoint.to_string(), &gate);
         }),
     }
+}
+
+/// The sidebar lives in the workbench frame, where a session's info docks as the inspector.
+fn open_inspector(id: &str) {
+    let ui = WorkbenchUi::ensure();
+    ui.inspected.set(Some(id.to_string()));
+    ui.inspector_open.set(true);
 }
 
 /// The waiting pane: focused in place when its session is already attached, else opened.

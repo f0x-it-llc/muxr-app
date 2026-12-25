@@ -362,7 +362,7 @@ impl Runner {
         }
         match id {
             CommandId::GoToAnything => self.ui.palette_open.set(true),
-            CommandId::FilterSessions => self.ui.filter_focus_requests.update(|n| *n += 1),
+            CommandId::FilterSessions => self.ui.palette_open.set(true),
             CommandId::Inspector => self.ui.inspector_open.update(|open| *open = !*open),
             CommandId::ToggleNavigator if self.band.get() == WidthBand::Collapsed => {
                 self.ui.toggle_overlay();
