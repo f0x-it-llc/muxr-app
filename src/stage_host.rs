@@ -1,4 +1,4 @@
-//! What a mounted workbench frame lends its stage pages: whether the navigator is out, and a way
+//! What a mounted workbench frame lends its stage pages: whether the sidebar is docked, and a way
 //! to show or hide it.
 
 use std::cell::RefCell;
@@ -13,13 +13,13 @@ thread_local! {
 
 static NEXT_HOST_ID: AtomicU64 = AtomicU64::new(1);
 
-pub const SHOW_NAVIGATOR: &str = "Show navigator";
-pub const HIDE_NAVIGATOR: &str = "Hide navigator";
+pub const SHOW_SIDEBAR: &str = "Show sidebar";
+pub const HIDE_SIDEBAR: &str = "Hide sidebar";
 
 #[derive(Clone)]
 pub struct StageHost {
     id: u64,
-    pub expanded: RwSignal<bool>,
+    pub docked: RwSignal<bool>,
     pub reveal: Rc<dyn Fn()>,
     pub hide: Rc<dyn Fn()>,
 }
@@ -39,7 +39,7 @@ impl Drop for StageHostGuard {
 }
 
 pub fn register_stage_host(
-    expanded: RwSignal<bool>,
+    docked: RwSignal<bool>,
     reveal: Rc<dyn Fn()>,
     hide: Rc<dyn Fn()>,
 ) -> StageHostGuard {
@@ -47,7 +47,7 @@ pub fn register_stage_host(
     STAGE_HOST.with(|cell| {
         *cell.borrow_mut() = Some(StageHost {
             id,
-            expanded,
+            docked,
             reveal,
             hide,
         });
@@ -59,7 +59,7 @@ pub fn stage_host() -> Option<StageHost> {
     STAGE_HOST.with(|cell| cell.borrow().clone())
 }
 
-/// The stage header's navigator button: it shows the column, or hides the one it showed.
+/// The stage header's sidebar button.
 #[derive(Clone)]
 pub struct NavigatorToggle {
     pub shown: bool,
@@ -69,9 +69,9 @@ pub struct NavigatorToggle {
 impl NavigatorToggle {
     pub fn label(&self) -> &'static str {
         if self.shown {
-            HIDE_NAVIGATOR
+            HIDE_SIDEBAR
         } else {
-            SHOW_NAVIGATOR
+            SHOW_SIDEBAR
         }
     }
 }
@@ -79,7 +79,7 @@ impl NavigatorToggle {
 /// Tracked: `None` while no frame is mounted.
 pub fn navigator_toggle() -> Option<NavigatorToggle> {
     stage_host().map(|host| {
-        let shown = host.rail_expanded();
+        let shown = host.sidebar_docked();
         NavigatorToggle {
             shown,
             press: if shown { host.hide } else { host.reveal },
@@ -89,7 +89,7 @@ pub fn navigator_toggle() -> Option<NavigatorToggle> {
 
 impl StageHost {
     /// Tracked: false once the frame has gone.
-    pub fn rail_expanded(&self) -> bool {
-        self.expanded.try_get().unwrap_or(false)
+    pub fn sidebar_docked(&self) -> bool {
+        self.docked.try_get().unwrap_or(false)
     }
 }

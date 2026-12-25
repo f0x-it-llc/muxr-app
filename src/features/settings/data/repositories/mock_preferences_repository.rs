@@ -261,7 +261,7 @@ mod tests {
         let repo = MockPreferencesRepository::seeded();
         let next = WorkbenchPrefs {
             enabled: true,
-            rail: RailMemory::new(RailState::Strip, RailState::Expanded),
+            rail: RailMemory::new(RailState::Hidden, RailState::Shown),
             ..WorkbenchPrefs::default()
         };
 

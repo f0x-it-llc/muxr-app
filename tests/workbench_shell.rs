@@ -24,7 +24,7 @@ use muxr::features::sessions::presentation::pages::{
     rain_overlay_builds_for_tests, set_loading_rain_for_tests,
 };
 use muxr::features::settings::domain::entities::WorkbenchPrefs;
-use muxr::features::settings::domain::entities::{Orientation, RailMemory, RailState};
+use muxr::features::settings::domain::entities::{RailMemory, RailState};
 use muxr::routes::app_nav;
 use muxr::workbench::presentation::workbench_prefs_handle;
 use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
@@ -412,21 +412,19 @@ fn navigating_the_stage_keeps_the_sidebar_and_never_touches_the_outer_navigator(
 }
 
 #[test]
-fn a_strip_or_hidden_rail_lays_out_the_stage_alone_with_the_drawer_available() {
+fn a_hidden_rail_lays_out_the_stage_alone_with_the_drawer_available() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
-    for rail in [RailState::Strip, RailState::Hidden] {
-        rails(rail, rail);
-        h.park();
-        assert_eq!(h.column(), None, "{rail:?}: {:?}", h.labels());
-        assert!(h.stage_spans_window(), "{rail:?}");
-        WorkbenchUi::ensure().open_overlay();
-        assert!(h.overlay_open(), "{rail:?}");
-        assert_workbench(&h);
-        WorkbenchUi::ensure().close_overlay();
-        assert!(!h.overlay_open());
-    }
+    rails(RailState::Hidden, RailState::Hidden);
+    h.park();
+    assert_eq!(h.column(), None, "{:?}", h.labels());
+    assert!(h.stage_spans_window());
+    WorkbenchUi::ensure().open_overlay();
+    assert!(h.overlay_open());
+    assert_workbench(&h);
+    WorkbenchUi::ensure().close_overlay();
+    assert!(!h.overlay_open());
 }
 
 #[test]
@@ -450,24 +448,27 @@ fn the_sidebar_starts_below_the_top_leading_window_control() {
 }
 
 #[test]
-fn a_full_band_portrait_window_follows_the_portrait_rail() {
+fn a_full_band_portrait_window_starts_with_the_stage_alone_and_a_drawer_over_it() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LARGE_PORTRAIT, true);
     assert_frameless(&h);
     assert_eq!(h.column(), None, "portrait starts hidden");
 
-    workbench_prefs_handle().publish(WorkbenchPrefs {
-        enabled: true,
-        rail: RailMemory::new(RailState::Expanded, RailState::Strip),
-        ..WorkbenchPrefs::default()
-    });
+    // A shown portrait memory docks nothing either.
+    rails(RailState::Shown, RailState::Shown);
     h.park();
     assert!(!h.has_label(SIDEBAR_LABEL), "{:?}", h.labels());
 
-    rails(RailState::Strip, RailState::Expanded);
-    h.park();
-    assert_workbench(&h);
+    WorkbenchUi::ensure().open_overlay();
+    assert!(h.overlay_open());
+    assert!(h.has_label(SIDEBAR_LABEL), "{:?}", h.labels());
+    assert!(h.stage_spans_window(), "the drawer lies over the stage");
+
+    h.event(PointerPhase::Down, Point::new(900.0, 600.0));
+    h.event(PointerPhase::Up, Point::new(900.0, 600.0));
+    assert!(!h.overlay_open(), "a tap outside closes it");
+    assert!(!h.has_label(SIDEBAR_LABEL));
 }
 
 #[test]
@@ -565,7 +566,7 @@ fn the_sidebar_glides_to_its_width_and_a_reduced_motion_theme_snaps() {
     }
     assert_eq!(h.width(), 248.0);
 
-    rails(RailState::Strip, RailState::Hidden);
+    rails(RailState::Hidden, RailState::Hidden);
     let mut seen = Vec::new();
     for _ in 0..90 {
         seen.push(h.width());
@@ -576,7 +577,7 @@ fn the_sidebar_glides_to_its_width_and_a_reduced_motion_theme_snaps() {
     );
     assert_eq!(h.width(), 0.0, "and landed");
 
-    rails(RailState::Expanded, RailState::Hidden);
+    rails(RailState::Shown, RailState::Hidden);
     for _ in 0..90 {
         h.timed_frame();
     }
@@ -591,51 +592,43 @@ fn the_sidebar_glides_to_its_width_and_a_reduced_motion_theme_snaps() {
 }
 
 #[test]
-fn the_tab_bar_rail_button_acts_on_the_portrait_rail_in_portrait() {
+fn the_tab_bar_button_works_the_drawer_in_portrait_and_writes_nothing() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LARGE_PORTRAIT, true);
-    rails(RailState::Strip, RailState::Hidden);
-    h.park();
     h.attach_terminal();
+    // The terminal route's own change closes any drawer; let that land before the press.
+    h.pump_for(Duration::from_millis(400));
+    let remembered = workbench_prefs_handle().get_untracked();
 
     h.tap_label("Show sidebar");
-    let memory = workbench_prefs_handle().get_untracked().rail;
-    assert_eq!(memory.get(Orientation::Portrait), RailState::Expanded);
-    assert_eq!(memory.get(Orientation::Landscape), RailState::Strip);
-
-    h.tap_label("Hide sidebar");
-    let memory = workbench_prefs_handle().get_untracked().rail;
-    assert_eq!(memory.get(Orientation::Portrait), RailState::Strip);
-    assert_eq!(memory.get(Orientation::Landscape), RailState::Strip);
+    assert!(h.overlay_open());
+    assert!(h.has_label(SIDEBAR_LABEL));
+    assert_eq!(workbench_prefs_handle().get_untracked(), remembered);
 }
 
 #[test]
-fn rotation_restores_the_remembered_state_of_each_orientation() {
+fn rotation_docks_the_sidebar_in_landscape_only() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
-    rails(RailState::Strip, RailState::Expanded);
     h.attach_terminal();
-    assert!(!h.has_label(SIDEBAR_LABEL));
+    assert!(h.has_label(SIDEBAR_LABEL));
 
     h.resize(LARGE_PORTRAIT);
     h.park();
-    assert!(h.has_label(SIDEBAR_LABEL));
+    assert!(!h.has_label(SIDEBAR_LABEL));
 
     h.resize(LANDSCAPE);
     h.park();
-    assert!(!h.has_label(SIDEBAR_LABEL));
+    assert!(h.has_label(SIDEBAR_LABEL));
 
+    rails(RailState::Hidden, RailState::Hidden);
     h.resize(LARGE_PORTRAIT);
     h.park();
-    h.push("/sessions");
+    h.resize(LANDSCAPE);
     h.park();
-    assert!(
-        h.has_label(SIDEBAR_LABEL),
-        "the map keeps the remembered Expanded portrait rail: {:?}",
-        h.labels()
-    );
+    assert!(!h.has_label(SIDEBAR_LABEL), "hidden is remembered");
 }
 
 #[test]
@@ -751,21 +744,24 @@ fn the_drawer_starts_below_the_status_bar_and_fills_the_band_above() {
 }
 
 #[test]
-fn a_reveal_request_shows_the_sidebar_without_writing_the_remembered_state() {
+fn a_reveal_request_opens_the_drawer_without_writing_the_remembered_state() {
     let _g = serial();
     let _ambient = setup();
     let ui = WorkbenchUi::ensure();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
-    rails(RailState::Strip, RailState::Hidden);
+    rails(RailState::Hidden, RailState::Hidden);
     h.park();
     assert!(!h.has_label(SIDEBAR_LABEL));
     let remembered = workbench_prefs_handle().get_untracked();
 
     ui.reveal_navigator_requests.update(|n| *n += 1);
     h.settle_tasks();
+    assert!(ui.overlay_open.get_untracked());
     assert!(h.has_label(SIDEBAR_LABEL), "{:?}", h.labels());
     assert_eq!(workbench_prefs_handle().get_untracked(), remembered);
 
+    ui.close_overlay();
+    h.park();
     let mut h = Harness::on_sessions(PORTRAIT, true);
     assert!(!h.has_label(SIDEBAR_LABEL));
     let remembered = workbench_prefs_handle().get_untracked();

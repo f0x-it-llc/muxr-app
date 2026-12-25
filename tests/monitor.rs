@@ -46,8 +46,8 @@ use muxr::features::monitor::presentation::widgets::{
     sent_toast, signal_label, sort_chip,
 };
 use muxr::features::monitor::presentation::widgets::{
-    COMMAND_HIDDEN, HIDE_NAVIGATOR, MORE_SIGNALS, OTHER_SIGNALS_LINK, PANEL_CLOSE, PANEL_LABEL,
-    PAUSE_BUTTON, RESUME_BUTTON, SEND_A_SIGNAL, SHOW_NAVIGATOR, STAGE_TITLE,
+    COMMAND_HIDDEN, HIDE_SIDEBAR, MORE_SIGNALS, OTHER_SIGNALS_LINK, PANEL_CLOSE, PANEL_LABEL,
+    PAUSE_BUTTON, RESUME_BUTTON, SEND_A_SIGNAL, SHOW_SIDEBAR, STAGE_TITLE,
 };
 use muxr::features::monitor::presentation::widgets::{
     CPU_HEADING, DETAILS, MEM_HEADING, PID_HEADING, PROCESS_HEADING, SELECTED, USER_HEADING,
@@ -2732,24 +2732,24 @@ fn the_navigator_button_folds_a_docked_sidebar_and_brings_it_back() {
         stage_host().is_some(),
         "the frame lends the monitor its host"
     );
-    h.until("the hide button", |h| h.shows(HIDE_NAVIGATOR));
+    h.until("the hide button", |h| h.shows(HIDE_SIDEBAR));
     assert!(
-        stage_host().is_some_and(|host| host.rail_expanded()),
+        stage_host().is_some_and(|host| host.sidebar_docked()),
         "the monitor keeps the docked sidebar: {:?}",
         h.texts()
     );
 
-    h.tap(HIDE_NAVIGATOR);
-    h.until("the sidebar folded", |h| h.shows(SHOW_NAVIGATOR));
+    h.tap(HIDE_SIDEBAR);
+    h.until("the sidebar folded", |h| h.shows(SHOW_SIDEBAR));
     assert!(
-        stage_host().is_some_and(|host| !host.rail_expanded()),
+        stage_host().is_some_and(|host| !host.sidebar_docked()),
         "the stage alone"
     );
 
-    h.tap(SHOW_NAVIGATOR);
-    h.until("the sidebar back", |h| h.shows(HIDE_NAVIGATOR));
+    h.tap(SHOW_SIDEBAR);
+    h.until("the sidebar back", |h| h.shows(HIDE_SIDEBAR));
     assert!(
-        stage_host().is_some_and(|host| host.rail_expanded()),
+        stage_host().is_some_and(|host| host.sidebar_docked()),
         "the frame docks the sidebar again"
     );
 }

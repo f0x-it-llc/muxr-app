@@ -33,7 +33,7 @@ use super::process_table::{StageTable, StageTableTaps, stage_table};
 use super::processes::FILTER_PLACEHOLDER;
 
 pub const HEADER_HEIGHT: f64 = 52.0;
-pub use crate::stage_host::{HIDE_NAVIGATOR, SHOW_NAVIGATOR};
+pub use crate::stage_host::{HIDE_SIDEBAR, SHOW_SIDEBAR};
 pub const STAGE_TITLE: &str = "monitor";
 /// The header's title while the cpu detail is on the stage.
 pub const STAGE_CPU_TITLE: &str = "monitor \u{b7} cpu";

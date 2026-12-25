@@ -1,7 +1,7 @@
 //! The live workbench preference the shell and app settings share: loaded once per preferences
 //! store, the default until that load lands, and republished by whoever saves a change.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use clean_signals::{NoParams, UseCase};
@@ -9,7 +9,7 @@ use frust::{Get, GetUntracked, Owner, RwSignal, Set, spawn_local};
 
 use crate::features::settings::di::{SharedPreferencesRepository, expect_preferences_repository};
 use crate::features::settings::domain::entities::WorkbenchPrefs;
-use crate::features::settings::domain::use_cases::LoadPreferences;
+use crate::features::settings::domain::use_cases::{LoadPreferences, UpdateWorkbenchPrefs};
 
 #[derive(Clone, Copy)]
 pub struct WorkbenchPrefsHandle(RwSignal<Option<WorkbenchPrefs>>);
@@ -24,11 +24,32 @@ impl WorkbenchPrefsHandle {
         self.0.get_untracked().unwrap_or_default()
     }
 
-    /// Settles the value: a load still in flight no longer overwrites it.
+    /// Settles the value: a load or a save still in flight no longer overwrites it.
     pub fn publish(self, prefs: WorkbenchPrefs) {
+        REVISION.set(REVISION.get() + 1);
         if self.0.get_untracked() != Some(prefs) {
             self.0.set(Some(prefs));
         }
+    }
+
+    /// The workbench's one way to save the preference: it applies at once, the store catches up,
+    /// and what it answers is the live value unless something newer was published meanwhile.
+    pub fn save(self, repository: SharedPreferencesRepository, next: WorkbenchPrefs) {
+        self.publish(next);
+        let save = UpdateWorkbenchPrefs::new(repository);
+        let revision = REVISION.get();
+        spawn_local(async move {
+            save_workbench(
+                &save,
+                next,
+                revision,
+                || REVISION.get(),
+                |stored| {
+                    self.publish(stored);
+                },
+            )
+            .await;
+        });
     }
 
     fn is_live(self) -> bool {
@@ -37,6 +58,8 @@ impl WorkbenchPrefsHandle {
 }
 
 thread_local! {
+    /// Counts publishes, so a save can tell whether its answer is still the newest word.
+    static REVISION: Cell<u64> = const { Cell::new(0) };
     static STORE: RefCell<Option<(SharedPreferencesRepository, WorkbenchPrefsHandle)>> =
         const { RefCell::new(None) };
 }
@@ -86,4 +109,52 @@ fn load(repository: SharedPreferencesRepository, handle: WorkbenchPrefsHandle) {
             }
         }
     });
+}
+
+async fn save_workbench(
+    save: &UpdateWorkbenchPrefs,
+    next: WorkbenchPrefs,
+    revision: u64,
+    latest: impl FnOnce() -> u64,
+    publish: impl FnOnce(WorkbenchPrefs),
+) {
+    match save.execute(next).await {
+        Ok(stored) if latest() == revision => publish(stored),
+        Ok(_) => {}
+        Err(err) => log::warn!("workbench: the preference was not saved: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::settings::di::MockPreferencesRepository;
+    use crate::features::settings::domain::entities::{RailMemory, RailState};
+
+    #[test]
+    fn a_late_answer_to_an_older_save_never_republishes() {
+        let shared: SharedPreferencesRepository = Arc::new(MockPreferencesRepository::seeded());
+        let save = UpdateWorkbenchPrefs::new(shared);
+        let first = WorkbenchPrefs {
+            enabled: true,
+            rail: RailMemory::new(RailState::Shown, RailState::Hidden),
+            ..WorkbenchPrefs::default()
+        };
+        let second = WorkbenchPrefs {
+            enabled: true,
+            rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
+            ..WorkbenchPrefs::default()
+        };
+        let live = Cell::new(second);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a current-thread runtime");
+        runtime.block_on(async {
+            // The second change answers first; the first answers late and must not republish.
+            save_workbench(&save, second, 2, || 2, |stored| live.set(stored)).await;
+            save_workbench(&save, first, 1, || 2, |stored| live.set(stored)).await;
+        });
+        assert_eq!(live.get(), second);
+    }
 }

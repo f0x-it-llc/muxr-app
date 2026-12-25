@@ -246,7 +246,7 @@ fn row_for(tab: u32) -> String {
 fn open_pill(h: &mut Harness) {
     workbench_prefs_handle().publish(WorkbenchPrefs {
         enabled: true,
-        rail: RailMemory::new(RailState::Strip, RailState::Strip),
+        rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
         ..WorkbenchPrefs::default()
     });
     h.settle();
