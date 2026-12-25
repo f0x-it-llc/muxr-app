@@ -1177,6 +1177,7 @@ fn a_free_install_meets_the_paywall_first_and_not_now_pops_the_add_page() {
 
 const SAVED_HOST: &str = "saved.example";
 const SAVED_ENDPOINT: &str = "saved.example:50051";
+const SAVED_SERVERS_ROW: &str = "Saved servers";
 const SAVED_LABEL: &str = "Saved rig";
 const APP_SETTINGS_TITLE: &str = "app settings";
 const SAVED_TOKEN: &str = "saved-s3cr3t";
@@ -1226,6 +1227,7 @@ fn seed_saved_server(unlocked: bool) {
 }
 
 fn await_saved_row(h: &mut Harness) {
+    open_saved_servers(h);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !h.values().iter().any(|v| v == SAVED_LABEL) {
         assert!(
@@ -1236,6 +1238,22 @@ fn await_saved_row(h: &mut Harness) {
         pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 1);
     }
     h.park();
+}
+
+/// On a phone the saved servers sit one row below app settings.
+fn open_saved_servers(h: &mut Harness) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !h.values().iter().any(|v| v == SAVED_SERVERS_ROW) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "app settings never offered its saved servers row: {:?}",
+            h.values()
+        );
+        pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 1);
+    }
+    let row = value_point(h, SAVED_SERVERS_ROW);
+    tap(&mut h.root, &mut h.state, row);
+    h.settle();
 }
 
 /// Sessions, then server settings, then app settings: the stack its own link builds.
@@ -1386,7 +1404,7 @@ fn a_settings_switch_settling_after_back_lands_on_sessions_still_connected() {
     assert_ne!(connected_endpoint().as_deref(), Some(SAVED_ENDPOINT));
     press_back(&mut h);
     assert_eq!(h.overlay_depth(), REST_DEPTH, "Back took the sheet down");
-    for title in ["server settings", &server_title(HOST)] {
+    for title in [APP_SETTINGS_TITLE, "server settings", &server_title(HOST)] {
         h.tap_label(BACK);
         h.settle();
         h.park();
@@ -1555,6 +1573,7 @@ fn a_credential_less_switch_from_connects_app_settings_lands_on_sessions_of_that
     h.tap_label(APP_SETTINGS_LABEL);
     h.settle();
     h.park();
+    open_saved_servers(&mut h);
     open_sheet_of(&mut h, BARE_LABEL);
 
     h.tap_label(SWITCH_LABEL);
@@ -1621,6 +1640,13 @@ fn a_connect_from_app_settings_inside_a_sessions_shell_returns_to_app_settings()
     assert_eq!(h.depth(), 2, "only the add page came off");
     assert_titled(&h, APP_SETTINGS_TITLE);
     assert!(connected(), "…on the added server");
+    press_back(&mut h);
+    assert_titled(&h, APP_SETTINGS_TITLE);
+    assert!(
+        h.values().iter().any(|v| v == SAVED_SERVERS_ROW),
+        "Back left the saved servers for app settings itself: {:?}",
+        h.values()
+    );
     press_back(&mut h);
     assert_titled(&h, "server settings");
     assert_eq!(h.overlay_depth(), REST_DEPTH, "Back popped, asking nothing");

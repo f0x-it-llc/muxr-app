@@ -759,7 +759,7 @@ fn settings_on_a_narrow_stage_lists_its_sections() {
     let _ambient = setup();
     let h = narrow_stage_at("/settings");
     assert!(
-        h.shown("terminal & appearance") && h.shown("lock & disconnect"),
+        h.shown("terminal") && h.shown("appearance") && h.shown("lock & disconnect"),
         "the stage's section list: {:?}",
         h.labels()
     );
