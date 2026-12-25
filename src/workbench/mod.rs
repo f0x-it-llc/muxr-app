@@ -1,6 +1,6 @@
-//! The tablet workbench: a persistent rail beside a stage. `mode` and `state` are framework-free,
-//! `shell` is the frame `shell_page` mounts, and `stage` holds the session's tab bar; the other
-//! modules feed the sidebar, the switcher and the map.
+//! The tablet workbench: a sidebar beside a stage with a top bar or page bar. `mode` and `state`
+//! are framework-free, `shell` is the frame `shell_page` mounts and `stage` holds the session's
+//! bar; the other modules feed the sidebar, the switcher and the map.
 
 pub mod agents;
 pub mod commands;
