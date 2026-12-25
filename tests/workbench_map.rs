@@ -1,5 +1,6 @@
-//! The workbench map, mounted through the whole app on a tablet window over the mocks: it is what
-//! `/sessions` shows with the workbench on, and each tap on it takes the route its target names.
+//! Overview (the map), mounted through the whole app on a tablet window over the mocks: it is what
+//! `/sessions` shows with the workbench on under the page bar, and each tap on it takes the route
+//! its target names.
 
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
@@ -20,15 +21,19 @@ use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::servers::di::{expect_servers_controller, use_last_seen};
 use muxr::features::servers::domain::entities::SessionGlimpse;
+use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
 use muxr::routes::app_nav;
+use muxr::workbench::commands::{CommandId, command};
 use muxr::workbench::map::view::{SERVER_FILTER_LABEL, canvas_transform_for_tests};
+use muxr::workbench::session_info::SESSION_INFO_LABEL;
+use muxr::workbench::shell::WorkbenchUi;
 use muxr::{AppState, MuxrApp};
 use zeroize::Zeroizing;
 
 mod support;
 use support::{
-    RecScene, frame_sized, ms, node_center_by_label, node_labels, node_values, pointer, serial,
-    set_workbench, settle_sized, setup,
+    HELD_MS, RecScene, frame_at_sized, frame_sized, ms, node_center_by_label, node_labels,
+    node_values, pointer, serial, set_workbench, settle_sized, setup,
 };
 
 const LANDSCAPE: Size = Size::new(1194.0, 834.0);
@@ -147,6 +152,35 @@ impl Harness {
     /// A press on what sits inside the pan/zoom canvas. The semantics tree reports the canvas's
     /// content untransformed, so the press scales that point about the content's translated origin.
     fn tap_in_canvas(&mut self, label: &str) {
+        let at = self.canvas_point(label);
+        self.tap_at(at);
+    }
+
+    /// Holds a card's head until its long-press menu opens.
+    fn hold_in_canvas(&mut self, label: &str) {
+        let at = self.canvas_point(label);
+        self.root.event(
+            &mut self.state,
+            &pointer(frust_core::PointerPhase::Down, at),
+        );
+        for at_ms in [0.0, HELD_MS] {
+            frame_at_sized(
+                &mut self.root,
+                &mut self.logic,
+                &mut self.state,
+                &mut self.tcx,
+                LANDSCAPE,
+                ms(self.clock + at_ms),
+            );
+        }
+        self.clock += HELD_MS;
+        self.root
+            .event(&mut self.state, &pointer(frust_core::PointerPhase::Up, at));
+        self.settle();
+        self.park();
+    }
+
+    fn canvas_point(&self, label: &str) -> Point {
         let reported = *support::node_centers_by_label(&self.root, label)
             .last()
             .unwrap_or_else(|| panic!("no {label:?} in {:?}", self.labels()));
@@ -160,8 +194,19 @@ impl Harness {
             .expect("region bounds");
         let origin = Point::new(bounds.x0, bounds.y0);
         let t = canvas_transform_for_tests().expect("canvas");
-        let at = origin + (reported - origin) * t.scale;
-        self.tap_at(at);
+        origin + (reported - origin) * t.scale
+    }
+
+    /// Picks the row labelled `row` from the open menu.
+    fn choose_row(&mut self, row: &str) {
+        let rows = menu(self);
+        let at = rows
+            .iter()
+            .position(|have| have == row)
+            .unwrap_or_else(|| panic!("no {row:?} in {rows:?}"));
+        self.state.overlays.pop_with_result(PopResult::of(at));
+        self.settle();
+        self.park();
     }
 
     fn tap_at(&mut self, at: Point) {
@@ -675,4 +720,178 @@ fn the_map_has_no_info_button() {
     for gone in ["Inspector", "Session info"] {
         assert!(!h.has(gone), "{gone}: {:?}", h.labels());
     }
+}
+
+const BACK_TO_NOTHING: &str = "Back to Sessions";
+const BACK_TO_DEV: &str = "Back to dev";
+const PAGE_BAR: f64 = 44.0;
+
+/// Overview reached from the attached `dev` terminal.
+fn from_the_terminal() -> Harness {
+    let mut h = workbench_with_three(true);
+    app_nav().push(&format!("/terminal?session={SESSION}"));
+    h.settle();
+    h.pump_until(|h| node_values(&h.root).iter().any(|v| v == DEVBOX_TITLE));
+    app_nav().switch_leaf("/sessions");
+    h.settle();
+    h.park();
+    h.pump_until(|h| h.has("dev build"));
+    h
+}
+
+fn in_page_bar(h: &Harness, label: &str) -> bool {
+    node_center_by_label(&h.root, label).is_some_and(|at| at.y < PAGE_BAR)
+}
+
+#[test]
+fn the_overview_page_bar_carries_back_title_summary_filter_and_zoom() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = on_the_map();
+    for label in [
+        "Hide sidebar",
+        BACK_TO_NOTHING,
+        "Server filter: All servers",
+        "Zoom out",
+        "Zoom in",
+    ] {
+        assert!(in_page_bar(&h, label), "{label}: {:?}", h.labels());
+    }
+    for value in ["Overview", "5 sessions on 3 servers", "64%"] {
+        assert!(h.has_value(value), "{value}: {:?}", node_values(&h.root));
+    }
+}
+
+#[test]
+fn the_maps_own_header_is_gone() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = on_the_map();
+    assert!(!h.has_value("map"), "{:?}", node_values(&h.root));
+    assert!(!h.has("new session"), "{:?}", h.labels());
+}
+
+#[test]
+fn the_overview_command_is_named_and_opens_overview() {
+    let _g = serial();
+    let _ambient = setup();
+    assert_eq!(command(CommandId::Map).map(|c| c.label), Some("Overview"));
+}
+
+#[test]
+fn back_reads_the_attached_session_and_returns_to_its_terminal() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = from_the_terminal();
+    let outer = app_nav().outer_generation_for_tests();
+    assert!(h.has(BACK_TO_DEV), "{:?}", h.labels());
+    h.tap_label(BACK_TO_DEV);
+    assert_eq!(terminal_leaves(), 1, "{:?}", stack());
+    assert_eq!(stack().len(), 2, "{:?}", stack());
+    let top = stack().pop().unwrap_or_default();
+    assert!(top.contains("zellij") && top.contains("dev"), "{top}");
+    assert_eq!(app_nav().outer_generation_for_tests(), outer);
+}
+
+#[test]
+fn back_with_nothing_attached_opens_the_empty_stage() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = on_the_map();
+    h.tap_label(BACK_TO_NOTHING);
+    assert_eq!(stack(), ["/sessions", "/terminal"]);
+}
+
+#[test]
+fn a_cards_long_press_lists_its_actions_in_order() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = on_the_map();
+    h.hold_in_canvas("dev");
+    assert_eq!(
+        menu(&h),
+        ["Open", SESSION_INFO_LABEL, "Rename", "Kill session"]
+    );
+
+    let mut h = from_the_terminal();
+    h.hold_in_canvas("dev");
+    assert_eq!(
+        menu(&h),
+        [
+            "Open",
+            SESSION_INFO_LABEL,
+            "Rename",
+            "Detach",
+            "Kill session"
+        ]
+    );
+}
+
+#[test]
+fn open_from_the_menu_opens_that_session() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = on_the_map();
+    h.hold_in_canvas("dev");
+    h.choose_row("Open");
+    h.pump_until(|_| terminal_leaves() == 1);
+}
+
+#[test]
+fn session_info_from_the_menu_opens_the_popover_on_that_session() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = on_the_map();
+    h.hold_in_canvas("dev");
+    h.choose_row(SESSION_INFO_LABEL);
+    h.pump_until(|h| h.has(SESSION_INFO_LABEL));
+    let request = WorkbenchUi::ensure().session_info.get_untracked();
+    assert_eq!(request.map(|r| r.session).as_deref(), Some(SESSION));
+}
+
+#[test]
+fn rename_and_kill_from_the_menu_open_their_dialogs() {
+    let _g = serial();
+    let _ambient = setup();
+    for row in ["Rename", "Kill session"] {
+        let mut h = on_the_map();
+        let depth = h.overlay_depth();
+        h.hold_in_canvas("dev");
+        h.choose_row(row);
+        h.pump_until(|h| h.overlay_depth() > depth);
+    }
+}
+
+#[test]
+fn detach_from_the_menu_leaves_nothing_to_go_back_to() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = from_the_terminal();
+    h.hold_in_canvas("dev");
+    h.choose_row("Detach");
+    h.pump_until(|h| h.has(BACK_TO_NOTHING));
+    h.hold_in_canvas("dev");
+    assert!(
+        !menu(&h).iter().any(|row| row == "Detach"),
+        "{:?}",
+        menu(&h)
+    );
+}
+
+#[test]
+fn a_pinch_out_on_the_stage_opens_overview() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = workbench_with_three(true);
+    app_nav().push(&format!("/terminal?session={SESSION}"));
+    h.settle();
+    h.pump_until(|h| node_values(&h.root).iter().any(|v| v == DEVBOX_TITLE));
+    debug_controller().expect("a terminal").enter_live();
+    h.settle();
+    h.pump_until(|_| debug_live_probe().is_some());
+    h.settle();
+    h.pinch(0.5);
+    h.pump_until(|_| app_nav().on_sessions());
+    h.pump_until(|h| h.has("Zoom in"));
+    assert!(h.has_value("Overview"), "{:?}", node_values(&h.root));
 }

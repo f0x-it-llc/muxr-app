@@ -422,12 +422,24 @@ const MODES: [StageMode; 4] = [
     StageMode::Session,
 ];
 
+/// A page opens through `mode::go`; the terminal is reached by the page bar's Back where a page is
+/// up, and by its location otherwise.
 fn switch(h: &mut Harness, mode: StageMode) {
     match mode {
-        StageMode::Session => app_nav().switch_leaf(TERMINAL_AT),
+        StageMode::Session => match back_button(h) {
+            Some(at) => tap(&mut h.root, &mut h.state, at),
+            None => app_nav().switch_leaf(TERMINAL_AT),
+        },
         other => mode::go(&app_nav(), other, true, None),
     }
     h.settle();
+}
+
+fn back_button(h: &Harness) -> Option<Point> {
+    let label = node_labels(&h.root)
+        .into_iter()
+        .find(|label| label.starts_with("Back to "))?;
+    node_center_labeled(h, &label)
 }
 
 fn leaf_of(mode: StageMode) -> Option<&'static str> {
@@ -446,7 +458,7 @@ fn assert_canonical(last: StageMode, context: &str) {
 }
 
 #[test]
-fn any_three_mode_switches_leave_sessions_plus_one_leaf_and_no_outer_op() {
+fn any_three_page_opens_and_backs_leave_sessions_plus_one_leaf_and_no_outer_op() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);

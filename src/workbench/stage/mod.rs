@@ -1,6 +1,7 @@
-//! The tab bar above the page while the stage shows the session, reading the mounted terminal only
-//! through `terminal::di`. Immersive hides it, and the frame hides the rail.
+//! The bar above the page: the tab bar while the stage shows the session, reading the mounted
+//! terminal only through `terminal::di` (immersive hides it), and the page bar over every page.
 
+pub mod page_bar;
 pub mod tab_bar;
 
 use std::cell::Cell;
@@ -78,6 +79,8 @@ pub struct StageEnv<'a> {
     pub waiting: usize,
     /// Opens the waiting agents anchored to the pill's window rect.
     pub open_needs_you: OpenAnchored,
+    /// The stage is wide enough that `/sessions` shows the map rather than the phone's list.
+    pub mapped: bool,
 }
 
 fn none() -> AnyView<AppState> {
@@ -93,7 +96,19 @@ fn banded(
     any(SizedBox::<AppState>(None, Some(height)).child(container(content).fill(fill).expand()))
 }
 
-pub fn bars(env: &StageEnv<'_>, chrome: Option<&TerminalChrome>) -> AnyView<AppState> {
+/// `page` is the page on the stage, if one is; `chrome` the mounted terminal's otherwise.
+pub fn bars(
+    env: &StageEnv<'_>,
+    page: Option<StageMode>,
+    chrome: Option<&TerminalChrome>,
+) -> AnyView<AppState> {
+    if let Some(page) = page {
+        return banded(
+            f64::from(TAB_BAR_HEIGHT),
+            env.colors.bar,
+            page_bar::page_bar(env, page),
+        );
+    }
     let Some(chrome) = chrome.filter(|chrome| !chrome.immersive) else {
         return none();
     };

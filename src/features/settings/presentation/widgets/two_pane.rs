@@ -5,22 +5,19 @@
 use std::rc::Rc;
 
 use frust::{
-    Align, Alignment, AnyView, ButtonStyle, CrossAxisAlignment, EdgeInsets, Padding, SizedBox,
-    View, any, button, column, flexible, inflexible, row, scroll_view, stack, text,
+    Align, Alignment, AnyView, CrossAxisAlignment, EdgeInsets, Padding, SizedBox, View, any,
+    column, row, scroll_view, stack, text,
 };
 use frust_glyph::section_header;
 
 use crate::routes::{
     APP_SETTINGS_ROUTE, Nav, SETTINGS_ROUTE, TOKENS_ROUTE, settings_section_location,
 };
-use crate::stage_host::NavigatorToggle;
 use crate::ui::list_row::list_row;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
-use super::rows::{
-    DETAIL_HEADER_TOP, HAIRLINE, ROW_GAP, ROW_PAD_X, centered_row, page_tone, rounded_fill,
-};
+use super::rows::{DETAIL_HEADER_TOP, HAIRLINE, ROW_GAP, ROW_PAD_X, page_tone, rounded_fill};
 
 /// The detail header, which is the stage's top bar while a settings route shows.
 pub const HEADER_HEIGHT: f64 = 56.0;
@@ -133,8 +130,6 @@ pub(in super::super) struct Pane<'a> {
     /// Whether a one-pane window shows the detail rather than the list.
     pub detail_open: bool,
     pub full: bool,
-    /// Shows or hides the workbench navigator; `Some` while a workbench frame hosts the page.
-    pub navigator: Option<NavigatorToggle>,
 }
 
 pub(in super::super) fn two_pane<S: 'static>(
@@ -187,7 +182,7 @@ pub(in super::super) fn two_pane<S: 'static>(
     let list = section_list::<S>(&sections, shown, &on_select);
     let list_column = column::<S>()
         .cross_axis(CrossAxisAlignment::Stretch)
-        .child(list_header::<S>(pane.navigator.clone(), colors))
+        .child(list_header::<S>(colors))
         .flex(1, list);
     let body = if pane.full {
         any(row::<S>()
@@ -260,28 +255,15 @@ fn back_row<S: 'static>(back: impl Fn() + 'static, colors: &Palette) -> AnyView<
     )))
 }
 
-/// `settings`, led by the navigator button on the workbench stage.
-fn list_header<S: 'static>(navigator: Option<NavigatorToggle>, colors: &Palette) -> AnyView<S> {
+/// `settings`, over the section list.
+fn list_header<S: 'static>(colors: &Palette) -> AnyView<S> {
     let theme = active_theme();
-    let leading = navigator.map(|toggle| {
-        let press = Rc::clone(&toggle.press);
-        any(button(toggle.label(), move |_: &mut S| press())
-            .style(ButtonStyle::Secondary)
-            .small())
-    });
-    let mut cells: Vec<_> = leading.map(inflexible).into_iter().collect();
-    cells.push(flexible(
-        1,
-        text(LIST_TITLE).style(
-            inked(&theme.type_scale.title_large_emphasized, colors.fg).with_size(LIST_TITLE_SIZE),
-        ),
-    ));
+    let title = text(LIST_TITLE).style(
+        inked(&theme.type_scale.title_large_emphasized, colors.fg).with_size(LIST_TITLE_SIZE),
+    );
     any(SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(Align(
         Alignment::new(-1.0, 0.0),
-        Padding(
-            EdgeInsets::symmetric(ROW_PAD_X, 0.0),
-            centered_row(cells).gap(ROW_GAP),
-        ),
+        Padding(EdgeInsets::symmetric(ROW_PAD_X, 0.0), title),
     )))
 }
 

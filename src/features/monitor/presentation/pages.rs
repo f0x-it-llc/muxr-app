@@ -34,7 +34,6 @@ use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_she
 use crate::features::settings::di::workbench_prefs;
 use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{MONITOR_ROUTE, MonitorView, Nav, SESSIONS_ROUTE, app_nav, monitor_location};
-use crate::stage_host::{NavigatorToggle, navigator_toggle};
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::show_sheet;
 use crate::ui::toasts::app_toasts;
@@ -666,7 +665,6 @@ impl MonitorScreen {
         let paused = controller.paused.get();
         let (snapshot, query, filter) = (rows.snapshot.get(), rows.query.get(), rows.filter.get());
         let docked = docked_process();
-        let toggle = navigator_toggle();
         let server = state
             .connection
             .server_info
@@ -689,16 +687,10 @@ impl MonitorScreen {
                 interval_ms: controller.interval_ms.get(),
                 paused,
                 range: readings.selected,
-                navigator: toggle.as_ref().map(NavigatorToggle::label),
                 cpu: cpu_view,
             },
             &HeaderTaps {
                 on_back: Rc::new(move || backer.pop()),
-                on_navigator: Rc::new(move || {
-                    if let Some(toggle) = &toggle {
-                        (toggle.press)();
-                    }
-                }),
                 on_range: Rc::new(move |range| ranger.select_range(range)),
                 on_pause: Rc::new(move || pauser.set_paused(!pauser.paused.get_untracked())),
             },

@@ -1,8 +1,6 @@
-//! What a mounted workbench frame lends its stage pages: whether the sidebar is docked, and a way
-//! to show or hide it.
+//! What a mounted workbench frame lends its stage pages: whether the sidebar is docked.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use frust::{Get, RwSignal};
@@ -20,8 +18,6 @@ pub const HIDE_SIDEBAR: &str = "Hide sidebar";
 pub struct StageHost {
     id: u64,
     pub docked: RwSignal<bool>,
-    pub reveal: Rc<dyn Fn()>,
-    pub hide: Rc<dyn Fn()>,
 }
 
 /// Withdraws its registration when dropped, unless a newer frame has replaced it.
@@ -38,53 +34,16 @@ impl Drop for StageHostGuard {
     }
 }
 
-pub fn register_stage_host(
-    docked: RwSignal<bool>,
-    reveal: Rc<dyn Fn()>,
-    hide: Rc<dyn Fn()>,
-) -> StageHostGuard {
+pub fn register_stage_host(docked: RwSignal<bool>) -> StageHostGuard {
     let id = NEXT_HOST_ID.fetch_add(1, Ordering::Relaxed);
     STAGE_HOST.with(|cell| {
-        *cell.borrow_mut() = Some(StageHost {
-            id,
-            docked,
-            reveal,
-            hide,
-        });
+        *cell.borrow_mut() = Some(StageHost { id, docked });
     });
     StageHostGuard(id)
 }
 
 pub fn stage_host() -> Option<StageHost> {
     STAGE_HOST.with(|cell| cell.borrow().clone())
-}
-
-/// The stage header's sidebar button.
-#[derive(Clone)]
-pub struct NavigatorToggle {
-    pub shown: bool,
-    pub press: Rc<dyn Fn()>,
-}
-
-impl NavigatorToggle {
-    pub fn label(&self) -> &'static str {
-        if self.shown {
-            HIDE_SIDEBAR
-        } else {
-            SHOW_SIDEBAR
-        }
-    }
-}
-
-/// Tracked: `None` while no frame is mounted.
-pub fn navigator_toggle() -> Option<NavigatorToggle> {
-    stage_host().map(|host| {
-        let shown = host.sidebar_docked();
-        NavigatorToggle {
-            shown,
-            press: if shown { host.hide } else { host.reveal },
-        }
-    })
 }
 
 impl StageHost {

@@ -374,7 +374,7 @@ fn the_stage_keeps_its_width_under_the_session_info_popover() {
 }
 
 #[test]
-fn the_sidebar_button_on_settings_folds_the_docked_sidebar_and_brings_it_back() {
+fn the_page_bar_toggle_on_settings_folds_the_docked_sidebar_and_brings_it_back() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(Size::new(1194.0, 834.0));
@@ -476,15 +476,17 @@ fn corner(top_left: f64, top_right: f64) -> WindowInsets {
 fn the_stage_starts_below_the_top_trailing_corner() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
+    // Tall enough that the page under the page bar still reads as a tablet below a corner.
+    let window = Size::new(LANDSCAPE_WIDE.width, 700.0);
+    let mut h = Harness::on_sessions(window);
     let stage_x = 248.0;
     let flush = h.stage_top(stage_x);
 
-    h.resize(LANDSCAPE_WIDE, corner(0.0, 30.0));
+    h.resize(window, corner(0.0, 30.0));
     assert!(h.stage_is_tablet());
     assert_eq!(h.stage_top(stage_x), flush + 30.0);
 
-    h.resize(LANDSCAPE_WIDE, corner(40.0, 0.0));
+    h.resize(window, corner(40.0, 0.0));
     assert_eq!(
         h.stage_top(stage_x),
         flush,
@@ -774,4 +776,52 @@ fn a_narrow_stage_hosts_the_workbench_terminal() {
         "the stage's key bar and pane menu: {:?}",
         h.labels()
     );
+}
+
+#[test]
+fn a_pages_area_is_the_stage_less_the_44_pt_page_bar() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
+    grant_pro(&mut h);
+    give_host_vitals();
+    // The vertical centre of what tops each page once it starts at y = 44: the first region's
+    // title (14 pt tall, under the canvas margin and its own padding), and each in-page header
+    // (52 and 56 pt tall).
+    let tops = [
+        ("/sessions", "mock.example \u{b7} live", 44.0 + 48.0 + 7.0),
+        ("/monitor", "pause", 44.0 + 26.0),
+        ("/settings/app", "settings", 44.0 + 28.0),
+    ];
+    for (route, mark, expected) in tops {
+        app_nav().switch_leaf(route);
+        h.settle();
+        h.pump_for(Duration::from_millis(400));
+        let nodes = h.root.semantics().nodes;
+        let bounds = |wanted: &str| {
+            nodes
+                .iter()
+                .find(|(_, node)| {
+                    [node.label(), node.value()]
+                        .into_iter()
+                        .flatten()
+                        .any(|text| text.starts_with(wanted))
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("{route}: no {wanted:?}: {:?}", h.labels()))
+        };
+        let toggle = bounds("Hide sidebar");
+        assert_eq!((toggle.y0, toggle.y1), (0.0, 44.0), "{route}: the bar");
+        let top = bounds(mark);
+        let centre = (top.y0 + top.y1) / 2.0;
+        assert!(
+            (centre - expected).abs() < 1.0,
+            "{route}: {mark} at {centre}, not {expected}"
+        );
+        // The map's hint line ends 8 pt above the page's bottom edge.
+        if route == "/sessions" {
+            let hint = bounds("tap a tab to open it");
+            assert_eq!(hint.y1, LANDSCAPE_WIDE.height - 8.0, "{route}");
+        }
+    }
 }

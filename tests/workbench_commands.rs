@@ -3,16 +3,18 @@
 //! route, or the rail) says what it did.
 
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
-use frust::{AnyView, Component, GetUntracked, Set};
+use frust::{AnyView, Component, GetUntracked, Set, spawn_local};
 use frust_core::RenderRoot;
 use frust_text::TextContext;
 use kurbo::{Point, Size};
 
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
+use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::settings::domain::entities::RailState;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
@@ -381,14 +383,19 @@ fn every_stage_mode_keeps_the_users_rail() {
 }
 
 #[test]
-fn the_map_chord_lands_on_sessions_and_the_settings_chord_on_settings() {
+fn the_overview_chord_lands_on_sessions_and_the_settings_chord_on_settings() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::attached(TABLET);
 
     let frame_source = NavigatorSource::current().expect("the frame owns a source");
     h.press(character("m"), true, false);
-    assert!(app_nav().on_sessions(), "the map is /sessions");
+    assert!(app_nav().on_sessions(), "Overview is /sessions");
+    assert!(h.shown("Back to dev"), "under its page bar");
+    assert_eq!(
+        command(CommandId::Map).map(|command| command.label),
+        Some("Overview")
+    );
     assert!(
         NavigatorSource::current().is_some_and(|now| Rc::ptr_eq(&now, &frame_source)),
         "the frame stayed mounted"
@@ -525,4 +532,45 @@ fn a_compact_mount_registers_none_of_the_shortcuts() {
     assert_eq!(verb_log_for_tests(), Vec::<String>::new());
     assert!(!app_nav().on_sessions());
     assert_eq!(title_of_route(), Some(BarTitle::Fixed("terminal")));
+}
+
+fn entitle(h: &mut Harness, entitlement: Entitlement) {
+    mock_entitlement()
+        .expect("mock entitlement")
+        .set_entitlement(entitlement);
+    let pro = expect_pro_controller();
+    let refreshing = Arc::clone(&pro);
+    spawn_local(async move { refreshing.refresh().await });
+    h.pump_until("the entitlement", |_| {
+        pro.is_pro_untracked() == (entitlement == Entitlement::Pro)
+    });
+}
+
+#[test]
+fn the_monitor_chord_opens_monitor_with_pro() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    entitle(&mut h, Entitlement::Pro);
+    h.press(character("m"), false, true);
+    h.pump_until("monitor", |h| h.shown("Back to dev"));
+    assert_eq!(app_nav().inner_stack_for_tests()[1], MONITOR_ROUTE);
+}
+
+#[test]
+fn the_monitor_chord_raises_the_upgrade_sheet_without_pro() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    entitle(&mut h, Entitlement::Free);
+    let depth = h.state.overlays.depth();
+    h.press(character("m"), false, true);
+    h.pump_until("the upgrade sheet", |h| h.state.overlays.depth() > depth);
+    h.pump_for(QUIET);
+    assert!(
+        !app_nav()
+            .inner_stack_for_tests()
+            .iter()
+            .any(|page| page == MONITOR_ROUTE)
+    );
 }

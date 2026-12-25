@@ -1,4 +1,4 @@
-//! The workbench stage's monitor: a 52 px header (navigator, host, range, link, pause) over the
+//! The workbench stage's monitor: a 52 px header (host, range, link, pause) over the
 //! cards and the process table, side by side on the Full band and in one scrolling column on the
 //! Collapsed one. Page-agnostic: borrowed vitals and rows in, `Rc` callbacks out.
 
@@ -51,7 +51,7 @@ const CARD_GAP: f64 = spacing::SHEET;
 const COLLAPSED_TABLE_HEIGHT: f64 = 520.0;
 const SEPARATOR: &str = " \u{b7} ";
 
-/// What the header reads; `navigator` is the navigator button's label, `None` leaves it out.
+/// What the header reads.
 pub struct StageHeader<'a> {
     pub server: &'a str,
     pub link: Link,
@@ -60,14 +60,12 @@ pub struct StageHeader<'a> {
     pub interval_ms: u32,
     pub paused: bool,
     pub range: HistoryRange,
-    pub navigator: Option<&'static str>,
     /// The cpu detail is on the stage: a leading Back and the cpu title.
     pub cpu: bool,
 }
 
 pub struct HeaderTaps {
     pub on_back: Rc<dyn Fn()>,
-    pub on_navigator: Rc<dyn Fn()>,
     pub on_range: Rc<dyn Fn(HistoryRange)>,
     pub on_pause: Rc<dyn Fn()>,
 }
@@ -132,14 +130,6 @@ pub fn stage_header<S: 'static>(
         let back = Rc::clone(&taps.on_back);
         line = line.child(
             button(BACK_BUTTON, move |_: &mut S| back())
-                .style(ButtonStyle::Secondary)
-                .small(),
-        );
-    }
-    if let Some(label) = data.navigator {
-        let press = Rc::clone(&taps.on_navigator);
-        line = line.child(
-            button(label, move |_: &mut S| press())
                 .style(ButtonStyle::Secondary)
                 .small(),
         );

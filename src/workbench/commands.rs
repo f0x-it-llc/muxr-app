@@ -188,7 +188,7 @@ pub static COMMANDS: &[Command] = &[
         Navigate,
         always
     ),
-    command!(CommandId::Map, "Map", "Mod+Shift+M", Navigate, always),
+    command!(CommandId::Map, "Overview", "Mod+Shift+M", Navigate, always),
     command!(CommandId::Monitor, "Monitor", "Mod+Alt+M", Navigate, always),
     command!(CommandId::Settings, "Settings", "Mod+,", Navigate, always),
     command!(

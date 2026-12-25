@@ -52,7 +52,7 @@ const GONE: [&str; 5] = [
     "Servers and modes",
     "Add server",
     "Sessions",
-    "Map",
+    "Overview",
     "Monitor",
 ];
 

@@ -6613,7 +6613,7 @@ mod workbench_settings {
         let back = wb
             .texts()
             .into_iter()
-            .find(|t| t.contains("Back"))
+            .find(|t| t.ends_with(" Back"))
             .expect("a back row");
         wb.tap_label(&back);
         wb.until("the list", |wb| wb.listed("about"));
@@ -6649,7 +6649,7 @@ mod workbench_settings {
         let back = wb
             .texts()
             .into_iter()
-            .find(|t| t.contains("Back"))
+            .find(|t| t.ends_with(" Back"))
             .expect("a back row");
         wb.tap_label(&back);
         wb.until("the about section", |wb| wb.shows("getting started"));
@@ -6842,11 +6842,12 @@ mod workbench_settings {
         assert!(title.height() > subtitle.height(), "{title:?} {subtitle:?}");
     }
 
+    const PAGE_BAR: f64 = 44.0;
     const SHOW_SIDEBAR: &str = "Show sidebar";
     const HIDE_SIDEBAR: &str = "Hide sidebar";
 
     #[test]
-    fn the_list_header_navigator_button_folds_a_docked_sidebar_and_brings_it_back() {
+    fn the_page_bar_toggle_folds_a_docked_sidebar_and_brings_it_back() {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
@@ -6858,6 +6859,7 @@ mod workbench_settings {
             "settings keeps the docked sidebar: {}",
             wb.digest()
         );
+        assert!(button_bounds(&wb, HIDE_SIDEBAR).y1 <= PAGE_BAR);
 
         wb.tap_label(HIDE_SIDEBAR);
         wb.until("the sidebar folded", |wb| wb.shows(SHOW_SIDEBAR));
@@ -6865,18 +6867,20 @@ mod workbench_settings {
             muxr::stage_host::stage_host().is_some_and(|host| !host.sidebar_docked()),
             "the stage alone"
         );
+        assert!(button_bounds(&wb, SHOW_SIDEBAR).y1 <= PAGE_BAR);
 
         wb.tap_label(SHOW_SIDEBAR);
         wb.until("the sidebar back", |wb| wb.shows(HIDE_SIDEBAR));
     }
 
     #[test]
-    fn a_hidden_rail_leaves_the_list_header_a_button_that_opens_the_drawer() {
+    fn a_hidden_rail_leaves_the_page_bar_a_toggle_that_opens_the_drawer() {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(PORTRAIT);
         wb.push(APP_ROUTE);
-        wb.until("the navigator button", |wb| wb.shows(SHOW_SIDEBAR));
+        wb.until("the toggle", |wb| wb.shows(SHOW_SIDEBAR));
+        assert!(button_bounds(&wb, SHOW_SIDEBAR).y1 <= PAGE_BAR);
         let ui = muxr::workbench::shell::WorkbenchUi::ensure();
         assert!(!ui.overlay_open.get_untracked());
 
@@ -6893,7 +6897,8 @@ mod workbench_settings {
         wb.until("the behaviour detail", |wb| {
             wb.selected_sections() == ["behaviour"]
         });
-        let bar_middle = 28.0;
+        // The settings headers start under the 44 px page bar.
+        let bar_middle = PAGE_BAR + 28.0;
         for title in ["settings", "behaviour"] {
             let rows: Vec<Rect> = wb
                 .root
@@ -6903,14 +6908,14 @@ mod workbench_settings {
                 .filter(|(_, node)| node.role() != Role::Button)
                 .filter(|(_, node)| node.label() == Some(title) || node.value() == Some(title))
                 .filter_map(|(_, node)| node.bounds())
-                .filter(|b| b.y1 <= 56.0)
+                .filter(|b| b.y0 >= PAGE_BAR && b.y1 <= PAGE_BAR + 56.0)
                 .collect();
             let header = rows
                 .first()
                 .unwrap_or_else(|| panic!("no {title:?} header text: {}", wb.digest()));
             let middle = (header.y0 + header.y1) / 2.0;
             assert!(
-                middle > bar_middle - 12.0 && header.y0 > 4.0,
+                middle > bar_middle - 12.0 && header.y0 > PAGE_BAR + 4.0,
                 "{title}: {header:?} hugs the bar's top"
             );
         }

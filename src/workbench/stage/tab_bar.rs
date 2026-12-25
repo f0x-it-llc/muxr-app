@@ -124,7 +124,7 @@ pub fn tab_bar(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppStat
         .child(SizedBox::<AppState>(Some(spacing::SM), None))
 }
 
-fn sidebar_toggle(env: &StageEnv<'_>) -> impl View<AppState> + use<> {
+pub(super) fn sidebar_toggle(env: &StageEnv<'_>) -> impl View<AppState> + use<> {
     let label = if env.rail == RailState::Hidden {
         SHOW_SIDEBAR_LABEL
     } else {

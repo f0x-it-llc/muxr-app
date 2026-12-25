@@ -12,8 +12,8 @@ use frust::authoring::{
     rebuild_child, route_event_single, teardown_child,
 };
 use frust::{
-    AnyView, Component, CrossAxisAlignment, Get, GetUntracked, NavigatorController, Owner,
-    RwSignal, Set, SizedBox, WindowInsets, WindowMetrics, any, column, component, container,
+    AnyView, Component, CrossAxisAlignment, Get, GetUntracked, Location, NavigatorController,
+    Owner, RwSignal, Set, SizedBox, WindowInsets, WindowMetrics, any, column, component, container,
     navigator, provide_context, row, safe_area, scroll_view, semantics, shortcuts, spawn_local,
     stack,
 };
@@ -29,8 +29,8 @@ use crate::features::monitor::di::{
 };
 use crate::features::servers::di::{ServersSwitcherController, expect_servers_controller};
 use crate::features::sessions::di::{
-    NavigatorActions, all_agents_opener, close_info_sheet, request_info_sheet_reopen,
-    shell_sessions, take_info_sheet_reopen,
+    NavigatorActions, ShellSessions, all_agents_opener, close_info_sheet,
+    request_info_sheet_reopen, shell_sessions, take_info_sheet_reopen,
 };
 use crate::features::sessions::domain::entities::SessionClient;
 use crate::features::settings::di::expect_preferences_repository;
@@ -38,7 +38,7 @@ use crate::features::settings::domain::entities::{Orientation, RailState, Workbe
 use crate::features::terminal::di::discard_parked_terminal;
 use crate::features::terminal::domain::feed::LinkStatus;
 use crate::responsive::{OnWorkbenchStage, Responsive, SizeClass, WidthBand};
-use crate::routes::{Nav, app_nav, is_empty_stage, stage_transition};
+use crate::routes::{Nav, TERMINAL_SESSION_QUERY_KEY, app_nav, is_empty_stage, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::popover::show_popover;
 
@@ -332,6 +332,11 @@ impl WorkbenchUi {
         }
     }
 
+    /// The terminal the stage left is detached: nothing goes back to it.
+    pub fn forget_terminal(&self) {
+        self.last_terminal.set(None);
+    }
+
     /// A process sheet that was queued but never opened docks as the inspector.
     fn dock_process(&self) {
         if let Some(pid) = take_process_sheet_reopen() {
@@ -357,6 +362,39 @@ fn carried_session() -> Option<String> {
 /// The terminal the stage last left on the connected server, for Sessions to go back to.
 pub fn resumable_terminal() -> Option<String> {
     WorkbenchUi::ensure().last_terminal_on(&connected_endpoint()?)
+}
+
+/// The terminal the pages go back to, while the server still lists its session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResumeTarget {
+    pub location: String,
+    pub session: String,
+    pub name: String,
+}
+
+/// Tracked on the remembered terminal and the listed sessions.
+pub fn resume_target(sessions: &ShellSessions) -> Option<ResumeTarget> {
+    let endpoint = connected_endpoint()?;
+    let ui = WorkbenchUi::ensure();
+    let (_, location) = ui.last_terminal.get().filter(|(of, _)| *of == endpoint)?;
+    let session = Location::parse(&location)
+        .query
+        .get(TERMINAL_SESSION_QUERY_KEY)?
+        .clone();
+    let listed = sessions.controller.sessions.get();
+    let name = match listed.into_iter().find(|listed| listed.id == session) {
+        Some(listed) => listed.name,
+        None if sessions.controller.loaded.get() => return None,
+        None => session
+            .split_once(':')
+            .map_or(session.as_str(), |(_, name)| name)
+            .to_string(),
+    };
+    Some(ResumeTarget {
+        location,
+        session,
+        name,
+    })
 }
 
 fn in_root_owner<T>(make: impl FnOnce() -> T) -> T {
@@ -500,7 +538,9 @@ pub(crate) fn workbench_page(
     if let Some(host) = stage_host() {
         let _ = host.docked.try_set(rails[index] == RailState::Shown);
     }
-    let bars_shown = !focused && chrome.as_ref().is_some_and(|chrome| !chrome.immersive);
+    let tabbed = !focused && chrome.as_ref().is_some_and(|chrome| !chrome.immersive);
+    let paged = mode.filter(|mode| *mode != StageMode::Session && !focused);
+    let bars_shown = tabbed || paged.is_some();
     let metrics = window.map(|window| {
         let stage = stage_metrics(window, rails[index]);
         if bars_shown {
@@ -551,10 +591,11 @@ pub(crate) fn workbench_page(
         server: &server,
         inner,
         source: &source,
-        waiting: waiting_count(&source, bars_shown && rails[index] == RailState::Hidden),
+        waiting: waiting_count(&source, tabbed && rails[index] == RailState::Hidden),
         open_needs_you: needs_you_popover(nav, inner, &source, &server),
+        mapped: metrics.is_some_and(|metrics| Responsive::of(Some(metrics)).is_tablet()),
     };
-    let bars = bars(&env, chrome.as_ref().filter(|_| !focused));
+    let bars = bars(&env, paged, chrome.as_ref().filter(|_| !focused));
     let page = column::<AppState>()
         .cross_axis(CrossAxisAlignment::Stretch)
         .child(bars)
@@ -651,21 +692,16 @@ pub(crate) fn workbench_page(
         .child(component(SessionInfoSync { env: info, window }))
         .child(component(StageHostSync {
             docked: rails[index] == RailState::Shown,
-            runner,
         }))
 }
 
-/// Lends the monitor the frame's rail state and a way to ask for the sidebar while the frame is
-/// mounted. Zero size.
+/// Lends the stage's pages the frame's rail state while the frame is mounted. Zero size.
 struct StageHostSync {
     docked: bool,
-    runner: Rc<Runner>,
 }
 
 struct HostState {
     docked: RwSignal<bool>,
-    /// The latest build's: its layout cells are the ones the columns write.
-    runner: Rc<RefCell<Rc<Runner>>>,
     _registered: StageHostGuard,
 }
 
@@ -674,25 +710,13 @@ impl Component for StageHostSync {
 
     fn init(&self) -> HostState {
         let docked = RwSignal::new(self.docked);
-        let runner = Rc::new(RefCell::new(Rc::clone(&self.runner)));
-        let held = Rc::clone(&runner);
-        // Showing and hiding are the one toggle; a task, so no write lands inside a build.
-        let toggle: Rc<dyn Fn()> = Rc::new(move || {
-            let held = Rc::clone(&held);
-            spawn_local(async move {
-                let runner = Rc::clone(&held.borrow());
-                runner.run(CommandId::ToggleSidebar);
-            });
-        });
         HostState {
             docked,
-            runner,
-            _registered: register_stage_host(docked, Rc::clone(&toggle), toggle),
+            _registered: register_stage_host(docked),
         }
     }
 
     fn build(&self, state: &mut HostState) -> impl View<HostState> {
-        *state.runner.borrow_mut() = Rc::clone(&self.runner);
         let (signal, wanted) = (state.docked, self.docked);
         if signal.get_untracked() != wanted {
             spawn_local(async move {
