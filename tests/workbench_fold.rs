@@ -35,7 +35,7 @@ use muxr::features::sessions::domain::entities::{
 use muxr::features::sessions::domain::repositories::SessionsRepository;
 use muxr::features::settings::di::{SharedPreferencesRepository, expect_preferences_repository};
 use muxr::features::settings::domain::entities::{
-    AppearancePrefs, PollPrefs, Preferences, RailState, WorkbenchPrefs,
+    AppearancePrefs, PollPrefs, Preferences, RailMemory, RailState, WorkbenchPrefs,
 };
 use muxr::features::settings::domain::repositories::PreferencesRepository;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
@@ -56,10 +56,12 @@ use muxr::routes::{
     app_nav,
 };
 use muxr::ui::topbar::BACK_LABEL;
+use muxr::workbench::agents::ALL_AGENTS_LABEL;
 use muxr::workbench::mode::{self, StageMode};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
-use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
+use muxr::workbench::session_info::{InfoAnchor, SESSION_INFO_LABEL};
+use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -377,9 +379,8 @@ impl Harness {
         node_values(&self.root).iter().any(|v| v == value)
     }
 
-    /// The frame's own marker is the strip: the navigator column joins it only in session mode.
     fn workbench_mounted(&self) -> bool {
-        self.shown(STRIP_LABEL)
+        WorkbenchUi::ensure().workbench_mounted()
     }
 }
 
@@ -422,12 +423,24 @@ const MODES: [StageMode; 4] = [
     StageMode::Session,
 ];
 
+/// A page opens through `mode::go`; the terminal is reached by the page bar's Back where a page is
+/// up, and by its location otherwise.
 fn switch(h: &mut Harness, mode: StageMode) {
     match mode {
-        StageMode::Session => app_nav().switch_leaf(TERMINAL_AT),
+        StageMode::Session => match back_button(h) {
+            Some(at) => tap(&mut h.root, &mut h.state, at),
+            None => app_nav().switch_leaf(TERMINAL_AT),
+        },
         other => mode::go(&app_nav(), other, true, None),
     }
     h.settle();
+}
+
+fn back_button(h: &Harness) -> Option<Point> {
+    let label = node_labels(&h.root)
+        .into_iter()
+        .find(|label| label.starts_with("Back to "))?;
+    node_center_labeled(h, &label)
 }
 
 fn leaf_of(mode: StageMode) -> Option<&'static str> {
@@ -446,7 +459,7 @@ fn assert_canonical(last: StageMode, context: &str) {
 }
 
 #[test]
-fn any_three_mode_switches_leave_sessions_plus_one_leaf_and_no_outer_op() {
+fn any_three_page_opens_and_backs_leave_sessions_plus_one_leaf_and_no_outer_op() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
@@ -708,7 +721,7 @@ fn monitor_and_app_settings_cross_the_line_both_ways() {
 }
 
 #[test]
-fn an_open_palette_closes_and_an_inspector_becomes_the_info_sheet() {
+fn an_open_palette_closes_and_a_popover_becomes_the_info_sheet() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions"]);
@@ -723,21 +736,19 @@ fn an_open_palette_closes_and_an_inspector_becomes_the_info_sheet() {
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
 
     h.resize(TABLET);
-    let source = NavigatorSource::current().expect("the frame owns a source");
-    source
-        .sessions()
-        .controller
-        .select_and_refresh_agents(SESSION);
-    h.pump_for(Duration::from_millis(200));
-    ui.inspector_open.set(true);
+    ui.open_session_info(SESSION.to_string(), InfoAnchor::Corner);
     h.settle();
+    h.pump_until("the popover", |h| h.shown(SESSION_INFO_LABEL));
     assert!(!h.shown(INFO_SHEET_MARK) && !h.shows_value(INFO_SHEET_MARK));
 
     h.resize(PHONE);
     h.pump_until("the session info sheet", |h| {
         h.shown(INFO_SHEET_MARK) || h.shows_value(INFO_SHEET_MARK)
     });
-    assert!(!ui.inspector_open.get_untracked(), "the flag cleared");
+    assert!(
+        ui.session_info.get_untracked().is_none(),
+        "the popover closed"
+    );
     assert!(!take_info_sheet_reopen(), "taken once");
     h.pump_for(Duration::from_millis(500));
     let sheets = node_labels(&h.root)
@@ -751,19 +762,21 @@ fn an_open_palette_closes_and_an_inspector_becomes_the_info_sheet() {
 }
 
 #[test]
-fn a_pending_sheet_becomes_the_docked_flag_again_on_the_way_back() {
+fn a_pending_sheet_becomes_the_popover_again_on_the_way_back() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions"]);
     let ui = WorkbenchUi::ensure();
 
-    ui.inspector_open.set(true);
+    ui.open_session_info(SESSION.to_string(), InfoAnchor::Corner);
     h.settle();
     // Over a page that never opens it (the terminal's own sheet is not the info sheet).
     h.resize(PHONE);
     request_info_sheet_reopen();
     h.resize(TABLET);
-    assert!(ui.inspector_open.get_untracked(), "docked again");
+    h.pump_until("the popover", |h| h.shown(SESSION_INFO_LABEL));
+    let request = ui.session_info.get_untracked().expect("wanted again");
+    assert_eq!(request.session, SESSION);
     assert!(!take_info_sheet_reopen());
 }
 
@@ -899,13 +912,13 @@ fn open_phone_info_sheet_of(h: &mut Harness, name: &str) {
 }
 
 #[test]
-fn an_info_sheet_open_at_compact_closes_into_the_docked_flag_on_unfold() {
+fn an_info_sheet_open_at_compact_closes_into_the_popover_on_unfold() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(PHONE, &["/sessions"]);
     let ui = WorkbenchUi::ensure();
     let outer = app_nav().outer_generation_for_tests();
-    assert!(!ui.inspector_open.get_untracked());
+    assert!(ui.session_info.get_untracked().is_none());
 
     open_phone_info_sheet(&mut h);
     assert_eq!(info_sheets(&h), 1, "the sheet is open");
@@ -913,7 +926,12 @@ fn an_info_sheet_open_at_compact_closes_into_the_docked_flag_on_unfold() {
     h.resize(TABLET);
     h.pump_for(Duration::from_millis(500));
     assert_eq!(info_sheets(&h), 0, "the sheet is gone");
-    assert!(ui.inspector_open.get_untracked(), "the inspector took over");
+    h.pump_until("the popover", |h| h.shown(SESSION_INFO_LABEL));
+    let request = ui
+        .session_info
+        .get_untracked()
+        .expect("the popover took over");
+    assert_eq!(request.session, SESSION);
     assert!(app_nav().on_sessions(), "nothing navigated");
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
 }
@@ -1033,32 +1051,29 @@ fn a_rename_confirmed_after_an_unfold_touches_no_disposed_page() {
 }
 
 #[test]
-fn a_tablet_inspector_round_trip_opens_the_sheet_once_and_closes_it_again() {
+fn a_tablet_popover_round_trip_opens_the_sheet_once_and_closes_it_again() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions"]);
     let ui = WorkbenchUi::ensure();
     let outer = app_nav().outer_generation_for_tests();
 
-    let source = NavigatorSource::current().expect("the frame owns a source");
-    source
-        .sessions()
-        .controller
-        .select_and_refresh_agents(SESSION);
-    h.pump_for(Duration::from_millis(200));
-    ui.inspector_open.set(true);
+    ui.open_session_info(SESSION.to_string(), InfoAnchor::Corner);
     h.settle();
+    h.pump_until("the popover", |h| h.shown(SESSION_INFO_LABEL));
 
     h.resize(PHONE);
     h.pump_until("the session info sheet", |h| info_sheets(h) > 0);
     h.pump_for(Duration::from_millis(500));
     assert_eq!(info_sheets(&h), 1, "the sheet opened once");
-    assert!(!ui.inspector_open.get_untracked());
+    assert!(ui.session_info.get_untracked().is_none());
 
     h.resize(TABLET);
     h.pump_for(Duration::from_millis(500));
     assert_eq!(info_sheets(&h), 0, "the sheet closed");
-    assert!(ui.inspector_open.get_untracked(), "the flag is set again");
+    h.pump_until("the popover", |h| h.shown(SESSION_INFO_LABEL));
+    let request = ui.session_info.get_untracked().expect("wanted again");
+    assert_eq!(request.session, SESSION);
     assert!(!take_info_sheet_reopen());
     assert!(app_nav().on_sessions(), "nothing navigated");
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
@@ -1081,6 +1096,137 @@ fn crossing_the_line_navigates_nowhere_while_the_workbench_is_off() {
         assert!(drawn(&h), "{size:?}: {:?}", h.texts());
     }
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
+}
+
+const PANE_KEYS_HINT: &str = "keys go straight to the pane";
+const WORKING_ROW_SUFFIX: &str = "working, show all agents";
+
+fn label_where(h: &Harness, wanted: impl Fn(&str) -> bool) -> Option<String> {
+    node_labels(&h.root).into_iter().find(|label| wanted(label))
+}
+
+fn is_switcher(label: &str) -> bool {
+    label.ends_with(". Switch session")
+}
+
+fn is_pill(label: &str) -> bool {
+    label.starts_with(char::is_numeric)
+        && (label.ends_with("needs you") || label.ends_with("need you"))
+}
+
+/// The workbench on a terminal with its sidebar folded, so the top bar has the switcher and pill.
+fn folded_sidebar_terminal() -> Harness {
+    let mut h = Harness::at(TABLET, &[TERMINAL_AT]);
+    workbench_prefs_handle().publish(WorkbenchPrefs {
+        enabled: true,
+        rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
+        ..WorkbenchPrefs::default()
+    });
+    h.settle();
+    h.pump_until("the switcher", |h| label_where(h, is_switcher).is_some());
+    h
+}
+
+fn tap_where(h: &mut Harness, what: &str, wanted: impl Fn(&str) -> bool + Copy) {
+    h.pump_until(what, |h| label_where(h, wanted).is_some());
+    let label = label_where(h, wanted).expect("just seen");
+    h.tap_label(&label);
+}
+
+/// Each popover's opener, answering a text only its open body shows.
+fn open_session_switcher(h: &mut Harness) -> &'static str {
+    tap_where(h, "the switcher", is_switcher);
+    h.pump_until("the session rows", |h| h.reads("herdr"));
+    "herdr"
+}
+
+fn open_needs_you(h: &mut Harness) -> &'static str {
+    tap_where(h, "the pill", is_pill);
+    h.pump_until("the needs-you popover", |h| h.reads(PANE_KEYS_HINT));
+    PANE_KEYS_HINT
+}
+
+fn open_every_agent(h: &mut Harness) -> &'static str {
+    open_needs_you(h);
+    tap_where(h, "the working row", |l| l.ends_with(WORKING_ROW_SUFFIX));
+    h.pump_until("every agent", |h| {
+        h.shown(ALL_AGENTS_LABEL) && !h.reads(PANE_KEYS_HINT)
+    });
+    h.settle();
+    ALL_AGENTS_LABEL
+}
+
+/// Opens a popover, leaves the frame by `leave`, and comes back by `back`.
+fn assert_popover_leaves_with_the_frame(
+    open: fn(&mut Harness) -> &'static str,
+    leave: fn(&mut Harness),
+    back: fn(&mut Harness),
+) {
+    let mut h = folded_sidebar_terminal();
+    let rest = h.state.overlays.depth();
+    let mark = open(&mut h);
+    assert_eq!(h.state.overlays.depth(), rest + 1, "{:?}", h.texts());
+
+    leave(&mut h);
+    h.pump_for(Duration::from_millis(500));
+    assert!(!h.workbench_mounted(), "the phone page is up");
+    assert!(!h.shown(SIDEBAR_LABEL));
+    assert_eq!(h.state.overlays.depth(), rest, "{:?}", h.texts());
+    assert_eq!(terminal_leaves(), 1);
+
+    back(&mut h);
+    h.pump_for(Duration::from_millis(300));
+    assert!(h.workbench_mounted(), "the frame is back");
+    assert!(NavigatorSource::current().is_some());
+    assert_eq!(h.state.overlays.depth(), rest);
+    assert_eq!(open(&mut h), mark);
+    assert_eq!(h.state.overlays.depth(), rest + 1);
+}
+
+fn fold(h: &mut Harness) {
+    h.resize(PHONE);
+}
+
+fn unfold(h: &mut Harness) {
+    h.resize(TABLET);
+}
+
+#[test]
+fn an_open_session_switcher_leaves_on_fold() {
+    let _g = serial();
+    let _ambient = setup();
+    assert_popover_leaves_with_the_frame(open_session_switcher, fold, unfold);
+}
+
+#[test]
+fn an_open_needs_you_popover_leaves_on_fold() {
+    let _g = serial();
+    let _ambient = setup();
+    assert_popover_leaves_with_the_frame(open_needs_you, fold, unfold);
+}
+
+#[test]
+fn an_open_all_agents_popover_leaves_on_fold() {
+    let _g = serial();
+    let _ambient = setup();
+    assert_popover_leaves_with_the_frame(open_every_agent, fold, unfold);
+}
+
+#[test]
+fn an_open_session_switcher_leaves_when_the_workbench_is_turned_off() {
+    let _g = serial();
+    let _ambient = setup();
+    assert_popover_leaves_with_the_frame(
+        open_session_switcher,
+        |h| {
+            set_workbench(false);
+            h.settle();
+        },
+        |h| {
+            set_workbench(true);
+            h.settle();
+        },
+    );
 }
 
 fn focus_verbs() -> Vec<String> {
@@ -1270,7 +1416,7 @@ fn a_new_connection_after_a_disconnect_lands_on_sessions_whatever_the_class() {
 
 /// Full band in portrait, whose rail is hidden by default.
 const LARGE_PORTRAIT: Size = Size::new(1024.0, 1366.0);
-/// Tablet-class and under the 840 band: the navigator is a drawer.
+/// Tablet-class and under the 840 band: the sidebar is a drawer.
 const NARROW: Size = Size::new(700.0, 900.0);
 const EMPTY_TITLE: &str = "No tab open";
 const EMPTY_LINE: &str = "Select a tab to open it.";
@@ -1327,7 +1473,12 @@ fn assert_empty_stage(h: &Harness, context: &str) {
     assert!(!h.reads(PANES_BUTTON), "{context}");
     assert!(!h.has_grid(), "{context}: no grid");
     assert!(debug_live_probe().is_none(), "{context}: no stream");
-    for bar in ["Escape", "Function keys", "Hide key bar", "Go to anything"] {
+    for bar in [
+        "Escape",
+        "More keys",
+        "Hide key bar",
+        "Go to session, tab or pane",
+    ] {
         assert!(!h.reads(bar), "{context}: no {bar}");
     }
     assert_eq!(
@@ -1343,14 +1494,14 @@ fn a_connect_on_the_workbench_lands_on_the_empty_stage_beside_its_navigator() {
     let _ambient = setup();
     let mut h = Harness::connected_from_connect(TABLET);
     assert_empty_stage(&h, "after the connect");
-    assert!(h.shown(NAVIGATOR_LABEL), "the navigator is laid out");
+    assert!(h.shown(SIDEBAR_LABEL), "the sidebar is laid out");
 
     h.tap_label("dev");
     h.await_terminal();
     assert_eq!(paths(), [SESSIONS_ROUTE, TERMINAL_ROUTE]);
     assert!(stack()[1].contains("session="), "{:?}", stack());
     assert!(!h.reads(EMPTY_TITLE));
-    h.pump_until("the tab bar", |h| h.shown("Go to anything"));
+    h.pump_until("the tab bar", |h| h.shown("Go to session, tab or pane"));
 }
 
 #[test]
@@ -1393,26 +1544,43 @@ fn an_unlock_on_the_workbench_lands_on_the_empty_stage_beside_its_navigator() {
     h.pump_until("the stage", |h| h.reads(EMPTY_TITLE));
     h.pump_for(Duration::from_millis(300));
     assert_empty_stage(&h, "after the unlock");
-    assert!(h.shown(NAVIGATOR_LABEL), "the navigator is laid out");
+    assert!(h.shown(SIDEBAR_LABEL), "the sidebar is laid out");
 }
 
 #[test]
-fn the_empty_stage_opens_the_navigator_over_any_remembered_rail_until_it_is_folded() {
+fn the_empty_stage_docks_the_sidebar_over_a_hidden_memory_until_it_is_folded() {
     let _g = serial();
     let _ambient = setup();
     let remembered = || workbench_prefs_handle().get_untracked().rail;
-    let mut h = Harness::connected_from_connect(LARGE_PORTRAIT);
+    let mut h = Harness::connected_from_connect(TABLET);
+    let prefs = workbench_prefs_handle();
+    prefs.publish(WorkbenchPrefs {
+        rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
+        ..prefs.get_untracked()
+    });
+    h.settle();
+    h.pump_for(Duration::from_millis(300));
     let before = remembered();
-    assert_eq!(before.portrait, RailState::Hidden, "the default");
-    assert_empty_stage(&h, "portrait");
-    assert!(h.shown(NAVIGATOR_LABEL), "over a hidden rail");
+    assert_empty_stage(&h, "landscape");
+    assert!(h.shown(SIDEBAR_LABEL), "over a hidden rail");
     assert_eq!(remembered(), before, "nothing is written");
 
     toggle_navigator_chord(&mut h);
-    assert!(!h.shown(NAVIGATOR_LABEL) && h.shown(STRIP_LABEL), "folded");
-    assert_eq!(remembered().portrait, RailState::Strip);
+    assert!(!h.shown(SIDEBAR_LABEL), "folded");
+    assert_eq!(remembered().landscape, RailState::Hidden);
     toggle_navigator_chord(&mut h);
-    assert!(h.shown(NAVIGATOR_LABEL), "and back");
+    assert!(h.shown(SIDEBAR_LABEL), "and back");
+    assert_eq!(remembered().landscape, RailState::Shown);
+}
+
+#[test]
+fn a_portrait_empty_stage_keeps_its_drawer_closed() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::connected_from_connect(LARGE_PORTRAIT);
+    assert_empty_stage(&h, "portrait");
+    assert!(!h.shown(SIDEBAR_LABEL));
+    assert!(!WorkbenchUi::ensure().overlay_open.get_untracked());
 }
 
 fn toggle_navigator_chord(h: &mut Harness) {
@@ -1437,7 +1605,7 @@ fn the_collapsed_band_keeps_its_drawer_closed_on_the_empty_stage() {
     let _ambient = setup();
     let h = Harness::connected_from_connect(NARROW);
     assert_empty_stage(&h, "the collapsed band");
-    assert!(!h.shown(NAVIGATOR_LABEL), "the drawer opens on request");
+    assert!(!h.shown(SIDEBAR_LABEL), "the drawer opens on request");
 }
 
 #[test]
@@ -1464,17 +1632,29 @@ fn a_fold_from_the_empty_stage_leaves_the_phone_on_sessions() {
     assert!(!h.workbench_mounted());
 }
 
+/// The frame's mode switch, resuming the terminal the stage last left.
+fn open_mode(h: &mut Harness, target: StageMode) {
+    mode::go(
+        &app_nav(),
+        target,
+        muxr::features::terminal::di::terminal_facts().is_some(),
+        muxr::workbench::shell::resumable_terminal(),
+    );
+    h.settle();
+    h.pump_for(Duration::from_millis(300));
+}
+
 #[test]
 fn sessions_with_nothing_attached_opens_the_empty_stage_and_map_the_map() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected_from_connect(TABLET);
-    h.tap_label("Map");
+    open_mode(&mut h, StageMode::Map);
     assert_eq!(paths(), [SESSIONS_ROUTE], "the map");
-    h.tap_label("Sessions");
+    open_mode(&mut h, StageMode::Session);
     assert_empty_stage(&h, "from the map");
-    assert!(h.shown(NAVIGATOR_LABEL));
-    h.tap_label("Sessions");
+    assert!(h.shown(SIDEBAR_LABEL));
+    open_mode(&mut h, StageMode::Session);
     assert_empty_stage(&h, "a second tap stays");
 }
 
@@ -1490,11 +1670,11 @@ fn the_empty_stage_is_never_the_terminal_sessions_goes_back_to() {
     h.settle();
     h.pump_for(Duration::from_millis(300));
     assert_empty_stage(&h, "the bare route");
-    h.tap_label("Sessions");
+    open_mode(&mut h, StageMode::Session);
     assert_empty_stage(&h, "Sessions leaves the stage it is on");
 
-    h.tap_label("Map");
-    h.tap_label("Sessions");
+    open_mode(&mut h, StageMode::Map);
+    open_mode(&mut h, StageMode::Session);
     let top = stack().pop().unwrap_or_default();
     assert!(
         top.contains("session=zellij:dev") && top.contains("pane=31"),
@@ -1725,24 +1905,27 @@ fn sessions_goes_back_to_the_terminal_the_stage_left() {
 }
 
 #[test]
-fn a_navigator_revealed_in_one_mode_is_taken_back_in_another() {
+fn a_drawer_opened_by_a_reveal_closes_when_the_mode_changes() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
+    let prefs = workbench_prefs_handle();
+    prefs.publish(WorkbenchPrefs {
+        rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
+        ..prefs.get_untracked()
+    });
     mode::go(&app_nav(), StageMode::Monitor, true, None);
     h.settle();
     support::reveal_navigator();
     let ui = WorkbenchUi::ensure();
-    h.pump_until("the navigator revealed", |_| {
-        ui.rail_revealed.get_untracked()
-    });
+    h.pump_until("the drawer", |_| ui.overlay_open.get_untracked());
 
     mode::go(&app_nav(), StageMode::Map, true, None);
     h.settle();
-    h.pump_until("the reveal dropped", |_| !ui.rail_revealed.get_untracked());
+    h.pump_until("the drawer gone", |_| !ui.overlay_open.get_untracked());
     assert!(
-        muxr::stage_host::stage_host().is_some_and(|host| !host.rail_expanded()),
-        "the map lays out the strip alone again"
+        muxr::stage_host::stage_host().is_some_and(|host| !host.sidebar_docked()),
+        "the map lays out no sidebar again"
     );
 }
 

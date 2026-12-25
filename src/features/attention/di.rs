@@ -32,6 +32,17 @@ pub fn set_reply_failure_window_for_tests(ms: u64) {
     REPLY_FAILURE_MS.store(ms, Ordering::Relaxed);
 }
 
+static REPLY_ARM_MS: AtomicU64 = AtomicU64::new(300);
+
+/// A press on a reply key that began sooner than this after the key appeared is ignored.
+pub fn reply_arm_window_ms() -> u64 {
+    REPLY_ARM_MS.load(Ordering::Relaxed)
+}
+
+pub fn set_reply_arm_window_for_tests(ms: u64) {
+    REPLY_ARM_MS.store(ms, Ordering::Relaxed);
+}
+
 /// Attention has no backend of its own, so this mocks the two it reads through. Must run before
 /// their `provide`.
 pub fn use_mock_attention_for_tests() {

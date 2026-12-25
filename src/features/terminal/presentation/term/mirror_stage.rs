@@ -17,13 +17,23 @@ use super::super::pane_marks::{
     AreaCells, PaneGap, PaneMark, PixelRect, content_box, placed_mark, proportional_frame,
 };
 use super::geometry::{CellGeometry, MAX_CELLS_PER_AXIS, measure_cell, solve_cell_geometry};
+use super::mirrors::{MIRROR_OPACITY, WATCHING_HINT, follow_attached_session, hint_at};
 use super::style::CellStyle;
 use super::widget::{GridPin, TerminalGridView};
 use crate::features::terminal::domain::entities::AgentMark;
+use crate::ui::paint::HAIRLINE;
+use crate::ui::palette::{Palette, active_theme};
+use crate::ui::spacing;
 
 pub const NOT_SHOWN: &str = "not shown";
 
 const NOT_SHOWN_SIZE: f32 = 12.0;
+
+const PILL_HEIGHT: f64 = 32.0;
+const PILL_PAD: f64 = spacing::MD;
+const PILL_MARGIN: f64 = spacing::SM;
+const PILL_TEXT_SIZE: f32 = 11.5;
+const PILL_ALPHA: f32 = 0.92;
 
 /// An attached pane whose share of the stage holds fewer cells than this shows alone.
 const SHARE_MIN_COLS: u16 = 10;
@@ -63,6 +73,17 @@ pub struct StageSeam {
     pub marks: Rc<RefCell<Vec<PaneMark>>>,
     /// By pane id, so a rebuilt tile still knows where it was last painted.
     origins: Rc<RefCell<HashMap<u32, Rc<Cell<Point>>>>>,
+    _session: FollowsSession,
+}
+
+#[derive(Clone)]
+struct FollowsSession;
+
+impl Default for FollowsSession {
+    fn default() -> Self {
+        follow_attached_session();
+        FollowsSession
+    }
 }
 
 impl StageSeam {
@@ -530,9 +551,30 @@ pub struct PaneTileWidget {
     not_shown: bool,
     inset: PaneGap,
     placeholder: Option<TextLayout>,
+    hint: Option<TextLayout>,
+    hinting: bool,
+    pill: PillInk,
     fill: Color,
     ink: Color,
     origin: Rc<Cell<Point>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct PillInk {
+    fill: Color,
+    border: Color,
+    text: Color,
+}
+
+impl PillInk {
+    fn current() -> PillInk {
+        let colors = Palette::from_theme(&active_theme());
+        PillInk {
+            fill: colors.surface.with_alpha(PILL_ALPHA),
+            border: colors.hairline_strong,
+            text: colors.fg_muted,
+        }
+    }
 }
 
 impl PaneTileView {
@@ -553,6 +595,9 @@ impl<State: 'static> View<State> for PaneTileView {
             not_shown: matches!(self.body, TileBody::NotShown),
             inset: self.inset,
             placeholder: None,
+            hint: None,
+            hinting: false,
+            pill: PillInk::current(),
             fill: self.fill,
             ink: self.ink,
             origin: Rc::clone(&self.origin),
@@ -592,6 +637,11 @@ impl<State: 'static> View<State> for PaneTileView {
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         element.origin = Rc::clone(&self.origin);
+        let pill = PillInk::current();
+        if element.pill != pill {
+            element.pill = pill;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
         flags
     }
 
@@ -612,6 +662,49 @@ impl PaneTileWidget {
         };
         content_box(frame, self.inset)
     }
+
+    /// The pill at the top trailing corner of `inner`, while the session still has its hint.
+    fn paint_hint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene, inner: PixelRect) {
+        self.hinting = false;
+        let Some(text) = &self.hint else {
+            return;
+        };
+        let width = text.size().width + PILL_PAD * 2.0;
+        if width + PILL_MARGIN * 2.0 > inner.width || PILL_HEIGHT > inner.height {
+            return;
+        }
+        let Some(hint) = hint_at(ctx.frame_time()) else {
+            return;
+        };
+        self.hinting = true;
+        let origin = ctx.origin();
+        let at = Point::new(
+            origin.x + inner.x + inner.width - width - PILL_MARGIN,
+            origin.y + inner.y + PILL_MARGIN,
+        );
+        let size = Size::new(width, PILL_HEIGHT);
+        scene.push_layer(at, size, hint.alpha);
+        scene.fill_rounded_rect(at, size, PILL_HEIGHT / 2.0, self.pill.border);
+        scene.fill_rounded_rect(
+            Point::new(at.x + HAIRLINE, at.y + HAIRLINE),
+            Size::new(width - HAIRLINE * 2.0, PILL_HEIGHT - HAIRLINE * 2.0),
+            PILL_HEIGHT / 2.0 - HAIRLINE,
+            self.pill.fill,
+        );
+        let text_at = Point::new(
+            at.x + PILL_PAD,
+            at.y + (PILL_HEIGHT - text.size().height) / 2.0,
+        );
+        for run in text.to_scene_runs(text_at) {
+            scene.draw_glyph_run(run);
+        }
+        scene.pop_layer();
+        if hint.holds_for.is_zero() {
+            ctx.request_frame();
+        } else {
+            ctx.request_frame_paced_at(hint.holds_for);
+        }
+    }
 }
 
 impl Widget for PaneTileWidget {
@@ -629,6 +722,15 @@ impl Widget for PaneTileWidget {
             ctx.text_context::<TextContext>()
                 .layout(NOT_SHOWN, &style, None)
         });
+        self.hint = (!self.not_shown).then(|| {
+            let style = CellStyle::default().text_style(
+                PILL_TEXT_SIZE,
+                self.pill.text,
+                &FontFamily::default(),
+            );
+            ctx.text_context::<TextContext>()
+                .layout(WATCHING_HINT, &style, None)
+        });
         size
     }
 
@@ -637,6 +739,10 @@ impl Widget for PaneTileWidget {
         self.origin.set(origin);
         let inner = self.inner(ctx.size());
         let at = Point::new(origin.x + inner.x, origin.y + inner.y);
+        let mirrored = !self.not_shown;
+        if mirrored {
+            scene.push_layer(origin, ctx.size(), MIRROR_OPACITY);
+        }
         scene.fill_rect(at, Size::new(inner.width, inner.height), self.fill);
         if let Some(grid) = self.grid.as_mut() {
             grid.paint_child(ctx, scene);
@@ -651,6 +757,10 @@ impl Widget for PaneTileWidget {
                 scene.draw_glyph_run(run);
             }
         }
+        if mirrored {
+            scene.pop_layer();
+            self.paint_hint(ctx, scene, inner);
+        }
     }
 
     /// Nothing reaches the mirror: the gesture detector around the tile owns every touch.
@@ -664,6 +774,9 @@ impl Widget for PaneTileWidget {
         }
         if self.not_shown {
             ctx.push_node(Role::Label, |node| node.set_label(NOT_SHOWN));
+        }
+        if self.hinting {
+            ctx.push_node(Role::Status, |node| node.set_label(WATCHING_HINT));
         }
     }
 

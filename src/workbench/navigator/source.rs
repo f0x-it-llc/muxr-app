@@ -1,17 +1,12 @@
-//! The navigator's data for the life of one workbench frame: the shared sessions poller, the
-//! attached terminal's tabs and the filter, read back as a [`NavigatorModel`].
+//! The sessions data for the life of one workbench frame: the shared sessions poller, handed
+//! over between the frame and the pages, and the attached terminal's view.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use frust::{Get, GetUntracked, Owner, RwSignal, Set, Track, Update, WithUntracked, spawn_local};
+use frust::{GetUntracked, Owner, RwSignal, Set, Track, Update, WithUntracked, spawn_local};
 
-use crate::features::monitor::di::{VitalsSummaryController, expect_vitals_summary};
-use crate::features::pro::di::{
-    ProController, SharedMonitorTeaserStore, expect_monitor_teaser_store, expect_pro_controller,
-};
-use crate::features::pro::domain::entities::ProFeature;
 use crate::features::sessions::di::{
     SessionsController, ShellSessions, enter_frame_sessions, is_shared_sessions,
     leave_frame_sessions, start_shell_sessions,
@@ -19,21 +14,15 @@ use crate::features::sessions::di::{
 use crate::features::terminal::di::{
     AttachedViewEvent, AttachedViewSubscription, subscribe_attached_view,
 };
-
-use super::model::{AttachedView, NavAgent, NavVitals, NavigatorModel, VitalsReading};
+use crate::features::terminal::domain::entities::AttachedView;
 
 pub struct NavigatorSource {
     owner: Owner,
     disposed: Cell<bool>,
     sessions: RefCell<ShellSessions>,
-    /// Bumped whenever `sessions` is re-pointed (the frame taking the list over from a page that
-    /// left), so a tracked read of [`Self::sessions`] moves to the new poller's signals.
+    /// Bumped when `sessions` is re-pointed, so tracked reads of [`Self::sessions`] follow.
     handovers: RwSignal<u64>,
     pub attached: RwSignal<Option<AttachedView>>,
-    pub filter: RwSignal<String>,
-    summary: Arc<VitalsSummaryController>,
-    pro: Arc<ProController>,
-    teaser: SharedMonitorTeaserStore,
     /// The terminal's publications, heard for as long as the source lives.
     attached_events: RefCell<Option<AttachedViewSubscription>>,
 }
@@ -64,10 +53,6 @@ impl NavigatorSource {
             sessions: RefCell::new(sessions),
             handovers: RwSignal::new(0),
             attached: RwSignal::new(None),
-            filter: RwSignal::new(String::new()),
-            summary: expect_vitals_summary(),
-            pro: expect_pro_controller(),
-            teaser: expect_monitor_teaser_store(),
             attached_events: RefCell::new(Some(subscribe_attached_view(on_attached_event))),
         }));
         CURRENT.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&source)));
@@ -138,57 +123,9 @@ impl NavigatorSource {
         *self.sessions.borrow_mut() = sessions;
         self.handovers.update(|count| *count += 1);
     }
-
-    /// Tracked; `None` before the connection has reported its server.
-    pub fn model(&self) -> Option<NavigatorModel> {
-        let ShellSessions {
-            controller,
-            connection,
-        } = self.sessions();
-        let server = connection.server_info.get()?;
-        let sessions = controller.sessions.get();
-        let agents: Vec<NavAgent> = match controller.agents_of.get() {
-            Some(of) => controller
-                .agents
-                .get()
-                .iter()
-                .map(|agent| NavAgent::from_session_agent(&of, agent))
-                .collect(),
-            None => Vec::new(),
-        };
-        let attached = self.attached.get();
-        Some(NavigatorModel::build(
-            &sessions,
-            &agents,
-            attached.as_ref(),
-            &server,
-            self.vitals(),
-            &self.filter.get(),
-        ))
-    }
-
-    fn vitals(&self) -> NavVitals {
-        let feature = ProFeature::ServerMonitor;
-        let reading = self.summary.summary.get().map(|summary| VitalsReading {
-            cpu_percent: summary.cpu_percent,
-            memory_percent: summary.memory_used_fraction * 100.0,
-            disk_percent: summary
-                .fullest_disk
-                .as_ref()
-                .map(|disk| disk.used_fraction * 100.0),
-        });
-        NavVitals::decide(
-            self.summary.available.get(),
-            self.pro.can_use(feature),
-            self.pro.is_deciding(feature),
-            self.teaser.is_dismissed(),
-            reading,
-        )
-    }
 }
 
-/// Deferred a tick: a write to the navigator's signals from inside the terminal's build would
-/// loop it.
+/// Deferred a tick: a signal write from inside the terminal's build would loop it.
 fn on_attached_event(event: AttachedViewEvent) {
     let Some(source) = NavigatorSource::current() else {
         return;

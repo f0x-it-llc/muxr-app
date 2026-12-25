@@ -1,8 +1,7 @@
-//! The bars above and below the page while the stage shows the session: the tab bar and the status
-//! line. Both read the mounted terminal only through `terminal::di`, so with none mounted neither
-//! is built. Immersive hides them, and the frame hides the rail.
+//! The bar above the page: the tab bar while the stage shows the session, reading the mounted
+//! terminal only through `terminal::di` (immersive hides it), and the page bar over every page.
 
-pub mod status_line;
+pub mod page_bar;
 pub mod tab_bar;
 
 use std::cell::Cell;
@@ -13,7 +12,7 @@ use frust::authoring::{
     PaintCtx, PaintScene, Point, Rect, SemanticsCtx, Size, Widget, build_child, rebuild_child,
     route_event_single, teardown_child,
 };
-use frust::{AnyView, Get, GetUntracked, SizedBox, View, any, container};
+use frust::{AnyView, Get, GetUntracked, NavigatorController, SizedBox, View, any, container};
 
 use crate::AppState;
 use crate::connection::{CAP_PANE_STREAMS, host_of};
@@ -25,17 +24,7 @@ use crate::ui::palette::Palette;
 use super::commands::Runner;
 use super::mode::StageMode;
 use super::navigator::source::NavigatorSource;
-use super::state::{STATUS_LINE_HEIGHT, TAB_BAR_HEIGHT};
-
-/// Corner radius of the tab bar's controls and its go-to pill (design: 7).
-pub const CONTROL_RADIUS: f64 = 7.0;
-
-/// Below this stage width the split and zoom tools fold into the more menu.
-pub const COMPACT_STAGE_WIDTH: f64 = 720.0;
-
-pub fn is_compact(stage_width: Option<f64>) -> bool {
-    stage_width.is_some_and(|width| width < COMPACT_STAGE_WIDTH)
-}
+use super::state::TAB_BAR_HEIGHT;
 
 /// The mounted terminal's chrome while the stage shows the session. Tracked: a terminal mounting
 /// or leaving wakes the reader through the navigator's attached view, the rest through the
@@ -50,11 +39,11 @@ pub fn session_chrome(mode: Option<StageMode>) -> Option<TerminalChrome> {
     terminal_chrome()
 }
 
-/// The server's label and measured latency; empty and absent before it has reported.
-pub fn server_facts(source: &NavigatorSource) -> (String, Option<u32>) {
+/// The server's label; empty before it has reported.
+pub fn server_label(source: &NavigatorSource) -> String {
     match source.sessions().connection.server_info.get() {
-        Some(info) => (host_of(&info.endpoint).to_string(), Some(info.latency_ms)),
-        None => (String::new(), None),
+        Some(info) => host_of(&info.endpoint).to_string(),
+        None => String::new(),
     }
 }
 
@@ -74,23 +63,26 @@ pub fn mirrored_panes(pane_attached: bool, prefs: WorkbenchPrefs) -> Option<usiz
     Some(tab.pane_titles.len())
 }
 
+/// A press handler that opens something anchored to the pressed control's window rect.
+pub type OpenAnchored = Rc<dyn Fn(&mut AppState, Rect)>;
+
 pub struct StageEnv<'a> {
     pub nav: &'a Nav,
     pub runner: &'a Rc<Runner>,
     pub colors: &'a Palette,
     /// The rail state of the window's current orientation.
     pub rail: RailState,
-    pub stage_width: Option<f64>,
     pub server: &'a str,
-    pub latency_ms: Option<u32>,
+    pub inner: &'a NavigatorController<AppState>,
+    pub source: &'a Rc<NavigatorSource>,
+    /// Agents that need the user; counted only while the sidebar is hidden.
+    pub waiting: usize,
+    /// Opens the waiting agents anchored to the pill's window rect.
+    pub open_needs_you: OpenAnchored,
+    /// The stage is wide enough that `/sessions` shows the map rather than the phone's list.
+    pub mapped: bool,
 }
 
-pub struct Bars {
-    pub top: AnyView<AppState>,
-    pub bottom: AnyView<AppState>,
-}
-
-/// Nothing to draw, so the column keeps its three slots whether or not the bars show.
 fn none() -> AnyView<AppState> {
     any(SizedBox::<AppState>(Some(0.0), Some(0.0)))
 }
@@ -104,24 +96,27 @@ fn banded(
     any(SizedBox::<AppState>(None, Some(height)).child(container(content).fill(fill).expand()))
 }
 
-pub fn bars(env: &StageEnv<'_>, chrome: Option<&TerminalChrome>) -> Bars {
-    let Some(chrome) = chrome.filter(|chrome| !chrome.immersive) else {
-        return Bars {
-            top: none(),
-            bottom: none(),
-        };
-    };
-    Bars {
-        top: banded(
+/// `page` is the page on the stage, if one is; `chrome` the mounted terminal's otherwise.
+pub fn bars(
+    env: &StageEnv<'_>,
+    page: Option<StageMode>,
+    chrome: Option<&TerminalChrome>,
+) -> AnyView<AppState> {
+    if let Some(page) = page {
+        return banded(
             f64::from(TAB_BAR_HEIGHT),
             env.colors.bar,
-            tab_bar::tab_bar(env, chrome),
-        ),
-        bottom: any(
-            SizedBox::<AppState>(None, Some(f64::from(STATUS_LINE_HEIGHT)))
-                .child(status_line::status_line(env, chrome)),
-        ),
+            page_bar::page_bar(env, page),
+        );
     }
+    let Some(chrome) = chrome.filter(|chrome| !chrome.immersive) else {
+        return none();
+    };
+    banded(
+        f64::from(TAB_BAR_HEIGHT),
+        env.colors.bar,
+        tab_bar::tab_bar(env, chrome),
+    )
 }
 
 /// A Glyph menu anchors in window space, and only paint learns where a widget landed.
@@ -181,17 +176,5 @@ impl Widget for AnchorProbeWidget {
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         self.child.semantics_child(ctx);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_stage_under_720_is_compact() {
-        assert!(is_compact(Some(719.0)));
-        assert!(!is_compact(Some(720.0)));
-        assert!(!is_compact(None));
     }
 }

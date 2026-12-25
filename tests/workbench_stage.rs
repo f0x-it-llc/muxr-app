@@ -1,5 +1,5 @@
-//! The stage's tab bar and status line, through the whole app at a tablet window with the
-//! workbench on and the mock terminal attached: what each bar shows of the terminal, what its
+//! The stage's tab bar, health bands and key bar, through the whole app at a tablet window with the
+//! workbench on and the mock terminal attached: what each shows of the terminal, what its
 //! controls record, and how the frame meets the bottom inset.
 
 use std::sync::OnceLock;
@@ -8,17 +8,18 @@ use std::time::{Duration, Instant};
 use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, Role};
 use frust::{AnyView, Component, GetUntracked, PopResult, Set, Update};
 use frust_core::{
-    PaintScene, PointerButton, PointerEvent, PointerPhase, RenderRoot, WindowEdgeInsets,
-    WindowInsets, WindowMetrics,
+    PointerButton, PointerEvent, PointerPhase, RenderRoot, WindowEdgeInsets, WindowInsets,
+    WindowMetrics,
 };
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
-use kurbo::{BezPath, Point, Rect, Shape, Size};
+use kurbo::{Point, Rect, Size};
 use muxr::features::terminal::presentation::controller::TerminalController;
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
 
 use muxr::agents::AgentStatus;
 use muxr::connection::{CAP_PANE_STREAMS, ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::sessions::di::expect_mock_sessions_repository;
 use muxr::features::settings::domain::entities::{
     PANE_GAP_MAX_PX, PANE_INSET_MAX_PX, WorkbenchPrefs,
 };
@@ -43,10 +44,11 @@ use muxr::features::terminal::presentation::term::widget::debug_mirror_shapes;
 use muxr::features::terminal::presentation::workbench_keybar::EXIT_IMMERSIVE_KEY;
 use muxr::routes::{SESSIONS_ROUTE, SETTINGS_ROUTE, app_nav};
 use muxr::ui::palette::{Palette, active_theme};
+use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
-use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
+use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
+use muxr::workbench::sidebar::view::live_model;
 use muxr::{AppState, MuxrApp};
-use peniko::{Brush, Color};
 
 mod support;
 use support::{
@@ -57,16 +59,15 @@ use support::{
 
 const TABLET: Size = Size::new(1194.0, 834.0);
 /// The Full band whose stage, beside the expanded navigator, is under the phone's 600 line.
-const PHONE_SIZED_STAGE: Size = Size::new(900.0, 834.0);
+const PHONE_SIZED_STAGE: Size = Size::new(844.0, 834.0);
 /// Portrait and narrow: the rail is hidden and the stage is 700 wide, under the compact line.
 const NARROW: Size = Size::new(700.0, 834.0);
 const DEADLINE: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_millis(1_200);
 const SESSION: &str = "zellij:dev";
 const SERVER: &str = "mock.example";
-/// Float, next pane, close pane, then the tab's rename.
-const RENAME_TAB_ROW: usize = 3;
 const CANCEL: &str = "Cancel";
+const VIEW_ONLY: &str = "View only";
 const CREATE: &str = "Create";
 const HOME_BOTTOM_INSET: f64 = 20.0;
 const TRAILING_INSET: f64 = 12.0;
@@ -150,7 +151,7 @@ impl Harness {
         h.settle();
         h.pump_until("the seeded workspace", |h| h.shown("4 devbox"));
         // The agents arrive on their own poll, after the tabs.
-        h.pump_until("the tab bar", |h| h.shown("Go to anything"));
+        h.pump_until("the tab bar", |h| h.shown("Go to session, tab or pane"));
         clear_verb_log_for_tests();
         h
     }
@@ -367,256 +368,416 @@ fn plus_opens_the_new_tab_dialog() {
     h.pump_until("the dialog", |h| h.shown(CREATE));
 }
 
-#[test]
-fn split_right_records_the_directed_split() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::attached(TABLET, plain());
-    h.tap_label("Split right");
-    h.expect_verb("split_pane:right");
-    h.tap_label("Split down");
-    h.expect_verb("split_pane:down");
-}
+const SEARCH: &str = "Go to session, tab or pane";
+const ACTIONS: &str = "Session and pane actions";
+const SIDEBAR_SHOWN_STAGE_X: f64 = 248.0;
+const SIDEBAR_HIDDEN_STAGE_X: f64 = 0.0;
+const PANE_ROWS: [&str; 6] = [
+    "Split right",
+    "Split down",
+    "Zoom",
+    "Float",
+    "Next pane",
+    "Close pane",
+];
 
-#[test]
-fn the_more_menu_renames_the_tab_and_offers_no_close_tab_or_rename_pane() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::attached(TABLET, plain());
-    h.tap_label("More pane actions");
-    h.pump_until("the menu", |h| h.menu_row("Rename session").is_some());
-    for wanted in [
-        "Float pane",
-        "Next pane",
-        "Close pane",
-        "Rename tab",
-        "Detach session",
-        "Rename session",
-        "Immersive",
-    ] {
-        assert!(h.menu_row(wanted).is_some(), "{wanted}");
-    }
-    for refused in ["Close tab", "Rename pane"] {
-        assert!(h.menu_row(refused).is_none(), "{refused}");
-    }
-
-    h.choose_menu_row(RENAME_TAB_ROW);
-    h.pump_until("the rename dialog", |h| h.shown(CANCEL));
-}
-
-#[test]
-fn a_read_only_credential_shows_the_tag_and_dims_the_tools() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::attached(TABLET, plain());
-    assert!(h.shown("New tab") && !h.shown("view only") && h.shown("RW"));
-
-    expect_connection_controller().is_read_only.set(true);
-    h.pump_until("the tag", |h| h.shown("VIEW ONLY"));
-    assert!(h.shown("view only"), "the tag");
-    assert!(!h.shown("New tab"), "no plus");
-    assert!(!h.shown("RW"));
-
-    h.tap_label("Split right");
-    h.tap_label("Split down");
-    h.quiet();
-    assert_eq!(
-        verb_log_for_tests(),
-        Vec::<String>::new(),
-        "dimmed tools do nothing"
-    );
-}
-
-#[test]
-fn the_crumb_shows_only_while_the_navigator_is_not_expanded() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::attached(TABLET, plain());
-    let crumb = |h: &Harness| {
-        node_labels(&h.root)
+impl Harness {
+    /// The top bar's buttons, left to right; the tab chips are `Tab` nodes and are not listed.
+    fn bar_buttons(&self, stage_x: f64) -> Vec<String> {
+        let mut found: Vec<(f64, String)> = self
+            .root
+            .semantics()
+            .nodes
             .iter()
-            .any(|l| l.starts_with(&format!("{SERVER} \u{203a} ")))
-    };
-    assert!(h.shown(NAVIGATOR_LABEL) && !crumb(&h), "expanded: no crumb");
-    assert!(h.shown("Collapse navigator"));
+            .filter(|(_, node)| node.role() == Role::Button)
+            .filter_map(|(_, node)| {
+                let b = node.bounds()?;
+                (b.x0 >= stage_x - 0.5 && b.y1 <= 44.5)
+                    .then(|| (b.x0, node.label().unwrap_or_default().to_string()))
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.into_iter().map(|(_, label)| label).collect()
+    }
 
-    h.root.event(&mut h.state, &chord("\\"));
-    h.settle();
-    assert!(!h.shown(NAVIGATOR_LABEL) && h.shown(STRIP_LABEL), "strip");
-    assert!(crumb(&h), "strip: the crumb");
-    assert!(h.shown("Show rail"));
+    /// The open menu's headers and rows in order, each row without its shortcut.
+    fn menu(&self) -> Vec<(Role, String)> {
+        let tree = self.root.semantics();
+        let Some((_, menu)) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Menu)
+        else {
+            return Vec::new();
+        };
+        menu.children()
+            .iter()
+            .filter_map(|id| tree.nodes.iter().find(|(node_id, _)| node_id == id))
+            .filter_map(|(_, node)| {
+                let label = node.label()?;
+                let label = label.split(", ").next().unwrap_or(label);
+                Some((node.role(), label.to_string()))
+            })
+            .collect()
+    }
 
-    h.root.event(&mut h.state, &chord("|"));
-    h.settle();
-    assert!(!h.shown(STRIP_LABEL), "hidden");
-    assert!(crumb(&h), "hidden: the crumb");
+    fn open_actions(&mut self) {
+        self.tap_label(ACTIONS);
+        self.pump_until("the menu", |h| h.menu_row("Immersive").is_some());
+    }
 
-    h.tap_label("Show rail");
-    assert!(
-        h.shown(NAVIGATOR_LABEL) && !crumb(&h),
-        "the rail button reopens it"
-    );
+    /// Opens the bar's menu and chooses `label`. The separator, which has no node, sits ahead
+    /// of the tab section and counts as a row of the menu.
+    fn choose_action(&mut self, label: &str) {
+        self.open_actions();
+        let rows = self.menu();
+        let at = |wanted: &str| rows.iter().position(|(_, l)| l == wanted);
+        let index = at(label).unwrap_or_else(|| panic!("no {label} in {rows:?}"));
+        let tabs = at("Rename tab")
+            .or_else(|| at("Immersive"))
+            .expect("the tail");
+        self.choose_menu_row(index + usize::from(index >= tabs));
+    }
+
+    fn hide_sidebar(&mut self) {
+        self.root.event(&mut self.state, &chord("\\"));
+        self.settle();
+    }
 }
 
 #[test]
-fn a_stage_under_720_folds_the_split_and_zoom_tools_into_the_more_menu() {
+fn the_bar_carries_its_controls_with_the_sidebar_shown_and_hidden() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    assert_eq!(
+        h.bar_buttons(SIDEBAR_SHOWN_STAGE_X),
+        ["Hide sidebar", "New tab", SEARCH, ACTIONS]
+    );
+
+    h.hide_sidebar();
+    let waiting = h
+        .bar_buttons(SIDEBAR_HIDDEN_STAGE_X)
+        .into_iter()
+        .find(|label| label.contains("need"))
+        .expect("the seeded agents wait");
+    let switcher = format!("Session dev on {SERVER}. Switch session");
+    assert_eq!(
+        h.bar_buttons(SIDEBAR_HIDDEN_STAGE_X),
+        [
+            "Show sidebar",
+            switcher.as_str(),
+            "New tab",
+            waiting.as_str(),
+            SEARCH,
+            ACTIONS
+        ]
+    );
+
+    h.tap_label("Show sidebar");
+    assert!(h.shown(SIDEBAR_LABEL) && h.shown("Hide sidebar"));
+    h.tap_label(SEARCH);
+    assert!(WorkbenchUi::ensure().palette_open.get_untracked());
+}
+
+#[test]
+fn the_menu_lists_both_sections_and_every_row_runs_its_command() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    go_live(&mut h);
+    let ui = WorkbenchUi::ensure();
+    // The attached view, which names the pane, is published a tick after the terminal's build.
+    h.pump_for(SETTLE);
+
+    h.open_actions();
+    let rows = h.menu();
+    let headers: Vec<&str> = rows
+        .iter()
+        .filter(|(role, _)| *role == Role::Heading)
+        .map(|(_, label)| label.as_str())
+        .collect();
+    assert_eq!(headers[0], "SESSION \u{b7} dev");
+    assert!(headers[1].starts_with("PANE \u{b7} "), "{headers:?}");
+    let labels: Vec<&str> = rows
+        .iter()
+        .filter(|(role, _)| *role == Role::Button)
+        .map(|(_, label)| label.as_str())
+        .collect();
+    let mut expected = vec!["Clients", "Rename", "Detach", "Kill session"];
+    expected.extend(PANE_ROWS);
+    expected.extend(["Rename tab", "Immersive", "Key bar"]);
+    assert_eq!(labels, expected);
+    h.choose_menu_row(0);
+
+    h.choose_action("Clients");
+    assert!(ui.session_info.get_untracked().is_some());
+    ui.session_info.set(None);
+    h.settle();
+    h.pump_for(Duration::from_millis(100));
+    h.settle();
+    assert!(!h.shown("Session info"), "{:?}", node_labels(&h.root));
+
+    for (row, dialog) in [
+        ("Rename", "Rename session"),
+        ("Kill session", "Kill session?"),
+        ("Rename tab", "Rename tab"),
+    ] {
+        h.choose_action(row);
+        h.pump_until(dialog, |h| h.shown(CANCEL));
+        assert!(
+            text_shown(&h, dialog),
+            "{dialog}: {:?}",
+            node_labels(&h.root)
+        );
+        h.tap_label(CANCEL);
+        h.pump_until("the dialog gone", |h| !h.shown(CANCEL));
+    }
+
+    for (row, verb) in [
+        ("Split right", "split_pane:right"),
+        ("Split down", "split_pane:down"),
+        ("Zoom", "toggle_pane_fullscreen"),
+        ("Float", "toggle_pane_floating"),
+        ("Next pane", "focus_pane"),
+        ("Close pane", "close_pane"),
+    ] {
+        clear_verb_log_for_tests();
+        h.choose_action(row);
+        h.expect_verb(verb);
+    }
+
+    h.choose_action("Immersive");
+    assert!(!h.shown(ACTIONS), "immersive hides the bar");
+    run_terminal_command(TerminalCommand::ToggleImmersive);
+    h.settle();
+    h.settle();
+
+    h.choose_action("Detach");
+    h.pump_until("the detach", |h| h.shown("detached"));
+}
+
+#[test]
+fn the_menu_and_the_plus_are_the_same_on_a_narrow_stage() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::attached(NARROW, plain());
-    for folded in ["Split right", "Split down", "Zoom pane"] {
-        assert!(!h.shown(folded), "{folded} is folded");
+    for gone in ["Split right", "Split down", "Zoom pane"] {
+        assert!(!h.shown(gone), "{gone}");
     }
-    assert!(
-        h.shown("Go to anything"),
-        "the go-to button stays, icon only"
-    );
-    h.tap_label("More pane actions");
-    h.pump_until("the menu", |h| h.menu_row("Rename session").is_some());
-    for folded in ["Split right", "Split down", "Zoom pane"] {
-        assert!(h.menu_row(folded).is_some(), "{folded} is in the menu");
-    }
-    h.choose_menu_row(0);
+    assert!(h.shown(SEARCH) && h.shown("New tab"));
+    h.choose_action("Split right");
     h.expect_verb("split_pane:right");
 }
 
 #[test]
-fn the_status_line_reads_live_and_reconnecting_and_the_pages_grid_size() {
+fn a_read_only_credential_gets_a_bar_and_menu_without_the_mutating_entries() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::attached(TABLET, plain());
-    assert!(h.shown("RW") && h.shown(SERVER));
-    let controller = debug_controller().expect("mounted");
-    assert!(
-        node_labels(&h.root)
-            .iter()
-            .any(|l| l.contains("\u{203a}") && l.contains("pane 1")),
-        "the path: {:?}",
-        node_labels(&h.root)
+    assert!(h.shown("New tab") && !text_shown(&h, VIEW_ONLY));
+
+    expect_connection_controller().is_read_only.set(true);
+    h.pump_until("the band", |h| text_shown(h, VIEW_ONLY));
+    assert_eq!(
+        h.bar_buttons(SIDEBAR_SHOWN_STAGE_X),
+        ["Hide sidebar", SEARCH, ACTIONS],
+        "no plus and no badge"
     );
 
-    controller.enter_live();
-    h.settle();
-    h.settle();
-    let probe = debug_live_probe().expect("a live pane");
-    let (cols, rows) = probe.emulator.borrow().size();
-    h.pump_until("the published size", |h| {
-        h.shown(&format!("{cols}\u{d7}{rows}"))
-    });
-    assert_eq!(controller.grid_size(), Some((cols, rows)));
+    h.open_actions();
+    let labels: Vec<String> = h
+        .menu()
+        .into_iter()
+        .filter(|(role, _)| *role == Role::Button)
+        .map(|(_, label)| label)
+        .collect();
+    assert_eq!(
+        labels,
+        ["Clients", "Detach", "Next pane", "Immersive", "Key bar"]
+    );
+}
 
-    controller.link.set(Some(LinkStatus::Reconnecting));
-    h.pump_until("reconnecting", |h| h.shown("reconnecting\u{2026}"));
-    controller.link.set(Some(LinkStatus::Connected));
-    h.pump_until("live", |h| {
-        node_labels(&h.root).iter().any(|l| l.ends_with("ms"))
+#[test]
+fn a_backend_with_spaces_switches_creates_and_renames_them_from_the_bar() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached_to(HERDR, TABLET, plain());
+    let switcher = |name: &str| format!("Space {name}. Switch space");
+    assert!(h.shown(&switcher("forgekit")), "{:?}", node_labels(&h.root));
+    h.open_actions();
+    assert!(
+        h.menu_row("Kill session").is_none(),
+        "the backend refuses a kill"
+    );
+    h.choose_menu_row(0);
+
+    h.tap_label(&switcher("forgekit"));
+    h.pump_until("the spaces", |h| h.shown("Rename space"));
+    for wanted in ["quill", "zelli_mobile", "New space"] {
+        assert!(h.shown(wanted), "{wanted}: {:?}", node_labels(&h.root));
+    }
+    h.tap_label("quill");
+    h.expect_verb("switch_space:quill");
+    h.pump_until("the switch", |h| h.shown(&switcher("quill")));
+
+    for (row, title) in [("New space", "New space"), ("Rename space", "Rename space")] {
+        h.tap_label(&switcher("quill"));
+        h.pump_until("the spaces", |h| h.shown("Rename space"));
+        h.tap_label(row);
+        h.pump_until(title, |h| h.shown(CANCEL));
+        assert!(text_shown(&h, title), "{title}: {:?}", node_labels(&h.root));
+        h.tap_label(CANCEL);
+        h.pump_until("the dialog gone", |h| !h.shown(CANCEL));
+    }
+}
+
+#[test]
+fn the_session_switcher_lists_the_sidebars_sessions_and_a_row_attaches() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    h.hide_sidebar();
+    h.tap_label(&format!("Session dev on {SERVER}. Switch session"));
+
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    let entries = live_model(&source).expect("a model").sessions;
+    assert!(entries.len() > 2, "{entries:?}");
+    h.pump_until("the rows", |h| h.shown(&entries[0].name));
+    let tops: Vec<f64> = entries
+        .iter()
+        .map(|entry| {
+            node_centers_by_label(&h.root, &entry.name)
+                .last()
+                .unwrap_or_else(|| panic!("{}: {:?}", entry.name, node_labels(&h.root)))
+                .y
+        })
+        .collect();
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
+
+    let (at, other) = entries
+        .iter()
+        .enumerate()
+        .find(|(_, entry)| !entry.selected && !entry.saved)
+        .expect("another running session");
+    let row = *node_centers_by_label(&h.root, &other.name)
+        .last()
+        .expect("its row");
+    assert_eq!(row.y, tops[at]);
+    tap(&mut h.root, &mut h.state, row);
+    h.settle();
+    let wanted = other.id.clone();
+    h.pump_until("the attach", |_| {
+        debug_controller().and_then(|c| c.session_id()).as_deref() == Some(wanted.as_str())
     });
 }
 
 #[test]
-fn the_shortcut_hint_waits_for_a_chord() {
+fn the_pill_shows_only_with_the_sidebar_hidden_and_opens_the_waiting_agents() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::attached(TABLET, plain());
-    let hint = "hold \u{2318} for shortcuts";
-    assert!(!h.shown(hint));
-    assert!(!WorkbenchUi::ensure().chord_fired.get_untracked());
+    let pill = |h: &Harness, stage_x: f64| {
+        h.bar_buttons(stage_x)
+            .into_iter()
+            .find(|label| label.contains("need"))
+    };
+    assert_eq!(pill(&h, SIDEBAR_SHOWN_STAGE_X), None, "the sidebar shows");
+
+    h.hide_sidebar();
+    let label = pill(&h, SIDEBAR_HIDDEN_STAGE_X).expect("the seeded agents wait");
+    let hint = "keys go straight to the pane";
+    assert!(!text_shown(&h, hint));
+    h.tap_label(&label);
+    h.pump_until("the popover", |h| text_shown(h, hint));
+}
+
+#[test]
+fn no_pill_shows_while_nothing_waits() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    h.hide_sidebar();
+    let repository = expect_mock_sessions_repository();
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    let sessions = source.sessions().controller;
+    for session in sessions.sessions.get_untracked() {
+        repository.seed_agents_for_tests(&session.id, None);
+    }
+    sessions.refresh_in_place();
+    h.pump_until("no pill", |h| {
+        !h.bar_buttons(SIDEBAR_HIDDEN_STAGE_X)
+            .iter()
+            .any(|label| label.contains("need"))
+    });
+}
+
+#[test]
+fn no_status_line_is_drawn_under_the_page() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let controller = go_live(&mut h);
     h.root.event(&mut h.state, &chord("p"));
     h.settle();
-    h.pump_until("the hint", |h| h.shown(hint));
-}
-
-#[test]
-fn the_key_bar_toggle_flips_the_key_bar() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::attached(TABLET, plain());
-    let controller = debug_controller().expect("mounted");
-    assert!(controller.key_bar_visible.get_untracked());
-    h.tap_label("Hide key bar");
-    assert!(!controller.key_bar_visible.get_untracked());
-    assert!(h.shown("Show key bar"));
-    h.tap_label("Show key bar");
-    assert!(controller.key_bar_visible.get_untracked());
-}
-
-/// Every colour painted by a box or mark no larger than the key-bar toggle, around one point.
-struct TogglePaint {
-    at: Point,
-    fills: Vec<Color>,
-    inks: Vec<Color>,
-}
-
-impl TogglePaint {
-    fn covers(&self, bounds: Rect) -> bool {
-        bounds.contains(self.at) && bounds.width() <= 40.0 && bounds.height() <= 40.0
-    }
-
-    fn ink(&mut self, origin: Point, path: &BezPath, brush: &Brush) {
-        if let Brush::Solid(color) = brush
-            && self.covers(path.bounding_box() + origin.to_vec2())
-        {
-            self.inks.push(*color);
-        }
-    }
-}
-
-impl PaintScene for TogglePaint {
-    fn fill_rect(&mut self, origin: Point, size: Size, color: Color) {
-        self.fill_rounded_rect(origin, size, 0.0, color);
-    }
-    fn draw_text(&mut self, _origin: Point, _text: &str) {}
-    fn fill_rounded_rect(&mut self, origin: Point, size: Size, _radius: f64, color: Color) {
-        if self.covers(Rect::from_origin_size(origin, size)) {
-            self.fills.push(color);
-        }
-    }
-    fn fill_path(&mut self, origin: Point, path: &BezPath, brush: &Brush) {
-        self.ink(origin, path, brush);
-    }
-    fn stroke_path(&mut self, origin: Point, path: &BezPath, _width: f64, brush: &Brush) {
-        self.ink(origin, path, brush);
-    }
-}
-
-#[test]
-fn the_key_bar_toggle_shows_its_on_state_in_the_neutral_selection() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::attached(TABLET, plain());
+    WorkbenchUi::ensure().palette_open.set(false);
     h.settle();
-    let mut paint = TogglePaint {
-        at: node_centers_by_label(&h.root, "Hide key bar")[0],
-        fills: Vec::new(),
-        inks: Vec::new(),
-    };
-    h.root.paint(&mut paint, ms(0.0));
-
-    let colors = Palette::from_theme(&frust_glyph::baseline());
-    assert!(paint.fills.contains(&colors.selected), "{:?}", paint.fills);
-    assert!(paint.inks.contains(&colors.on_selected), "{:?}", paint.inks);
-    let accent = |color: &Color| color.components[..3] == colors.amber.components[..3];
-    assert!(!paint.fills.iter().chain(&paint.inks).any(accent));
-}
-
-#[test]
-fn immersive_hides_both_bars_and_the_rail() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::attached(TABLET, plain());
-    assert!(h.shown("Go to anything") && h.shown("RW") && h.shown(STRIP_LABEL));
-    run_terminal_command(TerminalCommand::ToggleImmersive);
-    h.settle();
-    h.settle();
-    assert!(!h.shown("Go to anything") && !h.shown("RW"), "no bars");
+    h.pump_for(SETTLE);
+    let (cols, rows) = controller.grid_size().expect("a published grid");
+    for gone in [
+        "RW".to_string(),
+        "36ms".to_string(),
+        "Show key bar".to_string(),
+        "Hide key bar".to_string(),
+        "hold \u{2318} for shortcuts".to_string(),
+        format!("{cols}\u{d7}{rows}"),
+    ] {
+        assert!(!text_shown(&h, &gone), "{gone}: {:?}", node_labels(&h.root));
+    }
     assert!(
-        !h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL),
-        "no rail"
+        !node_labels(&h.root)
+            .iter()
+            .any(|l| l.contains("\u{203a}") && l.contains("pane 1")),
+        "no path: {:?}",
+        node_labels(&h.root)
     );
+}
+
+#[test]
+fn the_menus_key_bar_entry_hides_and_shows_the_key_bar() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    go_live(&mut h);
+    let controller = debug_controller().expect("mounted");
+    h.pump_until("the key bar", |h| h.shown("Escape"));
+    assert!(controller.key_bar_visible.get_untracked());
+
+    h.choose_action("Key bar");
+    assert!(!controller.key_bar_visible.get_untracked());
+    assert!(!h.shown("Escape"), "{:?}", node_labels(&h.root));
+
+    h.choose_action("Key bar");
+    assert!(controller.key_bar_visible.get_untracked());
+    assert!(h.shown("Escape"), "{:?}", node_labels(&h.root));
+}
+
+#[test]
+fn immersive_hides_the_tab_bar_and_the_rail() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    assert!(h.shown("Go to session, tab or pane") && h.shown(SIDEBAR_LABEL));
+    run_terminal_command(TerminalCommand::ToggleImmersive);
+    h.settle();
+    h.settle();
+    assert!(!h.shown("Go to session, tab or pane"), "no bar");
+    assert!(!h.shown(SIDEBAR_LABEL), "no rail");
 
     run_terminal_command(TerminalCommand::ToggleImmersive);
     h.settle();
     h.settle();
-    assert!(h.shown("Go to anything") && h.shown("RW") && h.shown(STRIP_LABEL));
+    assert!(h.shown("Go to session, tab or pane") && h.shown(SIDEBAR_LABEL));
 }
 
 #[test]
@@ -628,6 +789,8 @@ fn the_columns_paint_through_the_insets_while_their_content_stays_inside_them() 
         WindowEdgeInsets::ZERO,
     );
     let mut h = Harness::attached(TABLET, insets);
+    go_live(&mut h);
+    h.pump_until("the key bar", |h| h.shown("Escape"));
     let scene = h.settle();
     let colors = Palette::from_theme(&active_theme());
     let reaching = |color, left: f64, right_edge: f64| {
@@ -638,23 +801,19 @@ fn the_columns_paint_through_the_insets_while_their_content_stays_inside_them() 
                 && (origin.y + size.height - TABLET.height).abs() < 0.5
         })
     };
-    assert!(reaching(colors.surface, 0.0, 56.0), "the strip column");
+    assert!(reaching(colors.surface, 0.0, 248.0), "the sidebar column");
     assert!(
-        reaching(colors.surface, 56.0, 56.0 + 272.0),
-        "the navigator column"
-    );
-    assert!(
-        reaching(colors.well, 56.0 + 272.0, TABLET.width),
+        reaching(colors.well, 248.0, TABLET.width),
         "the stage, through the bottom and trailing insets"
     );
 
-    let status = node_centers_by_label(&h.root, "RW");
-    let low = status.iter().map(|p| p.y).fold(0.0_f64, f64::max);
+    let key = node_centers_by_label(&h.root, "Escape");
+    let low = key.first().expect("the key bar is up").y;
     assert!(
         low > 0.0 && low < TABLET.height - HOME_BOTTOM_INSET,
-        "the status line sits above the inset: {low}"
+        "the key bar sits above the inset: {low}"
     );
-    let go_to = node_centers_by_label(&h.root, "Go to anything");
+    let go_to = node_centers_by_label(&h.root, "Go to session, tab or pane");
     assert!(
         go_to.iter().all(|p| p.x < TABLET.width - TRAILING_INSET),
         "the tab bar stops short of the trailing inset"
@@ -666,10 +825,6 @@ fn on_route(route: &str) -> bool {
         .inner_stack_for_tests()
         .last()
         .is_some_and(|top| top.split('?').next() == Some(route))
-}
-
-fn label_containing(h: &Harness, ch: char) -> bool {
-    node_labels(&h.root).iter().any(|l| l.contains(ch))
 }
 
 fn label_starting(h: &Harness, prefix: &str) -> bool {
@@ -788,10 +943,7 @@ fn the_session_stage_draws_no_rail_mini_rail_or_kebab() {
             .any(|v| v.starts_with("hold a row to rename")),
         "no docked rail tip"
     );
-    assert!(
-        h.shown("Go to anything") && h.shown("RW"),
-        "the stage bars stay"
-    );
+    assert!(h.shown("Go to session, tab or pane"), "the tab bar stays");
 }
 
 #[test]
@@ -800,21 +952,18 @@ fn the_page_is_laid_out_for_the_stage_between_the_bars() {
     let _ambient = setup();
     let mut h = Harness::attached(TABLET, plain());
     let seen = debug_page_metrics().expect("the page built");
-    assert_eq!(seen.size.width, TABLET.width - 56.0 - 272.0);
+    assert_eq!(seen.size.width, TABLET.width - 248.0);
     assert_eq!(
         seen.size.height,
-        TABLET.height - 40.0 - 28.0,
-        "the tab bar and the status line come off the stage height"
+        TABLET.height - 44.0,
+        "the tab bar alone comes off the stage height"
     );
 
     run_terminal_command(TerminalCommand::ToggleImmersive);
     h.settle();
     h.settle();
     let immersive = debug_page_metrics().expect("the page built");
-    assert_eq!(
-        immersive.size.height, TABLET.height,
-        "immersive has no bars"
-    );
+    assert_eq!(immersive.size.height, TABLET.height, "immersive has no bar");
 }
 
 #[test]
@@ -1025,9 +1174,6 @@ fn a_tap_inside_a_pane_under_its_chip_still_focuses_it() {
     h.pump_until("the chip", |h| {
         label_starting(h, "\u{25c6} needs you \u{b7} ")
     });
-    // The server's own blocked agent raises a card at the top right; dismiss it first.
-    h.pump_until("the needs-you card", |h| h.shown("Dismiss"));
-    h.tap_label("Dismiss");
     let geo = geometry();
     let tab = controller.effective_tab_entry().expect("a tab");
     let marks = pane_marks(&tab.panes, geo, false, false, false, inset());
@@ -1118,8 +1264,26 @@ fn an_ended_session_offers_the_way_back_to_the_map() {
     let controller = go_live(&mut h);
     controller.link.set(Some(LinkStatus::Closed));
     h.pump_until("the band", |h| text_shown(h, "session ended"));
+    assert_eq!(bands(&h), [("session ended".to_string(), 44.0, 40.0)]);
     h.tap_label("Back to sessions");
     h.pump_until("the map", |_| on_route(SESSIONS_ROUTE));
+}
+
+/// The health bands, top to bottom: the lead, the top edge and the height.
+fn bands(h: &Harness) -> Vec<(String, f64, f64)> {
+    let mut found: Vec<(String, f64, f64)> = h
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Alert)
+        .filter_map(|(_, node)| {
+            let b = node.bounds()?;
+            Some((node.label()?.to_string(), b.y0, b.height()))
+        })
+        .collect();
+    found.sort_by(|a, b| a.1.total_cmp(&b.1));
+    found
 }
 
 #[test]
@@ -1128,13 +1292,44 @@ fn a_read_only_session_says_so_under_the_tab_bar_and_links_to_server_settings() 
     let _ambient = setup();
     let mut h = Harness::attached(TABLET, plain());
     go_live(&mut h);
-    let banner = "Read-only session \u{2014} reconnect with a read-write token to change this";
-    assert!(!text_shown(&h, banner));
+    let line = "This token can watch but not type or change the layout.";
+    assert!(!text_shown(&h, VIEW_ONLY) && !text_shown(&h, line));
     expect_connection_controller().is_read_only.set(true);
-    h.pump_until("the banner", |h| text_shown(h, banner));
+    h.pump_until("the band", |h| text_shown(h, VIEW_ONLY));
+    assert!(text_shown(&h, line));
+    assert_eq!(bands(&h), [(VIEW_ONLY.to_string(), 44.0, 40.0)]);
     assert!(h.shown("server settings"));
     h.tap_label("server settings");
     h.pump_until("settings", |_| on_route(SETTINGS_ROUTE));
+}
+
+#[test]
+fn the_read_only_band_sits_above_the_link_band() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    let controller = go_live(&mut h);
+    expect_connection_controller().is_read_only.set(true);
+    for (link, lead) in [
+        (LinkStatus::Reconnecting, "reconnecting\u{2026}"),
+        (LinkStatus::Disconnected, "disconnected"),
+        (LinkStatus::Closed, "session ended"),
+    ] {
+        controller.link.set(Some(link));
+        h.pump_until("both bands", |h| {
+            text_shown(h, VIEW_ONLY) && text_shown(h, lead)
+        });
+        h.settle();
+        assert_eq!(
+            bands(&h),
+            [
+                (VIEW_ONLY.to_string(), 44.0, 40.0),
+                (lead.to_string(), 84.0, 40.0)
+            ],
+            "{link:?}"
+        );
+    }
+    assert!(h.shown("Back to sessions"));
 }
 
 #[test]
@@ -1164,79 +1359,13 @@ fn a_gone_pane_on_a_stage_as_narrow_as_a_phone_offers_no_panes_button() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::attached(PHONE_SIZED_STAGE, plain());
-    assert!(h.shown(NAVIGATOR_LABEL));
+    assert!(h.shown(SIDEBAR_LABEL));
     let page = debug_page_metrics().expect("a page").size;
     assert!(page.width < 600.0, "the stage reads as a phone: {page:?}");
     let controller = go_live(&mut h);
     controller.link.set(Some(LinkStatus::PaneGone));
     h.pump_until("the empty state", |h| text_shown(h, "No pane open"));
     assert!(!text_shown(&h, "Panes & tabs"));
-}
-
-#[test]
-fn the_status_line_keeps_grid_and_latency_whole_and_drops_the_hint_first() {
-    let _g = serial();
-    let _ambient = setup();
-    let width_of = |h: &Harness, wanted: &dyn Fn(&str) -> bool| -> Option<f64> {
-        h.root.semantics().nodes.iter().find_map(|(_, node)| {
-            let label = node.label()?;
-            if !wanted(label) {
-                return None;
-            }
-            let b = node.bounds()?;
-            if b.y0 < 400.0 {
-                return None;
-            }
-            // Width per character, 20 px of padding aside: labels of different lengths compare.
-            Some((b.x1 - b.x0 - 20.0) / label.chars().count() as f64)
-        })
-    };
-    let hint = "hold \u{2318} for shortcuts";
-    let mut wide = Harness::attached(Size::new(1628.0, 834.0), plain());
-    go_live(&mut wide);
-    wide.root.event(&mut wide.state, &chord("p"));
-    wide.settle();
-    wide.pump_until("the hint", |h| h.shown(hint));
-    wide.pump_until("the grid size", |h| label_containing(h, '\u{d7}'));
-    let full = width_of(&wide, &|l| l.starts_with("dev \u{203a}")).expect("the path");
-    assert!(
-        wide.shown("RW") && wide.shown("mock.example"),
-        "nothing else gives way at a 1300 px stage"
-    );
-    let grid = width_of(&wide, &|l| l.contains('\u{d7}')).expect("the grid size");
-    let latency = width_of(&wide, &|l| l == "36ms").expect("the latency");
-    drop(wide);
-
-    let mut narrow = Harness::attached(NARROW, plain());
-    go_live(&mut narrow);
-    narrow.root.event(&mut narrow.state, &chord("p"));
-    narrow.settle();
-    narrow.pump_until("the grid size", |h| label_containing(h, '\u{d7}'));
-    assert!(
-        !narrow.shown(hint),
-        "the hint drops first at a 700 px stage"
-    );
-    assert!(
-        (width_of(&narrow, &|l| l.contains('\u{d7}')).expect("grid") - grid).abs() < 0.8
-            && (width_of(&narrow, &|l| l == "36ms").expect("latency") - latency).abs() < 0.8,
-        "grid and latency never truncate"
-    );
-    let controller = debug_controller().expect("mounted");
-    controller
-        .session_name
-        .set(Some(format!("a-very-long-{}", "session-".repeat(9))));
-    narrow.settle();
-    narrow.settle();
-    let path = width_of(&narrow, &|l| l.contains("a-very-long")).expect("the path");
-    assert!(
-        path < full * 0.8,
-        "the path shortens: {path} per char vs {full}"
-    );
-    assert!(
-        (width_of(&narrow, &|l| l.contains('\u{d7}')).expect("grid") - grid).abs() < 0.8
-            && (width_of(&narrow, &|l| l == "36ms").expect("latency") - latency).abs() < 0.8,
-        "grid and latency stay whole while the path gives way"
-    );
 }
 
 /// The window point at the middle of a grid cell.
@@ -1414,7 +1543,7 @@ fn a_read_only_credential_gets_a_menu_without_the_mutating_rows() {
     let mut h = Harness::attached(TABLET, plain());
     go_live(&mut h);
     expect_connection_controller().is_read_only.set(true);
-    h.pump_until("the tag", |h| h.shown("VIEW ONLY"));
+    h.pump_until("the band", |h| text_shown(h, VIEW_ONLY));
     let at = cell_centre(&h, 4, 4);
 
     secondary_click(&mut h, at);
@@ -1435,13 +1564,12 @@ fn the_key_bar_docks_on_the_keyboards_top_edge() {
     h.settle();
     let key = node_centers_by_label(&h.root, "Escape");
     let y = key.first().expect("the bar is up with the keyboard").y;
-    let top = TABLET.height
+    let middle = TABLET.height
         - inset
-        - muxr::features::terminal::presentation::workbench_keybar::BAR_HEIGHT;
+        - muxr::features::terminal::presentation::workbench_keybar::BAR_HEIGHT / 2.0;
     assert!(
-        y > top && y < TABLET.height - inset,
-        "the bar meets the keyboard's top edge: {y} in {top}..{}",
-        TABLET.height - inset
+        (y - middle).abs() < 1.0,
+        "the bar meets the keyboard's top edge: {y} vs {middle}"
     );
 }
 
@@ -1456,10 +1584,13 @@ fn the_key_bar_carries_an_exit_key_only_while_immersive() {
 
     run_terminal_command(TerminalCommand::ToggleImmersive);
     h.pump_until("the exit key", |h| h.shown(EXIT_IMMERSIVE_KEY));
-    assert!(!h.shown("Go to anything"), "immersive hides the tab bar");
+    assert!(
+        !h.shown("Go to session, tab or pane"),
+        "immersive hides the tab bar"
+    );
 
     h.tap_label(EXIT_IMMERSIVE_KEY);
-    h.pump_until("the bars", |h| h.shown("Go to anything"));
+    h.pump_until("the bars", |h| h.shown("Go to session, tab or pane"));
     assert!(!h.shown(EXIT_IMMERSIVE_KEY));
 }
 
@@ -1479,11 +1610,11 @@ fn muxr_dark_paints_the_designs_stage_tab_bar_and_navigator_fills() {
     };
     let hex = |r, g, b| [r, g, b];
     let bar_painted = scene.rounded_fills.iter().any(|(_, size, _, fill)| {
-        bytes(*fill) == hex(0x0d, 0x10, 0x16) && (size.height - 40.0).abs() < 0.5
+        bytes(*fill) == hex(0x0d, 0x10, 0x16) && (size.height - 44.0).abs() < 0.5
     });
     assert!(painted(hex(0x0c, 0x0f, 0x15), None), "the pane well");
     assert!(bar_painted, "the tab bar");
-    assert!(painted(hex(0x16, 0x1a, 0x23), None), "the navigator");
+    assert!(painted(hex(0x16, 0x1a, 0x23), None), "the sidebar");
     let palette = Palette::from_theme(&active_theme());
     assert_eq!(bytes(palette.well), hex(0x0c, 0x0f, 0x15));
     assert_eq!(bytes(palette.bar), hex(0x0d, 0x10, 0x16));
@@ -1629,8 +1760,8 @@ fn mirror_grid(h: &Harness, title: &str) -> Rect {
         .2
 }
 
-/// A point in the lower half of `grid`: the needs-you card floats over the stage's top right.
-fn below_the_card(grid: Rect) -> Point {
+/// A point in the lower half of `grid`.
+fn low_in(grid: Rect) -> Point {
     Point::new(grid.center().x, grid.y1 - grid.height() / 4.0)
 }
 
@@ -1834,7 +1965,7 @@ fn the_attached_grid_takes_its_shares_cells_once_per_layout() {
     assert_eq!(probe.emulator.borrow_mut().take_pending_resize(), None);
 
     let target = mirror_grid(&h, TITLES[1]);
-    tap(&mut h.root, &mut h.state, below_the_card(target));
+    tap(&mut h.root, &mut h.state, low_in(target));
     h.expect_verb("focus_pane");
     push(&mut h, &controller, vec![layout_event(2, IDS[0], &[])]);
     let upper = upper_cells(half);
@@ -1861,8 +1992,8 @@ fn a_mirror_paints_at_its_seed_size_and_its_emulator_keeps_it() {
     h.settle();
     let large = mirror_grid(&h, TITLES[1]);
     assert!(
-        large.width() < full.width() * 1.2 && large.height() < full.height() * 1.2,
-        "cropped to its box: {large:?}"
+        large.x1 <= TABLET.width && large.height() < full.height() * 1.2,
+        "cropped to its box: {large:?} against {full:?}"
     );
     let probe = debug_live_probe().expect("live");
     let emulator = probe
@@ -2103,7 +2234,7 @@ fn tapping_a_mirror_focuses_it_once_and_the_grid_follows_the_new_layout() {
     let target = mirror_grid(&h, TITLES[1]);
     clear_verb_log_for_tests();
 
-    tap(&mut h.root, &mut h.state, below_the_card(target));
+    tap(&mut h.root, &mut h.state, low_in(target));
     h.expect_verb("focus_pane");
     assert_eq!(focus_verbs().len(), 1, "{:?}", focus_verbs());
     assert!(
@@ -2188,7 +2319,7 @@ fn tap_and_paint(
     let left = interactive_grid(h);
     let tapped = mirror_grid(h, TITLES[1]);
     let mut seen = Vec::new();
-    tap(&mut h.root, &mut h.state, below_the_card(tapped));
+    tap(&mut h.root, &mut h.state, low_in(tapped));
     for _ in 0..80 {
         let scene = h.frame();
         let snapshot = controller.pane_mirrors.get_untracked();
@@ -2253,7 +2384,7 @@ fn the_grid_sits_on_the_attachs_pane_while_the_focus_stays_elsewhere() {
     let first = interactive_grid(&h);
     let upper = mirror_grid(&h, TITLES[1]);
 
-    tap(&mut h.root, &mut h.state, below_the_card(upper));
+    tap(&mut h.root, &mut h.state, low_in(upper));
     h.expect_verb("focus_pane");
     push(&mut h, &controller, vec![layout_event(2, IDS[0], &[])]);
     h.settle();
@@ -2293,7 +2424,7 @@ fn a_menu_verb_on_the_focused_mirror_moves_the_attach_there_before_the_zoom() {
     let _ambient = setup();
     let (mut h, controller) = mirrored();
     let upper = mirror_grid(&h, TITLES[1]);
-    tap(&mut h.root, &mut h.state, below_the_card(upper));
+    tap(&mut h.root, &mut h.state, low_in(upper));
     h.expect_verb("focus_pane");
     push(
         &mut h,
@@ -2328,7 +2459,7 @@ fn a_menu_verb_on_the_focused_mirror_moves_the_attach_there_before_the_zoom() {
     push(&mut h, &controller, vec![reset_event(IDS[1], (50, 20))]);
     with_pane_streams();
     h.settle();
-    h.tap_label("Zoom pane");
+    h.choose_action("Zoom");
     at_size(&mut h, || true);
     let shown = grids(&h);
     assert_eq!(shown.len(), 1, "{shown:?}");
@@ -2374,7 +2505,7 @@ fn a_long_press_on_a_mirror_opens_its_menu_without_paste() {
     let _g = serial();
     let _ambient = setup();
     let (mut h, _controller) = mirrored();
-    let at = below_the_card(mirror_grid(&h, TITLES[1]));
+    let at = low_in(mirror_grid(&h, TITLES[1]));
     clear_verb_log_for_tests();
 
     h.long_press_at_size(at);
@@ -2595,11 +2726,11 @@ fn the_zoom_tool_zooms_a_mirrored_tab_on_this_screen_only() {
     let before = watches();
     clear_verb_log_for_tests();
 
-    h.tap_label("Zoom pane");
+    h.choose_action("Zoom");
     at_size(&mut h, || true);
     assert_eq!(grids(&h).len(), 1, "{:?}", grids(&h));
 
-    h.tap_label("Zoom pane");
+    h.choose_action("Zoom");
     at_size(&mut h, || true);
     assert_eq!(grids(&h).len(), 3, "{:?}", grids(&h));
     assert_eq!(watches(), before);
@@ -2615,22 +2746,9 @@ fn immersive_keeps_the_mirrors() {
     h.settle();
     h.settle();
     at_size(&mut h, || true);
-    assert!(!h.shown("RW"), "immersive");
+    assert!(!h.shown(SEARCH), "immersive");
     assert_eq!(grids(&h).len(), 3);
     run_terminal_command(TerminalCommand::ToggleImmersive);
-}
-
-#[test]
-fn the_status_line_counts_mirrored_panes_only_with_pane_streams() {
-    let _g = serial();
-    let _ambient = setup();
-    let (mut h, _controller) = mirrored();
-    let counted = |h: &Harness| text_shown(h, "3 panes");
-    assert!(!counted(&h), "the server has no pane streams");
-
-    with_pane_streams();
-    h.settle();
-    assert!(counted(&h), "{:?}", node_labels(&h.root));
 }
 
 #[test]
@@ -2641,7 +2759,8 @@ fn the_show_all_panes_command_stops_the_watch_and_starts_it_again() {
     let toggle = |h: &mut Harness, on: bool| {
         h.root.event(&mut h.state, &chord("k"));
         h.pump_until("the palette", |h| {
-            WorkbenchUi::ensure().palette_open.get_untracked() && h.shown("actions")
+            WorkbenchUi::ensure().palette_open.get_untracked()
+                && h.shown(muxr::workbench::switcher::view::PLACEHOLDER)
         });
         h.settle();
         for c in "show all".chars() {

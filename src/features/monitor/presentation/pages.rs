@@ -34,7 +34,6 @@ use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_she
 use crate::features::settings::di::workbench_prefs;
 use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{MONITOR_ROUTE, MonitorView, Nav, SESSIONS_ROUTE, app_nav, monitor_location};
-use crate::stage_host::{NavigatorToggle, navigator_toggle};
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::show_sheet;
 use crate::ui::toasts::app_toasts;
@@ -43,12 +42,12 @@ use super::actions::{
     CLOCK_OFFSET_S, PanelSheetGuard, ProcessPanelScreen, SheetOpener, choose_sort, now_ms,
 };
 use super::widgets::{
-    CpuReadings, Dashboard, DashboardTaps, HeaderTaps, HostStrip, Overview, OverviewTaps,
-    PANEL_LABEL, PANEL_WIDTH, ProcessList, ProcessTable, ProcessTaps, StageBody, StageHeader,
-    StageTable, StageTableTaps, TableTaps, branded_identity, cpu_detail, cpu_identity, cpu_reading,
-    dashboard, deciding_state, dimmed, disabled_state, host_strip, menu_body, offline_state,
-    overview, processes_identity, processes_meta, processes_view, stage_body, stage_header,
-    unsupported_state, unverified_state,
+    ControlTaps, CpuReadings, Dashboard, DashboardTaps, HostStrip, Overview, OverviewTaps,
+    PANEL_LABEL, PANEL_WIDTH, ProcessList, ProcessTable, ProcessTaps, StageBody, StageControls,
+    StageStatus, StageTable, StageTableTaps, TableTaps, branded_identity, cpu_detail, cpu_identity,
+    cpu_reading, dashboard, deciding_state, dimmed, disabled_state, host_strip, menu_body,
+    offline_state, overview, processes_identity, processes_meta, processes_view, stage_body,
+    stage_controls, stage_status, unsupported_state, unverified_state, uptime_label,
 };
 
 const CLAMP_WIDTH: f64 = 640.0;
@@ -150,6 +149,55 @@ thread_local! {
 }
 
 static NEXT_CHROME_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The stream has a server to report on; tracked.
+fn streaming(controller: &MonitorController) -> bool {
+    matches!(controller.link.get(), Link::Live | Link::Stale { .. })
+}
+
+/// The page bar's line under the workbench: `<server> · up <uptime>`, the uptime only while the
+/// server reports it.
+pub fn monitor_bar_summary(server: &str) -> String {
+    let controller = expect_monitor_controller();
+    let boot = controller
+        .host
+        .get()
+        .filter(|_| streaming(&controller))
+        .and_then(|host| host.boot_unix_s);
+    let Some(boot) = boot else {
+        return server.to_string();
+    };
+    let clock_ms = controller
+        .latest
+        .get()
+        .map_or_else(now_ms, |sample| sample.unix_ms);
+    let uptime = u64::try_from((clock_ms / 1_000).saturating_sub(boot)).unwrap_or(0);
+    format!(
+        "{server} \u{b7} up {}",
+        uptime_label(Duration::from_secs(uptime))
+    )
+}
+
+/// The page bar's range choice and Pause / Resume; none while there is nothing to hold.
+pub fn monitor_bar_controls<S: 'static>() -> Option<AnyView<S>> {
+    let controller = expect_monitor_controller();
+    let permitted = expect_pro_controller().can_use(ProFeature::ServerMonitor);
+    if !(streaming(&controller) && permitted) {
+        return None;
+    }
+    let data = StageControls {
+        paused: controller.paused.get(),
+        range: controller.range.get().unwrap_or_default(),
+    };
+    let (ranger, pauser) = (Arc::clone(&controller), controller);
+    Some(any(stage_controls::<S>(
+        &data,
+        &ControlTaps {
+            on_range: Rc::new(move |range| ranger.select_range(range)),
+            on_pause: Rc::new(move || pauser.set_paused(!pauser.paused.get_untracked())),
+        },
+    )))
+}
 
 /// A press with no overview mounted is ignored.
 pub fn open_monitor_menu(_state: &mut AppState) {
@@ -647,7 +695,7 @@ impl MonitorScreen {
         });
     }
 
-    /// The workbench stage: the header, the cards and the table on both bands, with the process
+    /// The workbench stage: the status row, the cards and the table on both bands, with the process
     /// inspector docked over the trailing edge (Full) or in a side sheet (Collapsed).
     fn stage_page(
         &self,
@@ -666,42 +714,23 @@ impl MonitorScreen {
         let paused = controller.paused.get();
         let (snapshot, query, filter) = (rows.snapshot.get(), rows.query.get(), rows.filter.get());
         let docked = docked_process();
-        let toggle = navigator_toggle();
-        let server = state
-            .connection
-            .server_info
-            .get()
-            .map(|info| host_of(&info.endpoint).to_string())
-            .unwrap_or_default();
         let clock_ms = readings
             .sample
             .as_ref()
             .map_or_else(now_ms, |sample| sample.unix_ms);
         let cpu_view = self.view == MonitorView::Cpu;
         let backer = state.nav.clone();
-        let (ranger, pauser) = (Arc::clone(controller), Arc::clone(controller));
-        let header = stage_header::<MonitorState>(
-            &StageHeader {
-                server: &server,
+        let status = stage_status::<MonitorState>(
+            &StageStatus {
                 link,
                 host: readings.host.as_ref(),
                 clock_ms,
                 interval_ms: controller.interval_ms.get(),
                 paused,
-                range: readings.selected,
-                navigator: toggle.as_ref().map(NavigatorToggle::label),
                 cpu: cpu_view,
+                full,
             },
-            &HeaderTaps {
-                on_back: Rc::new(move || backer.pop()),
-                on_navigator: Rc::new(move || {
-                    if let Some(toggle) = &toggle {
-                        (toggle.press)();
-                    }
-                }),
-                on_range: Rc::new(move |range| ranger.select_range(range)),
-                on_pause: Rc::new(move || pauser.set_paused(!pauser.paused.get_untracked())),
-            },
+            Rc::new(move || backer.pop()),
             colors,
         );
         let (filtering, sorting) = (Arc::clone(rows), Arc::clone(rows));
@@ -723,7 +752,7 @@ impl MonitorScreen {
             let detail = dimmed(scroll_view(self.cpu_page(state, colors)), link.is_stale());
             return any(FlexView::new(
                 Axis::Vertical,
-                vec![inflexible(header), flexible(1, detail)],
+                vec![inflexible(status), flexible(1, detail)],
             )
             .cross_axis(CrossAxisAlignment::Stretch));
         }
@@ -790,7 +819,7 @@ impl MonitorScreen {
         };
         any(FlexView::new(
             Axis::Vertical,
-            vec![inflexible(header), flexible(1, content)],
+            vec![inflexible(status), flexible(1, content)],
         )
         .cross_axis(CrossAxisAlignment::Stretch))
     }

@@ -1,5 +1,6 @@
-//! The workbench map, mounted through the whole app on a tablet window over the mocks: it is what
-//! `/sessions` shows with the workbench on, and each tap on it takes the route its target names.
+//! Overview (the map), mounted through the whole app on a tablet window over the mocks: it is what
+//! `/sessions` shows with the workbench on under the page bar, and each tap on it takes the route
+//! its target names.
 
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
@@ -20,33 +21,29 @@ use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::servers::di::{expect_servers_controller, use_last_seen};
 use muxr::features::servers::domain::entities::SessionGlimpse;
-use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_HERDR_ID;
-use muxr::features::sessions::di::expect_mock_sessions_repository;
-use muxr::features::sessions::domain::repositories::SessionsRepository;
+use muxr::features::terminal::di::{TerminalCommand, run_terminal_command};
+use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
 use muxr::routes::app_nav;
-use muxr::workbench::inspector::{CLOSE_LABEL, INSPECTOR_LABEL, INSPECTOR_WIDTH};
+use muxr::workbench::commands::{CommandId, command};
 use muxr::workbench::map::view::{SERVER_FILTER_LABEL, canvas_transform_for_tests};
-use muxr::workbench::navigator::model::AttachedView;
-use muxr::workbench::navigator::source::NavigatorSource;
+use muxr::workbench::session_info::SESSION_INFO_LABEL;
 use muxr::workbench::shell::WorkbenchUi;
 use muxr::{AppState, MuxrApp};
 use zeroize::Zeroizing;
 
 mod support;
 use support::{
-    RecScene, frame_sized, ms, node_center_by_label, node_labels, node_values, pointer, serial,
-    set_workbench, settle_sized, setup,
+    HELD_MS, RecScene, frame_at_sized, frame_sized, ms, node_center_by_label, node_labels,
+    node_values, pointer, serial, set_workbench, settle_sized, setup,
 };
 
 const LANDSCAPE: Size = Size::new(1194.0, 834.0);
+const SIDEBAR_RIGHT: f64 = 248.0;
 const FRAME_MS: f64 = 16.0;
 const PARK_FRAME_CAP: usize = 600;
 const TOKEN: &str = "t0ken-s3cr3t";
 const SESSION: &str = "zellij:dev";
 const DEVBOX_TITLE: &str = "ed@devbox: ~";
-/// The tab bar's info button name, which the map's button shares.
-const INFO_BUTTON: &str = "Inspector";
-const NOTHING_TO_INSPECT: &str = "No session to inspect. Attach one, or pick Info on a row.";
 
 const A: (&str, &str) = ("mock.example", "mock.example:7777");
 const B: (&str, &str) = ("bravo.example", "bravo.example:50051");
@@ -156,6 +153,35 @@ impl Harness {
     /// A press on what sits inside the pan/zoom canvas. The semantics tree reports the canvas's
     /// content untransformed, so the press scales that point about the content's translated origin.
     fn tap_in_canvas(&mut self, label: &str) {
+        let at = self.canvas_point(label);
+        self.tap_at(at);
+    }
+
+    /// Holds a card's head until its long-press menu opens.
+    fn hold_in_canvas(&mut self, label: &str) {
+        let at = self.canvas_point(label);
+        self.root.event(
+            &mut self.state,
+            &pointer(frust_core::PointerPhase::Down, at),
+        );
+        for at_ms in [0.0, HELD_MS] {
+            frame_at_sized(
+                &mut self.root,
+                &mut self.logic,
+                &mut self.state,
+                &mut self.tcx,
+                LANDSCAPE,
+                ms(self.clock + at_ms),
+            );
+        }
+        self.clock += HELD_MS;
+        self.root
+            .event(&mut self.state, &pointer(frust_core::PointerPhase::Up, at));
+        self.settle();
+        self.park();
+    }
+
+    fn canvas_point(&self, label: &str) -> Point {
         let reported = *support::node_centers_by_label(&self.root, label)
             .last()
             .unwrap_or_else(|| panic!("no {label:?} in {:?}", self.labels()));
@@ -169,8 +195,19 @@ impl Harness {
             .expect("region bounds");
         let origin = Point::new(bounds.x0, bounds.y0);
         let t = canvas_transform_for_tests().expect("canvas");
-        let at = origin + (reported - origin) * t.scale;
-        self.tap_at(at);
+        origin + (reported - origin) * t.scale
+    }
+
+    /// Picks the row labelled `row` from the open menu.
+    fn choose_row(&mut self, row: &str) {
+        let rows = menu(self);
+        let at = rows
+            .iter()
+            .position(|have| have == row)
+            .unwrap_or_else(|| panic!("no {row:?} in {rows:?}"));
+        self.state.overlays.pop_with_result(PopResult::of(at));
+        self.settle();
+        self.park();
     }
 
     fn tap_at(&mut self, at: Point) {
@@ -232,6 +269,13 @@ impl Harness {
 
     fn has(&self, label: &str) -> bool {
         self.labels().iter().any(|l| l == label)
+    }
+
+    /// Whether the map, not the sidebar beside it, shows `label`.
+    fn on_map(&self, label: &str) -> bool {
+        support::node_centers_by_label(&self.root, label)
+            .iter()
+            .any(|at| at.x > SIDEBAR_RIGHT)
     }
 
     fn has_value(&self, value: &str) -> bool {
@@ -442,15 +486,15 @@ fn the_filter_shows_one_server_connected_or_not_and_all_of_them_again() {
     let mut h = on_the_map();
     cache_b();
     h.park();
-    assert!(h.has("api") && h.has("dev"), "{:?}", h.labels());
+    assert!(h.on_map("api") && h.on_map("dev"), "{:?}", h.labels());
     h.choose_server("All servers", B.0);
-    assert!(h.has("api") && !h.has("dev"), "{:?}", h.labels());
+    assert!(h.on_map("api") && !h.on_map("dev"), "{:?}", h.labels());
     assert_eq!(regions(&h).len(), 1, "{:?}", h.labels());
     assert_eq!(connected_endpoint().as_deref(), Some(A.1));
     h.choose_server(B.0, A.0);
-    assert!(h.has("dev") && !h.has("api"), "{:?}", h.labels());
+    assert!(h.on_map("dev") && !h.on_map("api"), "{:?}", h.labels());
     h.choose_server(A.0, "All servers");
-    assert!(h.has("dev") && h.has("api"), "{:?}", h.labels());
+    assert!(h.on_map("dev") && h.on_map("api"), "{:?}", h.labels());
 }
 
 #[test]
@@ -493,13 +537,13 @@ fn forgetting_the_chosen_server_falls_back_to_all_of_them() {
     let _ambient = setup();
     let mut h = on_the_map();
     h.choose_server("All servers", C.0);
-    assert!(!h.has("dev"), "{:?}", h.labels());
+    assert!(!h.on_map("dev"), "{:?}", h.labels());
     expect_saved_servers().remove(C.1).expect("mock store");
     expect_servers_controller().refresh_faces();
     h.settle();
     h.park();
     assert!(h.has("Server filter: All servers"), "{:?}", h.labels());
-    assert!(h.has("dev"), "{:?}", h.labels());
+    assert!(h.on_map("dev"), "{:?}", h.labels());
     assert_eq!(regions(&h).len(), 2, "{:?}", h.labels());
 }
 
@@ -525,7 +569,9 @@ fn a_thumbnail_of_the_attached_session_leaves_exactly_one_terminal() {
     app_nav().push(&format!("/terminal?session={SESSION}"));
     h.settle();
     h.pump_until(|h| node_values(&h.root).iter().any(|v| v == DEVBOX_TITLE));
-    h.tap_label("Map");
+    app_nav().switch_leaf("/sessions");
+    h.settle();
+    h.park();
     h.pump_until(|h| h.has("dev build"));
     h.tap_in_canvas("dev build");
     assert_eq!(terminal_leaves(), 1, "{:?}", stack());
@@ -666,147 +712,214 @@ fn with_the_preference_off_sessions_keeps_its_master_detail() {
     assert!(!h.has("Zoom in"), "{:?}", h.labels());
 }
 
-/// The session the panel's feed has the agents fetched for.
-fn agents_of() -> Option<String> {
-    NavigatorSource::current()?
-        .sessions()
-        .controller
-        .agents_of
-        .get_untracked()
-}
-
-fn listed_ids() -> Vec<String> {
-    NavigatorSource::current()
-        .expect("a mounted frame")
-        .sessions()
-        .controller
-        .sessions
-        .get_untracked()
-        .iter()
-        .map(|session| session.id.clone())
-        .collect()
-}
-
-/// Kills the seeded sessions ahead of `keep` (all of them for `None`) and waits for the list.
-fn kill_up_to(h: &mut Harness, keep: Option<&str>) {
-    let repository = expect_mock_sessions_repository();
-    let doomed: Vec<String> = repository
-        .snapshot()
-        .into_iter()
-        .map(|session| session.id)
-        .take_while(|id| Some(id.as_str()) != keep)
-        .collect();
-    for id in &doomed {
-        let (repository, id) = (Arc::clone(&repository), id.clone());
-        spawn_local(async move {
-            repository.kill_session(id).await.expect("a seeded session");
-        });
+#[test]
+fn the_map_has_no_info_button() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = on_the_map();
+    assert!(h.has("Zoom in"), "{:?}", h.labels());
+    for gone in ["Inspector", "Session info"] {
+        assert!(!h.has(gone), "{gone}: {:?}", h.labels());
     }
-    h.pump_until(|_| {
-        !repository
-            .snapshot()
-            .iter()
-            .any(|session| doomed.contains(&session.id))
-    });
-    NavigatorSource::current()
-        .expect("a mounted frame")
-        .sessions()
-        .controller
-        .refresh_in_place();
-    h.pump_until(|_| !listed_ids().iter().any(|id| doomed.contains(id)));
+}
+
+const BACK_TO_NOTHING: &str = "Back to Sessions";
+const BACK_TO_DEV: &str = "Back to dev";
+const PAGE_BAR: f64 = 44.0;
+
+/// Overview reached from the attached `dev` terminal.
+fn from_the_terminal() -> Harness {
+    let mut h = workbench_with_three(true);
+    app_nav().push(&format!("/terminal?session={SESSION}"));
+    h.settle();
+    h.pump_until(|h| node_values(&h.root).iter().any(|v| v == DEVBOX_TITLE));
+    app_nav().switch_leaf("/sessions");
     h.settle();
     h.park();
+    h.pump_until(|h| h.has("dev build"));
+    h
 }
 
-fn info_button_x(h: &Harness) -> f64 {
-    node_center_by_label(&h.root, INFO_BUTTON)
-        .unwrap_or_else(|| panic!("no info button in {:?}", h.labels()))
-        .x
+fn in_page_bar(h: &Harness, label: &str) -> bool {
+    node_center_by_label(&h.root, label).is_some_and(|at| at.y < PAGE_BAR)
 }
 
 #[test]
-fn the_info_button_docks_the_panel_on_the_first_session_and_closes_it_again() {
+fn the_overview_page_bar_carries_back_title_summary_filter_and_zoom() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = on_the_map();
-    // The herdr session is the one with seeded agents, so make it the first listed.
-    kill_up_to(&mut h, Some(SEEDED_HERDR_ID));
-    assert_eq!(
-        listed_ids().first().map(String::as_str),
-        Some(SEEDED_HERDR_ID)
-    );
-    assert!(!h.has(INSPECTOR_LABEL));
-    let closed_at = info_button_x(&h);
-
-    h.tap_label(INFO_BUTTON);
-    // The count comes with the list; the rows only once the fetch for this session answers.
-    h.pump_until(|h| h.has("reviewer"));
-    h.park();
-
-    assert!(h.has(INSPECTOR_LABEL), "{:?}", h.labels());
-    assert_eq!(
-        WorkbenchUi::ensure().inspected.get_untracked().as_deref(),
-        Some(SEEDED_HERDR_ID)
-    );
-    assert_eq!(agents_of().as_deref(), Some(SEEDED_HERDR_ID));
-    for agent in ["reviewer", "planner", "scout", "notes"] {
-        assert!(h.has(agent), "{agent}: {:?}", h.labels());
+    let h = on_the_map();
+    for label in [
+        "Hide sidebar",
+        BACK_TO_NOTHING,
+        "Server filter: All servers",
+        "Zoom out",
+        "Zoom in",
+    ] {
+        assert!(in_page_bar(&h, label), "{label}: {:?}", h.labels());
     }
-    assert!(h.has(CLOSE_LABEL));
-    assert!(
-        info_button_x(&h) < LANDSCAPE.width - INSPECTOR_WIDTH,
-        "the map makes room for the panel"
-    );
-    let before = canvas_transform_for_tests().expect("canvas").offset;
-    h.pan(Point::new(700.0, 700.0), Point::new(600.0, 600.0));
-    assert_ne!(canvas_transform_for_tests().expect("canvas").offset, before);
-    h.tap_label("Zoom in");
-    assert!(h.has_value("80%"), "{:?}", node_values(&h.root));
-
-    h.tap_label(INFO_BUTTON);
-    h.pump_until(|h| !h.has(INSPECTOR_LABEL) && info_button_x(h) == closed_at);
-    assert!(!WorkbenchUi::ensure().inspector_open.get_untracked());
+    for value in ["Overview", "5 sessions on 3 servers", "64%"] {
+        assert!(h.has_value(value), "{value}: {:?}", node_values(&h.root));
+    }
 }
 
 #[test]
-fn the_panel_opened_from_the_map_shows_the_attached_session() {
+fn the_maps_own_header_is_gone() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = on_the_map();
-    // Leaving the terminal's page withdraws its attach; publish one as a mounted terminal does.
-    let source = NavigatorSource::current().expect("a mounted frame");
-    source.follow_attached(Some(AttachedView {
-        session_id: SEEDED_HERDR_ID.to_string(),
-        tabs: Vec::new(),
-    }));
-    h.settle();
-    h.park();
-    assert_ne!(
-        listed_ids().first().map(String::as_str),
-        Some(SEEDED_HERDR_ID)
-    );
-
-    h.tap_label(INFO_BUTTON);
-    h.pump_until(|h| h.has("reviewer"));
-
-    assert_eq!(WorkbenchUi::ensure().inspected.get_untracked(), None);
-    assert_eq!(agents_of().as_deref(), Some(SEEDED_HERDR_ID));
+    let h = on_the_map();
+    assert!(!h.has_value("map"), "{:?}", node_values(&h.root));
+    assert!(!h.has("new session"), "{:?}", h.labels());
 }
 
 #[test]
-fn with_no_sessions_the_info_button_shows_the_empty_panel() {
+fn the_overview_command_is_named_and_opens_overview() {
+    let _g = serial();
+    let _ambient = setup();
+    assert_eq!(command(CommandId::Map).map(|c| c.label), Some("Overview"));
+}
+
+#[test]
+fn back_reads_the_attached_session_and_returns_to_its_terminal() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = from_the_terminal();
+    let outer = app_nav().outer_generation_for_tests();
+    assert!(h.has(BACK_TO_DEV), "{:?}", h.labels());
+    h.tap_label(BACK_TO_DEV);
+    assert_eq!(terminal_leaves(), 1, "{:?}", stack());
+    assert_eq!(stack().len(), 2, "{:?}", stack());
+    let top = stack().pop().unwrap_or_default();
+    assert!(top.contains("zellij") && top.contains("dev"), "{top}");
+    assert_eq!(app_nav().outer_generation_for_tests(), outer);
+}
+
+#[test]
+fn back_with_nothing_attached_opens_the_empty_stage() {
     let _g = serial();
     let _ambient = setup();
     let mut h = on_the_map();
-    kill_up_to(&mut h, None);
-    assert!(listed_ids().is_empty(), "{:?}", listed_ids());
+    h.tap_label(BACK_TO_NOTHING);
+    assert_eq!(stack(), ["/sessions", "/terminal"]);
+}
 
-    h.tap_label(INFO_BUTTON);
-    h.pump_until(|h| h.has(INSPECTOR_LABEL));
+#[test]
+fn a_cards_long_press_lists_its_actions_in_order() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = on_the_map();
+    h.hold_in_canvas("dev");
+    assert_eq!(
+        menu(&h),
+        ["Open", SESSION_INFO_LABEL, "Rename", "Kill session"]
+    );
 
+    let mut h = from_the_terminal();
+    h.hold_in_canvas("dev");
+    assert_eq!(
+        menu(&h),
+        [
+            "Open",
+            SESSION_INFO_LABEL,
+            "Rename",
+            "Detach",
+            "Kill session"
+        ]
+    );
+}
+
+#[test]
+fn open_from_the_menu_opens_that_session() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = on_the_map();
+    h.hold_in_canvas("dev");
+    h.choose_row("Open");
+    h.pump_until(|_| terminal_leaves() == 1);
+}
+
+#[test]
+fn session_info_from_the_menu_opens_the_popover_on_that_session() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = on_the_map();
+    h.hold_in_canvas("dev");
+    h.choose_row(SESSION_INFO_LABEL);
+    h.pump_until(|h| h.has(SESSION_INFO_LABEL));
+    let request = WorkbenchUi::ensure().session_info.get_untracked();
+    assert_eq!(request.map(|r| r.session).as_deref(), Some(SESSION));
+}
+
+#[test]
+fn rename_and_kill_from_the_menu_open_their_dialogs() {
+    let _g = serial();
+    let _ambient = setup();
+    for row in ["Rename", "Kill session"] {
+        let mut h = on_the_map();
+        let depth = h.overlay_depth();
+        h.hold_in_canvas("dev");
+        h.choose_row(row);
+        h.pump_until(|h| h.overlay_depth() > depth);
+    }
+}
+
+#[test]
+fn detach_from_the_menu_leaves_nothing_to_go_back_to() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = from_the_terminal();
+    h.hold_in_canvas("dev");
+    h.choose_row("Detach");
+    h.pump_until(|h| h.has(BACK_TO_NOTHING));
+    h.hold_in_canvas("dev");
     assert!(
-        h.has(NOTHING_TO_INSPECT) || h.has_value(NOTHING_TO_INSPECT),
+        !menu(&h).iter().any(|row| row == "Detach"),
         "{:?}",
-        h.labels()
+        menu(&h)
     );
+}
+
+#[test]
+fn detaching_on_the_stage_leaves_nothing_to_go_back_to() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = workbench_with_three(true);
+    app_nav().push(&format!("/terminal?session={SESSION}"));
+    h.settle();
+    h.pump_until(|h| node_values(&h.root).iter().any(|v| v == DEVBOX_TITLE));
+
+    debug_controller().expect("a terminal").enter_live();
+    h.settle();
+    h.pump_until(|_| debug_live_probe().is_some());
+    assert!(run_terminal_command(TerminalCommand::Detach));
+    h.pump_until(|_| app_nav().on_sessions());
+    h.pump_until(|h| h.has(BACK_TO_NOTHING));
+    assert!(!h.has(BACK_TO_DEV), "{:?}", node_labels(&h.root));
+    h.settle();
+    h.park();
+    h.pump_until(|h| h.has("dev build"));
+    h.hold_in_canvas("dev");
+    assert!(
+        !menu(&h).iter().any(|row| row == "Detach"),
+        "{:?}",
+        menu(&h)
+    );
+}
+
+#[test]
+fn a_pinch_out_on_the_stage_opens_overview() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = workbench_with_three(true);
+    app_nav().push(&format!("/terminal?session={SESSION}"));
+    h.settle();
+    h.pump_until(|h| node_values(&h.root).iter().any(|v| v == DEVBOX_TITLE));
+    debug_controller().expect("a terminal").enter_live();
+    h.settle();
+    h.pump_until(|_| debug_live_probe().is_some());
+    h.settle();
+    h.pinch(0.5);
+    h.pump_until(|_| app_nav().on_sessions());
+    h.pump_until(|h| h.has("Zoom in"));
+    assert!(h.has_value("Overview"), "{:?}", node_values(&h.root));
 }

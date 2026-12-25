@@ -1,6 +1,6 @@
-//! The workbench stage's monitor: a 52 px header (navigator, host, range, link, pause) over the
-//! cards and the process table, side by side on the Full band and in one scrolling column on the
-//! Collapsed one. Page-agnostic: borrowed vitals and rows in, `Rc` callbacks out.
+//! The workbench stage's monitor: a status row over the cards and the process table (side by side
+//! on the Full band, one scrolling column on the Collapsed one), and the page bar's range and pause
+//! controls. Page-agnostic: borrowed vitals and rows in, `Rc` callbacks out.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -8,8 +8,8 @@ use std::time::Duration;
 use frust::authoring::text::TextOverflow;
 use frust::{
     Align, Alignment, Axis, ButtonStyle, CrossAxisAlignment, EdgeInsets, FlexView, Padding,
-    SizedBox, View, WrapAlignment, WrapView, any, button, column, container, divider, flexible,
-    inflexible, row, scroll_view, text, wrap,
+    SizedBox, View, WrapAlignment, WrapView, any, button, column, flexible, inflexible, row,
+    scroll_view, text, wrap,
 };
 use frust_glyph::{glyph_search_field, segmented_control};
 
@@ -32,42 +32,43 @@ use super::overview::{
 use super::process_table::{StageTable, StageTableTaps, stage_table};
 use super::processes::FILTER_PLACEHOLDER;
 
-pub const HEADER_HEIGHT: f64 = 52.0;
-pub use crate::stage_host::{HIDE_NAVIGATOR, SHOW_NAVIGATOR};
-pub const STAGE_TITLE: &str = "monitor";
-/// The header's title while the cpu detail is on the stage.
+/// The back row's title while the cpu detail is on the stage.
 pub const STAGE_CPU_TITLE: &str = "monitor \u{b7} cpu";
 pub const BACK_BUTTON: &str = "Back";
 pub const PAUSE_BUTTON: &str = "pause";
 pub const RESUME_BUTTON: &str = "resume";
 pub const TASKS_KEY: &str = "tasks";
-/// The header's range control: the live minute and the five-minute history.
+/// The page bar's range control: the live minute and the five-minute history.
 pub const STAGE_RANGES: [HistoryRange; 2] = [HistoryRange::OneMinute, HistoryRange::FiveMinutes];
 pub const STAGE_RANGE_LABELS: [&str; 2] = ["60s", "5m"];
 
-const HEADER_PAD: f64 = spacing::XL;
+const STATUS_HEIGHT: f64 = 32.0;
+const BACK_ROW_HEIGHT: f64 = 44.0;
 const PAGE_PAD: f64 = spacing::XXL;
 const CARD_GAP: f64 = spacing::SHEET;
 const COLLAPSED_TABLE_HEIGHT: f64 = 520.0;
 const SEPARATOR: &str = " \u{b7} ";
 
-/// What the header reads; `navigator` is the navigator button's label, `None` leaves it out.
-pub struct StageHeader<'a> {
-    pub server: &'a str,
+/// What the status row reads.
+pub struct StageStatus<'a> {
     pub link: Link,
     pub host: Option<&'a HostInfo>,
     pub clock_ms: i64,
     pub interval_ms: u32,
     pub paused: bool,
-    pub range: HistoryRange,
-    pub navigator: Option<&'static str>,
-    /// The cpu detail is on the stage: a leading Back and the cpu title.
+    /// The cpu detail is on the stage: the row is its back row, with a leading Back and title.
     pub cpu: bool,
+    /// The Full band's wider page inset.
+    pub full: bool,
 }
 
-pub struct HeaderTaps {
-    pub on_back: Rc<dyn Fn()>,
-    pub on_navigator: Rc<dyn Fn()>,
+/// What the page bar's controls read.
+pub struct StageControls {
+    pub paused: bool,
+    pub range: HistoryRange,
+}
+
+pub struct ControlTaps {
     pub on_range: Rc<dyn Fn(HistoryRange)>,
     pub on_pause: Rc<dyn Fn()>,
 }
@@ -119,9 +120,10 @@ pub fn tasks_line(total: u32, running: u32) -> String {
     format!("{total}{SEPARATOR}{running} running")
 }
 
-pub fn stage_header<S: 'static>(
-    data: &StageHeader<'_>,
-    taps: &HeaderTaps,
+/// The page body's first row: the host line and the stream's state.
+pub fn stage_status<S: 'static>(
+    data: &StageStatus<'_>,
+    on_back: Rc<dyn Fn()>,
     colors: &Palette,
 ) -> impl View<S> + use<S> {
     let theme = active_theme();
@@ -129,38 +131,57 @@ pub fn stage_header<S: 'static>(
         .gap(spacing::LG)
         .cross_axis(CrossAxisAlignment::Center);
     if data.cpu {
-        let back = Rc::clone(&taps.on_back);
-        line = line.child(
-            button(BACK_BUTTON, move |_: &mut S| back())
-                .style(ButtonStyle::Secondary)
-                .small(),
-        );
+        line = line
+            .child(
+                button(BACK_BUTTON, move |_: &mut S| on_back())
+                    .style(ButtonStyle::Secondary)
+                    .small(),
+            )
+            .child(text(STAGE_CPU_TITLE).style(inked(&theme.type_scale.label_large, colors.amber)));
     }
-    if let Some(label) = data.navigator {
-        let press = Rc::clone(&taps.on_navigator);
-        line = line.child(
-            button(label, move |_: &mut S| press())
-                .style(ButtonStyle::Secondary)
-                .small(),
-        );
-    }
-    let title = if data.cpu {
-        STAGE_CPU_TITLE
-    } else {
-        STAGE_TITLE
-    };
-    line = line
-        .child(
-            text(data.server.to_string())
-                .style(inked(&theme.type_scale.label_large, colors.fg))
-                .max_lines(1)
-                .overflow(TextOverflow::Ellipsis),
-        )
-        .child(text(title).style(inked(&theme.type_scale.label_large, colors.amber)));
     let identity = data
         .host
         .map(|host| format::host_line(host, data.clock_ms))
         .unwrap_or_default();
+    let ink = match data.link {
+        Link::Stale { .. } => colors.warning,
+        _ if data.paused => colors.fg_faintest,
+        _ => colors.success,
+    };
+    let line = line
+        .flex(
+            1,
+            text(identity)
+                .style(inked(&theme.type_scale.body_small, colors.fg_dim))
+                .max_lines(1)
+                .overflow(TextOverflow::Ellipsis),
+        )
+        .child(
+            text(link_label(
+                data.link,
+                data.paused,
+                data.interval_ms,
+                data.clock_ms,
+            ))
+            .style(inked(&theme.type_scale.body_small, ink)),
+        );
+    let height = if data.cpu {
+        BACK_ROW_HEIGHT
+    } else {
+        STATUS_HEIGHT
+    };
+    let pad = if data.full { PAGE_PAD } else { spacing::XL };
+    SizedBox::<S>(None, Some(height)).child(Padding(
+        EdgeInsets::symmetric(pad, 0.0),
+        Align(Alignment::CENTER, line),
+    ))
+}
+
+/// The range choice and Pause / Resume.
+pub fn stage_controls<S: 'static>(
+    data: &StageControls,
+    taps: &ControlTaps,
+) -> impl View<S> + use<S> {
     let selected = STAGE_RANGES
         .iter()
         .position(|range| *range == data.range)
@@ -171,52 +192,21 @@ pub fn stage_header<S: 'static>(
         selected,
         move |_: &mut S, index| on_range(STAGE_RANGES[index]),
     );
-    let ink = match data.link {
-        Link::Stale { .. } => colors.warning,
-        _ if data.paused => colors.fg_faintest,
-        _ => colors.success,
-    };
     let on_pause = Rc::clone(&taps.on_pause);
     let toggle = if data.paused {
         RESUME_BUTTON
     } else {
         PAUSE_BUTTON
     };
-    let line = line
-        .flex(
-            1,
-            text(identity)
-                .style(inked(&theme.type_scale.body_small, colors.fg_dim))
-                .max_lines(1)
-                .overflow(TextOverflow::Ellipsis),
-        )
+    row()
+        .gap(spacing::MD)
+        .cross_axis(CrossAxisAlignment::Center)
         .child(ranges)
-        .child(
-            text(link_label(
-                data.link,
-                data.paused,
-                data.interval_ms,
-                data.clock_ms,
-            ))
-            .style(inked(&theme.type_scale.body_small, ink)),
-        )
         .child(
             button(toggle, move |_: &mut S| on_pause())
                 .style(ButtonStyle::Secondary)
                 .small(),
-        );
-    column()
-        .child(
-            SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(
-                container(Padding(
-                    EdgeInsets::symmetric(HEADER_PAD, 0.0),
-                    Align(Alignment::CENTER, line),
-                ))
-                .fill(colors.base),
-            ),
         )
-        .child(divider(colors.rule))
-        .cross_axis(CrossAxisAlignment::Stretch)
 }
 
 /// The overview's reading, load and tasks, then the chart and the per-core bars.
@@ -296,7 +286,7 @@ fn process_card<S: 'static>(
     )
 }
 
-/// The cards and the table; the header is [`stage_header`], above.
+/// The cards and the table; the status row is [`stage_status`], above.
 pub fn stage_body<S: 'static>(
     data: &StageBody<'_>,
     taps: &StageTableTaps,
@@ -316,7 +306,7 @@ pub fn stage_body<S: 'static>(
             .gap(CARD_GAP)
             .cross_axis(CrossAxisAlignment::Stretch);
         return any(Padding(
-            EdgeInsets::all(PAGE_PAD),
+            below_status(PAGE_PAD),
             row()
                 .flex(1, scroll_view(left))
                 .flex(1, process_card::<S>(data, taps, None, colors))
@@ -325,7 +315,7 @@ pub fn stage_body<S: 'static>(
         ));
     }
     any(scroll_view(Padding(
-        EdgeInsets::all(spacing::XL),
+        below_status(spacing::XL),
         column()
             .child(cpu_card::<S>(data, colors))
             .child(memory_card(&data.overview, &kit))
@@ -340,6 +330,16 @@ pub fn stage_body<S: 'static>(
             .gap(CARD_GAP)
             .cross_axis(CrossAxisAlignment::Stretch),
     )))
+}
+
+/// The page inset under the status row, which already stands clear of the bar.
+fn below_status(pad: f64) -> EdgeInsets {
+    EdgeInsets {
+        left: pad,
+        top: spacing::SM,
+        right: pad,
+        bottom: pad,
+    }
 }
 
 #[cfg(test)]

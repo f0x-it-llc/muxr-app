@@ -1,118 +1,348 @@
-//! The 40 px tab bar: the rail button, the breadcrumb while the navigator is not expanded, the
-//! tab chips with "+", a view-only tag, and the tools. Every tool runs a registry command, so a
-//! tool whose command is not enabled dims and does nothing.
+//! The 44 px top bar: the sidebar toggle, the session switcher while the sidebar is hidden, the
+//! space switcher, the tab chips with "+", the needs-you pill, search and one menu for the session
+//! and the pane. Commands run through the registry.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use frust::Get;
-use frust::authoring::{Rect, Role, Size};
+use frust::authoring::text::{FontWeight, TextOverflow};
+use frust::authoring::{Rect, Size};
 use frust::{
-    CrossAxisAlignment, EdgeInsets, GestureDetector, IconSource, Padding, PopResult, SizedBox,
-    View, any, container, icons, row, semantics, text,
+    ConstrainedBox, CrossAxisAlignment, EdgeInsets, GestureDetector, GetUntracked, IconSource,
+    Padding, PopResult, SizedBox, View, any, column, container, divider, icon, icons, row,
+    scroll_view, semantics, text,
 };
 use frust_glyph::{
-    BadgeVariant, MenuEntry, glyph_kbd_for, menu_item, show_glyph_menu, status_dot, tab_chip,
-    tab_chips, tag, tooltip,
+    BadgeVariant, MenuEntry, menu_header, menu_item, menu_item_danger, menu_separator,
+    show_glyph_menu, status_dot, tab_chip, tab_chips,
 };
 
 use crate::AppState;
+use crate::features::attention::di::needs_you_pill;
+use crate::features::sessions::di::NavigatorActions;
 use crate::features::settings::domain::entities::RailState;
-use crate::features::terminal::di::{TerminalChrome, TerminalCommand, run_terminal_command};
+use crate::features::terminal::di::{
+    TerminalChrome, TerminalCommand, open_create_space_dialog, open_rename_space_dialog,
+    run_terminal_command, switch_space,
+};
 use crate::ui::agent_marks::status_dot as agent_dot;
 use crate::ui::feedback;
+use crate::ui::list_row::list_row;
 use crate::ui::palette::{Palette, active_theme, inked};
+use crate::ui::popover::{SheetHandle, show_popover};
 use crate::ui::spacing;
 use crate::ui::topbar::icon_button;
 
 use super::super::commands::{CommandContext, CommandId, Runner, command};
+use super::super::navigator::source::NavigatorSource;
+use super::super::session_info::InfoAnchor;
+use super::super::shell::{hold_popover, is_current_source};
+use super::super::sidebar::view::{SidebarActions, live_actions, live_model, session_row};
 use super::{AnchorProbe, StageEnv};
 
-pub const COLLAPSE_LABEL: &str = "Collapse navigator";
-pub const SHOW_RAIL_LABEL: &str = "Show rail";
+pub const HIDE_SIDEBAR_LABEL: &str = "Hide sidebar";
+pub const SHOW_SIDEBAR_LABEL: &str = "Show sidebar";
 pub const NEW_TAB_LABEL: &str = "New tab";
-pub const MORE_LABEL: &str = "More pane actions";
-pub const VIEW_ONLY_TAG: &str = "view only";
-pub const GO_TO_HINT: &str = "go to\u{2026}";
+pub const SEARCH_LABEL: &str = "Go to session, tab or pane";
+pub const ACTIONS_LABEL: &str = "Session and pane actions";
+pub const NEW_SPACE: &str = "New space";
+pub const RENAME_SPACE: &str = "Rename space";
+pub const MENU_CLIENTS: &str = "Clients";
+pub const MENU_RENAME: &str = "Rename";
+pub const MENU_DETACH: &str = "Detach";
+pub const MENU_KILL: &str = "Kill session";
 pub const MENU_RENAME_TAB: &str = "Rename tab";
-const BAR_HEIGHT: f64 = 40.0;
-const RAIL_BUTTON_WIDTH: f64 = 44.0;
-const TOOL_BOX: f64 = 36.0;
-const TOOL_MARK: f64 = 16.0;
-const CRUMB_SEPARATOR: &str = "\u{203a}";
+pub const MENU_KEY_BAR: &str = "Key bar";
+const BAR_HEIGHT: f64 = 44.0;
+const TOOL_BOX: f64 = 44.0;
+const TOOL_MARK: f64 = 17.0;
+const SIDEBAR_MARK: f64 = 18.0;
+const SWITCHER_HEIGHT: f64 = 32.0;
+const SWITCHER_RADIUS: f64 = 8.0;
+const SWITCHER_NAME_WIDTH: f64 = 140.0;
+const SWITCHER_SIZE: f32 = 13.0;
+const CHEVRON_SIZE: f64 = 10.0;
+const ROW_HEIGHT: f64 = 44.0;
 
-/// Menu rows after the folded tools: id, the row's label.
-const MENU: [(CommandId, &str); 7] = [
-    (CommandId::FloatPane, "Float pane"),
-    (CommandId::NextPane, "Next pane"),
-    (CommandId::ClosePane, "Close pane"),
-    (CommandId::RenameTab, MENU_RENAME_TAB),
-    (CommandId::Detach, "Detach session"),
-    (CommandId::RenameSession, "Rename session"),
-    (CommandId::Immersive, "Immersive"),
-];
+const SIDEBAR_ICON: IconSource = IconSource {
+    d: "M 3 4 H 21 V 6 H 3 Z M 3 18 H 21 V 20 H 3 Z M 3 6 H 5 V 18 H 3 Z \
+        M 19 6 H 21 V 18 H 19 Z M 8.2 6 H 10 V 18 H 8.2 Z",
+    design: 24.0,
+};
 
-const FOLDED: [(CommandId, &str); 3] = [
+const CHEVRON_DOWN: IconSource = IconSource {
+    d: "M 12 15.4 L 6 9.4 L 7.4 8 L 12 12.6 L 16.6 8 L 18 9.4 Z",
+    design: 24.0,
+};
+
+/// The pane section's rows, the destructive one last.
+const PANE_ROWS: [(CommandId, &str); 6] = [
     (CommandId::SplitRight, "Split right"),
     (CommandId::SplitDown, "Split down"),
-    (CommandId::ZoomPane, "Zoom pane"),
+    (CommandId::ZoomPane, "Zoom"),
+    (CommandId::FloatPane, "Float"),
+    (CommandId::NextPane, "Next pane"),
+    (CommandId::ClosePane, "Close pane"),
 ];
 
+/// What a menu row does when chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarAction {
+    Run(CommandId),
+    Kill,
+}
+
 pub fn tab_bar(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppState> + use<> {
-    let compact = super::is_compact(env.stage_width);
+    let hidden = env.rail == RailState::Hidden;
     let mut bar = row::<AppState>()
         .cross_axis(CrossAxisAlignment::Center)
-        .child(rail_button(env));
-    if env.rail != RailState::Expanded {
-        bar = bar.child(crumb(env, chrome));
-    }
-    bar = bar.flex(1, chips(env, chrome));
-    if chrome.read_only {
+        .child(sidebar_toggle(env));
+    if hidden {
         bar = bar
-            .child(tag::<AppState>(VIEW_ONLY_TAG))
+            .child(session_switcher(env, chrome))
             .child(SizedBox::<AppState>(Some(spacing::SM), None));
     }
-    for tool_view in tools(env, compact) {
-        bar = bar.child(tool_view);
+    if let Some(space) = chrome.spaces.iter().find(|space| space.selected) {
+        bar = bar
+            .child(space_switcher(env, chrome, &space.name))
+            .child(SizedBox::<AppState>(Some(spacing::SM), None));
     }
-    bar.child(go_to(env, compact))
+    bar = bar.flex(1, chips(env, chrome));
+    if hidden {
+        let anchor = Rc::new(Cell::new(Rect::ZERO));
+        let (at, open) = (Rc::clone(&anchor), Rc::clone(&env.open_needs_you));
+        if let Some(pill) = needs_you_pill(env.waiting, true, move |state: &mut AppState| {
+            open(state, at.get())
+        }) {
+            bar = bar.child(AnchorProbe {
+                child: pill,
+                anchor,
+            });
+        }
+    }
+    bar.child(search_button(env))
+        .child(actions_button(env, chrome))
         .child(SizedBox::<AppState>(Some(spacing::SM), None))
 }
 
-fn rail_button(env: &StageEnv<'_>) -> impl View<AppState> + use<> {
-    let expanded = env.rail == RailState::Expanded;
-    let (mark, label) = if expanded {
-        (icons::CHEVRON_LEFT, COLLAPSE_LABEL)
+pub(super) fn sidebar_toggle(env: &StageEnv<'_>) -> impl View<AppState> + use<> {
+    let label = if env.rail == RailState::Hidden {
+        SHOW_SIDEBAR_LABEL
     } else {
-        (icons::CHEVRON_RIGHT, SHOW_RAIL_LABEL)
+        HIDE_SIDEBAR_LABEL
     };
     let runner = Rc::clone(env.runner);
-    SizedBox::<AppState>(Some(RAIL_BUTTON_WIDTH), Some(BAR_HEIGHT)).child(
-        icon_button(mark, label, move |_state: &mut AppState| {
-            runner.run(CommandId::ToggleNavigator);
-        })
-        .ink(env.colors.fg_dim)
-        .icon_size(18.0)
-        .box_size(Size::new(RAIL_BUTTON_WIDTH, BAR_HEIGHT)),
-    )
+    icon_button(SIDEBAR_ICON, label, move |_state: &mut AppState| {
+        runner.run(CommandId::ToggleSidebar);
+    })
+    .ink(env.colors.fg_dim)
+    .icon_size(SIDEBAR_MARK)
+    .box_size(Size::new(TOOL_BOX, BAR_HEIGHT))
 }
 
-/// `server › session`: the navigator's header is gone, so the bar says where the tabs are.
-pub fn crumb_text(server: &str, chrome: &TerminalChrome) -> String {
-    match chrome.crumbs.first() {
-        Some(session) => format!("{server} {CRUMB_SEPARATOR} {session}"),
-        None => server.to_string(),
+/// The session's name, or the attached id's name part before the terminal reports one.
+fn session_name(chrome: &TerminalChrome) -> String {
+    chrome.crumbs.first().cloned().unwrap_or_else(|| {
+        let view = NavigatorSource::current().and_then(|source| source.attached.get_untracked());
+        view.map_or_else(String::new, |view| match view.session_id.split_once(':') {
+            Some((_, name)) => name.to_string(),
+            None => view.session_id,
+        })
+    })
+}
+
+/// A `name` and a chevron that opens a popover below itself.
+fn switcher_button<F: Fn(&mut AppState, Rect) + 'static>(
+    colors: &Palette,
+    name: &str,
+    label: String,
+    on_open: F,
+) -> impl View<AppState> + use<F> {
+    let theme = active_theme();
+    let style = inked(&theme.type_scale.label_medium, colors.fg)
+        .with_size(SWITCHER_SIZE)
+        .with_weight(FontWeight::MEDIUM);
+    let face = row::<AppState>()
+        .child(
+            ConstrainedBox().max_width(SWITCHER_NAME_WIDTH).child(
+                text(name.to_string())
+                    .style(style)
+                    .max_lines(1)
+                    .overflow(TextOverflow::Ellipsis),
+            ),
+        )
+        .child(SizedBox::<AppState>(Some(spacing::SM), None))
+        .child(icon(CHEVRON_DOWN).size(CHEVRON_SIZE).color(colors.fg_muted))
+        .cross_axis(CrossAxisAlignment::Center);
+    let chip = container(
+        SizedBox::<AppState>(None, Some(SWITCHER_HEIGHT))
+            .child(Padding(EdgeInsets::symmetric(spacing::MD, 0.0), face)),
+    )
+    .fill(colors.raised)
+    .radius(SWITCHER_RADIUS);
+    let anchor = Rc::new(Cell::new(Rect::ZERO));
+    let at = Rc::clone(&anchor);
+    let press = GestureDetector(Padding(
+        EdgeInsets::symmetric(0.0, (BAR_HEIGHT - SWITCHER_HEIGHT) / 2.0),
+        chip,
+    ))
+    .on_tap(move |state: &mut AppState| on_open(state, at.get()));
+    AnchorProbe {
+        child: semantics(press).button().label(label),
+        anchor,
     }
 }
 
-fn crumb(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppState> + use<> {
-    let theme = active_theme();
-    let line = crumb_text(env.server, chrome);
-    Padding(
-        EdgeInsets::symmetric(spacing::BASE, 0.0),
-        semantics(text(line.clone()).style(inked(&theme.type_scale.label_medium, env.colors.fg)))
-            .label(line),
+fn session_switcher(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppState> + use<> {
+    let name = session_name(chrome);
+    let label = format!("Session {name} on {}. Switch session", env.server);
+    let actions = Rc::new(live_actions(env.nav, env.inner, env.source));
+    let source = Rc::clone(env.source);
+    switcher_button(env.colors, &name, label, move |state, anchor| {
+        open_sessions(state, anchor, &source, &actions);
+    })
+}
+
+/// The sidebar's session rows in a popover.
+fn open_sessions(
+    state: &mut AppState,
+    anchor: Rect,
+    source: &Rc<NavigatorSource>,
+    actions: &Rc<SidebarActions<AppState>>,
+) {
+    let (source, actions) = (Rc::clone(source), Rc::clone(actions));
+    let popover = show_popover(&state.overlays, anchor, move |popover| {
+        if !is_current_source(&source) {
+            return any(SizedBox::<AppState>(Some(0.0), Some(0.0)));
+        }
+        let colors = Palette::from_theme(&active_theme());
+        let actions = closing_actions(popover, &actions);
+        let rows: Vec<_> = live_model(&source)
+            .map(|model| {
+                model
+                    .sessions
+                    .iter()
+                    .map(|entry| session_row(entry, &actions, &colors))
+                    .collect()
+            })
+            .unwrap_or_default();
+        any(scroll_view(
+            column::<AppState>()
+                .children(rows)
+                .cross_axis(CrossAxisAlignment::Stretch),
+        )
+        .shrink_wrap(true))
+    });
+    hold_popover(move || {
+        popover.close();
+    });
+}
+
+/// The sidebar's actions for a row inside `popover`: an attach closes it. A held row does nothing,
+/// as a sheet opened over a leaving popover would be popped in its place.
+fn closing_actions(
+    popover: &SheetHandle,
+    base: &Rc<SidebarActions<AppState>>,
+) -> SidebarActions<AppState> {
+    let (attach, popover) = (Rc::clone(&base.attach), popover.clone());
+    SidebarActions {
+        open_server_menu: Rc::clone(&base.open_server_menu),
+        open_session_info: Rc::new(|_: &mut AppState, _, _: &str| {}),
+        attach: Rc::new(move |state: &mut AppState, id: &str| {
+            attach(state, id);
+            popover.close();
+        }),
+        open_new_session: Rc::clone(&base.open_new_session),
+        open_settings: Rc::clone(&base.open_settings),
+        open_monitor: Rc::clone(&base.open_monitor),
+        open_agent: Rc::clone(&base.open_agent),
+        switch_server: Rc::clone(&base.switch_server),
+    }
+}
+
+fn space_switcher(
+    env: &StageEnv<'_>,
+    chrome: &TerminalChrome,
+    selected: &str,
+) -> impl View<AppState> + use<> {
+    let label = format!("Space {selected}. Switch space");
+    let spaces: Vec<(String, String, bool)> = chrome
+        .spaces
+        .iter()
+        .map(|space| (space.id.clone(), space.name.clone(), space.selected))
+        .collect();
+    let read_only = chrome.read_only;
+    switcher_button(env.colors, selected, label, move |state, anchor| {
+        let spaces = spaces.clone();
+        show_popover(&state.overlays, anchor, move |popover| {
+            space_rows(popover, &spaces, read_only)
+        });
+    })
+}
+
+fn space_rows(
+    popover: &SheetHandle,
+    spaces: &[(String, String, bool)],
+    read_only: bool,
+) -> impl View<AppState> + use<> {
+    let colors = Palette::from_theme(&active_theme());
+    let then = |name: &str, run: Rc<dyn Fn()>| {
+        let popover = popover.clone();
+        list_row(name.to_string())
+            .height(ROW_HEIGHT)
+            .on_press(move |_: &mut AppState| {
+                let run = Rc::clone(&run);
+                popover.close_then(move || run());
+            })
+    };
+    let rows: Vec<_> = spaces
+        .iter()
+        .map(|(id, name, selected)| {
+            let (id, selected) = (id.clone(), *selected);
+            then(
+                name,
+                Rc::new(move || {
+                    if !selected {
+                        feedback::tick();
+                        switch_space(&id);
+                    }
+                }),
+            )
+            .selected(selected)
+        })
+        .collect();
+    let mut mutations = Vec::new();
+    if !read_only {
+        mutations.push(then(
+            NEW_SPACE,
+            Rc::new(|| {
+                open_create_space_dialog();
+            }),
+        ));
+        if let Some((id, name, _)) = spaces.iter().find(|(_, _, selected)| *selected) {
+            let (id, name) = (id.clone(), name.clone());
+            mutations.push(then(
+                RENAME_SPACE,
+                Rc::new(move || {
+                    open_rename_space_dialog(&id, &name);
+                }),
+            ));
+        }
+    }
+    let rule = (!mutations.is_empty()).then(|| {
+        Padding(
+            EdgeInsets::symmetric(spacing::SM, spacing::XS),
+            divider(colors.rule),
+        )
+    });
+    scroll_view(
+        column::<AppState>()
+            .children(rows)
+            .children(rule)
+            .children(mutations)
+            .cross_axis(CrossAxisAlignment::Stretch),
     )
+    .shrink_wrap(true)
 }
 
 fn chips(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppState> + use<> {
@@ -160,173 +390,145 @@ fn chips(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppState> + u
     strip
 }
 
-fn tools(env: &StageEnv<'_>, compact: bool) -> Vec<frust::AnyView<AppState>> {
-    let ctx = env.runner.context();
-    let enabled = |id| env.runner.enabled_in(id, &ctx);
-    let inspector = env.runner.ui().inspector_open.get();
-    let mut views = Vec::new();
-    if !compact {
-        for (id, mark) in [
-            (CommandId::SplitRight, icons::ARROW_FORWARD),
-            (CommandId::SplitDown, icons::ARROW_DOWNWARD),
-            (CommandId::ZoomPane, icons::FULLSCREEN_EXPAND),
-        ] {
-            views.push(any(tool(env, id, mark, enabled(id), false)));
-        }
-    }
-    views.push(any(more_button(env, ctx, compact)));
-    views.push(any(tool(
-        env,
-        CommandId::Inspector,
-        icons::INFO,
-        enabled(CommandId::Inspector),
-        inspector,
-    )));
-    views
-}
-
-fn tool(
-    env: &StageEnv<'_>,
-    id: CommandId,
-    mark: IconSource,
-    enabled: bool,
-    selected: bool,
-) -> impl View<AppState> + use<> {
-    let label = command(id).map_or("", |command| command.label);
+fn search_button(env: &StageEnv<'_>) -> impl View<AppState> + use<> {
     let runner = Rc::clone(env.runner);
-    let (ink, fill) = tool_colors(env.colors, enabled, selected);
-    tooltip(
-        icon_button(mark, label, move |_state: &mut AppState| {
-            if enabled {
-                runner.run(id);
-            }
-        })
-        .ink(ink)
-        .fill(fill)
-        .icon_size(TOOL_MARK)
-        .box_size(Size::new(TOOL_BOX, TOOL_BOX))
-        .radius(super::CONTROL_RADIUS),
-        label,
-    )
+    icon_button(icons::SEARCH, SEARCH_LABEL, move |_state: &mut AppState| {
+        runner.run(CommandId::GoToAnything);
+    })
+    .ink(env.colors.fg_dim)
+    .icon_size(TOOL_MARK)
+    .box_size(Size::new(TOOL_BOX, BAR_HEIGHT))
 }
 
-fn tool_colors(
-    colors: &Palette,
-    enabled: bool,
-    selected: bool,
-) -> (frust::authoring::Color, frust::authoring::Color) {
-    match (enabled, selected) {
-        (false, _) => (colors.fg_faintest, frust::authoring::Color::TRANSPARENT),
-        (true, true) => (colors.on_selected, colors.selected),
-        (true, false) => (colors.fg_dim, frust::authoring::Color::TRANSPARENT),
+/// The menu's rows that may run now, a header ahead of each section; `None` marks a row that is
+/// not chosen. A choice answers with the row's position here.
+pub fn menu_entries(
+    runner: &Runner,
+    ctx: &CommandContext,
+    session: &str,
+    pane: Option<&str>,
+    can_kill: bool,
+) -> Vec<(Option<BarAction>, MenuEntry)> {
+    let entry = |id: CommandId, label: &str, danger: bool| {
+        if !runner.enabled_in(id, ctx) {
+            return None;
+        }
+        let entry = if danger {
+            menu_item_danger(label)
+        } else {
+            menu_item(label)
+        };
+        let chord = command(id)
+            .and_then(|command| command.chord)
+            .and_then(|chord| frust::Chord::parse(chord).ok());
+        let entry = match chord {
+            Some(chord) => entry.shortcut(chord.display()),
+            None => entry,
+        };
+        Some((Some(BarAction::Run(id)), entry))
+    };
+    let mut rows = vec![(None, menu_header(format!("SESSION \u{b7} {session}")))];
+    rows.extend(entry(CommandId::Inspector, MENU_CLIENTS, false));
+    rows.extend(entry(CommandId::RenameSession, MENU_RENAME, false));
+    rows.extend(entry(CommandId::Detach, MENU_DETACH, false));
+    if can_kill {
+        rows.push((Some(BarAction::Kill), menu_item_danger(MENU_KILL)));
     }
+    let title = match pane {
+        Some(pane) => format!("PANE \u{b7} {pane}"),
+        None => "PANE".to_string(),
+    };
+    rows.push((None, menu_header(title)));
+    rows.extend(
+        PANE_ROWS
+            .iter()
+            .filter_map(|&(id, label)| entry(id, label, id == CommandId::ClosePane)),
+    );
+    rows.push((None, menu_separator()));
+    rows.extend(entry(CommandId::RenameTab, MENU_RENAME_TAB, false));
+    rows.extend(entry(CommandId::Immersive, "Immersive", false));
+    rows.extend(entry(CommandId::ToggleKeyBar, MENU_KEY_BAR, false));
+    rows
 }
 
-/// The menu rows that may run now, in order, each with the command it carries out.
-pub fn more_entries(ctx: &CommandContext, compact: bool) -> Vec<(CommandId, MenuEntry)> {
-    let folded: &[(CommandId, &str)] = if compact { &FOLDED } else { &[] };
-    folded
-        .iter()
-        .chain(MENU.iter())
-        .filter_map(|&(id, label)| {
-            let command = command(id)?;
-            (command.enabled)(ctx).then(|| {
-                let entry = menu_item(label);
-                match command
-                    .chord
-                    .and_then(|chord| frust::Chord::parse(chord).ok())
-                {
-                    Some(chord) => (id, entry.shortcut(chord.display())),
-                    None => (id, entry),
-                }
-            })
-        })
-        .collect()
+/// The attached view's title for the pane at the one-based `ordinal` of its active tab.
+fn pane_title(ordinal: Option<usize>) -> Option<String> {
+    let view = NavigatorSource::current()?.attached.get_untracked()?;
+    let tab = view.tabs.into_iter().find(|tab| tab.is_active)?;
+    tab.pane_titles.into_iter().nth(ordinal?.checked_sub(1)?)
 }
 
-fn more_button(
-    env: &StageEnv<'_>,
-    ctx: CommandContext,
-    compact: bool,
-) -> impl View<AppState> + use<> {
+fn actions_button(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppState> + use<> {
     let anchor = Rc::new(Cell::new(Rect::ZERO));
     let at = Rc::clone(&anchor);
     let runner = Rc::clone(env.runner);
-    let (ink, fill) = tool_colors(env.colors, true, false);
-    let button = tooltip(
-        icon_button(
-            icons::MORE_HORIZ,
-            MORE_LABEL,
-            move |state: &mut AppState| {
-                open_more_menu(state, &runner, ctx, compact, at.get());
-            },
-        )
-        .ink(ink)
-        .fill(fill)
-        .icon_size(TOOL_MARK)
-        .box_size(Size::new(TOOL_BOX, TOOL_BOX))
-        .radius(super::CONTROL_RADIUS),
-        MORE_LABEL,
-    );
+    let kill = Rc::new(live_kill(env));
+    let session = session_name(chrome);
+    let ordinal = chrome.pane_ordinal;
+    // A backend with spaces refuses a kill.
+    let killable = !chrome.read_only && chrome.spaces.is_empty();
+    let button = icon_button(
+        icons::MORE_HORIZ,
+        ACTIONS_LABEL,
+        move |state: &mut AppState| {
+            let rows = menu_entries(
+                &runner,
+                &runner.context(),
+                &session,
+                pane_title(ordinal).as_deref(),
+                killable,
+            );
+            open_menu(state, at.get(), rows, &runner, &kill);
+        },
+    )
+    .ink(env.colors.fg_dim)
+    .icon_size(TOOL_MARK)
+    .box_size(Size::new(TOOL_BOX, BAR_HEIGHT));
     AnchorProbe {
         child: button,
         anchor,
     }
 }
 
-fn open_more_menu(
-    state: &mut AppState,
-    runner: &Rc<Runner>,
-    ctx: CommandContext,
-    compact: bool,
-    anchor: Rect,
-) {
-    if more_entries(&ctx, compact).is_empty() {
-        return;
+/// The sidebar's kill confirmation for the attached session.
+fn live_kill(env: &StageEnv<'_>) -> impl Fn(&mut AppState) + 'static {
+    let actions = NavigatorActions::new(env.inner, env.source.sessions().controller);
+    let source = Rc::clone(env.source);
+    // The menu that calls this can outlive the frame.
+    move |state: &mut AppState| {
+        if is_current_source(&source)
+            && let Some(view) = source.attached.get_untracked()
+        {
+            actions.open_kill_dialog(state, &view.session_id);
+        }
     }
-    let runner = Rc::clone(runner);
+}
+
+fn open_menu(
+    state: &mut AppState,
+    anchor: Rect,
+    rows: Vec<(Option<BarAction>, MenuEntry)>,
+    runner: &Rc<Runner>,
+    kill: &Rc<impl Fn(&mut AppState) + 'static>,
+) {
+    let (actions, entries): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let (runner, kill) = (Rc::clone(runner), Rc::clone(kill));
     show_glyph_menu(
         &state.overlays,
         anchor,
-        move || {
-            more_entries(&ctx, compact)
-                .into_iter()
-                .map(|(_, entry)| entry)
-                .collect()
-        },
-        move |_state: &mut AppState, result: PopResult| {
+        move || entries.clone(),
+        move |state: &mut AppState, result: PopResult| {
             let chosen = result.take::<usize>();
-            let rows = more_entries(&ctx, compact);
-            if let Some((id, _)) = chosen.and_then(|at| rows.get(at)) {
-                runner.run(*id);
+            match chosen.and_then(|at| actions.get(at).copied().flatten()) {
+                Some(BarAction::Run(CommandId::Inspector)) => {
+                    runner.show_session_info(InfoAnchor::Button(anchor));
+                }
+                Some(BarAction::Run(id)) => {
+                    runner.run(id);
+                }
+                Some(BarAction::Kill) => kill(state),
+                None => {}
             }
         },
     );
-}
-
-fn go_to(env: &StageEnv<'_>, compact: bool) -> impl View<AppState> + use<> {
-    let theme = active_theme();
-    let label = command(CommandId::GoToAnything).map_or("", |command| command.label);
-    let mut content = row::<AppState>().cross_axis(CrossAxisAlignment::Center);
-    if !compact {
-        content = content
-            .child(text(GO_TO_HINT).style(inked(&theme.type_scale.label_small, env.colors.fg_dim)))
-            .child(SizedBox::<AppState>(Some(spacing::XS), None));
-    }
-    if let Some(chord) = command(CommandId::GoToAnything)
-        .and_then(|command| command.chord)
-        .and_then(|chord| frust::Chord::parse(chord).ok())
-    {
-        content = content.child(glyph_kbd_for(&chord));
-    }
-    let runner = Rc::clone(env.runner);
-    let press = GestureDetector(
-        container(Padding(EdgeInsets::symmetric(spacing::MD, 5.0), content))
-            .border(env.colors.hairline_strong, 1.0)
-            .radius(super::CONTROL_RADIUS),
-    )
-    .on_tap(move |_state: &mut AppState| {
-        runner.run(CommandId::GoToAnything);
-    });
-    semantics(press).label(label).role(Role::Button)
 }

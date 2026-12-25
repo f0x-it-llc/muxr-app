@@ -5,29 +5,24 @@
 use std::rc::Rc;
 
 use frust::{
-    Align, Alignment, AnyView, ButtonStyle, CrossAxisAlignment, EdgeInsets, Padding, SizedBox,
-    View, any, button, column, flexible, inflexible, row, scroll_view, stack, text,
+    Align, Alignment, AnyView, CrossAxisAlignment, EdgeInsets, Padding, SizedBox, View, any,
+    column, row, scroll_view, stack, text,
 };
 use frust_glyph::section_header;
 
 use crate::routes::{
     APP_SETTINGS_ROUTE, Nav, SETTINGS_ROUTE, TOKENS_ROUTE, settings_section_location,
 };
-use crate::stage_host::NavigatorToggle;
 use crate::ui::list_row::list_row;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
-use super::rows::{
-    DETAIL_HEADER_TOP, HAIRLINE, ROW_GAP, ROW_PAD_X, centered_row, page_tone, rounded_fill,
-};
+use super::rows::{DETAIL_HEADER_TOP, HAIRLINE, ROW_GAP, ROW_PAD_X, page_tone, rounded_fill};
 
-/// The detail header, which is the stage's top bar while a settings route shows.
-pub const HEADER_HEIGHT: f64 = 56.0;
+const HEADER_HEIGHT: f64 = 56.0;
 /// The scaffold's own back row, above the header in the one-pane detail.
-pub const BACK_ROW_HEIGHT: f64 = 44.0;
+const BACK_ROW_HEIGHT: f64 = 44.0;
 const LIST_WIDTH: f64 = 240.0;
-const LIST_TITLE_SIZE: f32 = 15.0;
 const LIST_PAD_X: f64 = spacing::MD;
 const LIST_PAD_Y: f64 = spacing::MD;
 const LIST_ROW_GAP: f64 = 2.0;
@@ -37,7 +32,6 @@ const BACK_LABEL: &str = "\u{2039} Back";
 const TITLE_SIZE: f32 = 20.0;
 const SUBTITLE_SIZE: f32 = 11.5;
 const FOOT_BUTTON_HEIGHT: f64 = 40.0;
-const LIST_TITLE: &str = "settings";
 const APP_GROUP: &str = "app";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,8 +127,6 @@ pub(in super::super) struct Pane<'a> {
     /// Whether a one-pane window shows the detail rather than the list.
     pub detail_open: bool,
     pub full: bool,
-    /// Shows or hides the workbench navigator; `Some` while a workbench frame hosts the page.
-    pub navigator: Option<NavigatorToggle>,
 }
 
 pub(in super::super) fn two_pane<S: 'static>(
@@ -185,14 +177,10 @@ pub(in super::super) fn two_pane<S: 'static>(
         }
     });
     let list = section_list::<S>(&sections, shown, &on_select);
-    let list_column = column::<S>()
-        .cross_axis(CrossAxisAlignment::Stretch)
-        .child(list_header::<S>(pane.navigator.clone(), colors))
-        .flex(1, list);
     let body = if pane.full {
         any(row::<S>()
             .cross_axis(CrossAxisAlignment::Stretch)
-            .child(SizedBox::<S>(Some(LIST_WIDTH), None).child(list_column))
+            .child(SizedBox::<S>(Some(LIST_WIDTH), None).child(list))
             .child(rounded_fill(
                 SizedBox::<S>(Some(HAIRLINE), None),
                 colors.hairline,
@@ -212,7 +200,7 @@ pub(in super::super) fn two_pane<S: 'static>(
             .child(header)
             .flex(1, detail))
     } else {
-        any(list_column)
+        list
     };
     let foot = foot.filter(|_| footed).map(list_foot);
     page_tone(stack().child(body).children(foot), colors)
@@ -260,33 +248,7 @@ fn back_row<S: 'static>(back: impl Fn() + 'static, colors: &Palette) -> AnyView<
     )))
 }
 
-/// `settings`, led by the navigator button on the workbench stage.
-fn list_header<S: 'static>(navigator: Option<NavigatorToggle>, colors: &Palette) -> AnyView<S> {
-    let theme = active_theme();
-    let leading = navigator.map(|toggle| {
-        let press = Rc::clone(&toggle.press);
-        any(button(toggle.label(), move |_: &mut S| press())
-            .style(ButtonStyle::Secondary)
-            .small())
-    });
-    let mut cells: Vec<_> = leading.map(inflexible).into_iter().collect();
-    cells.push(flexible(
-        1,
-        text(LIST_TITLE).style(
-            inked(&theme.type_scale.title_large_emphasized, colors.fg).with_size(LIST_TITLE_SIZE),
-        ),
-    ));
-    any(SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(Align(
-        Alignment::new(-1.0, 0.0),
-        Padding(
-            EdgeInsets::symmetric(ROW_PAD_X, 0.0),
-            centered_row(cells).gap(ROW_GAP),
-        ),
-    )))
-}
-
-/// The detail header: the title and its subtitle on one baseline, inside the detail inset. It is
-/// [`HEADER_HEIGHT`] tall, which the workbench reserves for its cards.
+/// The detail header: the title and its subtitle on one baseline, inside the detail inset.
 pub(in super::super) fn header_row<S: 'static>(
     title: &str,
     subtitle: &str,

@@ -5789,7 +5789,6 @@ mod workbench_settings {
     const FULL: Size = Size::new(1_194.0, 834.0);
     const PORTRAIT: Size = Size::new(834.0, 1_194.0);
     const DEADLINE: Duration = Duration::from_secs(5);
-    const DISMISS: &str = "Dismiss";
     const APP_SECTIONS: [&str; 5] = [
         "terminal & appearance",
         "behaviour",
@@ -6038,16 +6037,6 @@ mod workbench_settings {
     const PANE_HEADER_GAP: f64 = 12.0;
 
     /// The card raised for the mock rig's blocked agent, when it shows (not every band shows it).
-    fn clear_needs_you(wb: &mut Wb) {
-        let until = Instant::now() + Duration::from_secs(1);
-        while Instant::now() < until && !wb.listed(DISMISS) {
-            wb.pump();
-        }
-        if wb.listed(DISMISS) {
-            wb.tap_label(DISMISS);
-        }
-    }
-
     fn area(b: &Rect) -> f64 {
         (b.x1 - b.x0) * (b.y1 - b.y0)
     }
@@ -6092,7 +6081,6 @@ mod workbench_settings {
         for size in [FULL, PORTRAIT] {
             let mut wb = Wb::connected(size);
             wb.push(&server_at("connection"));
-            clear_needs_you(&mut wb);
             let pane = detail_pane(&wb);
             let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("TLS"));
             assert_inset(card, pane, "the card");
@@ -6110,7 +6098,6 @@ mod workbench_settings {
         for size in [FULL, PORTRAIT] {
             let mut wb = Wb::connected(size);
             wb.push(&app_at("terminal"));
-            clear_needs_you(&mut wb);
             let pane = detail_pane(&wb);
             let caption = wb.bounds("FONT FAMILY");
             let row = button_bounds(&wb, "JetBrains Mono");
@@ -6154,7 +6141,6 @@ mod workbench_settings {
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
         wb.push(&app_at("terminal"));
-        clear_needs_you(&mut wb);
         let button = button_bounds(&wb, "JetBrains Mono");
         let mut scene = BaselineScene::default();
         wb.root.paint(&mut scene, support::ms(support::SETTLE_MS));
@@ -6178,7 +6164,6 @@ mod workbench_settings {
         let _ambient = setup();
         let mut wb = Wb::on_cred(FULL);
         wb.push(&server_at("connection"));
-        clear_needs_you(&mut wb);
         let pane = detail_pane(&wb);
         let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("TLS"));
         let label = text_bounds(&wb, "forget server");
@@ -6201,8 +6186,8 @@ mod workbench_settings {
             assert!(wb.listed(title), "{title}: {}", wb.digest());
         }
         assert!(
-            wb.shows("SETTINGS") || wb.shows("settings"),
-            "{}",
+            !wb.shows("SETTINGS") && !wb.shows("settings"),
+            "no list header under the page bar: {}",
             wb.digest()
         );
         assert_eq!(wb.selected_sections(), ["terminal & appearance"]);
@@ -6490,7 +6475,6 @@ mod workbench_settings {
 
         wb.switch(&app_at("behaviour"));
         wb.switch(&app_at("terminal"));
-        clear_needs_you(&mut wb);
         wb.tap_segment("light");
         wb.tap_button("Muxr Light");
         wb.until("the free theme", |_| {
@@ -6540,7 +6524,6 @@ mod workbench_settings {
         ] {
             assert!(wb.shows(text), "{text}: {}", wb.digest());
         }
-        clear_needs_you(&mut wb);
         wb.tap_segment("read-only 1");
         wb.pump();
         assert!(wb.shows(SEEDED_TOKENS[1]));
@@ -6554,7 +6537,6 @@ mod workbench_settings {
         let mut wb = Wb::connected(FULL);
         wb.switch(TOKENS_ROUTE);
         wb.until("the rows", |wb| wb.shows(SEEDED_TOKENS[0]));
-        clear_needs_you(&mut wb);
         wb.tap_label(NEW_TOKEN_ACTION);
         let field = *text_inputs(&wb).last().expect("the dialog's field");
         wb.tap_at(field);
@@ -6631,7 +6613,7 @@ mod workbench_settings {
         let back = wb
             .texts()
             .into_iter()
-            .find(|t| t.contains("Back"))
+            .find(|t| t.ends_with(" Back"))
             .expect("a back row");
         wb.tap_label(&back);
         wb.until("the list", |wb| wb.listed("about"));
@@ -6639,20 +6621,12 @@ mod workbench_settings {
     }
 
     #[test]
-    fn a_needs_you_card_seats_below_the_header_and_new_token_stays_tappable() {
+    fn new_token_opens_its_dialog_at_full_and_in_portrait() {
         let _g = serial();
         let _ambient = setup();
         for size in [FULL, PORTRAIT] {
             let mut wb = Wb::connected(size);
             wb.push(TOKENS_ROUTE);
-            if size == FULL {
-                wb.until("the card", |wb| wb.shows(DISMISS));
-                let header = 56.0;
-                let card = wb.bounds(DISMISS).y0;
-                assert!(card >= header, "{size:?}: card {card} over header {header}");
-            }
-
-            clear_needs_you(&mut wb);
             wb.tap_label(NEW_TOKEN_ACTION);
             assert!(
                 wb.shows("Save"),
@@ -6668,11 +6642,6 @@ mod workbench_settings {
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
         wb.switch(&app_at("about"));
-        // The mock rig's blocked agent raises a needs-you card at the stage's top right, where the
-        // credits row sits: clear it first so the tap reaches the row.
-        wb.until("the needs-you card", |wb| wb.shows(DISMISS));
-        wb.tap_label(DISMISS);
-        wb.until("the card gone", |wb| !wb.shows(DISMISS));
         wb.tap_label("theme credits");
         wb.until("the credits", |wb| {
             wb.shows("families") || wb.shows("FAMILIES")
@@ -6680,7 +6649,7 @@ mod workbench_settings {
         let back = wb
             .texts()
             .into_iter()
-            .find(|t| t.contains("Back"))
+            .find(|t| t.ends_with(" Back"))
             .expect("a back row");
         wb.tap_label(&back);
         wb.until("the about section", |wb| wb.shows("getting started"));
@@ -6714,7 +6683,6 @@ mod workbench_settings {
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
         wb.switch(&app_at("terminal"));
-        clear_needs_you(&mut wb);
         let size = text_bounds(&wb, "FONT SIZE");
         let font = text_bounds(&wb, "FONT FAMILY");
         let theme = text_bounds(&wb, "THEME");
@@ -6723,11 +6691,10 @@ mod workbench_settings {
         assert!(upgrade.y1 < theme.y0, "{upgrade:?} {theme:?}");
         assert!(upgrade.x0 > font.x0 + 300.0, "{font:?} {upgrade:?}");
         assert!(theme.x0 > font.x0 + 300.0, "{font:?} {theme:?}");
-        assert!(theme.y0 < size.y0 + 160.0, "{size:?} {theme:?}");
+        assert!(theme.y0 < size.y0 + 180.0, "{size:?} {theme:?}");
 
         let mut wb = Wb::connected(PORTRAIT);
         wb.switch(&app_at("terminal"));
-        clear_needs_you(&mut wb);
         wb.tap_label("terminal & appearance");
         wb.until("the detail", |wb| wb.shows("THEME"));
         let font = text_bounds(&wb, "FONT FAMILY");
@@ -6740,7 +6707,6 @@ mod workbench_settings {
     fn stacked_terminal_page() -> Wb {
         let mut wb = Wb::connected(PORTRAIT);
         wb.switch(&app_at("terminal"));
-        clear_needs_you(&mut wb);
         wb.tap_label("terminal & appearance");
         wb.until("the detail", |wb| wb.shows("THEME"));
         wb
@@ -6816,7 +6782,6 @@ mod workbench_settings {
         let _ambient = setup();
         let mut wb = Wb::connected(Size::new(1_366.0, 1_024.0));
         wb.switch(&app_at("terminal"));
-        clear_needs_you(&mut wb);
         let names: Vec<&str> = muxr::ui::themes::all()
             .into_iter()
             .filter(|info| info.mode == muxr::ui::themes::ThemeMode::Dark)
@@ -6877,45 +6842,79 @@ mod workbench_settings {
         assert!(title.height() > subtitle.height(), "{title:?} {subtitle:?}");
     }
 
-    const SHOW_NAVIGATOR: &str = "Show navigator";
+    const PAGE_BAR: f64 = 44.0;
+    const SHOW_SIDEBAR: &str = "Show sidebar";
+    const HIDE_SIDEBAR: &str = "Hide sidebar";
 
     #[test]
-    fn the_list_header_has_a_navigator_button_while_the_column_is_not_shown_and_reveals_it() {
+    fn the_page_bar_toggle_folds_a_docked_sidebar_and_brings_it_back() {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
         wb.push(APP_ROUTE);
         wb.until("the section list", |wb| wb.listed("behaviour"));
+        wb.until("the hide button", |wb| wb.shows(HIDE_SIDEBAR));
         assert!(
-            wb.shows(SHOW_NAVIGATOR),
-            "an expanded rail still lays out the strip alone on settings: {}",
+            muxr::stage_host::stage_host().is_some_and(|host| host.sidebar_docked()),
+            "settings keeps the docked sidebar: {}",
             wb.digest()
         );
+        assert!(button_bounds(&wb, HIDE_SIDEBAR).y1 <= PAGE_BAR);
 
-        wb.tap_label(SHOW_NAVIGATOR);
-        wb.until("the navigator out", |wb| !wb.shows(SHOW_NAVIGATOR));
+        wb.tap_label(HIDE_SIDEBAR);
+        wb.until("the sidebar folded", |wb| wb.shows(SHOW_SIDEBAR));
         assert!(
-            muxr::stage_host::stage_host().is_some_and(|host| host.rail_expanded()),
-            "the frame shows the navigator column"
+            muxr::stage_host::stage_host().is_some_and(|host| !host.sidebar_docked()),
+            "the stage alone"
         );
+        assert!(button_bounds(&wb, SHOW_SIDEBAR).y1 <= PAGE_BAR);
+
+        wb.tap_label(SHOW_SIDEBAR);
+        wb.until("the sidebar back", |wb| wb.shows(HIDE_SIDEBAR));
     }
 
     #[test]
-    fn a_hidden_rail_leaves_the_list_header_a_button_that_opens_the_drawer() {
+    fn a_hidden_rail_leaves_the_page_bar_a_toggle_that_opens_the_drawer() {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(PORTRAIT);
         wb.push(APP_ROUTE);
-        wb.until("the navigator button", |wb| wb.shows(SHOW_NAVIGATOR));
+        wb.until("the toggle", |wb| wb.shows(SHOW_SIDEBAR));
+        assert!(button_bounds(&wb, SHOW_SIDEBAR).y1 <= PAGE_BAR);
         let ui = muxr::workbench::shell::WorkbenchUi::ensure();
         assert!(!ui.overlay_open.get_untracked());
 
-        wb.tap_label(SHOW_NAVIGATOR);
+        wb.tap_label(SHOW_SIDEBAR);
         wb.until("the drawer", |_| ui.overlay_open.get_untracked());
     }
 
+    /// Whether `title` is read inside the page bar.
+    fn in_page_bar(wb: &Wb, title: &str) -> bool {
+        wb.root.semantics().nodes.iter().any(|(_, node)| {
+            (node.label() == Some(title) || node.value() == Some(title))
+                && node.bounds().is_some_and(|b| b.y1 <= PAGE_BAR)
+        })
+    }
+
     #[test]
-    fn the_settings_headers_centre_their_titles_in_the_bar() {
+    fn the_page_bar_names_app_settings_and_the_connected_server() {
+        let _g = serial();
+        let _ambient = setup();
+        for size in [FULL, PORTRAIT] {
+            let mut wb = Wb::connected(size);
+            wb.push(APP_ROUTE);
+            wb.until("the app title", |wb| in_page_bar(wb, "Settings"));
+            assert!(!wb.shows("settings"), "{}", wb.digest());
+
+            wb.switch(SETTINGS_ROUTE);
+            wb.until("the server title", |wb| in_page_bar(wb, "mock.example"));
+            assert!(!in_page_bar(&wb, "Settings"), "{}", wb.digest());
+            assert!(!wb.shows("settings"), "{}", wb.digest());
+        }
+    }
+
+    #[test]
+    fn the_detail_header_centres_its_title_under_the_page_bar() {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
@@ -6923,27 +6922,28 @@ mod workbench_settings {
         wb.until("the behaviour detail", |wb| {
             wb.selected_sections() == ["behaviour"]
         });
-        let bar_middle = 28.0;
-        for title in ["settings", "behaviour"] {
-            let rows: Vec<Rect> = wb
-                .root
-                .semantics()
-                .nodes
-                .iter()
-                .filter(|(_, node)| node.role() != Role::Button)
-                .filter(|(_, node)| node.label() == Some(title) || node.value() == Some(title))
-                .filter_map(|(_, node)| node.bounds())
-                .filter(|b| b.y1 <= 56.0)
-                .collect();
-            let header = rows
-                .first()
-                .unwrap_or_else(|| panic!("no {title:?} header text: {}", wb.digest()));
-            let middle = (header.y0 + header.y1) / 2.0;
-            assert!(
-                middle > bar_middle - 12.0 && header.y0 > 4.0,
-                "{title}: {header:?} hugs the bar's top"
-            );
-        }
+        // The detail header starts under the 44 px page bar.
+        let bar_middle = PAGE_BAR + 28.0;
+        let rows: Vec<Rect> = wb
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() != Role::Button)
+            .filter(|(_, node)| {
+                node.label() == Some("behaviour") || node.value() == Some("behaviour")
+            })
+            .filter_map(|(_, node)| node.bounds())
+            .filter(|b| b.y0 >= PAGE_BAR && b.y1 <= PAGE_BAR + 56.0)
+            .collect();
+        let header = rows
+            .first()
+            .unwrap_or_else(|| panic!("no header text: {}", wb.digest()));
+        let middle = (header.y0 + header.y1) / 2.0;
+        assert!(
+            middle > bar_middle - 12.0 && header.y0 > PAGE_BAR + 4.0,
+            "{header:?} hugs the bar's top"
+        );
     }
 
     fn switch_center(wb: &Wb, label: &str) -> Option<Point> {

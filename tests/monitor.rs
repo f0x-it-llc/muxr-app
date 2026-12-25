@@ -32,6 +32,7 @@ use muxr::features::monitor::presentation::controllers::{
     FILTER_DEBOUNCE, INTERVALS_MS, LiveSeries, PROCESS_LIMIT,
 };
 use muxr::features::monitor::presentation::pages::DECIDING_LIMIT;
+use muxr::features::monitor::presentation::widgets::STAGE_CPU_TITLE;
 use muxr::features::monitor::presentation::widgets::{
     ALL_PROCESSES, CORE_GRID_LABEL, CORE_HEAT_LABEL, CORE_STRIP_LABEL, CORES_TITLE, CPU_CARD_LABEL,
     CPU_CHART_LABEL, CPU_TITLE, DECIDING_TITLE, DISABLED_BODY, DISABLED_TITLE, DISKS_TITLE, IO_KEY,
@@ -46,14 +47,13 @@ use muxr::features::monitor::presentation::widgets::{
     sent_toast, signal_label, sort_chip,
 };
 use muxr::features::monitor::presentation::widgets::{
-    COMMAND_HIDDEN, HIDE_NAVIGATOR, MORE_SIGNALS, OTHER_SIGNALS_LINK, PANEL_CLOSE, PANEL_LABEL,
-    PAUSE_BUTTON, RESUME_BUTTON, SEND_A_SIGNAL, SHOW_NAVIGATOR, STAGE_TITLE,
+    COMMAND_HIDDEN, MORE_SIGNALS, OTHER_SIGNALS_LINK, PANEL_CLOSE, PANEL_LABEL, PAUSE_BUTTON,
+    RESUME_BUTTON, SEND_A_SIGNAL,
 };
 use muxr::features::monitor::presentation::widgets::{
     CPU_HEADING, DETAILS, MEM_HEADING, PID_HEADING, PROCESS_HEADING, SELECTED, USER_HEADING,
     action_meta,
 };
-use muxr::features::monitor::presentation::widgets::{HEADER_HEIGHT, STAGE_CPU_TITLE};
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::servers::di::expect_servers_controller;
@@ -66,6 +66,10 @@ use muxr::routes::{
 use muxr::ui::palette::Palette;
 use muxr::ui::spacing;
 use muxr::ui::toasts::app_toasts;
+use muxr::workbench::stage::page_bar::MONITOR_TITLE;
+use muxr::workbench::stage::tab_bar::{
+    HIDE_SIDEBAR_LABEL as HIDE_SIDEBAR, SHOW_SIDEBAR_LABEL as SHOW_SIDEBAR,
+};
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -2459,7 +2463,7 @@ fn stage_row_label(row: &ProcessRow) -> String {
 }
 
 impl Harness {
-    /// The workbench on, a Pro mount on the monitor route, the live header showing.
+    /// The workbench on, a Pro mount on the monitor route, the page bar and a live stream showing.
     fn stage(layout: Layout) -> Self {
         app_toasts().clear();
         let mut h = Harness::mount(layout);
@@ -2472,8 +2476,8 @@ impl Harness {
         grant_pro();
         h.settle();
         h.push(MONITOR_ROUTE);
-        h.until("the stage header", |h| {
-            h.shows(STAGE_TITLE) && h.shows(LIVE_3S)
+        h.until("the monitor page", |h| {
+            h.shows(MONITOR_TITLE) && h.shows(LIVE_3S)
         });
         h
     }
@@ -2556,56 +2560,116 @@ impl Harness {
     }
 }
 
+/// The stage's page bar, the page's only header.
+const PAGE_BAR: f64 = 44.0;
+
+/// The bounds of every node whose label or value `wanted` accepts.
+fn bounds_where(h: &Harness, wanted: impl Fn(&str) -> bool) -> Vec<frust_core::accesskit::Rect> {
+    h.root
+        .semantics()
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            [node.label(), node.value()]
+                .into_iter()
+                .flatten()
+                .any(&wanted)
+        })
+        .filter_map(|(_, node)| node.bounds())
+        .collect()
+}
+
 #[test]
-fn the_stage_header_names_the_server_host_range_link_and_pause() {
+fn the_page_bar_names_the_server_its_uptime_the_range_and_pause() {
     let _g = serial();
     let _ambient = setup();
+    let sub = format!("{HOST} \u{b7} up ");
     for layout in [Layout::WorkbenchFull, Layout::WorkbenchNarrow] {
         let h = Harness::stage(layout);
 
-        for text in [HOST, STAGE_TITLE, "60s", "5m", LIVE_3S, PAUSE_BUTTON] {
-            assert!(h.shows(text), "{layout:?} {text}: {:?}", h.texts());
+        for text in [MONITOR_TITLE, "60s", "5m", PAUSE_BUTTON] {
+            let found = bounds_where(&h, |t| t == text);
+            assert!(
+                found.iter().any(|b| b.y1 <= PAGE_BAR),
+                "{layout:?} {text}: {found:?} {:?}",
+                h.texts()
+            );
+            assert!(
+                found.iter().all(|b| b.y1 <= PAGE_BAR),
+                "{layout:?} {text}: drawn again in the page: {found:?}"
+            );
         }
+        let summary = bounds_where(&h, |t| t.starts_with(&sub));
         assert!(
-            h.shows_prefix(SEEDED_STAGE_IDENTITY),
-            "{layout:?}: {:?}",
+            !summary.is_empty() && summary.iter().all(|b| b.y1 <= PAGE_BAR),
+            "{layout:?}: {summary:?} {:?}",
             h.texts()
         );
+        assert!(!h.shows("monitor"), "{layout:?}: no second header");
         assert!(
             !h.has_bar(),
-            "{layout:?}: the stage's own header is the top"
+            "{layout:?}: the page bar is the top, not the phone's"
         );
         assert!(!h.shows(MENU_BUTTON), "{layout:?}");
     }
 }
 
 #[test]
-fn a_needs_you_card_seats_below_the_stage_header_and_pause_still_reaches_its_action() {
+fn the_host_line_and_link_state_top_the_page_body() {
+    let _g = serial();
+    let _ambient = setup();
+    // The status row is 32 pt tall under the 44 pt bar.
+    let expected = PAGE_BAR + 16.0;
+    for layout in [Layout::WorkbenchFull, Layout::WorkbenchNarrow] {
+        let h = Harness::stage(layout);
+        let identity = bounds_where(&h, |t| t.starts_with(SEEDED_STAGE_IDENTITY));
+        let link = bounds_where(&h, |t| t == LIVE_3S);
+        for found in [identity, link] {
+            assert_eq!(found.len(), 1, "{layout:?}: {:?}", h.texts());
+            let centre = (found[0].y0 + found[0].y1) / 2.0;
+            assert!(
+                (centre - expected).abs() < 1.0,
+                "{layout:?}: {centre}, not {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_host_that_reports_no_boot_time_leaves_the_page_bar_with_the_server_alone() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::stage(Layout::WorkbenchFull);
+    let controller = expect_monitor_controller();
+    let mut host = controller.host.get_untracked().expect("the seeded host");
+    host.boot_unix_s = None;
+    controller.host.set(Some(host));
+    h.settle();
+    h.pump();
+
+    assert!(
+        !h.shows_prefix(&format!("{HOST} \u{b7} up ")),
+        "{:?}",
+        h.texts()
+    );
+    assert!(
+        bounds_where(&h, |t| t == HOST)
+            .iter()
+            .any(|b| b.y1 <= PAGE_BAR),
+        "{:?}",
+        h.texts()
+    );
+}
+
+#[test]
+fn pause_reaches_its_action_from_the_page_bar_on_both_bands() {
     let _g = serial();
     let _ambient = setup();
     for layout in [Layout::WorkbenchFull, Layout::WorkbenchNarrow] {
         let mut h = Harness::stage(layout);
-        for _ in 0..30 {
-            if h.shows(DISMISS_BANNER) {
-                break;
-            }
-            h.pump();
-        }
-        assert!(h.shows(DISMISS_BANNER), "{layout:?}: {:?}", h.texts());
-        let bounds = |h: &Harness, label: &str| {
-            node_by_label(&h.root, label)
-                .and_then(|node| node.bounds())
-                .unwrap_or_else(|| panic!("no bounds for {label:?}: {:?}", h.texts()))
-        };
-        let header = bounds(&h, PAUSE_BUTTON).y1;
-        let card = bounds(&h, DISMISS_BANNER).y0;
-        assert!(
-            card >= header,
-            "{layout:?}: card top {card} over header {header}"
-        );
         h.tap(PAUSE_BUTTON);
         assert!(h.shows(RESUME_BUTTON), "{layout:?}: {:?}", h.texts());
-        assert!(h.shows(DISMISS_BANNER), "{layout:?}: the card stayed");
+        assert!(h.shows("paused"), "{layout:?}: the status row says so");
     }
 }
 
@@ -2659,7 +2723,7 @@ fn every_route_shows_one_arrangement_and_the_cards_and_table_arrive_on_both_band
 }
 
 /// The range tabs' and the pause button's bounds.
-fn header_controls(h: &Harness) -> Vec<frust_core::accesskit::Rect> {
+fn bar_controls(h: &Harness) -> Vec<frust_core::accesskit::Rect> {
     let update = h.root.semantics();
     let tab = update
         .nodes
@@ -2674,15 +2738,19 @@ fn header_controls(h: &Harness) -> Vec<frust_core::accesskit::Rect> {
 }
 
 #[test]
-fn the_header_controls_keep_breathing_room_above_and_below() {
+fn the_page_bar_controls_fit_inside_the_bar() {
     let _g = serial();
     let _ambient = setup();
     for layout in [Layout::WorkbenchDuo, Layout::WorkbenchFull] {
         let h = Harness::stage(layout);
-        for bounds in header_controls(&h) {
+        for bounds in bar_controls(&h) {
             assert!(
-                bounds.y0 >= spacing::SM && bounds.y1 <= HEADER_HEIGHT - spacing::SM,
-                "{layout:?}: {bounds:?} in a {HEADER_HEIGHT} header"
+                bounds.y0 >= spacing::TIGHT && bounds.y1 <= PAGE_BAR - spacing::TIGHT,
+                "{layout:?}: {bounds:?} in the {PAGE_BAR} page bar"
+            );
+            assert!(
+                bounds.x1 <= layout.size().width,
+                "{layout:?}: {bounds:?} runs off the window"
             );
         }
     }
@@ -2743,7 +2811,7 @@ fn folding_from_the_stage_cpu_detail_lands_on_the_phone_cpu_page() {
 }
 
 #[test]
-fn the_navigator_button_shows_whenever_the_column_is_not_shown_and_reveals_it() {
+fn the_page_bar_toggle_folds_a_docked_sidebar_and_brings_it_back() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::stage(Layout::WorkbenchFull);
@@ -2751,29 +2819,28 @@ fn the_navigator_button_shows_whenever_the_column_is_not_shown_and_reveals_it() 
         stage_host().is_some(),
         "the frame lends the monitor its host"
     );
+    h.until("the hide button", |h| h.shows(HIDE_SIDEBAR));
+    let toggles = node_centers_by_label(&h.root, HIDE_SIDEBAR);
+    assert_eq!(toggles.len(), 1, "one toggle: {:?}", h.texts());
+    assert!(toggles[0].y < PAGE_BAR, "in the page bar: {toggles:?}");
     assert!(
-        h.shows(SHOW_NAVIGATOR),
-        "an expanded rail still lays out the strip alone on the monitor: {:?}",
+        stage_host().is_some_and(|host| host.sidebar_docked()),
+        "the monitor keeps the docked sidebar: {:?}",
         h.texts()
     );
+
+    h.tap(HIDE_SIDEBAR);
+    h.until("the sidebar folded", |h| h.shows(SHOW_SIDEBAR));
     assert!(
-        stage_host().is_some_and(|host| !host.rail_expanded()),
-        "no navigator column yet"
+        stage_host().is_some_and(|host| !host.sidebar_docked()),
+        "the stage alone"
     );
 
-    h.tap(SHOW_NAVIGATOR);
-    h.until("the navigator out", |h| !h.shows(SHOW_NAVIGATOR));
+    h.tap(SHOW_SIDEBAR);
+    h.until("the sidebar back", |h| h.shows(HIDE_SIDEBAR));
     assert!(
-        stage_host().is_some_and(|host| host.rail_expanded()),
-        "the frame shows the navigator column"
-    );
-
-    h.until("the hide button", |h| h.shows(HIDE_NAVIGATOR));
-    h.tap(HIDE_NAVIGATOR);
-    h.until("the navigator back in", |h| h.shows(SHOW_NAVIGATOR));
-    assert!(
-        stage_host().is_some_and(|host| !host.rail_expanded()),
-        "the strip alone again"
+        stage_host().is_some_and(|host| host.sidebar_docked()),
+        "the frame docks the sidebar again"
     );
 }
 
@@ -3081,7 +3148,7 @@ fn losing_pro_on_the_stage_lands_on_the_map_with_the_upgrade_sheet() {
     h.until("the upgrade sheet", |h| h.shows(SHEET_TITLE));
     h.tap("Not now");
 
-    assert!(!h.shows(STAGE_TITLE), "{:?}", h.texts());
+    assert!(!h.shows(MONITOR_TITLE), "{:?}", h.texts());
     assert!(!h.shows(PAUSE_BUTTON));
 }
 
@@ -3095,7 +3162,11 @@ fn a_docked_process_becomes_the_sheet_on_the_phone_and_docks_again_on_the_way_ba
     h.resize(Layout::Compact);
     h.until("the process sheet", |h| h.shows_prefix("pid 48213"));
     assert_eq!(docked_process(), None, "the dock gave way to the sheet");
-    assert!(!h.shows(STAGE_TITLE));
+    assert!(
+        bounds_where(&h, |t| t == "60s" || t == PAUSE_BUTTON).is_empty(),
+        "{:?}",
+        h.texts()
+    );
 
     h.resize(Layout::WorkbenchFull);
     h.until("the docked inspector", |h| h.shows(PANEL_CLOSE));

@@ -1,12 +1,12 @@
 //! The new-session dialog's multiplexer choice and the view-only attach, through the whole app at
-//! tablet size over the mocks: the map header and server menu offer the choice, a group row keeps
-//! its backend, and `attach view only` reaches the terminal as a watcher.
+//! tablet size over the mocks: the sidebar offers the choice, and
+//! `Attach view only` reaches the terminal as a watcher.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use frust::authoring::Role;
-use frust::{AnyView, Component, GetUntracked, PopResult, Set, Update};
+use frust::{AnyView, Component, GetUntracked, PopResult, Update};
 use frust_core::RenderRoot;
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
@@ -24,26 +24,26 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
 };
 use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
 use muxr::routes::app_nav;
-use muxr::workbench::inspector::VIEW_ONLY_LABEL;
+use muxr::workbench::session_info::{
+    InfoAnchor, RENAME_LABEL, SESSION_INFO_LABEL, VIEW_ONLY_LABEL,
+};
 use muxr::workbench::shell::WorkbenchUi;
 use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
     RecScene, SETTLE_MS, char_key, frame_at_sized, metrics_at, ms, node_center_by_role,
-    node_centers_by_label, node_labels, node_values, reprovide_metrics, reveal_navigator, serial,
-    set_workbench, setup, tap,
+    node_centers_by_label, node_labels, node_values, reprovide_metrics, serial, set_workbench,
+    setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
 const DEADLINE: Duration = Duration::from_secs(5);
-const MAP_NEW: &str = "new session";
-const MENU_NEW: &str = "New session\u{2026}";
-const SERVER_MENU: &str = "mock.example server menu";
 const PICK_SUBMIT: &str = "Create & attach";
-const FIXED_NEW: &str = "New zellij session";
-const OPS_ACTIONS: &str = "ops actions";
-const MENU_VIEW_ONLY: &str = "Attach view only";
+const SIDEBAR_NEW: &str = "New session";
+const BAR_ACTIONS: &str = "Session and pane actions";
+/// The session header and its four rows, then the pane header, come first.
+const SPLIT_RIGHT_ROW: usize = 6;
 const BACKENDS: [&str; 4] = ["zellij", "herdr", "tmux", "rex"];
 
 fn mock_target() -> ConnectTarget {
@@ -124,7 +124,6 @@ impl Harness {
         });
         h.push("/sessions");
         h.pump_for(Duration::from_millis(300));
-        h.reveal_navigator();
         h
     }
 
@@ -150,15 +149,6 @@ impl Harness {
             self.frame_now();
         }
         self.frame_now();
-    }
-
-    /// The map shows the strip alone: the navigator comes out on the reveal request.
-    fn reveal_navigator(&mut self) {
-        reveal_navigator();
-        self.pump_until("the navigator revealed", |_| {
-            WorkbenchUi::ensure().rail_revealed.get_untracked()
-        });
-        self.settle();
     }
 
     fn push(&mut self, location: &str) {
@@ -304,14 +294,8 @@ fn select_segment(h: &mut Harness, label: &str) {
     panic!("no segment of the choice reads {label:?} selected");
 }
 
-fn open_from_map(h: &mut Harness) {
-    h.tap_label(MAP_NEW);
-}
-
-fn open_from_server_menu(h: &mut Harness) {
-    h.tap_label(SERVER_MENU);
-    h.wait_for(MENU_NEW);
-    h.tap_label(MENU_NEW);
+fn open_from_sidebar(h: &mut Harness) {
+    h.tap_label(SIDEBAR_NEW);
 }
 
 fn assert_choice_offers_creatable(h: &Harness) {
@@ -324,36 +308,13 @@ fn assert_choice_offers_creatable(h: &Harness) {
 }
 
 #[test]
-fn the_map_header_opens_the_dialog_with_a_choice_that_leaves_out_herdr() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::new(TABLET);
-    h.serve_all_backends();
-    assert!(h.shown(MAP_NEW), "{:?}", node_labels(&h.root));
-
-    h.open_pick(open_from_map);
-    assert_choice_offers_creatable(&h);
-}
-
-#[test]
-fn the_server_menu_opens_the_same_dialog() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::new(TABLET);
-    h.serve_all_backends();
-
-    h.open_pick(open_from_server_menu);
-    assert_choice_offers_creatable(&h);
-}
-
-#[test]
 fn choosing_tmux_creates_a_tmux_session_and_lands_on_its_terminal() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::new(TABLET);
     h.serve_all_backends();
 
-    h.open_pick(open_from_map);
+    h.open_pick(open_from_sidebar);
     select_segment(&mut h, "tmux");
     h.type_name("staging");
     h.tap_label(PICK_SUBMIT);
@@ -375,32 +336,25 @@ fn choosing_tmux_creates_a_tmux_session_and_lands_on_its_terminal() {
 }
 
 #[test]
-fn a_group_plus_keeps_its_fixed_backend_with_no_choice() {
+fn the_sidebar_row_opens_the_dialog_with_a_choice_that_leaves_out_herdr() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::new(TABLET);
     h.serve_all_backends();
 
-    h.tap_label(FIXED_NEW);
-    h.wait_for("Create");
-
-    assert!(!h.shown(PICK_SUBMIT));
-    assert_eq!(h.counts(), [0, 0, 0, 0], "no backend segments");
+    h.open_pick(open_from_sidebar);
+    assert_choice_offers_creatable(&h);
 }
 
 #[test]
-fn read_only_shows_neither_entry() {
+fn read_only_shows_no_new_session_entry() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::new(TABLET);
     h.serve_all_backends();
     h.make_read_only();
 
-    assert!(!h.shown(MAP_NEW));
-    assert!(!h.shown(FIXED_NEW));
-    h.tap_label(SERVER_MENU);
-    h.wait_for("Lock keyring");
-    assert!(!h.shown(MENU_NEW));
+    assert!(!h.shown(SIDEBAR_NEW));
 }
 
 #[test]
@@ -409,48 +363,20 @@ fn view_only_attach_needs_the_capability() {
     let _ambient = setup();
     let mut h = Harness::new(TABLET);
 
-    h.tap_label(OPS_ACTIONS);
-    h.wait_for("Info");
-    assert!(!h.shown(MENU_VIEW_ONLY));
-    h.state.overlays.pop();
+    WorkbenchUi::ensure().open_session_info("tmux:ops".to_string(), InfoAnchor::Corner);
     h.settle();
-
-    WorkbenchUi::ensure()
-        .inspected
-        .set(Some("tmux:ops".to_string()));
-    WorkbenchUi::ensure().inspector_open.set(true);
-    h.settle();
+    h.wait_for(SESSION_INFO_LABEL);
+    h.wait_for(RENAME_LABEL);
     assert!(!h.shown(VIEW_ONLY_LABEL));
 }
 
 #[test]
-fn the_row_menu_attaches_view_only_and_the_status_line_says_so() {
+fn the_session_info_popover_attaches_view_only() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::new(TABLET);
     h.allow_view_only();
-
-    h.tap_label(OPS_ACTIONS);
-    h.wait_for(MENU_VIEW_ONLY);
-    h.choose(1);
-
-    h.lands_on("tmux:ops");
-    let controller = debug_controller().expect("a terminal");
-    assert!(controller.is_view_only(), "the attach asks for a watcher");
-    h.wait_for("VIEW ONLY");
-    assert!(!h.shown("RW"));
-}
-
-#[test]
-fn the_inspector_attaches_view_only() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::new(TABLET);
-    h.allow_view_only();
-    WorkbenchUi::ensure()
-        .inspected
-        .set(Some("tmux:ops".to_string()));
-    WorkbenchUi::ensure().inspector_open.set(true);
+    WorkbenchUi::ensure().open_session_info("tmux:ops".to_string(), InfoAnchor::Corner);
     h.settle();
     h.wait_for(VIEW_ONLY_LABEL);
 
@@ -458,7 +384,7 @@ fn the_inspector_attaches_view_only() {
 
     h.lands_on("tmux:ops");
     assert!(debug_controller().is_some_and(|c| c.is_view_only()));
-    h.wait_for("VIEW ONLY");
+    h.wait_for("View only");
 }
 
 #[test]
@@ -472,8 +398,8 @@ fn a_normal_attach_stays_read_write() {
     h.lands_on("zellij:dev");
 
     assert!(debug_controller().is_some_and(|c| !c.is_view_only()));
-    h.wait_for("RW");
-    assert!(!h.shown("VIEW ONLY"));
+    h.wait_for("Session and pane actions");
+    assert!(!h.shown("View only"));
 }
 
 /// A tap on the stage's grid, with the mutating tools tried, then what the attach did about it.
@@ -495,10 +421,15 @@ fn tap_grid_and_try_tools(h: &mut Harness) -> bool {
         h.tap_at(grid);
     }
     let keyboard = h.root.ime_state().is_some_and(|ime| ime.active);
-    for tool in ["Split right", "Split down", "New tab"] {
-        if h.shown(tool) {
-            h.tap_label(tool);
-        }
+    h.tap_label(BAR_ACTIONS);
+    let split = node_labels(&h.root)
+        .iter()
+        .any(|label| label.starts_with("Split right"));
+    // With the split row absent, the first header's row only closes the menu.
+    h.choose(if split { SPLIT_RIGHT_ROW } else { 0 });
+    h.pump_for(Duration::from_millis(300));
+    if h.shown("New tab") {
+        h.tap_label("New tab");
     }
     keyboard
 }
@@ -512,7 +443,7 @@ fn a_view_only_attach_sends_no_input_and_leaves_the_mutating_tools_dead() {
 
     h.push("/terminal?session=tmux:ops&view=only");
     h.lands_on("tmux:ops");
-    h.wait_for("VIEW ONLY");
+    h.wait_for("View only");
     assert!(
         !h.shown("New tab"),
         "no plus, as for a read-only credential"
@@ -541,7 +472,7 @@ fn a_normal_attach_raises_the_keyboard_and_keeps_the_tools_live() {
 
     h.push("/terminal?session=tmux:ops");
     h.lands_on("tmux:ops");
-    h.wait_for("RW");
+    h.wait_for("Session and pane actions");
     assert!(h.shown("New tab"));
 
     let keyboard = tap_grid_and_try_tools(&mut h);

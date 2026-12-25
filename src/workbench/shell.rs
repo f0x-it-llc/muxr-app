@@ -1,5 +1,5 @@
-//! The workbench frame `shell_page` mounts on a tablet: a strip and a navigator column beside a
-//! stage hosting the inner navigator, whose pages read the stage's own size. Which columns show
+//! The workbench frame `shell_page` mounts on a tablet: the sidebar column beside a stage
+//! hosting the inner navigator, whose pages read the stage's own size. Whether the sidebar docks
 //! follows the rail state for the window's orientation, read at layout, not at build.
 
 use std::cell::{Cell, RefCell};
@@ -8,95 +8,90 @@ use std::sync::Arc;
 
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color, EventCtx, EventResult, InputEvent,
-    LayoutCtx, PaintCtx, PaintScene, Point, SemanticsCtx, Size, View, Widget, build_child,
+    LayoutCtx, PaintCtx, PaintScene, Point, Rect, SemanticsCtx, Size, View, Widget, build_child,
     rebuild_child, route_event_single, teardown_child,
 };
 use frust::{
-    Component, CrossAxisAlignment, Get, GetUntracked, NavigatorController, Owner, RwSignal, Set,
-    SizedBox, WindowInsets, WindowMetrics, any, column, component, container, navigator,
-    provide_context, row, safe_area, semantics, shortcuts, spawn_local, stack,
+    AnyView, Component, CrossAxisAlignment, Get, GetUntracked, Location, NavigatorController,
+    Owner, RwSignal, Set, SizedBox, WindowInsets, WindowMetrics, any, column, component, container,
+    navigator, provide_context, row, safe_area, scroll_view, semantics, shortcuts, spawn_local,
+    stack,
 };
 
 use crate::AppState;
 use crate::connection::connected_endpoint;
+use crate::features::attention::di::{
+    CardActions, WaitingAgent, expect_attention_controller, needs_you_body,
+};
 use crate::features::monitor::di::{
-    STAGE_HEADER_HEIGHT, StageHostGuard, close_docked_process, close_process_sheet,
-    dock_process as dock_monitor_pid, register_stage_host, request_process_sheet_reopen,
-    stage_host, take_process_sheet_reopen,
+    StageHostGuard, close_docked_process, close_process_sheet, dock_process as dock_monitor_pid,
+    register_stage_host, request_process_sheet_reopen, stage_host, take_process_sheet_reopen,
 };
 use crate::features::servers::di::{ServersSwitcherController, expect_servers_controller};
 use crate::features::sessions::di::{
-    NavigatorActions, close_info_sheet, request_info_sheet_reopen, take_info_sheet_reopen,
+    NavigatorActions, ShellSessions, close_info_sheet, request_info_sheet_reopen, shell_sessions,
+    take_info_sheet_reopen,
 };
 use crate::features::sessions::domain::entities::SessionClient;
-use crate::features::settings::di::{
-    SETTINGS_BACK_ROW_HEIGHT, SETTINGS_HEADER_HEIGHT, expect_preferences_repository,
-};
+use crate::features::settings::di::expect_preferences_repository;
 use crate::features::settings::domain::entities::{Orientation, RailState, WorkbenchPrefs};
 use crate::features::terminal::di::discard_parked_terminal;
 use crate::features::terminal::domain::feed::LinkStatus;
 use crate::responsive::{OnWorkbenchStage, Responsive, SizeClass, WidthBand};
-use crate::routes::{Nav, app_nav, is_empty_stage, stage_transition};
+use crate::routes::{Nav, TERMINAL_SESSION_QUERY_KEY, app_nav, is_empty_stage, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
+use crate::ui::popover::show_popover;
 
-use super::commands::{COMMANDS, Group, Runner};
-use super::inspector::{InspectorEnv, InspectorFeed, InspectorSync, dock, inspector_host};
-use super::map::view::HEADER_HEIGHT as MAP_HEADER_HEIGHT;
+use super::agents::open_all_agents;
+use super::commands::{COMMANDS, CommandId, Group, Runner};
 use super::mode::{StageMode, mode_of};
 use super::navigator::source::NavigatorSource;
-use super::navigator::view::navigator_view;
-use super::needs_you::{band_reserve, needs_you_host};
 use super::presentation::workbench_prefs_handle;
 use super::rail::{
     self, OverlayEnv, animated_column, back_host, overlay_frame, rail_column, with_exit_row,
 };
-use super::stage::{StageEnv, bars, server_facts, session_chrome};
+use super::session_info::{InfoAnchor, InfoEnv, InfoRequest, SessionInfoSync, session_info_host};
+use super::shortcuts::{ShortcutsSync, shortcuts_host};
+use super::sidebar::model::SidebarModel;
+use super::sidebar::view::{SidebarActions, live_actions, live_model, sidebar, sidebar_pending};
+use super::stage::{OpenAnchored, StageEnv, bars, server_label, session_chrome};
 use super::state::{
-    NAVIGATOR_WIDTH, Reveal, STRIP_WIDTH, corner_clearance, effective_rail, empty_stage_rail,
-    navigator_width, rail_for_mode, reveal_for, shown_rail, stage_insets, stage_metrics,
-    strip_width, without_bars,
+    SIDEBAR_WIDTH, corner_clearance, docks, effective_rail, empty_stage_rail, sidebar_width,
+    stage_insets, stage_metrics, without_bars,
 };
-use super::strip::strip_view;
 use super::switcher::view::{PaletteSync, palette_host};
 
-pub const STRIP_LABEL: &str = "Servers and modes";
-pub const NAVIGATOR_LABEL: &str = "Navigator";
+pub const SIDEBAR_LABEL: &str = "Sidebar";
 
 /// What the commands that open a later surface ask for. The palette renders from `palette_open`;
-/// the sessions filter and the inspector read the rest when they land.
+/// the session-info popover reads the rest.
 #[derive(Clone, Copy)]
 pub struct WorkbenchUi {
     pub palette_open: RwSignal<bool>,
-    /// Bumped by each request, so a repeat request is seen.
-    pub filter_focus_requests: RwSignal<u64>,
-    pub inspector_open: RwSignal<bool>,
-    /// The panel is docked over the frame's trailing edge, not closed or a side sheet: the map
-    /// keeps that width clear.
-    pub inspector_docked: RwSignal<bool>,
-    /// The session the navigator's Info chose for the inspector; `None` follows the attached one.
-    pub inspected: RwSignal<Option<String>>,
+    /// The session-info popover that is open, or wanted.
+    pub session_info: RwSignal<Option<InfoRequest>>,
     /// The attaches the server last listed, with the session they belong to.
-    pub inspector_clients: RwSignal<Option<(String, Vec<SessionClient>)>>,
-    /// Set once a workbench chord has fired: evidence of a hardware keyboard, which nothing else
-    /// reports, so the status line's shortcut hint waits for it.
-    pub chord_fired: RwSignal<bool>,
-    /// Bumped once each time the mounted terminal loses its pane: the navigator opens on that
-    /// session's tabs to pick another.
+    pub session_clients: RwSignal<Option<(String, Vec<SessionClient>)>>,
+    /// Bumped once each time the mounted terminal loses its pane: the sidebar comes out to pick
+    /// another.
     pub reveal_navigator_requests: RwSignal<u64>,
     pane_gone_seen: RwSignal<bool>,
-    /// The rail's overlay form (the peek, or the drawer on the Collapsed band) is open.
+    /// The keyboard shortcuts sheet is open, or wanted.
+    pub shortcuts_open: RwSignal<bool>,
+    /// The sidebar's drawer is open over the stage.
     pub overlay_open: RwSignal<bool>,
     /// While a finger drags the overlay, how far out it is, `0.0..=1.0`.
     pub overlay_progress: RwSignal<Option<f64>>,
-    /// A Strip rail shows its navigator too, without being the remembered state.
-    pub rail_revealed: RwSignal<bool>,
-    /// The stage mode the navigator was revealed in: another mode drops the reveal.
-    revealed_in: RwSignal<Option<StageMode>>,
-    /// The rail was changed on the empty stage, which until then lays out its navigator.
+    /// The terminal-only view: the sidebar and the tab bar are out, over an untouched memory.
+    pub focused: RwSignal<bool>,
+    /// The rail was changed on the empty stage, which until then lays out its sidebar.
     pub empty_stage_folded: RwSignal<bool>,
     /// The terminal location the stage last showed, and the server it belongs to, so Sessions
     /// can go back to it once the stage has left it.
     last_terminal: RwSignal<Option<(String, String)>>,
+    /// The terminal location that detached while it was still the stage's page: its last builds
+    /// must not record it again.
+    detached_terminal: RwSignal<Option<String>>,
     /// The last [`Self::reveal_navigator_requests`] value acted on.
     reveal_seen: RwSignal<u64>,
     /// The stage location the last frame build saw: a different one means something navigated.
@@ -109,7 +104,7 @@ pub struct WorkbenchUi {
     last_arrangement: RwSignal<Option<(u64, Arrangement)>>,
 }
 
-/// The sheet a docked Tablet panel becomes on Compact.
+/// The sheet a transient Tablet surface becomes on Compact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SheetKind {
     SessionInfo,
@@ -125,6 +120,28 @@ pub struct Arrangement {
 
 thread_local! {
     static UI: RefCell<Option<WorkbenchUi>> = const { RefCell::new(None) };
+    static POPOVER: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+/// Whether `source` still feeds the mounted frame. A popover sits on the root overlay host, which
+/// outlives the frame, so its body asks before it reads a signal of the source it captured.
+pub(super) fn is_current_source(source: &Rc<NavigatorSource>) -> bool {
+    NavigatorSource::current().is_some_and(|current| Rc::ptr_eq(&current, source))
+}
+
+/// Keeps the way to close the popover the frame just opened, for the frame's teardown and a
+/// class change. `close` must do nothing once the popover has left.
+pub(super) fn hold_popover(close: impl Fn() + 'static) {
+    let previous = POPOVER.with(|cell| cell.borrow_mut().replace(Box::new(close)));
+    if let Some(previous) = previous {
+        previous();
+    }
+}
+
+fn close_popover() {
+    if let Some(close) = POPOVER.with(|cell| cell.borrow_mut().take()) {
+        close();
+    }
 }
 
 impl WorkbenchUi {
@@ -138,20 +155,17 @@ impl WorkbenchUi {
             }
             let ui = in_root_owner(|| WorkbenchUi {
                 palette_open: RwSignal::new(false),
-                filter_focus_requests: RwSignal::new(0),
-                inspector_open: RwSignal::new(false),
-                inspector_docked: RwSignal::new(false),
-                inspected: RwSignal::new(None),
-                inspector_clients: RwSignal::new(None),
-                chord_fired: RwSignal::new(false),
+                session_info: RwSignal::new(None),
+                shortcuts_open: RwSignal::new(false),
+                session_clients: RwSignal::new(None),
                 reveal_navigator_requests: RwSignal::new(0),
                 pane_gone_seen: RwSignal::new(false),
                 overlay_open: RwSignal::new(false),
                 overlay_progress: RwSignal::new(None),
-                rail_revealed: RwSignal::new(false),
-                revealed_in: RwSignal::new(None),
+                focused: RwSignal::new(false),
                 empty_stage_folded: RwSignal::new(false),
                 last_terminal: RwSignal::new(None),
+                detached_terminal: RwSignal::new(None),
                 reveal_seen: RwSignal::new(0),
                 route_seen: RwSignal::new(String::new()),
                 reopen_as_sheet: RwSignal::new(None),
@@ -199,13 +213,20 @@ impl WorkbenchUi {
     /// Nothing here navigates.
     pub fn on_class_change(&self, from: SizeClass, to: SizeClass) {
         debug_assert_ne!(from, to);
+        close_popover();
         match to {
             SizeClass::Compact => {
                 if self.palette_open.get_untracked() {
                     self.palette_open.set(false);
                 }
-                if self.inspector_open.get_untracked() {
-                    self.inspector_open.set(false);
+                if let Some(request) = self.session_info.get_untracked() {
+                    self.session_info.set(None);
+                    // The phone's sheet opens on the selected session.
+                    if let Some(sessions) = shell_sessions() {
+                        sessions
+                            .controller
+                            .select_and_refresh_agents(&request.session);
+                    }
                     request_info_sheet_reopen();
                 }
                 // The docked process inspector becomes the process sheet on the phone page.
@@ -216,14 +237,22 @@ impl WorkbenchUi {
                 self.close_overlay();
             }
             SizeClass::Tablet => {
-                // The docked inspector takes the sheet's place; with the workbench off the
-                // phone's sheet stays as it is.
-                if workbench_prefs_handle().get_untracked().enabled && close_info_sheet() {
-                    self.inspector_open.set(true);
-                }
-                // A sheet that was never opened is dropped: a docked panel takes its place.
-                if take_info_sheet_reopen() {
-                    self.inspector_open.set(true);
+                // The popover takes the sheet's place; with the workbench off the phone's
+                // sheet stays as it is.
+                let closed = if workbench_prefs_handle().get_untracked().enabled {
+                    close_info_sheet()
+                } else {
+                    None
+                };
+                // A sheet that was never opened is dropped: the popover takes its place.
+                let pending = take_info_sheet_reopen();
+                let session = match closed {
+                    Some(session) => Some(session),
+                    None if pending => carried_session(),
+                    None => None,
+                };
+                if let Some(session) = session {
+                    self.open_session_info(session, InfoAnchor::Corner);
                 }
                 if workbench_prefs_handle().get_untracked().enabled
                     && let Some(pid) = close_process_sheet()
@@ -260,6 +289,10 @@ impl WorkbenchUi {
         Some(kind)
     }
 
+    pub fn open_session_info(&self, session: String, anchor: InfoAnchor) {
+        self.session_info.set(Some(InfoRequest { session, anchor }));
+    }
+
     /// Opens the rail's overlay form; the back navigator takes a page so Back closes it first.
     pub fn open_overlay(&self) {
         if self.overlay_open.get_untracked() {
@@ -294,7 +327,7 @@ impl WorkbenchUi {
         }
     }
 
-    /// Every navigation from the overlay (a session, tab or pane pick, a strip pick, a command)
+    /// Every navigation from the overlay (a session, tab or pane pick, a server pick, a command)
     /// changes the stage's location, so this one check closes the overlay after any of them.
     fn note_location(&self, location: String) {
         if self.route_seen.get_untracked() == location {
@@ -304,26 +337,15 @@ impl WorkbenchUi {
         self.close_overlay();
     }
 
-    /// Acts once on the request `requests` numbers, as the frame that saw it decided.
-    fn take_reveal(&self, requests: u64, reveal: Reveal, mode: Option<StageMode>) {
+    /// Acts once on the request `requests` numbers: a sidebar that is not docked comes over the
+    /// stage.
+    fn take_reveal(&self, requests: u64, docked: bool) {
         if self.reveal_seen.get_untracked() == requests {
             return;
         }
         self.reveal_seen.set(requests);
-        match reveal {
-            Reveal::Nothing => {}
-            Reveal::ExpandRail => {
-                self.revealed_in.set(mode);
-                self.rail_revealed.set(true);
-            }
-            Reveal::Overlay => self.open_overlay(),
-        }
-    }
-
-    /// Takes back a reveal; the remembered rail is untouched.
-    pub fn hide_revealed(&self) {
-        if self.rail_revealed.get_untracked() {
-            self.rail_revealed.set(false);
+        if !docked {
+            self.open_overlay();
         }
     }
 
@@ -336,9 +358,34 @@ impl WorkbenchUi {
     }
 
     fn note_terminal(&self, endpoint: String, location: String) {
+        if self.detached_terminal.get_untracked().as_ref() == Some(&location) {
+            return;
+        }
         let next = Some((endpoint, location));
         if self.last_terminal.get_untracked() != next {
             self.last_terminal.set(next);
+        }
+    }
+
+    /// The terminal the stage left is detached: nothing goes back to it.
+    pub fn forget_terminal(&self) {
+        self.last_terminal.set(None);
+    }
+
+    /// The stage's own terminal detached: forgotten, and kept forgotten until the stage has left it.
+    fn note_detached(&self) {
+        let location = self
+            .last_terminal
+            .get_untracked()
+            .map(|(_, location)| location);
+        self.detached_terminal.set(location);
+        self.forget_terminal();
+    }
+
+    fn settle_detached(&self, here: Option<&str>) {
+        let detached = self.detached_terminal.get_untracked();
+        if detached.is_some() && detached.as_deref() != here {
+            self.detached_terminal.set(None);
         }
     }
 
@@ -350,9 +397,56 @@ impl WorkbenchUi {
     }
 }
 
+/// The session a requested info sheet that never opened was for: the selected one while it is
+/// listed, else the attached one.
+fn carried_session() -> Option<String> {
+    let selected = shell_sessions().and_then(|sessions| {
+        let id = sessions.controller.selected.get_untracked()?;
+        let listed = sessions.controller.sessions.get_untracked();
+        listed.iter().any(|s| s.id == id).then_some(id)
+    });
+    selected.or_else(|| {
+        let view = NavigatorSource::current()?.attached.get_untracked()?;
+        Some(view.session_id)
+    })
+}
+
 /// The terminal the stage last left on the connected server, for Sessions to go back to.
 pub fn resumable_terminal() -> Option<String> {
     WorkbenchUi::ensure().last_terminal_on(&connected_endpoint()?)
+}
+
+/// The terminal the pages go back to, while the server still lists its session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResumeTarget {
+    pub location: String,
+    pub session: String,
+    pub name: String,
+}
+
+/// Tracked on the remembered terminal and the listed sessions.
+pub fn resume_target(sessions: &ShellSessions) -> Option<ResumeTarget> {
+    let endpoint = connected_endpoint()?;
+    let ui = WorkbenchUi::ensure();
+    let (_, location) = ui.last_terminal.get().filter(|(of, _)| *of == endpoint)?;
+    let session = Location::parse(&location)
+        .query
+        .get(TERMINAL_SESSION_QUERY_KEY)?
+        .clone();
+    let listed = sessions.controller.sessions.get();
+    let name = match listed.into_iter().find(|listed| listed.id == session) {
+        Some(listed) => listed.name,
+        None if sessions.controller.loaded.get() => return None,
+        None => session
+            .split_once(':')
+            .map_or(session.as_str(), |(_, name)| name)
+            .to_string(),
+    };
+    Some(ResumeTarget {
+        location,
+        session,
+        name,
+    })
 }
 
 fn in_root_owner<T>(make: impl FnOnce() -> T) -> T {
@@ -363,6 +457,79 @@ fn in_root_owner<T>(make: impl FnOnce() -> T) -> T {
         owner = parent;
     }
     owner.with(make)
+}
+
+/// Tracked: the agents that need the user on this server, for the bar's pill; zero unless `shown`.
+fn waiting_count(source: &NavigatorSource, shown: bool) -> usize {
+    if !shown {
+        return 0;
+    }
+    let attention = expect_attention_controller();
+    let sessions = source.sessions();
+    attention.refresh(&sessions.controller);
+    attention.waiting(&sessions).len()
+}
+
+/// The pill's popover: the waiting agents with their answer keys.
+fn needs_you_popover(
+    nav: &Nav,
+    inner: &NavigatorController<AppState>,
+    source: &Rc<NavigatorSource>,
+    server: &str,
+) -> OpenAnchored {
+    let attention = expect_attention_controller();
+    let actions = Rc::new(live_actions(nav, inner, source));
+    let (nav, source, server) = (nav.clone(), Rc::clone(source), server.to_string());
+    Rc::new(move |state: &mut AppState, anchor: Rect| {
+        let overlays = state.overlays.clone();
+        let show_all: Rc<dyn Fn()> = {
+            let (nav, source) = (nav.clone(), Rc::clone(&source));
+            Rc::new(move || open_all_agents(&overlays, anchor, &nav, &source))
+        };
+        let (attention, actions, source, server) = (
+            Arc::clone(&attention),
+            Rc::clone(&actions),
+            Rc::clone(&source),
+            server.clone(),
+        );
+        let popover = show_popover(&state.overlays, anchor, move |popover| {
+            if !is_current_source(&source) {
+                return any(SizedBox::<AppState>(Some(0.0), Some(0.0)));
+            }
+            let sessions = source.sessions();
+            let items = attention.waiting(&sessions);
+            let working = attention.working_count(&sessions);
+            let (actions, opened) = (Rc::clone(&actions), popover.clone());
+            let card = CardActions::new(
+                &attention,
+                server.clone(),
+                move |state: &mut AppState, agent: &WaitingAgent| {
+                    (actions.open_agent)(state, agent);
+                    opened.close();
+                },
+            );
+            let (all, show_all) = (popover.clone(), show_all.clone());
+            let body = needs_you_body(&items, working, &card, move |_: &mut AppState| {
+                let show_all = Rc::clone(&show_all);
+                all.close_then(move || show_all());
+            });
+            any(scroll_view(body).shrink_wrap(true))
+        });
+        hold_popover(move || {
+            popover.close();
+        });
+    })
+}
+
+/// The sidebar over the frame's source, or its loading form while no server is known.
+fn sidebar_column(
+    model: Option<&SidebarModel>,
+    actions: &SidebarActions<AppState>,
+) -> AnyView<AppState> {
+    match model {
+        Some(model) => any(sidebar(model, actions)),
+        None => any(sidebar_pending(actions)),
+    }
 }
 
 /// No app bar, FAB or card-switcher stage: the frame replaces all three.
@@ -394,35 +561,35 @@ pub(crate) fn workbench_page(
     let chrome = session_chrome(mode);
     let immersive = chrome.as_ref().is_some_and(|chrome| chrome.immersive);
     let ui = WorkbenchUi::ensure();
-    // A reveal belongs to the mode it was asked in: leaving that mode takes it back.
-    let revealed = ui.rail_revealed.get() && ui.revealed_in.get_untracked() == mode;
-    if ui.rail_revealed.get_untracked() && !revealed {
-        spawn_local(async move { ui.hide_revealed() });
-    }
+    let focused = ui.focused.get();
     let here = nav.route_observer().current();
     let empty_stage = here.as_ref().is_some_and(is_empty_stage);
     if !empty_stage && ui.empty_stage_folded.get_untracked() {
         spawn_local(async move { ui.empty_stage_folded.set(false) });
     }
+    let location = here.as_ref().map(|here| here.location_string());
+    {
+        let location = location.clone();
+        spawn_local(async move { ui.settle_detached(location.as_deref()) });
+    }
     // The empty stage is no terminal to come back to.
     if mode == Some(StageMode::Session)
         && !empty_stage
-        && let Some(here) = here
+        && let Some(location) = location
         && let Some(endpoint) = connected_endpoint()
     {
-        let location = here.location_string();
         spawn_local(async move { ui.note_terminal(endpoint, location) });
     }
     let rails = [Orientation::Landscape, Orientation::Portrait].map(|orientation| {
-        if immersive {
+        if immersive || focused {
             RailState::Hidden
         } else {
             let remembered = effective_rail(prefs.rail, orientation, rule.band);
-            let shown = shown_rail(rail_for_mode(remembered, mode), revealed);
             if empty_stage {
-                empty_stage_rail(shown, rule.band, ui.empty_stage_folded.get())
+                let dockable = docks(orientation, rule.band);
+                empty_stage_rail(remembered, dockable, ui.empty_stage_folded.get())
             } else {
-                shown
+                remembered
             }
         }
     });
@@ -434,9 +601,11 @@ pub(crate) fn workbench_page(
         }
     });
     if let Some(host) = stage_host() {
-        let _ = host.expanded.try_set(rails[index] == RailState::Expanded);
+        let _ = host.docked.try_set(rails[index] == RailState::Shown);
     }
-    let bars_shown = chrome.as_ref().is_some_and(|chrome| !chrome.immersive);
+    let tabbed = !focused && chrome.as_ref().is_some_and(|chrome| !chrome.immersive);
+    let paged = mode.filter(|mode| *mode != StageMode::Session && !focused);
+    let bars_shown = tabbed || paged.is_some();
     let metrics = window.map(|window| {
         let stage = stage_metrics(window, rails[index]);
         if bars_shown {
@@ -461,8 +630,8 @@ pub(crate) fn workbench_page(
     }
     let requests = ui.reveal_navigator_requests.get();
     if requests != ui.reveal_seen.get_untracked() {
-        let reveal = reveal_for(rails[index], rule.band);
-        spawn_local(async move { ui.take_reveal(requests, reveal, mode) });
+        let docked = !overlay_ok;
+        spawn_local(async move { ui.take_reveal(requests, docked) });
     }
     let band = Rc::new(Cell::new(rule.band));
     ui.note_pane_gone(
@@ -478,66 +647,38 @@ pub(crate) fn workbench_page(
         Rc::clone(&orientation),
         Rc::clone(&band),
     ));
-    let (server, latency_ms) = server_facts(&source);
+    let server = server_label(&source);
     let env = StageEnv {
         nav,
         runner: &runner,
         colors: &colors,
         rail: rails[index],
-        stage_width: metrics.map(|metrics| metrics.size.width),
         server: &server,
-        latency_ms,
+        inner,
+        source: &source,
+        waiting: waiting_count(&source, tabbed && rails[index] == RailState::Hidden),
+        open_needs_you: needs_you_popover(nav, inner, &source, &server),
+        mapped: metrics.is_some_and(|metrics| Responsive::of(Some(metrics)).is_tablet()),
     };
-    let bars = bars(&env, chrome.as_ref());
-    // The monitor's and the map's own header is their top bar, so the cards seat below it as they
-    // do below a band.
-    let reserve = match mode_of(&nav.route_observer().path()) {
-        Some(StageMode::Monitor) => STAGE_HEADER_HEIGHT,
-        Some(StageMode::Map) => MAP_HEADER_HEIGHT,
-        // The settings detail header is the top bar, under the scaffold's back row when one pane shows.
-        Some(StageMode::Settings) => {
-            let back = if rule.band == WidthBand::Collapsed {
-                SETTINGS_BACK_ROW_HEIGHT
-            } else {
-                0.0
-            };
-            SETTINGS_HEADER_HEIGHT + back
-        }
-        _ => chrome
-            .as_ref()
-            .map_or(0.0, |chrome| band_reserve(chrome.read_only, chrome.link)),
-    };
+    let bars = bars(&env, paged, chrome.as_ref().filter(|_| !focused));
     let page = column::<AppState>()
         .cross_axis(CrossAxisAlignment::Stretch)
-        .child(bars.top)
-        .flex(
-            1,
-            stack()
-                .child(scaffold)
-                .child(needs_you_host(nav, ui, reserve)),
-        )
-        .child(bars.bottom);
-    let inspector = InspectorEnv {
+        .child(bars)
+        .flex(1, scaffold);
+    let info = InfoEnv {
         ui,
         source: Rc::clone(&source),
-        actions: NavigatorActions::new(inner, source.sessions().controller),
+        actions: NavigatorActions::new(&nav.inner_navigator(), source.sessions().controller),
     };
     // Closed while immersive: the signal follows, so leaving fullscreen does not bring it back.
-    if immersive && ui.inspector_open.get_untracked() {
-        spawn_local(async move { ui.inspector_open.set(false) });
-    }
-    let collapsed = rule.band == WidthBand::Collapsed;
-    let docked = !immersive && !collapsed && ui.inspector_open.get();
-    let sheet_form = !immersive && collapsed;
-    // A tick later, as every write from this build: the map reads it in its own.
-    if docked != ui.inspector_docked.get_untracked() {
-        spawn_local(async move { ui.inspector_docked.set(docked) });
+    if immersive && ui.session_info.get_untracked().is_some() {
+        spawn_local(async move { ui.session_info.set(None) });
     }
     let stage = StageView {
         child: page,
         metrics,
         window_width: window.map(|window| window.size.width),
-        leading_hidden: rails.map(|rail| strip_width(rail) == 0.0),
+        leading_covered: rails.map(|rail| sidebar_width(rail) > 0.0),
         fill: if chrome.is_some() && !immersive {
             colors.well
         } else if empty_stage {
@@ -546,26 +687,18 @@ pub(crate) fn workbench_page(
             colors.page
         },
     };
-    let panel_source = Rc::clone(&source);
+    let model = live_model(&source);
+    let actions = live_actions(nav, inner, &source);
     let columns = safe_area(
         row()
             .child(animated_column(
-                strip_view(nav),
-                f64::from(STRIP_WIDTH),
-                strip_width(rails[index]),
-                true,
+                semantics(sidebar_column(model.as_ref(), &actions)).label(SIDEBAR_LABEL),
+                SIDEBAR_WIDTH,
+                sidebar_width(rails[index]),
                 &colors,
                 &orientation,
             ))
-            .child(animated_column(
-                semantics(navigator_view(nav, inner, &source)).label(NAVIGATOR_LABEL),
-                f64::from(NAVIGATOR_WIDTH),
-                navigator_width(rails[index]),
-                false,
-                &colors,
-                &orientation,
-            ))
-            .flex(1, dock(stage, &inspector, docked))
+            .flex(1, stage)
             .child(component(SourceLifetime(source, switcher, ui)))
             .child(back_host())
             .cross_axis(CrossAxisAlignment::Stretch),
@@ -574,27 +707,30 @@ pub(crate) fn workbench_page(
     .right(false);
     // The overlay's own copy of the rail, mounted only while the rail is out of the layout.
     let panel = if overlay_ok {
-        let rail_panel = row::<AppState>()
-            .child(rail_column(
-                strip_view(nav),
-                f64::from(STRIP_WIDTH),
-                true,
-                &colors,
-                &orientation,
-            ))
-            .child(rail_column(
-                semantics(navigator_view(nav, inner, &panel_source)).label(NAVIGATOR_LABEL),
-                f64::from(NAVIGATOR_WIDTH),
-                false,
-                &colors,
-                &orientation,
-            ))
-            .cross_axis(CrossAxisAlignment::Stretch);
+        let rail_panel = rail_column(
+            semantics(sidebar_column(model.as_ref(), &actions)).label(SIDEBAR_LABEL),
+            SIDEBAR_WIDTH,
+            &colors,
+            &orientation,
+        );
         // The rail's colour runs under the status bar; its content starts below it.
         let rail_panel =
             container(safe_area(rail_panel).bottom(false).right(false)).fill(colors.surface);
         if immersive {
-            any(with_exit_row(rail_panel, &runner, &colors))
+            any(with_exit_row(
+                rail_panel,
+                CommandId::Immersive,
+                &runner,
+                &colors,
+            ))
+        } else if focused {
+            // The tab bar is gone, so touch needs its own way back.
+            any(with_exit_row(
+                rail_panel,
+                CommandId::Focus,
+                &runner,
+                &colors,
+            ))
         } else {
             any(rail_panel)
         }
@@ -605,7 +741,7 @@ pub(crate) fn workbench_page(
         ui,
         available: overlay_ok,
         edge: overlay_ok,
-        handle: overlay_ok && (immersive || rule.band == WidthBand::Full),
+        handle: overlay_ok && (immersive || focused || rule.band == WidthBand::Full),
         colors: &colors,
     };
     let frame = overlay_frame(columns, panel, &env);
@@ -616,31 +752,26 @@ pub(crate) fn workbench_page(
     stack()
         .child(bind_commands(frame, &runner))
         .child(palette_host())
-        .child(inspector_host())
+        .child(session_info_host())
+        .child(shortcuts_host())
         .child(component(sync))
-        .child(component(InspectorSync {
-            env: inspector.clone(),
-            sheet_form,
-        }))
-        .child(component(InspectorFeed {
+        .child(component(ShortcutsSync {
             ui,
-            source: Rc::clone(&panel_source),
+            window_height: window.map(|window| window.size.height),
         }))
+        .child(component(SessionInfoSync { env: info, window }))
         .child(component(StageHostSync {
-            expanded: rails[index] == RailState::Expanded,
-            ui,
+            docked: rails[index] == RailState::Shown,
         }))
 }
 
-/// Lends the monitor the frame's rail state and a way to ask for the navigator while the frame is
-/// mounted. Zero size.
+/// Lends the stage's pages the frame's rail state while the frame is mounted. Zero size.
 struct StageHostSync {
-    expanded: bool,
-    ui: WorkbenchUi,
+    docked: bool,
 }
 
 struct HostState {
-    expanded: RwSignal<bool>,
+    docked: RwSignal<bool>,
     _registered: StageHostGuard,
 }
 
@@ -648,22 +779,18 @@ impl Component for StageHostSync {
     type State = HostState;
 
     fn init(&self) -> HostState {
-        let expanded = RwSignal::new(self.expanded);
-        let ui = self.ui;
-        let requests = ui.reveal_navigator_requests;
-        // A task: the bump must not happen inside the build that reads it.
-        let reveal = Rc::new(move || {
-            spawn_local(async move { requests.set(requests.get_untracked() + 1) });
-        });
-        let hide = Rc::new(move || spawn_local(async move { ui.hide_revealed() }));
+        let docked = RwSignal::new(self.docked);
         HostState {
-            expanded,
-            _registered: register_stage_host(expanded, reveal, hide),
+            docked,
+            _registered: register_stage_host(
+                docked,
+                Rc::new(|| WorkbenchUi::ensure().note_detached()),
+            ),
         }
     }
 
     fn build(&self, state: &mut HostState) -> impl View<HostState> {
-        let (signal, wanted) = (state.expanded, self.expanded);
+        let (signal, wanted) = (state.docked, self.docked);
         if signal.get_untracked() != wanted {
             spawn_local(async move {
                 let _ = signal.try_set(wanted);
@@ -686,10 +813,6 @@ fn bind_commands<V: View<AppState>>(frame: V, runner: &Rc<Runner>) -> impl View<
             let runner = Rc::clone(runner);
             let id = command.id;
             bound = bound.global(chord, command.label, move |_: &mut AppState| {
-                let ui = runner.ui();
-                if !ui.chord_fired.get_untracked() {
-                    ui.chord_fired.set(true);
-                }
                 runner.run(id);
             });
         }
@@ -714,9 +837,13 @@ struct SourceGuard(
 impl Drop for SourceGuard {
     fn drop(&mut self) {
         self.0.dispose();
+        close_popover();
         self.1.set_strip_mounted(false);
         if self.2.overlay_open.try_get_untracked() == Some(true) {
             self.2.overlay_open.set(false);
+        }
+        if self.2.session_info.try_get_untracked().flatten().is_some() {
+            self.2.session_info.set(None);
         }
     }
 }
@@ -741,8 +868,8 @@ struct StageView<V> {
     metrics: Option<WindowMetrics>,
     /// The window width `metrics` was derived from: they apply only while the window still has it.
     window_width: Option<f64>,
-    /// `[landscape, portrait]`: no strip column stands at the top-leading corner.
-    leading_hidden: [bool; 2],
+    /// `[landscape, portrait]`: the docked sidebar stands at the top-leading corner.
+    leading_covered: [bool; 2],
     /// Painted under the page and through the bottom and trailing insets, which the frame leaves
     /// to its columns.
     fill: Color,
@@ -754,7 +881,7 @@ struct StageWidget {
     /// The width the stage is heading for, which its content is laid out at all along.
     target_width: Option<f64>,
     window_width: Option<f64>,
-    leading_hidden: [bool; 2],
+    leading_covered: [bool; 2],
     fill: Color,
 }
 
@@ -775,7 +902,7 @@ impl<State: 'static, V: View<State>> View<State> for StageView<V> {
             owner,
             target_width: self.metrics.map(|metrics| metrics.size.width),
             window_width: self.window_width,
-            leading_hidden: self.leading_hidden,
+            leading_covered: self.leading_covered,
             fill: self.fill,
         }
     }
@@ -800,8 +927,8 @@ impl<State: 'static, V: View<State>> View<State> for StageView<V> {
             element.window_width = self.window_width;
             flags |= ChangeFlags::LAYOUT;
         }
-        if prev.leading_hidden != self.leading_hidden {
-            element.leading_hidden = self.leading_hidden;
+        if prev.leading_covered != self.leading_covered {
+            element.leading_covered = self.leading_covered;
             flags |= ChangeFlags::LAYOUT;
         }
         if prev.fill != self.fill {
@@ -830,7 +957,7 @@ impl Widget for StageWidget {
         let top = corner_clearance(
             corners.top_left.height,
             corners.top_right.height,
-            !self.leading_hidden[index],
+            self.leading_covered[index],
         );
         let finite = |max: f64, min: f64| if max.is_finite() { max } else { min };
         let width = finite(bc.max().width, bc.min().width);
@@ -892,16 +1019,8 @@ mod tests {
     use crate::features::settings::domain::entities::RailState;
 
     #[test]
-    fn the_strip_shows_unless_the_rail_is_hidden() {
-        assert_eq!(strip_width(RailState::Expanded), 56.0);
-        assert_eq!(strip_width(RailState::Strip), 56.0);
-        assert_eq!(strip_width(RailState::Hidden), 0.0);
-    }
-
-    #[test]
-    fn the_navigator_column_shows_only_when_expanded() {
-        assert_eq!(navigator_width(RailState::Expanded), 272.0);
-        assert_eq!(navigator_width(RailState::Strip), 0.0);
-        assert_eq!(navigator_width(RailState::Hidden), 0.0);
+    fn the_sidebar_column_takes_width_only_when_shown() {
+        assert_eq!(sidebar_width(RailState::Shown), 248.0);
+        assert_eq!(sidebar_width(RailState::Hidden), 0.0);
     }
 }

@@ -25,7 +25,8 @@ pub use crate::features::terminal::domain::entities::{
 };
 pub use crate::features::terminal::presentation::controller::FOCUS_MOVED_TOAST;
 pub use crate::features::terminal::presentation::pages::{
-    run_terminal_command, terminal_chrome, terminal_facts,
+    open_create_space_dialog, open_rename_space_dialog, run_terminal_command, switch_space,
+    terminal_chrome, terminal_facts,
 };
 
 /// Context lookup is by exact type, so provide and expect share this alias.

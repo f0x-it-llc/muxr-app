@@ -1,21 +1,22 @@
-//! The tablet workbench: a persistent rail beside a stage. `mode` and `state` are framework-free,
-//! `shell` is the frame `shell_page` mounts, and `stage` holds the session's tab bar and status
-//! line; the other modules feed the navigator column, the switcher and the map.
+//! The tablet workbench: a sidebar beside a stage with a top bar or page bar. `mode` and `state`
+//! are framework-free, `shell` is the frame `shell_page` mounts and `stage` holds the session's
+//! bar; the other modules feed the sidebar, the switcher and the map.
 
+pub mod agents;
 pub mod commands;
 pub mod icons;
-pub mod inspector;
 pub mod map;
 pub mod mode;
 pub mod navigator;
-pub mod needs_you;
 pub mod presentation;
 pub mod rail;
+pub mod server_menu;
+pub mod session_info;
 pub mod shell;
+pub mod shortcuts;
+pub mod sidebar;
 pub mod stage;
 pub mod state;
-pub mod status;
-pub mod strip;
 pub mod switcher;
 
 /// The workbench needs both the preference and a tablet-class window.

@@ -1,11 +1,11 @@
-//! The needs-you cards, through the whole app at a tablet window with the workbench on and the
-//! mock repositories: a block out of sight raises a sticky card at the stage's top right.
+//! Blocked agents in the workbench frame, through the whole app at a tablet window over the mocks:
+//! the sidebar's rows and the top bar's pill, with nothing floating over the stage's health bands.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use frust::{AnyView, Component, GetUntracked, Set, Update};
+use frust::{AnyView, Component, Set, Update};
 use frust_core::RenderRoot;
 use frust_text::TextContext;
 use kurbo::Size;
@@ -16,6 +16,7 @@ use muxr::features::attention::di::{expect_attention_controller, fetches_for_tes
 use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_HERDR_ID;
 use muxr::features::sessions::di::{expect_mock_sessions_repository, recency_repository};
 use muxr::features::sessions::domain::entities::SessionAgent;
+use muxr::features::settings::domain::entities::{RailMemory, RailState, WorkbenchPrefs};
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_pane_text_for_tests, clear_verb_log_for_tests, refuse_pane_writes_for_tests,
     seed_pane_text_for_tests, verb_log_for_tests,
@@ -25,14 +26,13 @@ use muxr::features::terminal::domain::feed::LinkStatus;
 use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
 use muxr::routes::{SETTINGS_ROUTE, app_nav};
 use muxr::workbench::navigator::source::NavigatorSource;
-use muxr::workbench::needs_you::{ESC_LABEL, OPEN_LABEL, SEND_LABEL, SWITCHER_LABEL};
-use muxr::workbench::shell::WorkbenchUi;
+use muxr::workbench::presentation::workbench_prefs_handle;
 use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    RecScene, frame_sized, metrics_at, node_by_label, node_center_by_label, node_labels,
-    node_values, pump_frames, reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
+    RecScene, frame_sized, metrics_at, node_center_by_label, node_labels, node_values, pump_frames,
+    reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
 };
 
 type Logic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
@@ -156,10 +156,6 @@ impl Harness {
         labels(self).iter().any(|l| l == label)
     }
 
-    fn place(&self, title: &str) -> Option<String> {
-        node_by_label(&self.root, title).and_then(|node| node.description().map(str::to_string))
-    }
-
     fn tap_label(&mut self, label: &str) {
         let at = node_center_by_label(&self.root, label)
             .unwrap_or_else(|| panic!("no {label:?} in {:?}", labels(self)));
@@ -240,28 +236,32 @@ fn opened_on(endpoint: &str) -> Vec<String> {
         .collect()
 }
 
-fn cards(h: &Harness) -> usize {
-    labels(h)
-        .iter()
-        .filter(|l| l.ends_with(" needs you") && l.starts_with('\u{25c6}'))
-        .count()
+const SEND: &str = "Send 1";
+
+fn row_for(tab: u32) -> String {
+    format!("Open herdr \u{b7} tab{tab}")
+}
+
+/// Folds the sidebar, opens the top bar's pill and waits for its popover.
+fn open_pill(h: &mut Harness) {
+    workbench_prefs_handle().publish(WorkbenchPrefs {
+        enabled: true,
+        rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
+        ..WorkbenchPrefs::default()
+    });
+    h.settle();
+    h.pump_until("the pill", |h| h.shown("1 agent needs you"));
+    h.tap_label("1 agent needs you");
+    h.pump_until("the popover", |h| h.shown("keys go straight to the pane"));
 }
 
 #[test]
-fn a_block_in_another_session_fetches_its_agents_once_per_list_update_and_raises_a_card() {
+fn a_block_in_another_session_fetches_its_agents_once_per_list_update_and_lists_it() {
     let _g = serial();
     let _ambient = setup();
     let before = fetches_for_tests();
     let mut h = fresh(DEV, false);
-    h.pump_until("the card", |h| h.shown("\u{25c6} claude needs you"));
-    assert_eq!(
-        h.place("\u{25c6} claude needs you").as_deref(),
-        Some("herdr \u{203a} work")
-    );
-    for wanted in [OPEN_LABEL, SEND_LABEL, ESC_LABEL] {
-        assert!(h.shown(wanted), "no {wanted:?} in {:?}", labels(&h));
-    }
-    h.pump_until("the pane line", |h| h.shown("migrating"));
+    h.pump_until("the row", |h| h.shown("Open herdr \u{b7} reviewer"));
     let source = NavigatorSource::current().expect("the frame owns a source");
     let controller = source.sessions().controller;
     let mut fetched = fetches_for_tests();
@@ -287,51 +287,29 @@ fn a_block_in_another_session_fetches_its_agents_once_per_list_update_and_raises
 }
 
 #[test]
-fn a_block_on_the_visible_pane_raises_none_while_one_out_of_sight_does() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = fresh(HERDR, true);
-    inject(vec![blocked(3, 5, 9), blocked(1, 7, 8)]);
-    h.pump_until("the card", |h| cards(h) == 1);
-    h.pump_for(Duration::from_millis(400));
-    assert_eq!(cards(&h), 1, "{:?}", labels(&h));
-    assert_eq!(
-        h.place("\u{25c6} codex needs you").as_deref(),
-        Some("herdr \u{203a} tab1")
-    );
-}
-
-#[test]
-fn a_block_out_of_sight_in_the_attached_session_raises_a_card_and_open_pane_focuses_it() {
+fn a_sidebar_row_in_the_attached_session_focuses_its_pane_in_place() {
     let _g = serial();
     let _ambient = setup();
     let mut h = fresh(HERDR, true);
     inject(vec![blocked(1, 7, 9)]);
-    h.pump_until("the card", |h| h.shown("\u{25c6} codex needs you"));
-    assert_eq!(
-        h.place("\u{25c6} codex needs you").as_deref(),
-        Some("herdr \u{203a} tab1")
-    );
-    assert!(h.shown(SEND_LABEL));
-    h.pump_until("the pane line", |h| h.shown("pane seven"));
+    h.pump_until("the row", |h| h.shown(&row_for(1)));
     let before = app_nav().inner_stack_for_tests();
     assert!(opened_on(ENDPOINT).is_empty());
-    h.tap_label(OPEN_LABEL);
+    h.tap_label(&row_for(1));
     h.pump_until("the focus verbs", |_| {
         !verbs("focus_pane").is_empty() || !verbs("go_to_tab").is_empty()
     });
-    h.pump_until("the card gone", |h| cards(h) == 0);
     assert_eq!(app_nav().inner_stack_for_tests(), before);
     h.pump_until("the open to be stored", |_| opened_on(ENDPOINT) == [HERDR]);
 }
 
 #[test]
-fn open_pane_for_another_session_lands_on_its_terminal() {
+fn a_sidebar_row_for_another_session_lands_on_its_terminal() {
     let _g = serial();
     let _ambient = setup();
     let mut h = fresh(DEV, false);
-    h.pump_until("the card", |h| h.shown(OPEN_LABEL));
-    h.tap_label(OPEN_LABEL);
+    h.pump_until("the row", |h| h.shown("Open herdr \u{b7} reviewer"));
+    h.tap_label("Open herdr \u{b7} reviewer");
     h.pump_until("the herdr terminal", |_| {
         app_nav()
             .inner_stack_for_tests()
@@ -339,75 +317,28 @@ fn open_pane_for_another_session_lands_on_its_terminal() {
             .is_some_and(|top| top.starts_with("/terminal") && top.contains("herdr"))
     });
     h.pump_until("the open to be stored", |_| opened_on(ENDPOINT) == [HERDR]);
-    h.pump_until("the card gone", |h| cards(h) == 0);
 }
 
 #[test]
-fn send_one_writes_to_that_pane_and_keeps_the_view() {
+fn the_pills_answer_key_writes_to_that_pane_and_keeps_the_view() {
     let _g = serial();
     let _ambient = setup();
     let mut h = fresh(HERDR, true);
     inject(vec![blocked(1, 7, 9)]);
-    h.pump_until("the card", |h| h.shown(SEND_LABEL));
+    open_pill(&mut h);
+    h.pump_until("the answer key", |h| h.shown(SEND));
     let before = app_nav().inner_stack_for_tests();
-    h.tap_label(SEND_LABEL);
+    h.tap_label(SEND);
     h.pump_until("the write", |_| !verbs("write_to_pane").is_empty());
     assert_eq!(
         verbs("write_to_pane"),
         ["write_to_pane:herdr:herdr:7:false:31"]
     );
     assert_eq!(app_nav().inner_stack_for_tests(), before);
-    h.pump_until("the card gone", |h| cards(h) == 0);
 }
 
 #[test]
-fn a_user_dismissal_holds_until_the_change_seq_advances() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = fresh(HERDR, true);
-    inject(vec![blocked(1, 7, 9)]);
-    h.pump_until("the card", |h| cards(h) == 1);
-    h.tap_label("Dismiss");
-    h.pump_until("the card gone", |h| cards(h) == 0);
-    h.pump_for(Duration::from_millis(600));
-    assert_eq!(cards(&h), 0, "still dismissed");
-    inject(vec![blocked(1, 7, 10)]);
-    h.pump_until("the card back", |h| cards(h) == 1);
-}
-
-#[test]
-fn three_blocked_agents_show_three_cards() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = fresh(HERDR, true);
-    inject(vec![blocked(1, 7, 3), blocked(2, 8, 4), blocked(5, 9, 5)]);
-    h.pump_until("three cards", |h| cards(h) == 3);
-    assert!(!labels(&h).iter().any(|l| l.ends_with(" more")));
-}
-
-#[test]
-fn four_show_the_two_newest_and_a_more_card_that_opens_the_switcher() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = fresh(HERDR, true);
-    inject(vec![
-        blocked(1, 7, 3),
-        blocked(2, 8, 4),
-        blocked(5, 9, 5),
-        blocked(6, 10, 6),
-    ]);
-    h.pump_until("the more card", |h| h.shown("+2 more"));
-    assert_eq!(cards(&h), 2);
-    assert!(
-        !h.shown("herdr \u{203a} tab1"),
-        "the oldest folded into the more card"
-    );
-    h.tap_label(SWITCHER_LABEL);
-    assert!(WorkbenchUi::ensure().palette_open.get_untracked());
-}
-
-#[test]
-fn a_read_only_credential_keeps_only_open_pane() {
+fn a_read_only_credential_gets_no_answer_key() {
     let _g = serial();
     let _ambient = setup();
     let mut h = fresh(HERDR, true);
@@ -417,39 +348,13 @@ fn a_read_only_credential_keeps_only_open_pane() {
         }
     });
     inject(vec![blocked(1, 7, 9)]);
-    h.pump_until("the card", |h| h.shown(OPEN_LABEL));
-    assert!(!h.shown(SEND_LABEL) && !h.shown(ESC_LABEL));
+    open_pill(&mut h);
+    h.pump_for(Duration::from_millis(400));
+    assert!(!h.shown(SEND), "{:?}", labels(&h));
 }
 
 #[test]
-fn the_open_palette_suppresses_the_cards() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = fresh(HERDR, true);
-    inject(vec![blocked(1, 7, 9)]);
-    h.pump_until("the card", |h| h.shown(OPEN_LABEL));
-    WorkbenchUi::ensure().palette_open.set(true);
-    h.pump_until("the card hidden", |h| !h.shown(SEND_LABEL));
-}
-
-const CARD: &str = "\u{25c6} codex needs you";
-
-fn top_of(h: &Harness, label: &str) -> f64 {
-    node_by_label(&h.root, label)
-        .and_then(|node| node.bounds())
-        .unwrap_or_else(|| panic!("no bounds for {label:?} in {:?}", labels(h)))
-        .y0
-}
-
-fn bottom_of(h: &Harness, label: &str) -> f64 {
-    node_by_label(&h.root, label)
-        .and_then(|node| node.bounds())
-        .unwrap_or_else(|| panic!("no bounds for {label:?} in {:?}", labels(h)))
-        .y1
-}
-
-#[test]
-fn a_disconnected_band_keeps_its_retry_above_the_card_and_reachable() {
+fn a_disconnected_bands_retry_is_reachable_while_an_agent_waits() {
     let _g = serial();
     let _ambient = setup();
     let mut h = fresh(HERDR, true);
@@ -459,16 +364,8 @@ fn a_disconnected_band_keeps_its_retry_above_the_card_and_reachable() {
     h.pump_until("the live grid", |_| debug_live_probe().is_some());
     inject(vec![blocked(1, 7, 9)]);
     controller.link.set(Some(LinkStatus::Disconnected));
-    h.pump_until("the band and the card", |h| {
-        h.shown("Retry") && h.shown(CARD)
-    });
+    h.pump_until("the band", |h| h.shown("Retry"));
     h.settle();
-    assert!(
-        top_of(&h, CARD) >= bottom_of(&h, "Retry"),
-        "the card starts at {} under the band's action ending at {}",
-        top_of(&h, CARD),
-        bottom_of(&h, "Retry")
-    );
     let probe = debug_live_probe().expect("live");
     assert_eq!(probe.retries.get(), 0);
     h.tap_label("Retry");
@@ -476,22 +373,14 @@ fn a_disconnected_band_keeps_its_retry_above_the_card_and_reachable() {
 }
 
 #[test]
-fn the_read_only_band_keeps_server_settings_above_the_card_and_reachable() {
+fn the_read_only_bands_server_settings_link_is_reachable_while_an_agent_waits() {
     let _g = serial();
     let _ambient = setup();
     let mut h = fresh(HERDR, true);
     inject(vec![blocked(1, 7, 9)]);
     expect_connection_controller().is_read_only.set(true);
-    h.pump_until("the band and the card", |h| {
-        h.shown("server settings") && h.shown(CARD)
-    });
+    h.pump_until("the band", |h| h.shown("server settings"));
     h.settle();
-    assert!(
-        top_of(&h, CARD) >= bottom_of(&h, "server settings"),
-        "the card starts at {} under the link ending at {}",
-        top_of(&h, CARD),
-        bottom_of(&h, "server settings")
-    );
     h.tap_label("server settings");
     h.pump_until("settings", |_| {
         app_nav()

@@ -18,13 +18,42 @@ use crate::features::settings::domain::repositories::{
     AuthTokensRepository, PreferencesRepository,
 };
 use crate::features::settings::presentation::controller::ThemeSelection;
-pub use crate::features::settings::presentation::widgets::{
-    BACK_ROW_HEIGHT as SETTINGS_BACK_ROW_HEIGHT, HEADER_HEIGHT as SETTINGS_HEADER_HEIGHT,
-};
 pub use crate::features::settings::presentation::workbench_prefs::{
     WorkbenchPrefsHandle, workbench_prefs, workbench_prefs_handle,
 };
+use crate::routes::{APP_SETTINGS_ROUTE, SETTINGS_ROUTE, TOKENS_ROUTE, settings_section_location};
 use crate::ui::feedback;
+
+/// A settings section as a search surface lists it: its title and the location that opens it.
+pub struct SettingsSection {
+    pub title: &'static str,
+    pub location: String,
+}
+
+/// Every section the settings pages list, in their order.
+pub fn settings_sections() -> [SettingsSection; 8] {
+    let app = |title, key| SettingsSection {
+        title,
+        location: settings_section_location(APP_SETTINGS_ROUTE, key),
+    };
+    let server = |title, key| SettingsSection {
+        title,
+        location: settings_section_location(SETTINGS_ROUTE, key),
+    };
+    [
+        app("terminal & appearance", "terminal"),
+        app("behaviour", "behaviour"),
+        app("muxr pro", "pro"),
+        app("saved servers", "servers"),
+        app("about", "about"),
+        server("connection", "connection"),
+        SettingsSection {
+            title: "auth tokens",
+            location: TOKENS_ROUTE.to_string(),
+        },
+        server("lock & disconnect", "lock"),
+    ]
+}
 
 static USE_MOCK_AUTH_TOKENS_FOR_TESTS: AtomicBool = AtomicBool::new(false);
 

@@ -1,5 +1,5 @@
-//! The switcher on screen: Glyph's command palette over [`super::model`], with a preview pane
-//! for the highlighted agent or pane. [`PaletteSync`] pushes it on the frame's own navigator
+//! The switcher on screen: Glyph's command palette over [`super::model`], with a preview under
+//! the list for the highlighted agent or pane. [`PaletteSync`] pushes it on the frame's own navigator
 //! while `WorkbenchUi::palette_open` is set and pops it when that clears.
 
 use std::cell::{Cell, RefCell};
@@ -18,14 +18,16 @@ use frust_glyph::{PaletteItem, command_palette, glyph_kbd, show_command_palette}
 use crate::AppState;
 use crate::connection::{CAP_PANE_TEXT, ConnectionController};
 use crate::features::attention::di::{
-    AttentionController, Peek, PeekRequest, QuickReply, expect_attention_controller,
+    AttentionController, Peek, PeekRequest, QuickReply, WaitingAgent, expect_attention_controller,
 };
+use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
 use crate::features::servers::di::{expect_servers_controller, strip_gate};
 use crate::features::servers::domain::entities::FaceKind;
 use crate::features::sessions::di::{ShellSessions, note_session_opened};
 use crate::features::sessions::domain::entities::{Session, SessionBackend};
+use crate::features::sessions::domain::goto::GotoServer;
 use crate::routes::{TERMINAL_SESSION_QUERY_KEY, app_nav};
 use crate::ui::agent_marks::status_glyph;
 use crate::ui::palette::{Palette, active_theme, inked};
@@ -34,19 +36,17 @@ use crate::workbench::commands::{CommandContext, Runner};
 use crate::workbench::navigator::source::NavigatorSource;
 use crate::workbench::shell::WorkbenchUi;
 
-use super::model::{
-    Activation, Row, Section, SwitcherAgent, SwitcherAttached, SwitcherInput, SwitcherPane,
-    SwitcherServer, SwitcherSession, SwitcherTab, Target, build,
-};
+use super::model::{Activation, RECENT_TITLE, Row, Section, SwitcherInput, Target, build};
 use super::preview::{AFTER_REPLY, Preview, PreviewBody};
 
-pub const PLACEHOLDER: &str = "tabs, panes, agents, servers, actions";
+pub const PLACEHOLDER: &str = "Session, tab, pane or server";
 pub const PIN_LABEL: &str = "pin";
 pub const UNPIN_LABEL: &str = "unpin";
 pub const REPLY_CAPTION: &str = "keys go straight to that pane; you stay where you are";
 pub const PEEK_HINT: &str = "highlight an agent or a pane to peek at it";
-const PALETTE_WIDTH: f64 = 760.0;
-const PLACE: &str = " \u{203a} ";
+const PALETTE_WIDTH: f64 = 640.0;
+const PREVIEW_HEIGHT: f64 = 148.0;
+const RECENT_MARK: &str = "\u{25cf}";
 const SWITCH_WAIT: Duration = Duration::from_secs(30);
 const SWITCH_POLL: Duration = Duration::from_millis(50);
 
@@ -203,74 +203,34 @@ fn open_palette(ui: WorkbenchUi, runner: Rc<Runner>, nav: &NavigatorController<A
 type NoteKey = (String, Option<u32>, u32);
 
 /// Everything the model indexes, read from the frame's own sources.
+#[derive(Default)]
 struct Gathered {
     server_label: String,
-    agents: Vec<SwitcherAgent>,
-    attached: Option<SwitcherAttached>,
-    sessions: Vec<SwitcherSession>,
-    servers: Vec<SwitcherServer>,
+    sessions: Vec<Session>,
+    waiting: Vec<WaitingAgent>,
+    recency: HashMap<String, u64>,
+    servers: Vec<GotoServer>,
     /// An agent's title and summary by `(session, tab, pane)`, for a preview without pane text.
     notes: HashMap<NoteKey, (Option<String>, Option<String>)>,
     read_write: bool,
     pane_text: bool,
 }
 
-fn switcher_session(session: &Session) -> SwitcherSession {
-    SwitcherSession {
-        id: session.id.clone(),
-        name: session.name.clone(),
-        tabs: session
-            .layout
-            .tabs_detail
-            .iter()
-            .map(|tab| SwitcherTab {
-                index: tab.index,
-                name: tab.name.clone(),
-                panes: tab
-                    .panes
-                    .iter()
-                    .map(|pane| SwitcherPane {
-                        id: pane.id,
-                        label: pane.title.clone(),
-                    })
-                    .collect(),
-            })
-            .collect(),
-    }
-}
-
-fn live_sessions<'a>(sessions: impl IntoIterator<Item = &'a Session>) -> Vec<SwitcherSession> {
-    sessions
-        .into_iter()
-        .filter(|session| session.status.is_live())
-        .map(switcher_session)
-        .collect()
-}
-
-fn gather() -> Gathered {
-    let mut gathered = Gathered {
-        server_label: String::new(),
-        agents: Vec::new(),
-        attached: None,
-        sessions: Vec::new(),
-        servers: Vec::new(),
-        notes: HashMap::new(),
-        read_write: false,
-        pane_text: false,
-    };
+fn gather(attention: &Arc<AttentionController>) -> Gathered {
+    let mut gathered = Gathered::default();
     let Some(source) = NavigatorSource::current() else {
         return gathered;
     };
+    let shell = source.sessions();
     let ShellSessions {
         controller,
         connection,
-    } = source.sessions();
+    } = &shell;
     let info = connection.server_info.get();
     gathered.read_write = info.as_ref().is_some_and(|info| !info.is_read_only);
     gathered.pane_text = info
         .as_ref()
         .is_some_and(|info| info.supports(CAP_PANE_TEXT));
-    let sessions = controller.sessions.get();
     let faces = expect_servers_controller().strip_faces();
     gathered.server_label = faces
         .iter()
@@ -278,61 +238,37 @@ fn gather() -> Gathered {
         .map(|face| face.label.clone())
         .or_else(|| info.map(|info| info.endpoint))
         .unwrap_or_default();
-    gathered.sessions = live_sessions(&sessions);
-    if let Some(view) = source.attached.get() {
-        let session = gathered
-            .sessions
-            .iter()
-            .find(|session| session.id == view.session_id)
-            .cloned();
-        gathered.attached = session.map(|session| SwitcherAttached {
-            active_tab: view.tabs.iter().find(|tab| tab.is_active).map(|t| t.index),
-            session,
-        });
+    gathered.sessions = controller.sessions.get();
+    gathered.recency = controller.recency.get();
+    if !controller.is_offline() {
+        attention.refresh(controller);
     }
-    if let Some(of) = controller.agents_of.get()
-        && let Some(session) = sessions.iter().find(|session| session.id == of)
-    {
+    gathered.waiting = attention.waiting(&shell);
+    for item in &gathered.waiting {
+        gathered.notes.insert(
+            (item.session_id.clone(), item.tab, item.pane_id),
+            (None, item.summary.clone()),
+        );
+    }
+    // The polled session's rows also carry the agent's own title.
+    if let Some(of) = controller.agents_of.get() {
         for agent in controller.agents.get() {
-            let tab = agent.tab_position;
-            let label = session
-                .layout
-                .tabs_detail
-                .iter()
-                .flat_map(|tab| &tab.panes)
-                .find(|pane| pane.id == agent.pane_id)
-                .map_or_else(|| format!("pane {}", agent.pane_id), |p| p.title.clone());
             gathered.notes.insert(
-                (of.clone(), tab, agent.pane_id),
-                (agent.title.clone(), agent.summary.clone()),
+                (of.clone(), agent.tab_position, agent.pane_id),
+                (agent.title, agent.summary),
             );
-            gathered.agents.push(SwitcherAgent {
-                session_id: of.clone(),
-                session_name: session.name.clone(),
-                space: agent.space_id.clone(),
-                tab,
-                tab_name: agent.tab_name.clone(),
-                pane: Some(agent.pane_id),
-                pane_label: label,
-                kind: agent.kind.clone(),
-                status: agent.status,
-                change_seq: agent.change_seq,
-                in_state: None,
-                backend: session.backend,
-            });
         }
     }
     if expect_pro_controller().can_use(ProFeature::MultipleServers) {
-        for face in &faces {
+        for face in faces {
             if let FaceKind::Cached {
                 page: Some(page), ..
-            } = &face.kind
+            } = face.kind
             {
-                gathered.servers.push(SwitcherServer {
-                    endpoint: face.endpoint.clone(),
-                    label: face.label.clone(),
-                    kind: "servers".to_string(),
-                    sessions: live_sessions(&page.sessions),
+                gathered.servers.push(GotoServer {
+                    endpoint: face.endpoint,
+                    host: face.label,
+                    sessions: page.sessions.clone(),
                 });
             }
         }
@@ -344,22 +280,27 @@ fn palette_items(sections: &[Section]) -> Vec<PaletteItem> {
     sections
         .iter()
         .flat_map(|section| {
-            section.rows.iter().map(|row| {
+            let caption = section.title.to_uppercase();
+            let recent = section.title == RECENT_TITLE;
+            section.rows.iter().map(move |row| {
                 let mut item = PaletteItem::new(row.primary.clone())
-                    .group(section.title.clone())
-                    .detail(row.secondary.clone())
+                    .group(caption.clone())
                     .matches(row.match_ranges.clone());
+                if !row.secondary.is_empty() {
+                    item = item.detail(row.secondary.clone());
+                }
                 if let Some(status) = row.status {
                     item = item.glyph(status_glyph(status));
+                } else if recent && row.target != Target::Overview {
+                    item = item.glyph(RECENT_MARK);
                 }
-                match (&row.target, &row.trailing) {
-                    (Target::Agent { .. }, Some(trailing)) => item.hint(trailing.clone()),
-                    (_, Some(trailing)) => match Chord::parse(trailing) {
-                        Ok(chord) => item.hint_keys(vec![chord.display()]),
-                        Err(_) => item.hint(trailing.clone()),
-                    },
-                    _ => item,
+                if let Some(trailing) = &row.trailing {
+                    item = item.hint(trailing.clone());
                 }
+                if let Some(chord) = row.chord.and_then(|chord| Chord::parse(chord).ok()) {
+                    item = item.hint_keys(vec![chord.display()]);
+                }
+                item
             })
         })
         .collect()
@@ -383,15 +324,17 @@ fn palette(
     runner: &Rc<Runner>,
     nav: &NavigatorController<AppState>,
 ) -> frust_glyph::CommandPaletteView<AppState> {
-    let data = gather();
+    let attention = expect_attention_controller();
+    let data = gather(&attention);
     let query = ui.query.get();
     let context: CommandContext = runner.context();
     let input = SwitcherInput {
         server_label: &data.server_label,
-        agents: &data.agents,
-        attached: data.attached.as_ref(),
         sessions: &data.sessions,
+        waiting: &data.waiting,
+        recency: &data.recency,
         servers: &data.servers,
+        now_unix_s: u64::try_from(epoch_millis() / 1_000).unwrap_or(0),
         context: &context,
     };
     let sections = build(&input, &query);
@@ -403,7 +346,6 @@ fn palette(
     );
     let items = palette_items(&sections);
     let highlight = ui.highlight.get().min(rows.len().saturating_sub(1));
-    let attention = expect_attention_controller();
     let pinned = ui.pinned.get();
     let current = pinned
         .as_ref()
@@ -427,15 +369,23 @@ fn palette(
         data.pane_text,
     );
     let body = ui.preview.body.get();
-    let pane = preview_view(
-        ui,
-        &attention,
-        shown.as_ref(),
-        peek.as_ref(),
-        &body,
-        pinned.is_some(),
-        &data,
-    );
+    // Held for the whole list, not for the highlight: the panel must not move under a pointer.
+    let peekable = pinned.is_some() || rows.iter().any(|row| row.peek(false, &[]).is_some());
+    let pane = peekable.then(|| {
+        SizedBox::<AppState>(None, Some(PREVIEW_HEIGHT)).child(preview_view(
+            ui,
+            &attention,
+            shown.as_ref(),
+            peek.as_ref(),
+            &body,
+            pinned.is_some(),
+            &data,
+        ))
+    });
+    let under = column::<AppState>()
+        .cross_axis(CrossAxisAlignment::Stretch)
+        .children(pane.map(any))
+        .child(footer());
     let (typed, moved, picked, select_nav) = (ui.clone(), ui.clone(), ui.clone(), nav.clone());
     command_palette(
         items,
@@ -460,9 +410,8 @@ fn palette(
         }
     })
     .max_width(PALETTE_WIDTH)
-    .footer(footer())
+    .footer(under)
     .empty(text("nothing matches"))
-    .preview(pane)
 }
 
 fn footer() -> impl View<AppState> {
@@ -484,20 +433,6 @@ fn footer() -> impl View<AppState> {
             .child(SizedBox::<AppState>(Some(spacing::MD), None));
     }
     keys
-}
-
-/// What follows a row's place in the preview header: `session > tab > pane`.
-fn place_of(row: &Row) -> String {
-    match &row.target {
-        Target::Agent { .. } => {
-            let place = row
-                .primary
-                .split_once(" \u{b7} ")
-                .map_or(&*row.primary, |p| p.1);
-            format!("{place}{PLACE}{}", row.secondary)
-        }
-        _ => format!("{}{PLACE}{}", row.secondary, row.primary),
-    }
 }
 
 fn preview_view(
@@ -533,7 +468,7 @@ fn preview_view(
         .cross_axis(CrossAxisAlignment::Center)
         .child(text(mark).style(small.clone()))
         .child(SizedBox::<AppState>(Some(spacing::XS), None))
-        .flex(1, text(place_of(item)).style(small.clone()))
+        .flex(1, text(item.primary.clone()).style(small.clone()))
         .child(pin);
     let mut lines = column::<AppState>().cross_axis(CrossAxisAlignment::Start);
     if data.pane_text {
@@ -638,6 +573,7 @@ fn open_on(endpoint: Option<&str>, location: &str) {
 fn carry_out(state: &mut AppState, runner: &Rc<Runner>, activation: Activation) {
     match activation {
         Activation::Navigate { location } => open_on(live_endpoint().as_deref(), &location),
+        Activation::Open { location } => app_nav().switch_leaf(&location),
         Activation::Run(id) => {
             runner.run(id);
         }

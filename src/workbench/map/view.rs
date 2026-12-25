@@ -1,5 +1,5 @@
-//! The map's picture on the `/sessions` route while the workbench is on: a header with the
-//! server filter, zoom and info controls over a pan/zoom canvas holding one region per server.
+//! Overview, the map on the `/sessions` route while the workbench is on: a pan/zoom canvas
+//! holding one region per server, and the filter and zoom controls the page bar shows.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use frust::authoring::text::TextOverflow;
-use frust::authoring::{Color, PaintScene, Point, Rect, Role, Size, Vec2};
+use frust::authoring::{PaintScene, Point, Rect, Role, Size, Vec2};
 use frust::{
     AnyView, ConstrainedBox, CrossAxisAlignment, EdgeInsets, GestureDetector, Get, GetUntracked,
     NavigatorController, Owner, Padding, PanZoomController, PanZoomTransform, PopResult, RwSignal,
@@ -22,17 +22,16 @@ use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
 use crate::features::servers::di::{expect_servers_controller, strip_gate};
-use crate::features::sessions::di::SessionsController;
+use crate::features::sessions::di::{SessionsController, ShellSessions};
 use crate::features::terminal::di::discard_parked_terminal;
 use crate::routes::app_nav;
 use crate::ui::backend_mark::backend_mark;
 use crate::ui::palette::{Palette, active_theme, inked};
-use crate::ui::topbar::icon_button;
-use crate::workbench::commands::{CommandId, command};
-use crate::workbench::inspector::{INSPECTOR_WIDTH, toggle_from_map};
 use crate::workbench::navigator::source::NavigatorSource;
-use crate::workbench::shell::WorkbenchUi;
-use crate::workbench::stage::{AnchorProbe, CONTROL_RADIUS};
+use crate::workbench::session_info::{InfoAnchor, KILL_LABEL, RENAME_LABEL, SESSION_INFO_LABEL};
+use crate::workbench::shell::{WorkbenchUi, resume_target};
+use crate::workbench::stage::AnchorProbe;
+use crate::workbench::stage::tab_bar::MENU_DETACH;
 
 use super::model::{
     MapAction, MapAttached, MapInput, MapLive, MapTarget, RegionState, Scope, ServerRegion,
@@ -40,10 +39,8 @@ use super::model::{
 };
 use super::thumb::{THUMB_W, ThumbHandlers, tab_thumb};
 
-pub const MAP_TITLE: &str = "map";
 /// The server filter's spoken name; the choice in effect follows it.
 pub const SERVER_FILTER_LABEL: &str = "Server filter";
-pub const NEW_SESSION_LABEL: &str = "new session";
 pub const ZOOM_OUT_LABEL: &str = "Zoom out";
 pub const ZOOM_IN_LABEL: &str = "Zoom in";
 pub const UNLOCK_CAPTION: &str = "tap to unlock";
@@ -55,10 +52,7 @@ const CARD_MAX_COLUMNS: usize = 3;
 const GAP: f64 = 8.0;
 const CARD_PAD: f64 = 12.0;
 const REGION_PAD: f64 = 16.0;
-const INFO_BOX: f64 = 32.0;
-const INFO_MARK: f64 = 18.0;
 const FILTER_MAX_WIDTH: f64 = 240.0;
-pub(crate) const HEADER_HEIGHT: f64 = 52.0;
 const CANVAS_MARGIN: f64 = 32.0;
 const DOT_STEP: f64 = 24.0;
 const SWITCH_WAIT: Duration = Duration::from_secs(30);
@@ -165,6 +159,78 @@ pub fn canvas_transform_for_tests() -> Option<PanZoomTransform> {
     UI.with(|cell| cell.borrow().as_ref().map(|ui| ui.canvas.transform()))
 }
 
+/// The session on the stage, or else the one the pages go back to.
+fn attached_on_map(
+    sessions: &Arc<SessionsController>,
+    connection: &Arc<ConnectionController>,
+) -> Option<MapAttached> {
+    let mounted = NavigatorSource::current().and_then(|source| source.attached.get());
+    if let Some(view) = mounted {
+        return Some(MapAttached {
+            tab: view
+                .tabs
+                .iter()
+                .find(|tab| tab.is_active)
+                .map(|tab| tab.index),
+            session_id: view.session_id,
+        });
+    }
+    let shell = ShellSessions {
+        controller: Arc::clone(sessions),
+        connection: Arc::clone(connection),
+    };
+    resume_target(&shell).map(|target| MapAttached {
+        session_id: target.session,
+        tab: None,
+    })
+}
+
+/// Overview's summary and its trailing controls, the server filter and zoom, for the page bar.
+pub(crate) fn page_controls(shell: &ShellSessions) -> (String, AnyView<AppState>) {
+    let ui = MapUi::ensure();
+    let colors = Palette::from_theme(&active_theme());
+    let faces = expect_servers_controller().strip_faces();
+    let info = shell.connection.server_info.get();
+    let sessions = shell.controller.sessions.get();
+    let scope = ui.scope.get();
+    let input = MapInput {
+        live: info.as_ref().map(|info| MapLive {
+            info,
+            sessions: &sessions,
+            agents_of: None,
+            agents: &[],
+        }),
+        attached: None,
+        faces: &faces,
+        scope: &scope,
+        servers_blocked: false,
+        now_ms: epoch_millis(),
+    };
+    let regions = build(&input);
+    let cards = regions.iter().map(|region| region.sessions.len()).sum();
+    let summary = summary(cards, regions.len());
+    let filter = server_filter(&ui, scope.resolved(&faces), scope_choices(&input), &colors);
+    let controls = row::<AppState>()
+        .cross_axis(CrossAxisAlignment::Center)
+        .child(filter)
+        .child(SizedBox::<AppState>(Some(8.0), None))
+        .child(zoom_controls(&ui, &colors));
+    (summary, any(controls))
+}
+
+/// `8 sessions on 2 servers`.
+fn summary(sessions: usize, servers: usize) -> String {
+    let plural = |count: usize, noun: &str| match count {
+        1 => format!("1 {noun}"),
+        _ => format!("{count} {noun}s"),
+    };
+    format!(
+        "{} on {}",
+        plural(sessions, "session"),
+        plural(servers, "server")
+    )
+}
+
 /// The body the sessions route shows in place of its master-detail.
 pub fn map_body<S: 'static>(env: MapEnv) -> AnyView<S> {
     let ui = MapUi::ensure();
@@ -175,16 +241,7 @@ pub fn map_body<S: 'static>(env: MapEnv) -> AnyView<S> {
     let sessions = env.sessions.sessions.get();
     let agents = env.sessions.agents.get();
     let agents_of = env.sessions.agents_of.get();
-    let attached = NavigatorSource::current()
-        .and_then(|source| source.attached.get())
-        .map(|view| MapAttached {
-            tab: view
-                .tabs
-                .iter()
-                .find(|tab| tab.is_active)
-                .map(|tab| tab.index),
-            session_id: view.session_id,
-        });
+    let attached = attached_on_map(&env.sessions, &env.connection);
     let scope = ui.scope.get();
     let input = MapInput {
         live: info.as_ref().map(|info| MapLive {
@@ -200,20 +257,7 @@ pub fn map_body<S: 'static>(env: MapEnv) -> AnyView<S> {
         now_ms: epoch_millis(),
     };
     let regions = build(&input);
-    let choices = scope_choices(&input);
     let env = Rc::new(env);
-    let read_only =
-        env.connection.is_read_only.get() || info.as_ref().is_some_and(|info| info.is_read_only);
-    let new_session = (!read_only).then(|| Rc::clone(&env.new_session));
-    let filter = server_filter::<S>(&ui, scope.resolved(&faces), choices, &env.overlays, &colors);
-    let workbench = WorkbenchUi::ensure();
-    let header = header_view::<S, _>(&ui, &workbench, filter, &colors, new_session);
-    // The dock lies over the trailing edge so a terminal keeps its grid; the map makes room.
-    let panel_width = if workbench.inspector_docked.get() {
-        INSPECTOR_WIDTH
-    } else {
-        0.0
-    };
     let regions: Vec<AnyView<S>> = regions
         .iter()
         .map(|region| region_view(region, &env, &colors))
@@ -242,16 +286,10 @@ pub fn map_body<S: 'static>(env: MapEnv) -> AnyView<S> {
             colors.fg_faintest,
         )),
     );
-    let page = column::<S>()
+    any(column::<S>()
         .cross_axis(CrossAxisAlignment::Stretch)
-        .child(header)
         .flex(1, body)
-        .child(hint);
-    let clear = EdgeInsets {
-        right: panel_width,
-        ..EdgeInsets::all(0.0)
-    };
-    any(Padding(clear, page))
+        .child(hint))
 }
 
 fn dotted_ground<S: 'static>(colors: &Palette) -> impl View<S> + use<S> {
@@ -271,20 +309,19 @@ fn dotted_ground<S: 'static>(colors: &Palette) -> impl View<S> + use<S> {
 }
 
 /// The one dropdown that says which servers the map shows, over a menu of every choice.
-fn server_filter<S: 'static>(
+fn server_filter(
     ui: &MapUi,
     scope: Scope,
     choices: Vec<(Scope, String)>,
-    overlays: &NavigatorController<AppState>,
     colors: &Palette,
-) -> impl View<S> + use<S> {
+) -> impl View<AppState> + use<> {
     let theme = active_theme();
     let current = choices
         .iter()
         .find(|(choice, _)| *choice == scope)
         .map_or_else(String::new, |(_, name)| name.clone());
     let style = inked(&theme.type_scale.label_medium, colors.fg);
-    let face = row::<S>()
+    let face = row::<AppState>()
         .cross_axis(CrossAxisAlignment::Center)
         .child(
             ConstrainedBox().max_width(FILTER_MAX_WIDTH).child(
@@ -294,18 +331,18 @@ fn server_filter<S: 'static>(
                     .overflow(TextOverflow::Ellipsis),
             ),
         )
-        .child(SizedBox::<S>(Some(6.0), None))
+        .child(SizedBox::<AppState>(Some(6.0), None))
         .child(text("\u{25be}").style(inked(&theme.type_scale.label_medium, colors.fg_dim)));
     let anchor = Rc::new(Cell::new(Rect::ZERO));
     let press = {
-        let (ui, overlays, at) = (ui.clone(), overlays.clone(), Rc::clone(&anchor));
+        let (ui, at) = (ui.clone(), Rc::clone(&anchor));
         GestureDetector(
             container(Padding(EdgeInsets::symmetric(12.0, 6.0), face))
                 .border(colors.hairline_strong, 1.0)
                 .radius(8.0),
         )
-        .on_tap(move |_state: &mut S| {
-            open_filter_menu(&ui, &overlays, at.get(), &choices, &scope);
+        .on_tap(move |state: &mut AppState| {
+            open_filter_menu(&ui, &state.overlays, at.get(), &choices, &scope);
         })
     };
     AnchorProbe {
@@ -348,13 +385,7 @@ fn open_filter_menu(
     );
 }
 
-fn header_view<S: 'static, F: View<S>>(
-    ui: &MapUi,
-    workbench: &WorkbenchUi,
-    filter: F,
-    colors: &Palette,
-    new_session: Option<Rc<dyn Fn()>>,
-) -> impl View<S> + use<S, F> {
+fn zoom_controls(ui: &MapUi, colors: &Palette) -> impl View<AppState> + use<> {
     let theme = active_theme();
     let level = ui.zoom.get();
     let step = |label: &'static str, glyph: &'static str, enabled: bool, target: ZoomLevel| {
@@ -368,14 +399,14 @@ fn header_view<S: 'static, F: View<S>>(
             EdgeInsets::symmetric(10.0, 6.0),
             text(glyph).style(inked(&theme.type_scale.title_small, tone)),
         ))
-        .on_tap(move |_state: &mut S| {
+        .on_tap(move |_state: &mut AppState| {
             if enabled {
                 ui.zoom_to(target);
             }
         });
         semantics(press).label(label).role(Role::Button)
     };
-    let zoom = row::<S>()
+    row::<AppState>()
         .cross_axis(CrossAxisAlignment::Center)
         .child(step(
             ZOOM_OUT_LABEL,
@@ -389,49 +420,7 @@ fn header_view<S: 'static, F: View<S>>(
             "+",
             level.can_zoom_in(),
             level.zoomed_in(),
-        ));
-    let create = new_session.map(|open| {
-        let press = GestureDetector(Padding(
-            EdgeInsets::symmetric(10.0, 6.0),
-            text("+").style(inked(&theme.type_scale.title_small, colors.amber)),
         ))
-        .on_tap(move |_state: &mut S| open());
-        semantics(press).label(NEW_SESSION_LABEL).role(Role::Button)
-    });
-    let mut bar = row::<S>()
-        .cross_axis(CrossAxisAlignment::Center)
-        .child(text(MAP_TITLE).style(inked(&theme.type_scale.title_small, colors.fg)));
-    if let Some(create) = create {
-        bar = bar.child(create);
-    }
-    let bar = bar
-        .child(SizedBox::<S>(Some(12.0), None))
-        .child(filter)
-        .flex(1, SizedBox::<S>(None, None));
-    let bar = bar
-        .child(zoom)
-        .child(SizedBox::<S>(Some(8.0), None))
-        .child(info_button::<S>(workbench, colors));
-    SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(Padding(EdgeInsets::symmetric(16.0, 0.0), bar))
-}
-
-/// The stage tab bar's info button, under the same name, for a map that has no tab bar.
-fn info_button<S: 'static>(workbench: &WorkbenchUi, colors: &Palette) -> impl View<S> + use<S> {
-    let label = command(CommandId::Inspector).map_or("", |command| command.label);
-    let (ink, fill) = if workbench.inspector_open.get() {
-        (colors.on_selected, colors.selected)
-    } else {
-        (colors.fg_dim, Color::TRANSPARENT)
-    };
-    let workbench = *workbench;
-    icon_button(icons::INFO, label, move |_state: &mut S| {
-        toggle_from_map(&workbench)
-    })
-    .ink(ink)
-    .fill(fill)
-    .icon_size(INFO_MARK)
-    .box_size(Size::new(INFO_BOX, INFO_BOX))
-    .radius(CONTROL_RADIUS)
 }
 
 fn region_view<S: 'static>(
@@ -528,7 +517,6 @@ fn card_view<S: 'static>(card: &SessionCard, env: &Rc<MapEnv>, colors: &Palette)
     for thumb in &card.tabs {
         let (open_env, target) = (Rc::clone(env), thumb.target.clone());
         let hold_env = Rc::clone(env);
-        let entries = thumb.actions.clone();
         let target_for_menu = thumb.target.clone();
         thumbs = thumbs.child(tab_thumb::<S>(
             &card.name,
@@ -537,7 +525,7 @@ fn card_view<S: 'static>(card: &SessionCard, env: &Rc<MapEnv>, colors: &Palette)
             ThumbHandlers {
                 open: Rc::new(move || run(&open_env, &target)),
                 hold: Rc::new(move |at| {
-                    open_menu(&hold_env, at, &entries, &target_for_menu, None);
+                    open_menu(&hold_env, at, tab_entries(), &target_for_menu, None);
                 }),
             },
         ));
@@ -558,27 +546,46 @@ fn card_view<S: 'static>(card: &SessionCard, env: &Rc<MapEnv>, colors: &Palette)
 }
 
 fn card_hold(card: &SessionCard, env: &Rc<MapEnv>) -> Rc<dyn Fn(Point)> {
-    let (env, actions, target, id) = (
+    let (env, actions, target, id, live) = (
         Rc::clone(env),
         card.actions.clone(),
         card.target.clone(),
         card.id.clone(),
+        card.live,
     );
-    Rc::new(move |at| open_menu(&env, at, &actions, &target, Some(&id)))
+    Rc::new(move |at| {
+        let entries = card_entries(&actions, live);
+        open_menu(&env, at, entries, &target, Some(&id));
+    })
 }
 
-/// The entries a long-press offers: Open always, and the session-level actions only on a card.
-fn menu_entries(actions: &[MapAction], on_card: bool) -> Vec<(MapAction, MenuEntry)> {
-    let mut entries = vec![(MapAction::Open, menu_item("Open"))];
-    if on_card {
-        for action in actions {
-            match action {
-                MapAction::Rename => entries.push((*action, menu_item("Rename"))),
-                MapAction::Kill => entries.push((*action, menu_item_danger("Kill"))),
-                MapAction::Detach => entries.push((*action, menu_item("Detach"))),
-                MapAction::Open | MapAction::Close => {}
-            }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Choice {
+    Act(MapAction),
+    Info,
+}
+
+fn tab_entries() -> Vec<(Choice, MenuEntry)> {
+    vec![(Choice::Act(MapAction::Open), menu_item("Open"))]
+}
+
+/// A card's long-press: Open, then Session info for a session of the connected server (the popover
+/// reads its list), then whichever session actions the card allows.
+fn card_entries(actions: &[MapAction], live: bool) -> Vec<(Choice, MenuEntry)> {
+    let mut entries = tab_entries();
+    if live {
+        entries.push((Choice::Info, menu_item(SESSION_INFO_LABEL)));
+    }
+    for action in [MapAction::Rename, MapAction::Detach, MapAction::Kill] {
+        if !actions.contains(&action) {
+            continue;
         }
+        let entry = match action {
+            MapAction::Rename => menu_item(RENAME_LABEL),
+            MapAction::Kill => menu_item_danger(KILL_LABEL),
+            _ => menu_item(MENU_DETACH),
+        };
+        entries.push((Choice::Act(action), entry));
     }
     entries
 }
@@ -586,26 +593,30 @@ fn menu_entries(actions: &[MapAction], on_card: bool) -> Vec<(MapAction, MenuEnt
 fn open_menu(
     env: &Rc<MapEnv>,
     at: Point,
-    actions: &[MapAction],
+    entries: Vec<(Choice, MenuEntry)>,
     target: &MapTarget,
     session: Option<&str>,
 ) {
-    let entries = menu_entries(actions, session.is_some());
-    let choices: Vec<MapAction> = entries.iter().map(|(action, _)| *action).collect();
+    let choices: Vec<Choice> = entries.iter().map(|(choice, _)| *choice).collect();
     let (env, target, session) = (Rc::clone(env), target.clone(), session.map(str::to_string));
+    let anchor = Rect::from_origin_size(at, Size::new(1.0, 1.0));
     show_glyph_menu(
         &env.overlays.clone(),
-        Rect::from_origin_size(at, Size::new(1.0, 1.0)),
+        anchor,
         move || entries.iter().map(|(_, entry)| entry.clone()).collect(),
         move |_state: &mut AppState, result: PopResult| {
-            let Some(action) = result.take::<usize>().and_then(|i| choices.get(i).copied()) else {
+            let Some(choice) = result.take::<usize>().and_then(|i| choices.get(i).copied()) else {
                 return;
             };
-            match (action, session.as_deref()) {
-                (MapAction::Open, _) => run(&env, &target),
-                (MapAction::Rename, Some(id)) => (env.rename)(id),
-                (MapAction::Kill, Some(id)) => (env.kill)(id),
-                (MapAction::Detach, _) => detach(),
+            match (choice, session.as_deref()) {
+                (Choice::Act(MapAction::Open), _) => run(&env, &target),
+                (Choice::Info, Some(id)) => {
+                    WorkbenchUi::ensure()
+                        .open_session_info(id.to_string(), InfoAnchor::Row(anchor));
+                }
+                (Choice::Act(MapAction::Rename), Some(id)) => (env.rename)(id),
+                (Choice::Act(MapAction::Kill), Some(id)) => (env.kill)(id),
+                (Choice::Act(MapAction::Detach), _) => detach(),
                 _ => {}
             }
         },
@@ -614,6 +625,7 @@ fn open_menu(
 
 fn detach() {
     discard_parked_terminal();
+    WorkbenchUi::ensure().forget_terminal();
     if let Some(source) = NavigatorSource::current() {
         source.follow_attached(None);
     }
@@ -688,10 +700,33 @@ mod tests {
         assert_eq!(card_width(3), card_width(9));
     }
 
+    fn choices(entries: Vec<(Choice, MenuEntry)>) -> Vec<Choice> {
+        entries.into_iter().map(|(choice, _)| choice).collect()
+    }
+
     #[test]
-    fn a_tab_menu_offers_open_only_and_a_card_menu_adds_its_session_actions() {
+    fn a_tab_menu_offers_open_only_and_a_card_menu_adds_its_session_actions_in_order() {
         let actions = [MapAction::Rename, MapAction::Kill, MapAction::Detach];
-        assert_eq!(menu_entries(&actions, false).len(), 1);
-        assert_eq!(menu_entries(&actions, true).len(), 4);
+        assert_eq!(choices(tab_entries()), [Choice::Act(MapAction::Open)]);
+        assert_eq!(
+            choices(card_entries(&actions, true)),
+            [
+                Choice::Act(MapAction::Open),
+                Choice::Info,
+                Choice::Act(MapAction::Rename),
+                Choice::Act(MapAction::Detach),
+                Choice::Act(MapAction::Kill),
+            ]
+        );
+        assert_eq!(
+            choices(card_entries(&[], false)),
+            [Choice::Act(MapAction::Open)]
+        );
+    }
+
+    #[test]
+    fn the_summary_counts_sessions_and_servers() {
+        assert_eq!(summary(8, 2), "8 sessions on 2 servers");
+        assert_eq!(summary(1, 1), "1 session on 1 server");
     }
 }

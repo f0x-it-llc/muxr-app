@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use frust::authoring::Role;
 use frust::{AnyView, Component, GetUntracked, Set, spawn_local};
 use frust_core::{
-    CornerInset, CornerInsets, PointerPhase, RenderRoot, WindowInsets, WindowMetrics,
+    CornerInset, CornerInsets, PointerPhase, RenderRoot, WindowEdgeInsets, WindowInsets,
+    WindowMetrics,
 };
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
@@ -25,11 +26,15 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
 };
 use muxr::features::terminal::di::live_counts_for_tests;
 use muxr::features::terminal::domain::entities::PaneEntry;
-use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
+use muxr::features::terminal::presentation::pages::{
+    debug_controller, debug_live_probe, debug_page_metrics,
+};
+use muxr::features::terminal::presentation::workbench_keybar::BAR_HEIGHT;
 use muxr::responsive::{Responsive, SizeClass, WidthBand};
 use muxr::routes::app_nav;
 use muxr::workbench::presentation::workbench_prefs_handle;
-use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
+use muxr::workbench::session_info::{InfoAnchor, SESSION_INFO_LABEL};
+use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
 use muxr::workbench::state::stage_metrics;
 use muxr::{AppState, MuxrApp};
 
@@ -42,8 +47,6 @@ use support::{
 const DEADLINE: Duration = Duration::from_secs(5);
 /// A map zoom button; the Compact page has none.
 const MAP_ONLY: &str = "Zoom in";
-/// A row action only the Compact page shows.
-const COMPACT_ONLY: &str = "Info";
 const TERMINAL_AT: &str = "/terminal?session=zellij:dev&tab=2&pane=31";
 
 fn mock_target() -> ConnectTarget {
@@ -171,13 +174,7 @@ impl Harness {
     }
 
     fn stage_is_tablet(&self) -> bool {
-        let phone = self.shown(COMPACT_ONLY);
-        assert!(
-            phone != self.shown(MAP_ONLY),
-            "exactly one of the map and the Compact page: {:?}",
-            self.labels()
-        );
-        !phone
+        self.shown(MAP_ONLY)
     }
 
     /// The highest edge of anything at or right of `from_x`: the stage's first band.
@@ -241,8 +238,8 @@ const LANDSCAPE_WIDE: Size = Size::new(951.0, 669.0);
 const PORTRAIT_NARROW: Size = Size::new(669.0, 951.0);
 /// The Full band in portrait: the only portrait window with a rail.
 const PORTRAIT_FULL: Size = Size::new(840.0, 1180.0);
-/// Expanded: a 572 pt stage, Strip: 844.
-const CROSSING: Size = Size::new(900.0, 700.0);
+/// Docked: a 596 pt stage, under the tablet line; not docked: 844.
+const CROSSING: Size = Size::new(844.0, 700.0);
 
 #[test]
 fn the_stage_derives_its_class_and_band_from_its_own_width() {
@@ -252,76 +249,168 @@ fn the_stage_derives_its_class_and_band_from_its_own_width() {
         (frame.class, frame.band),
         (SizeClass::Tablet, WidthBand::Full)
     );
-    let stage = Responsive::of(Some(stage_metrics(window, RailState::Expanded)));
+    let stage = Responsive::of(Some(stage_metrics(window, RailState::Shown)));
     assert_eq!(
         (stage.class, stage.band),
         (SizeClass::Tablet, WidthBand::Collapsed),
-        "951 less strip and navigator is 623"
+        "951 less the sidebar is 703"
     );
-    let strip = Responsive::of(Some(stage_metrics(window, RailState::Strip)));
-    assert_eq!(strip.band, WidthBand::Full, "895 wide");
+    let hidden = Responsive::of(Some(stage_metrics(window, RailState::Hidden)));
+    assert_eq!(hidden.band, WidthBand::Full, "951 wide");
 }
 
 #[test]
-fn the_map_lays_out_beside_the_strip_alone_whatever_the_rail_memory() {
+fn the_map_monitor_and_settings_keep_the_users_rail() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
-    assert!(h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL));
-    assert!(h.stage_is_tablet(), "the map keeps the whole stage");
-
-    h.resize(CROSSING, WindowInsets::default());
-    assert!(h.stage_is_tablet(), "844 pt beside the strip alone");
+    grant_pro(&mut h);
+    give_host_vitals();
+    for (rail, docked) in [(RailState::Shown, true), (RailState::Hidden, false)] {
+        rails(rail, rail);
+        for route in ["/sessions", "/monitor", "/settings"] {
+            app_nav().switch_leaf(route);
+            h.settle();
+            h.pump_for(Duration::from_millis(400));
+            assert_eq!(h.shown(SIDEBAR_LABEL), docked, "{route} {rail:?}");
+            let stored = workbench_prefs_handle().get_untracked().rail;
+            assert_eq!(stored, RailMemory::new(rail, rail), "{route}");
+        }
+    }
 }
 
 #[test]
-fn the_show_navigator_button_on_settings_brings_the_column_out_over_the_strip() {
+fn the_stage_is_the_window_less_a_docked_sidebar_in_both_orientations() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
+    h.open_terminal();
+    let cases = [
+        (LANDSCAPE_WIDE, RailState::Shown, 703.0),
+        (LANDSCAPE_WIDE, RailState::Hidden, 951.0),
+        (PORTRAIT_FULL, RailState::Shown, 840.0),
+        (PORTRAIT_FULL, RailState::Hidden, 840.0),
+    ];
+    for (size, rail, width) in cases {
+        h.resize(size, WindowInsets::default());
+        rails(rail, rail);
+        h.pump_for(Duration::from_millis(400));
+        let page = debug_page_metrics().expect("the page built").size;
+        assert_eq!(
+            (page.width, page.height),
+            (width, size.height - 44.0),
+            "{size:?} {rail:?}"
+        );
+    }
+}
+
+#[test]
+fn only_the_home_inset_lies_beneath_the_key_bar() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
+    h.open_terminal();
+    for home in [0.0, 20.0] {
+        let insets = WindowInsets::new(
+            WindowEdgeInsets::new(0.0, 0.0, 0.0, home),
+            WindowEdgeInsets::ZERO,
+        );
+        h.resize(LANDSCAPE_WIDE, insets);
+        h.pump_for(Duration::from_millis(400));
+        let page = debug_page_metrics().expect("the page built").size;
+        assert_eq!(page.height, LANDSCAPE_WIDE.height - home - 44.0, "{home}");
+        let key = node_center_by_label(&h.root, "Escape").expect("the key bar");
+        let middle = LANDSCAPE_WIDE.height - home - BAR_HEIGHT / 2.0;
+        assert!(
+            (key.y - middle).abs() < 1.0,
+            "{home}: {} vs {middle}",
+            key.y
+        );
+    }
+}
+
+#[test]
+fn the_terminal_only_view_takes_the_whole_window_in_both_orientations() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
+    h.open_terminal();
+    for size in [LANDSCAPE_WIDE, PORTRAIT_FULL] {
+        h.resize(size, WindowInsets::default());
+        WorkbenchUi::ensure().focused.set(true);
+        h.pump_for(Duration::from_millis(400));
+        let page = debug_page_metrics().expect("the page built").size;
+        assert_eq!(
+            (page.width, page.height),
+            (size.width, size.height),
+            "{size:?}"
+        );
+        WorkbenchUi::ensure().focused.set(false);
+        h.pump_for(Duration::from_millis(400));
+        let page = debug_page_metrics().expect("the page built").size;
+        assert_eq!(
+            page.height,
+            size.height - 44.0,
+            "{size:?}: the tab bar is back"
+        );
+    }
+}
+
+#[test]
+fn the_stage_keeps_its_width_under_the_session_info_popover() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
+    h.open_terminal();
+    h.pump_for(Duration::from_millis(400));
+    let before = debug_page_metrics().expect("the page built").size;
+
+    WorkbenchUi::ensure().open_session_info("zellij:dev".to_string(), InfoAnchor::Corner);
+    h.pump_until("the popover", |h| h.shown(SESSION_INFO_LABEL));
+    h.pump_for(Duration::from_millis(400));
+
+    let under = debug_page_metrics().expect("the page built").size;
+    assert_eq!(under, before);
+}
+
+#[test]
+fn the_page_bar_toggle_on_settings_folds_the_docked_sidebar_and_brings_it_back() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(Size::new(1194.0, 834.0));
     h.push("/settings/app");
     h.pump_for(Duration::from_millis(400));
-    assert!(h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL));
-    let button = || {
-        h.root
-            .semantics()
-            .nodes
-            .into_iter()
-            .find(|(_, node)| node.label() == Some("Show navigator"))
-            .and_then(|(_, node)| node.bounds())
+    assert!(h.shown(SIDEBAR_LABEL));
+    let tap_button = |h: &mut Harness, label: &str| {
+        let at = node_center_by_label(&h.root, label)
+            .unwrap_or_else(|| panic!("no {label:?}: {:?}", h.labels()));
+        h.root.event(&mut h.state, &pointer(PointerPhase::Down, at));
+        h.root.event(&mut h.state, &pointer(PointerPhase::Up, at));
+        h.pump_for(Duration::from_millis(500));
     };
-    let bounds = button().expect("the Show navigator button");
-    assert!(bounds.x0 < 56.0 + 272.0, "the list starts beside the strip");
 
-    let at = Point::new((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
-    h.root.event(&mut h.state, &pointer(PointerPhase::Down, at));
-    h.root.event(&mut h.state, &pointer(PointerPhase::Up, at));
-    h.pump_for(Duration::from_millis(500));
-    assert!(h.shown(NAVIGATOR_LABEL), "the navigator came out");
+    tap_button(&mut h, "Hide sidebar");
+    assert!(!h.shown(SIDEBAR_LABEL), "folded");
+    let landscape = workbench_prefs_handle().get_untracked().rail.landscape;
+    assert_eq!(landscape, RailState::Hidden);
+
+    tap_button(&mut h, "Show sidebar");
+    assert!(h.shown(SIDEBAR_LABEL), "the sidebar came out");
 }
 
 #[test]
-fn a_portrait_window_with_the_rail_open_keeps_the_frame_and_the_map_without_a_navigator() {
+fn a_portrait_window_keeps_the_whole_width_for_the_map() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(PORTRAIT_NARROW);
-    assert!(!h.shown(STRIP_LABEL), "the Collapsed band has no rail");
+    assert!(!h.shown(SIDEBAR_LABEL), "the Collapsed band has no rail");
     assert!(h.stage_is_tablet(), "the whole 669 pt width is the stage");
 
     h.resize(PORTRAIT_FULL, WindowInsets::default());
-    rails(RailState::Hidden, RailState::Expanded);
+    rails(RailState::Shown, RailState::Shown);
     h.pump_for(Duration::from_millis(200));
-    assert!(
-        h.shown(STRIP_LABEL),
-        "the frame stays mounted: {:?}",
-        h.labels()
-    );
-    assert!(!h.shown(NAVIGATOR_LABEL), "the map has no navigator column");
-    assert!(h.stage_is_tablet(), "784 pt of stage reads as a tablet");
-
-    rails(RailState::Hidden, RailState::Strip);
-    h.pump_for(Duration::from_millis(200));
-    assert!(h.stage_is_tablet(), "784 pt of stage reads as a tablet");
+    assert!(!h.shown(SIDEBAR_LABEL), "{:?}", h.labels());
+    assert!(h.stage_is_tablet(), "840 pt of stage reads as a tablet");
 }
 
 #[test]
@@ -329,14 +418,17 @@ fn a_rail_toggle_across_the_line_swaps_no_arrangement_and_leaves_a_live_terminal
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(CROSSING);
-    assert!(h.stage_is_tablet(), "the map has the whole stage");
+    assert!(
+        !h.stage_is_tablet(),
+        "the map shares the window with the sidebar"
+    );
     let first = h.open_terminal();
     let emulator = debug_live_probe().expect("a live session").emulator;
     let counts = live_counts_for_tests();
     let outer = app_nav().outer_generation_for_tests();
     let ui = WorkbenchUi::ensure();
 
-    for (landscape, wide) in [(RailState::Strip, true), (RailState::Expanded, false)] {
+    for (landscape, wide) in [(RailState::Hidden, true), (RailState::Shown, false)] {
         rails(landscape, RailState::Hidden);
         h.pump_for(Duration::from_millis(300));
         let stage = Responsive::of(Some(stage_metrics(
@@ -344,7 +436,7 @@ fn a_rail_toggle_across_the_line_swaps_no_arrangement_and_leaves_a_live_terminal
             landscape,
         )));
         assert_eq!(stage.is_tablet(), wide, "the stage crossed the line");
-        assert!(h.shown(STRIP_LABEL), "the frame stays mounted");
+        assert_eq!(h.shown(SIDEBAR_LABEL), !wide, "the frame stays mounted");
         assert_eq!(app_nav().outer_generation_for_tests(), outer, "no outer op");
         assert_eq!(live_counts_for_tests(), counts, "no feed opened or closed");
         let now = debug_controller().expect("the terminal stayed");
@@ -358,12 +450,15 @@ fn a_rail_toggle_across_the_line_swaps_no_arrangement_and_leaves_a_live_terminal
 
     app_nav().pop();
     h.settle();
-    rails(RailState::Strip, RailState::Hidden);
+    rails(RailState::Hidden, RailState::Hidden);
     h.pump_for(Duration::from_millis(200));
     assert!(h.stage_is_tablet());
-    rails(RailState::Expanded, RailState::Hidden);
+    rails(RailState::Shown, RailState::Hidden);
     h.pump_for(Duration::from_millis(200));
-    assert!(h.stage_is_tablet(), "the page below ignores the navigator");
+    assert!(
+        !h.stage_is_tablet(),
+        "the page below keeps the docked sidebar"
+    );
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
 }
 
@@ -381,19 +476,21 @@ fn corner(top_left: f64, top_right: f64) -> WindowInsets {
 fn the_stage_starts_below_the_top_trailing_corner() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
-    let stage_x = 56.0 + 272.0;
+    // Tall enough that the page under the page bar still reads as a tablet below a corner.
+    let window = Size::new(LANDSCAPE_WIDE.width, 700.0);
+    let mut h = Harness::on_sessions(window);
+    let stage_x = 248.0;
     let flush = h.stage_top(stage_x);
 
-    h.resize(LANDSCAPE_WIDE, corner(0.0, 30.0));
+    h.resize(window, corner(0.0, 30.0));
     assert!(h.stage_is_tablet());
     assert_eq!(h.stage_top(stage_x), flush + 30.0);
 
-    h.resize(LANDSCAPE_WIDE, corner(40.0, 0.0));
+    h.resize(window, corner(40.0, 0.0));
     assert_eq!(
         h.stage_top(stage_x),
         flush,
-        "the strip clears the leading corner, so the stage does not"
+        "the sidebar clears the leading corner, so the stage does not"
     );
 }
 
@@ -420,7 +517,7 @@ fn a_rail_toggle_animates_the_columns_and_resizes_a_live_terminal_once() {
     h.animate(5);
     let before = h.animate(1).pop().flatten().expect("a first resize");
 
-    rails(RailState::Strip, RailState::Hidden);
+    rails(RailState::Hidden, RailState::Hidden);
     let seen = h.animate(150);
     let mut changes = vec![before];
     for size in seen.into_iter().flatten() {
@@ -448,7 +545,7 @@ fn the_rail_button_opens_the_drawer_and_a_scrim_tap_closes_it_over_a_live_termin
     let mut h = Harness::on_sessions(PORTRAIT_NARROW);
     h.open_terminal();
     let ui = WorkbenchUi::ensure();
-    let button = node_center_by_label(&h.root, muxr::workbench::stage::tab_bar::SHOW_RAIL_LABEL)
+    let button = node_center_by_label(&h.root, muxr::workbench::stage::tab_bar::SHOW_SIDEBAR_LABEL)
         .expect("the rail button");
     h.root
         .event(&mut h.state, &pointer(PointerPhase::Down, button));
@@ -459,7 +556,7 @@ fn the_rail_button_opens_the_drawer_and_a_scrim_tap_closes_it_over_a_live_termin
         ui.overlay_open.get_untracked(),
         "the button opens the drawer"
     );
-    assert!(h.shown(NAVIGATOR_LABEL), "{:?}", h.labels());
+    assert!(h.shown(SIDEBAR_LABEL), "{:?}", h.labels());
 
     let pane = Point::new(600.0, 500.0);
     h.root
@@ -629,7 +726,7 @@ fn give_host_vitals() {
     connection.server_info.set(Some(info));
 }
 
-/// Opens `route` on a 572 pt stage (a 900 pt window with the navigator expanded), which reads as
+/// Opens `route` on a 596 pt stage (a 900 pt window with the sidebar expanded), which reads as
 /// a phone by its own size, and returns the harness with Pro and host vitals in place.
 fn narrow_stage_at(route: &str) -> Harness {
     let mut h = Harness::on_sessions(CROSSING);
@@ -647,7 +744,7 @@ fn a_narrow_stage_still_hosts_the_monitor_stage_page() {
     let h = narrow_stage_at("/monitor");
     assert!(
         h.shown("60s") && h.shown("5m") && h.shown("pause"),
-        "the stage header, not the phone overview: {:?}",
+        "the page bar's controls, not the phone overview: {:?}",
         h.labels()
     );
     assert_eq!(
@@ -657,12 +754,12 @@ fn a_narrow_stage_still_hosts_the_monitor_stage_page() {
 }
 
 #[test]
-fn settings_on_the_strip_only_stage_lists_its_sections() {
+fn settings_on_a_narrow_stage_lists_its_sections() {
     let _g = serial();
     let _ambient = setup();
     let h = narrow_stage_at("/settings");
     assert!(
-        h.shown("terminal & appearance") && h.shown("Lock & disconnect"),
+        h.shown("terminal & appearance") && h.shown("lock & disconnect"),
         "the stage's section list: {:?}",
         h.labels()
     );
@@ -675,8 +772,62 @@ fn a_narrow_stage_hosts_the_workbench_terminal() {
     let mut h = narrow_stage_at("/sessions");
     let _ = h.open_terminal();
     assert!(
-        h.shown("Hide key bar") && h.shown("More pane actions"),
+        h.shown("Escape") && h.shown("Session and pane actions"),
         "the stage's key bar and pane menu: {:?}",
         h.labels()
     );
+}
+
+#[test]
+fn a_pages_area_is_the_stage_less_the_44_pt_page_bar() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
+    grant_pro(&mut h);
+    give_host_vitals();
+    // The vertical centre of what tops each page once it starts at y = 44: the first region's
+    // title (14 pt tall, under the canvas margin and its own padding), the monitor's status row
+    // (32 pt tall) and the settings section list's first caption.
+    let tops = [
+        ("/sessions", "mock.example \u{b7} live", 44.0 + 48.0 + 7.0),
+        ("/monitor", "live \u{b7}", 44.0 + 16.0),
+        ("/settings/app", "app", 44.0 + 10.0 + 18.0),
+    ];
+    for (route, mark, expected) in tops {
+        app_nav().switch_leaf(route);
+        h.settle();
+        h.pump_for(Duration::from_millis(400));
+        let nodes = h.root.semantics().nodes;
+        let bounds = |wanted: &str| {
+            nodes
+                .iter()
+                .find(|(_, node)| {
+                    [node.label(), node.value()]
+                        .into_iter()
+                        .flatten()
+                        .any(|text| text.starts_with(wanted))
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("{route}: no {wanted:?}: {:?}", h.labels()))
+        };
+        let toggle = bounds("Hide sidebar");
+        assert_eq!((toggle.y0, toggle.y1), (0.0, 44.0), "{route}: the bar");
+        for gone in ["monitor", "settings"] {
+            let read = nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(gone) || node.value() == Some(gone));
+            assert!(!read, "{route}: no {gone:?} header");
+        }
+        let top = bounds(mark);
+        let centre = (top.y0 + top.y1) / 2.0;
+        assert!(
+            (centre - expected).abs() < 1.0,
+            "{route}: {mark} at {centre}, not {expected}"
+        );
+        // The map's hint line ends 8 pt above the page's bottom edge.
+        if route == "/sessions" {
+            let hint = bounds("tap a tab to open it");
+            assert_eq!(hint.y1, LANDSCAPE_WIDE.height - 8.0, "{route}");
+        }
+    }
 }

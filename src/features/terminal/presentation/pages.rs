@@ -78,7 +78,7 @@ use super::widgets::side_sheet_tree::{
 use super::widgets::status::{
     PhoneTitle, StatusOptions, TerminalMenuChoice, status_row, terminal_menu, terminal_menu_choice,
 };
-use super::workbench_keybar::{BarSpec, ExitPress, STAGE_FOOT, workbench_key_bar};
+use super::workbench_keybar::{Answers, BarSpec, ExitPress, workbench_key_bar};
 
 /// `setTimeout(closeSheet, 260)` in the mock: the selection visibly moves before the sheet closes.
 const SHEET_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(260);
@@ -128,6 +128,8 @@ pub struct TerminalState {
     pub(super) live: Option<Rc<LiveSession>>,
     /// The phone's key rail, kept across the rail's own mounts.
     pub rail: KeyRail,
+    /// Whether the workbench's key bar shows its second page.
+    more_keys: RwSignal<bool>,
     holding: Rc<Holding>,
     /// A session adopted from another page, taken by the first `build`.
     adopted: Option<Rc<LiveSession>>,
@@ -333,7 +335,7 @@ pub fn terminal_facts() -> Option<TerminalFacts> {
 }
 
 /// `None` unless a terminal is mounted on a session. Tracked: read in a build, it wakes that build
-/// when the terminal's tabs, agents, link or key bar move.
+/// when the terminal's tabs, agents or link move.
 pub fn terminal_chrome() -> Option<TerminalChrome> {
     let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone())?;
     let controller = &actions.controller;
@@ -343,9 +345,12 @@ pub fn terminal_chrome() -> Option<TerminalChrome> {
         read_only: actions.read_only(),
         tabs: controller.tab_chips(),
         crumbs: controller.stage_crumb_labels(),
+        spaces: if controller.has_spaces() {
+            controller.spaces.get()
+        } else {
+            Vec::new()
+        },
         pane_ordinal,
-        grid: controller.grid_size(),
-        key_bar_visible: controller.key_bar_visible.get(),
         immersive: controller.fullscreen.get(),
         link: controller.link.get(),
     })
@@ -413,12 +418,44 @@ pub fn run_terminal_command(command: TerminalCommand) -> bool {
                 actions.open_rename_tab_dialog(tab.tab_id, &tab.label);
             }
         }
-        TerminalCommand::ToggleKeyBar => {
-            let visible = &controller.key_bar_visible;
-            visible.set(!visible.get_untracked());
-        }
+        TerminalCommand::ToggleKeyBar => actions.toggle_key_bar(),
         TerminalCommand::ToggleImmersive => actions.toggle_fullscreen(),
     }
+    true
+}
+
+/// `false` when no terminal is mounted.
+pub fn switch_space(id: &str) -> bool {
+    let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) else {
+        return false;
+    };
+    let controller = Arc::clone(&actions.controller);
+    let id = id.to_string();
+    spawn_local(async move {
+        if controller.is_pane_gone() {
+            controller.revive_in_space(id).await;
+        } else {
+            controller.adopt_space(id).await;
+        }
+    });
+    true
+}
+
+/// `false` when no terminal is mounted.
+pub fn open_create_space_dialog() -> bool {
+    let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) else {
+        return false;
+    };
+    actions.open_create_space_dialog();
+    true
+}
+
+/// `false` when no terminal is mounted.
+pub fn open_rename_space_dialog(id: &str, label: &str) -> bool {
+    let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) else {
+        return false;
+    };
+    actions.open_rename_space_dialog(id, label);
     true
 }
 
@@ -592,6 +629,7 @@ impl Component for TerminalScreen {
             actions,
             live: None,
             rail,
+            more_keys: RwSignal::new(false),
             holding,
             adopted: adopted_live,
             stage: StageSeam::default(),
@@ -902,9 +940,9 @@ impl Component for TerminalScreen {
             let schedule = controller.reconnect.get();
             let mut column_children = Vec::new();
             if read_only && !empty_stage {
-                column_children.push(inflexible(read_only_band()));
+                column_children.push(inflexible(read_only_band(&colors)));
             }
-            if let Some(band) = workbench_link_band(link, schedule) {
+            if let Some(band) = workbench_link_band(link, schedule, &colors) {
                 column_children.push(inflexible(band));
             }
             column_children.push(flexible(
@@ -993,13 +1031,22 @@ impl Component for TerminalScreen {
                     let spec = BarSpec {
                         toggled_on: controller.key_bar_visible.get(),
                         available: !pane_gone,
-                        lap: STAGE_FOOT + home,
+                        lap: home,
                     };
+                    let answers = (!read_only && !pane_gone)
+                        .then(|| attention_host::on_screen_agent(&state.actions))
+                        .flatten()
+                        .map(|agent| Answers {
+                            attention: Arc::clone(&state.actions.attention),
+                            agent,
+                        });
                     EitherOf3::A(workbench_key_bar::<TerminalState>(
                         spec,
                         controller.fn_row_visible,
+                        state.more_keys,
                         &session.input,
                         &state.rail,
+                        answers,
                         fullscreen.then(|| Rc::new(toggle_fullscreen) as ExitPress<TerminalState>),
                     ))
                 } else if tablet {
@@ -1659,6 +1706,12 @@ impl Actions {
         });
     }
 
+    /// Shows or hides the key bar: the one path every menu and command takes.
+    fn toggle_key_bar(&self) {
+        let visible = &self.controller.key_bar_visible;
+        visible.set(!visible.get_untracked());
+    }
+
     fn open_terminal_menu(&self) {
         let controller = &self.controller;
         let (fullscreen, key_bar) = (
@@ -1676,10 +1729,7 @@ impl Actions {
             {
                 Some(TerminalMenuChoice::Rename) => actions.open_rename_dialog(),
                 Some(TerminalMenuChoice::Immersive) => actions.toggle_fullscreen(),
-                Some(TerminalMenuChoice::KeyBar) => {
-                    let visible = &actions.controller.key_bar_visible;
-                    visible.set(!visible.get_untracked());
-                }
+                Some(TerminalMenuChoice::KeyBar) => actions.toggle_key_bar(),
                 Some(TerminalMenuChoice::Detach) => actions.detach(),
                 None => {}
             },
@@ -1755,6 +1805,9 @@ impl Actions {
                     return;
                 }
                 nav.pop();
+                if let Some(host) = crate::stage_host::stage_host() {
+                    host.note_detached();
+                }
                 app_toasts().show(DETACHED_TOAST);
             } else {
                 detaching.set(false);
