@@ -1,7 +1,5 @@
-//! The workbench navigator: `model` is the framework-free picture it draws, `source` the
-//! frame-scoped data that feeds it.
+//! The frame-scoped sessions data: `source` feeds the sidebar and the stage, `model` is its
+//! framework-free summary.
 
 pub mod model;
-pub mod rows;
 pub mod source;
-pub mod view;

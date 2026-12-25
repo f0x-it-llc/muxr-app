@@ -29,7 +29,7 @@ use muxr::features::terminal::presentation::pages::{debug_controller, debug_live
 use muxr::responsive::{Responsive, SizeClass, WidthBand};
 use muxr::routes::app_nav;
 use muxr::workbench::presentation::workbench_prefs_handle;
-use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
+use muxr::workbench::shell::{SIDEBAR_LABEL, STRIP_LABEL, WorkbenchUi};
 use muxr::workbench::state::stage_metrics;
 use muxr::{AppState, MuxrApp};
 
@@ -267,7 +267,7 @@ fn the_map_lays_out_beside_the_strip_alone_whatever_the_rail_memory() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
-    assert!(h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL));
+    assert!(h.shown(STRIP_LABEL) && !h.shown(SIDEBAR_LABEL));
     assert!(h.stage_is_tablet(), "the map keeps the whole stage");
 
     h.resize(CROSSING, WindowInsets::default());
@@ -281,7 +281,7 @@ fn the_show_navigator_button_on_settings_brings_the_column_out_over_the_strip() 
     let mut h = Harness::on_sessions(Size::new(1194.0, 834.0));
     h.push("/settings/app");
     h.pump_for(Duration::from_millis(400));
-    assert!(h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL));
+    assert!(h.shown(STRIP_LABEL) && !h.shown(SIDEBAR_LABEL));
     let button = || {
         h.root
             .semantics()
@@ -291,13 +291,13 @@ fn the_show_navigator_button_on_settings_brings_the_column_out_over_the_strip() 
             .and_then(|(_, node)| node.bounds())
     };
     let bounds = button().expect("the Show navigator button");
-    assert!(bounds.x0 < 56.0 + 272.0, "the list starts beside the strip");
+    assert!(bounds.x0 < 56.0 + 248.0, "the list starts beside the strip");
 
     let at = Point::new((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
     h.root.event(&mut h.state, &pointer(PointerPhase::Down, at));
     h.root.event(&mut h.state, &pointer(PointerPhase::Up, at));
     h.pump_for(Duration::from_millis(500));
-    assert!(h.shown(NAVIGATOR_LABEL), "the navigator came out");
+    assert!(h.shown(SIDEBAR_LABEL), "the sidebar came out");
 }
 
 #[test]
@@ -316,7 +316,7 @@ fn a_portrait_window_with_the_rail_open_keeps_the_frame_and_the_map_without_a_na
         "the frame stays mounted: {:?}",
         h.labels()
     );
-    assert!(!h.shown(NAVIGATOR_LABEL), "the map has no navigator column");
+    assert!(!h.shown(SIDEBAR_LABEL), "the map has no sidebar column");
     assert!(h.stage_is_tablet(), "784 pt of stage reads as a tablet");
 
     rails(RailState::Hidden, RailState::Strip);
@@ -363,7 +363,7 @@ fn a_rail_toggle_across_the_line_swaps_no_arrangement_and_leaves_a_live_terminal
     assert!(h.stage_is_tablet());
     rails(RailState::Expanded, RailState::Hidden);
     h.pump_for(Duration::from_millis(200));
-    assert!(h.stage_is_tablet(), "the page below ignores the navigator");
+    assert!(h.stage_is_tablet(), "the page below ignores the sidebar");
     assert_eq!(app_nav().outer_generation_for_tests(), outer);
 }
 
@@ -382,7 +382,7 @@ fn the_stage_starts_below_the_top_trailing_corner() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
-    let stage_x = 56.0 + 272.0;
+    let stage_x = 56.0 + 248.0;
     let flush = h.stage_top(stage_x);
 
     h.resize(LANDSCAPE_WIDE, corner(0.0, 30.0));
@@ -459,7 +459,7 @@ fn the_rail_button_opens_the_drawer_and_a_scrim_tap_closes_it_over_a_live_termin
         ui.overlay_open.get_untracked(),
         "the button opens the drawer"
     );
-    assert!(h.shown(NAVIGATOR_LABEL), "{:?}", h.labels());
+    assert!(h.shown(SIDEBAR_LABEL), "{:?}", h.labels());
 
     let pane = Point::new(600.0, 500.0);
     h.root
@@ -629,7 +629,7 @@ fn give_host_vitals() {
     connection.server_info.set(Some(info));
 }
 
-/// Opens `route` on a 572 pt stage (a 900 pt window with the navigator expanded), which reads as
+/// Opens `route` on a 572 pt stage (a 900 pt window with the sidebar expanded), which reads as
 /// a phone by its own size, and returns the harness with Pro and host vitals in place.
 fn narrow_stage_at(route: &str) -> Harness {
     let mut h = Harness::on_sessions(CROSSING);

@@ -1,13 +1,13 @@
 //! The tablet sidebar mounted headless: its rows, notice and actions from plain mock data, then
-//! over the frame's shared poller beside a live `/sessions` page.
+//! over the frame's shared poller, beside a live `/sessions` page and inside the workbench frame.
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use frust::{AnyView, Component, GetUntracked, SizedBox, any, provide_context, row};
+use frust::{AnyView, Component, GetUntracked, Set, SizedBox, Update, any, provide_context, row};
 use frust_core::accesskit::Role;
 use frust_core::{PointerButton, RenderRoot};
 use frust_text::TextContext;
@@ -19,26 +19,41 @@ use muxr::failure::AppFailure;
 use muxr::features::attention::di::{PanePreview, WaitingAgent, WaitingElsewhere};
 use muxr::features::monitor::di::VitalsSummary;
 use muxr::features::sessions::data::repositories::MockSessionsRepository;
-use muxr::features::sessions::di::{SharedSessionsRepository, shell_sessions_holders};
+use muxr::features::sessions::data::repositories::mock_sessions_repository::{
+    SEEDED_DEV_ID, SEEDED_HERDR_ID, SEEDED_PEACH_ID, SEEDED_TMUX_ID,
+};
+use muxr::features::sessions::di::{
+    SharedSessionsRepository, ShellSessionsHolders, is_shared_sessions, join_shell_sessions,
+    shell_sessions_holders,
+};
 use muxr::features::sessions::domain::entities::{
     CreateSessionParams, LayoutSummary, RenameRequest, Session, SessionAgent, SessionBackend,
     SessionClient, SessionStatus, ThirdMetric,
 };
 use muxr::features::sessions::domain::repositories::SessionsRepository;
 use muxr::features::settings::di::SharedPreferencesRepository;
-use muxr::features::settings::domain::entities::{AppearancePrefs, PollPrefs, Preferences};
+use muxr::features::settings::domain::entities::{
+    AppearancePrefs, PollPrefs, Preferences, RailMemory, RailState, WorkbenchPrefs,
+};
 use muxr::features::settings::domain::repositories::PreferencesRepository;
+use muxr::features::terminal::domain::feed::LinkStatus;
+use muxr::features::terminal::presentation::pages::{
+    debug_controller, mounted_controllers_for_tests,
+};
 use muxr::routes::app_nav;
 use muxr::workbench::navigator::source::NavigatorSource;
+use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
 use muxr::workbench::sidebar::model::{SidebarInputs, SidebarModel};
-use muxr::workbench::sidebar::view::{SidebarActions, live_actions, live_model, sidebar};
+use muxr::workbench::sidebar::view::{
+    LOADING, SidebarActions, live_actions, live_model, sidebar, sidebar_pending,
+};
 use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    frame_sized, long_press, metrics_at, node_by_label, node_center_by_label, node_labels,
-    node_values, pointer, pump_frames, reprovide_metrics, serial, set_workbench, settle_sized,
-    setup, tap,
+    RecScene, frame_sized, long_press, metrics_at, node_by_label, node_center_by_label,
+    node_centers_by_label, node_centers_by_value, node_labels, node_values, pointer, pump_frames,
+    reprovide_metrics, reveal_navigator, serial, set_workbench, settle_sized, setup, tap,
 };
 
 const WINDOW_SIZE: Size = Size::new(1194.0, 834.0);
@@ -426,7 +441,29 @@ fn a_critical_host_notices_and_its_action_opens_the_monitor() {
 
 struct CountingSessions {
     lists: AtomicU32,
+    agent_fetches: Mutex<Vec<String>>,
     inner: MockSessionsRepository,
+    /// While set, a list call waits for `release` before it replies.
+    held: AtomicBool,
+    waiting: AtomicU32,
+    release: tokio::sync::Notify,
+}
+
+impl CountingSessions {
+    fn new(held: bool) -> Arc<CountingSessions> {
+        Arc::new(CountingSessions {
+            lists: AtomicU32::new(0),
+            agent_fetches: Mutex::new(Vec::new()),
+            inner: MockSessionsRepository::seeded(),
+            held: AtomicBool::new(held),
+            waiting: AtomicU32::new(0),
+            release: tokio::sync::Notify::new(),
+        })
+    }
+
+    fn lists(&self) -> u32 {
+        self.lists.load(Ordering::SeqCst)
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), clean_signals::async_trait)]
@@ -434,6 +471,14 @@ struct CountingSessions {
 impl SessionsRepository for CountingSessions {
     async fn list_sessions(&self) -> Result<Vec<Session>, AppFailure> {
         self.lists.fetch_add(1, Ordering::SeqCst);
+        if self.held.load(Ordering::SeqCst) {
+            let reply = self.release.notified();
+            tokio::pin!(reply);
+            reply.as_mut().enable();
+            self.waiting.fetch_add(1, Ordering::SeqCst);
+            reply.await;
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+        }
         self.inner.list_sessions().await
     }
 
@@ -450,6 +495,10 @@ impl SessionsRepository for CountingSessions {
     }
 
     async fn list_agents(&self, session_id: String) -> Result<Vec<SessionAgent>, AppFailure> {
+        self.agent_fetches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(session_id.clone());
         self.inner.list_agents(session_id).await
     }
 
@@ -458,7 +507,9 @@ impl SessionsRepository for CountingSessions {
     }
 }
 
-struct FastPoll;
+struct FastPoll {
+    workbench: bool,
+}
 
 #[cfg_attr(not(target_arch = "wasm32"), clean_signals::async_trait)]
 #[cfg_attr(target_arch = "wasm32", clean_signals::async_trait(?Send))]
@@ -466,7 +517,7 @@ impl PreferencesRepository for FastPoll {
     async fn load_preferences(&self) -> Result<Preferences, AppFailure> {
         let mut prefs = Preferences::defaults();
         prefs.poll.layout_refresh_secs = 1;
-        prefs.workbench.enabled = false;
+        prefs.workbench.enabled = self.workbench;
         Ok(prefs)
     }
 
@@ -503,24 +554,12 @@ impl Live {
         let mut root = RenderRoot::new();
         root.set_theme(Box::new(frust_glyph::baseline()));
         let state = MuxrApp.init();
-        let repo = Arc::new(CountingSessions {
-            lists: AtomicU32::new(0),
-            inner: MockSessionsRepository::seeded(),
-        });
+        let repo = CountingSessions::new(false);
         provide_context(Arc::clone(&repo) as SharedSessionsRepository);
-        provide_context(Arc::new(FastPoll) as SharedPreferencesRepository);
+        provide_context(Arc::new(FastPoll { workbench: false }) as SharedPreferencesRepository);
         reprovide_metrics(metrics_at(WINDOW_SIZE.width, WINDOW_SIZE.height));
         set_workbench(false);
-        expect_connection_controller().connect(ConnectTarget {
-            host: "mock.example".to_string(),
-            port: 7777,
-            trust_mode: TrustMode::System,
-            label: "Mock rig".to_string(),
-            offer_credential: false,
-            token: zeroize::Zeroizing::new(String::new()),
-            remember: false,
-            fingerprint: None,
-        });
+        expect_connection_controller().connect(mock_target());
         app_nav().push("/sessions");
         let builds = Cell::new(0_u32);
         let logic = move |state: &mut AppState| {
@@ -618,4 +657,653 @@ fn the_sidebar_and_a_sessions_page_share_one_poll_and_a_row_attaches() {
         node_by_label(&h.root, "dev").and_then(|node| node.is_selected()) == Some(true)
     });
     source.dispose();
+}
+
+#[test]
+fn before_a_server_is_known_the_column_reads_loading_over_its_settings_row() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut root: RenderRoot<State, AnyView<State>> = RenderRoot::new();
+    root.set_theme(Box::new(frust_glyph::baseline()));
+    let mut h = Mounted {
+        root,
+        logic: Box::new(|_| any(sidebar_pending(&recording()))),
+        state: State::default(),
+        tcx: TextContext::new(),
+    };
+    h.frame();
+
+    assert!(h.shows("SESSIONS") && h.shows(LOADING));
+    assert_eq!(h.tap("Settings"), ["settings"]);
+}
+
+const LANDSCAPE: Size = WINDOW_SIZE;
+const SERVER_ROW: &str = "mock.example, connected. Switch server";
+const ATTACH: &str = "\u{2192} attach";
+const DEV: &str = "dev";
+/// One poll period is one second here, so this window holds three or four ticks of one poller.
+const POLL_WINDOW: Duration = Duration::from_millis(3_500);
+const ONE_POLLER: std::ops::RangeInclusive<u32> = 2..=4;
+const TERMINAL_LOAD: Duration = Duration::from_millis(500);
+
+fn mock_target() -> ConnectTarget {
+    ConnectTarget {
+        host: "mock.example".to_string(),
+        port: 7777,
+        trust_mode: TrustMode::System,
+        label: "Mock rig".to_string(),
+        offer_credential: false,
+        token: zeroize::Zeroizing::new(String::new()),
+        remember: false,
+        fingerprint: None,
+    }
+}
+
+fn spend_cold_start() {
+    static SPENT: OnceLock<()> = OnceLock::new();
+    SPENT.get_or_init(|| {
+        let mut throwaway = MuxrApp.init();
+        let _ = MuxrApp.build(&mut throwaway);
+    });
+}
+
+/// The whole app on a landscape tablet.
+struct App {
+    root: RenderRoot<AppState, AnyView<AppState>>,
+    logic: LiveLogic,
+    state: AppState,
+    tcx: TextContext,
+    repo: Arc<CountingSessions>,
+}
+
+impl App {
+    fn on_sessions(workbench: bool) -> App {
+        App::mount(workbench, false)
+    }
+
+    /// Mounted with the first list reply withheld, so the page's first load is in flight.
+    fn first_load_in_flight(workbench: bool) -> App {
+        let mut h = App::boot(workbench, false, true);
+        h.pump_until("the first load waiting", |h| {
+            h.repo.waiting.load(Ordering::SeqCst) > 0
+        });
+        h
+    }
+
+    /// `landed`: the connection and the route are set before the first frame, so the frame and
+    /// the `/sessions` page mount in one build, as an unlock lands.
+    fn mount(workbench: bool, landed: bool) -> App {
+        let mut h = App::boot(workbench, landed, false);
+        h.pump_until("the first load", |h| {
+            h.repo.lists() >= 1 && h.dev_row_shown(workbench)
+        });
+        h
+    }
+
+    fn boot(workbench: bool, landed: bool, held: bool) -> App {
+        spend_cold_start();
+        reprovide_metrics(metrics_at(LANDSCAPE.width, LANDSCAPE.height));
+        let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
+        root.set_theme(Box::new(frust_glyph::baseline()));
+        let state = MuxrApp.init();
+        let repo = CountingSessions::new(held);
+        provide_context(Arc::clone(&repo) as SharedSessionsRepository);
+        provide_context(Arc::new(FastPoll { workbench }) as SharedPreferencesRepository);
+        reprovide_metrics(metrics_at(LANDSCAPE.width, LANDSCAPE.height));
+        let mut h = App {
+            root,
+            logic: Box::new(|state: &mut AppState| AnyView::new(MuxrApp.build(state))),
+            state,
+            tcx: TextContext::new(),
+            repo,
+        };
+        set_workbench(workbench);
+        if !landed {
+            h.frame();
+        }
+        expect_connection_controller().connect(mock_target());
+        app_nav().push("/sessions");
+        h.settle();
+        if workbench {
+            h.reveal_sidebar();
+        }
+        h
+    }
+
+    /// The map shows the strip alone: the sidebar comes out on the reveal request.
+    fn reveal_sidebar(&mut self) {
+        reveal_navigator();
+        self.pump_until("the sidebar revealed", |_| {
+            WorkbenchUi::ensure().rail_revealed.get_untracked()
+        });
+        self.settle();
+    }
+
+    /// The sidebar's row for `name`: the one in the column beside the strip.
+    fn row(&self, name: &str) -> Option<Point> {
+        node_centers_by_label(&self.root, name)
+            .into_iter()
+            .find(|at| at.x > 56.0 && at.x < 304.0)
+    }
+
+    /// The dev row as this mode shows it: the sidebar's with the workbench on (the stage then
+    /// shows the map), the page's without.
+    fn dev_row_shown(&self, workbench: bool) -> bool {
+        if workbench {
+            self.row(DEV).is_some()
+        } else {
+            !node_centers_by_value(&self.root, DEV).is_empty()
+        }
+    }
+
+    fn has_label(&self, label: &str) -> bool {
+        node_labels(&self.root).iter().any(|shown| shown == label)
+    }
+
+    fn selected(&self, name: &str) -> bool {
+        node_by_label(&self.root, name).and_then(|node| node.is_selected()) == Some(true)
+    }
+
+    fn frame(&mut self) -> RecScene {
+        frame_sized(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            LANDSCAPE,
+        )
+    }
+
+    fn settle(&mut self) -> RecScene {
+        settle_sized(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            LANDSCAPE,
+        )
+    }
+
+    fn pump(&mut self) {
+        pump_frames(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            1,
+        );
+    }
+
+    fn pump_until(&mut self, what: &str, done: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done(self) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            self.pump();
+        }
+    }
+
+    fn pump_for(&mut self, span: Duration) {
+        let until = Instant::now() + span;
+        while Instant::now() < until {
+            self.pump();
+        }
+    }
+
+    /// List calls made while frames are pumped for [`POLL_WINDOW`].
+    fn lists_over_window(&mut self) -> u32 {
+        let before = self.repo.lists();
+        self.pump_for(POLL_WINDOW);
+        self.repo.lists() - before
+    }
+
+    fn tap_at(&mut self, at: Option<Point>, what: &str) {
+        let at = at
+            .unwrap_or_else(|| panic!("nothing to tap for {what}: {:?}", node_labels(&self.root)));
+        tap(&mut self.root, &mut self.state, at);
+        self.settle();
+    }
+
+    /// The real attach path: the sidebar's row attaches at once; without the workbench the row
+    /// is selected and the detail header's Attach follows.
+    fn attach_dev(&mut self) {
+        let row = if NavigatorSource::current().is_some() {
+            self.row(DEV)
+        } else {
+            node_centers_by_value(&self.root, DEV).first().copied()
+        };
+        self.tap_at(row, "the dev row");
+        if app_nav().on_sessions() {
+            self.pump_until("the detail's attach", |h| {
+                !node_centers_by_label(&h.root, ATTACH).is_empty()
+            });
+            let attach = node_centers_by_label(&self.root, ATTACH).first().copied();
+            self.tap_at(attach, ATTACH);
+        }
+        assert!(!app_nav().on_sessions(), "Attach pushed the terminal");
+        // The terminal reads the session list once as it loads; a window measured after that
+        // read counts only the list poll.
+        self.pump_for(TERMINAL_LOAD);
+    }
+
+    /// Attached, with the terminal's view of the session published to the frame's source.
+    fn attach_dev_and_follow(&mut self) -> std::rc::Rc<NavigatorSource> {
+        self.attach_dev();
+        let source = NavigatorSource::current().expect("the frame owns a source");
+        self.pump_until("the attached session", |_| {
+            source.attached.get_untracked().is_some()
+        });
+        self.pump_until("the selected row", |h| h.selected(DEV));
+        source
+    }
+}
+
+#[test]
+fn with_the_workbench_on_one_list_poll_runs_on_sessions_and_keeps_running_under_the_terminal() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(true);
+    assert!(
+        NavigatorSource::current().is_some(),
+        "the frame owns a source"
+    );
+    assert!(
+        h.has_label("Zoom in"),
+        "/sessions shows the map, which joins the frame's poll"
+    );
+
+    let on_sessions = h.lists_over_window();
+    assert!(
+        ONE_POLLER.contains(&on_sessions),
+        "one poller while /sessions joins the frame's: {on_sessions}"
+    );
+
+    h.attach_dev();
+    let under_terminal = h.lists_over_window();
+    assert!(
+        ONE_POLLER.contains(&under_terminal),
+        "the frame's poll keeps the sidebar fresh, alone: {under_terminal}"
+    );
+}
+
+#[test]
+fn with_the_workbench_off_the_page_polls_alone_and_pauses_under_the_terminal() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(false);
+    assert!(NavigatorSource::current().is_none(), "no frame, no source");
+    assert!(
+        join_shell_sessions().is_none(),
+        "nothing for a page to join"
+    );
+
+    let on_sessions = h.lists_over_window();
+    assert!(
+        ONE_POLLER.contains(&on_sessions),
+        "the page's own poller: {on_sessions}"
+    );
+
+    h.attach_dev();
+    assert_eq!(h.lists_over_window(), 0, "covered, the page's poll pauses");
+}
+
+#[test]
+fn switching_the_workbench_on_over_a_mounted_page_polls_through_that_page() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(false);
+
+    set_workbench(true);
+    h.settle();
+    assert!(NavigatorSource::current().is_some());
+    let lists = h.lists_over_window();
+    assert!(
+        ONE_POLLER.contains(&lists),
+        "the frame adopts the page's poller instead of starting one: {lists}"
+    );
+
+    set_workbench(false);
+    h.settle();
+    assert!(NavigatorSource::current().is_none());
+    let lists = h.lists_over_window();
+    assert!(ONE_POLLER.contains(&lists), "the page polls on: {lists}");
+}
+
+#[test]
+fn switching_the_workbench_off_leaves_the_page_a_live_poller() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(true);
+
+    set_workbench(false);
+    h.settle();
+    assert!(NavigatorSource::current().is_none());
+    let lists = h.lists_over_window();
+    assert!(
+        ONE_POLLER.contains(&lists),
+        "the page keeps the frame's controller and its one poll: {lists}"
+    );
+}
+
+/// Switching the workbench on over a mounted `/sessions`: the frame enters and polls through the
+/// page's own controller, then that page unmounts under it (the stage re-mounts inside the frame).
+/// The frame must take the list over without a gap.
+#[test]
+fn the_page_that_lent_its_poller_leaving_hands_the_list_to_the_frame() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(false);
+    let row = node_centers_by_value(&h.root, DEV).first().copied();
+    h.tap_at(row, "the dev row");
+    assert_eq!(
+        shell_sessions_holders(),
+        Some(ShellSessionsHolders {
+            frame_started: false,
+            frame_holds: false,
+            pages: 1,
+        }),
+        "the page polls its own controller"
+    );
+    let before = h.lists_over_window();
+    assert!(
+        ONE_POLLER.contains(&before),
+        "the page's own poller: {before}"
+    );
+
+    set_workbench(true);
+    h.settle();
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    let controller = source.sessions().controller;
+    assert!(
+        is_shared_sessions(&controller),
+        "the frame polls a live shared controller, not the page's disposed one"
+    );
+    assert_eq!(
+        shell_sessions_holders(),
+        Some(ShellSessionsHolders {
+            frame_started: true,
+            frame_holds: true,
+            pages: 1,
+        }),
+        "the frame took the poller over and the re-mounted page joined it"
+    );
+    assert!(
+        controller.loaded.get_untracked() && controller.selected.get_untracked().is_some(),
+        "the list and the selection carried over from the page's controller"
+    );
+
+    let polls = controller.polls_taken();
+    let after = h.lists_over_window();
+    assert!(
+        ONE_POLLER.contains(&after),
+        "the same cadence after the page left, from one poller: {after}"
+    );
+    assert!(
+        controller.polls_taken() > polls,
+        "the frame's controller is the one polling"
+    );
+}
+
+/// The reverse: the frame leaves while the page sharing its poller stays, and the page polls on.
+#[test]
+fn the_frame_leaving_while_the_page_stays_leaves_the_page_polling() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(false);
+    set_workbench(true);
+    h.settle();
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    let controller = source.sessions().controller;
+    let before = h.lists_over_window();
+    assert!(
+        ONE_POLLER.contains(&before),
+        "one poller while the frame holds the list: {before}"
+    );
+
+    set_workbench(false);
+    h.settle();
+    assert!(NavigatorSource::current().is_none(), "the frame left");
+    assert_eq!(
+        shell_sessions_holders(),
+        Some(ShellSessionsHolders {
+            frame_started: true,
+            frame_holds: false,
+            pages: 1,
+        }),
+        "the page alone holds the poller the frame started"
+    );
+    assert!(is_shared_sessions(&controller), "the same controller");
+    let polls = controller.polls_taken();
+    let after = h.lists_over_window();
+    assert!(
+        ONE_POLLER.contains(&after),
+        "the page polls on, alone: {after}"
+    );
+    assert!(
+        controller.polls_taken() > polls,
+        "and it is that controller"
+    );
+}
+
+#[test]
+fn a_page_that_mounted_first_leaving_for_the_frame_mid_load_drops_its_reply() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::first_load_in_flight(false);
+    set_workbench(true);
+    h.settle();
+    h.reveal_sidebar();
+    assert!(
+        NavigatorSource::current().is_some(),
+        "the frame took over from the page"
+    );
+
+    h.repo.held.store(false, Ordering::SeqCst);
+    h.repo.release.notify_waiters();
+    h.pump_until("the reply landing", |h| {
+        h.repo.waiting.load(Ordering::SeqCst) == 0
+    });
+    h.pump_until("the frame's list", |h| h.dev_row_shown(true));
+}
+
+#[test]
+fn the_frame_mounts_the_sidebar_and_a_row_attaches_selects_and_fetches_its_agents() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::mount(true, true);
+    assert!(h.has_label(SIDEBAR_LABEL) && h.has_label(SERVER_ROW));
+    assert!(!h.selected(DEV), "nothing is attached");
+
+    let source = h.attach_dev_and_follow();
+
+    assert!(debug_controller().is_some(), "the terminal mounted");
+    assert_eq!(
+        source
+            .sessions()
+            .controller
+            .selected
+            .get_untracked()
+            .as_deref(),
+        Some(SEEDED_DEV_ID),
+        "the attached session is the selection"
+    );
+    let fetched = h
+        .repo
+        .agent_fetches
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    assert!(
+        fetched
+            .iter()
+            .all(|id| id == SEEDED_DEV_ID || id == SEEDED_HERDR_ID),
+        "only the attached session and a blocking one are fetched: {fetched:?}"
+    );
+
+    let first = debug_controller().expect("the terminal");
+    let row = h.row(DEV);
+    h.tap_at(row, "the attached row");
+    h.pump_for(TERMINAL_LOAD);
+    assert!(
+        Arc::ptr_eq(&first, &debug_controller().expect("still mounted")),
+        "the session on the stage is not attached again"
+    );
+
+    app_nav().go("/sessions");
+    h.settle();
+    let source = NavigatorSource::current().expect("the frame owns a source");
+    h.pump_until("the view to be withdrawn", |_| {
+        source.attached.get_untracked().is_none()
+    });
+}
+
+/// Attaching a second session from the sidebar while a terminal is mounted must leave exactly one
+/// publisher: the first terminal rebuilding on its own signals may not take the view back.
+#[test]
+fn attaching_a_second_session_leaves_one_terminal_publishing_the_attached_view() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(true);
+    let source = h.attach_dev_and_follow();
+    let first = debug_controller().expect("the first terminal");
+
+    let row = h.row("jumping-peach");
+    h.tap_at(row, "the saved row");
+    h.pump_for(TERMINAL_LOAD);
+    let second = debug_controller().expect("the second terminal");
+    assert!(
+        !Arc::ptr_eq(&first, &second),
+        "a second session, a second controller"
+    );
+
+    let attached_id = || source.attached.get_untracked().map(|view| view.session_id);
+    assert_eq!(attached_id().as_deref(), Some(SEEDED_PEACH_ID));
+    for round in 0..12 {
+        second.lines.update(|_| {});
+        for _ in 0..4 {
+            h.pump();
+        }
+        assert_eq!(
+            attached_id().as_deref(),
+            Some(SEEDED_PEACH_ID),
+            "round {round}: the attached view stays the second session's"
+        );
+    }
+
+    let leaves = app_nav()
+        .inner_stack_for_tests()
+        .iter()
+        .filter(|l| l.starts_with("/terminal"))
+        .count();
+    assert_eq!(leaves, 1, "the workbench stage holds one terminal leaf");
+    assert_eq!(mounted_controllers_for_tests().len(), 1);
+}
+
+#[test]
+fn a_long_press_on_a_row_opens_the_inspector_on_that_session() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(true);
+    let at = h.row("ops").expect("the ops row");
+
+    long_press(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, at);
+    h.settle();
+
+    let ui = WorkbenchUi::ensure();
+    assert_eq!(
+        ui.inspected.get_untracked().as_deref(),
+        Some(SEEDED_TMUX_ID)
+    );
+    assert!(ui.inspector_open.get_untracked());
+    assert!(app_nav().on_sessions(), "and attaches nothing");
+}
+
+#[test]
+fn a_gone_pane_brings_the_folded_sidebar_out() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(true);
+    h.attach_dev_and_follow();
+    let prefs = muxr::workbench::presentation::workbench_prefs_handle();
+    prefs.publish(WorkbenchPrefs {
+        rail: RailMemory::new(RailState::Strip, RailState::Strip),
+        ..prefs.get_untracked()
+    });
+    h.settle();
+    assert!(
+        !h.has_label(SIDEBAR_LABEL),
+        "folded: {:?}",
+        node_labels(&h.root)
+    );
+
+    let controller = debug_controller().expect("the terminal");
+    controller.enter_live();
+    h.settle();
+    controller.link.set(Some(LinkStatus::PaneGone));
+
+    h.pump_until("the reveal", |_| {
+        WorkbenchUi::ensure().rail_revealed.get_untracked()
+    });
+    h.settle();
+    assert!(h.has_label(SIDEBAR_LABEL) && h.row(DEV).is_some());
+}
+
+#[test]
+fn a_read_only_credential_leaves_the_frame_no_new_session_row() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(true);
+    assert!(h.has_label("New session"));
+
+    expect_connection_controller().server_info.update(|info| {
+        if let Some(info) = info {
+            info.is_read_only = true;
+        }
+    });
+    h.settle();
+
+    assert!(!h.has_label("New session"), "{:?}", node_labels(&h.root));
+    assert!(h.row(DEV).is_some());
+}
+
+#[test]
+fn a_community_theme_sidebar_rows_paint_no_fill_at_rest() {
+    let _g = serial();
+    let _ambient = setup();
+    provide_context(muxr::ui::themes::theme_for(
+        "dracula",
+        frust_glyph::baseline(),
+    ));
+    let mut h = App::on_sessions(true);
+    let scene = h.settle();
+    let rows: Vec<frust_core::accesskit::Rect> = h
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Button)
+        .filter(|(_, node)| matches!(node.label(), Some("dev" | "herdr")))
+        .filter_map(|(_, node)| node.bounds())
+        .collect();
+    assert!(rows.len() >= 2, "session rows are on screen: {rows:?}");
+    let covers = |origin: Point, size: Size, row: &frust_core::accesskit::Rect| {
+        origin.x < row.x1
+            && origin.x + size.width > row.x0
+            && origin.y < row.y1
+            && origin.y + size.height > row.y0
+            && size.width >= row.width() - 1.0
+            && size.height <= row.height() + 1.0
+    };
+    for row in &rows {
+        assert!(
+            !scene.fills.iter().any(|(o, s, _)| covers(*o, *s, row)),
+            "a square fill under {row:?}"
+        );
+        assert!(
+            !scene
+                .rounded_fills
+                .iter()
+                .any(|(o, s, _, _)| covers(*o, *s, row)),
+            "a rounded fill under {row:?}"
+        );
+    }
 }

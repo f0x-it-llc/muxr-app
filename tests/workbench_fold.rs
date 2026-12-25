@@ -59,7 +59,7 @@ use muxr::ui::topbar::BACK_LABEL;
 use muxr::workbench::mode::{self, StageMode};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
-use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
+use muxr::workbench::shell::{SIDEBAR_LABEL, STRIP_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -377,7 +377,7 @@ impl Harness {
         node_values(&self.root).iter().any(|v| v == value)
     }
 
-    /// The frame's own marker is the strip: the navigator column joins it only in session mode.
+    /// The frame's own marker is the strip: the sidebar column joins it only in session mode.
     fn workbench_mounted(&self) -> bool {
         self.shown(STRIP_LABEL)
     }
@@ -1270,7 +1270,7 @@ fn a_new_connection_after_a_disconnect_lands_on_sessions_whatever_the_class() {
 
 /// Full band in portrait, whose rail is hidden by default.
 const LARGE_PORTRAIT: Size = Size::new(1024.0, 1366.0);
-/// Tablet-class and under the 840 band: the navigator is a drawer.
+/// Tablet-class and under the 840 band: the sidebar is a drawer.
 const NARROW: Size = Size::new(700.0, 900.0);
 const EMPTY_TITLE: &str = "No tab open";
 const EMPTY_LINE: &str = "Select a tab to open it.";
@@ -1348,7 +1348,7 @@ fn a_connect_on_the_workbench_lands_on_the_empty_stage_beside_its_navigator() {
     let _ambient = setup();
     let mut h = Harness::connected_from_connect(TABLET);
     assert_empty_stage(&h, "after the connect");
-    assert!(h.shown(NAVIGATOR_LABEL), "the navigator is laid out");
+    assert!(h.shown(SIDEBAR_LABEL), "the sidebar is laid out");
 
     h.tap_label("dev");
     h.await_terminal();
@@ -1398,7 +1398,7 @@ fn an_unlock_on_the_workbench_lands_on_the_empty_stage_beside_its_navigator() {
     h.pump_until("the stage", |h| h.reads(EMPTY_TITLE));
     h.pump_for(Duration::from_millis(300));
     assert_empty_stage(&h, "after the unlock");
-    assert!(h.shown(NAVIGATOR_LABEL), "the navigator is laid out");
+    assert!(h.shown(SIDEBAR_LABEL), "the sidebar is laid out");
 }
 
 #[test]
@@ -1410,14 +1410,14 @@ fn the_empty_stage_opens_the_navigator_over_any_remembered_rail_until_it_is_fold
     let before = remembered();
     assert_eq!(before.portrait, RailState::Hidden, "the default");
     assert_empty_stage(&h, "portrait");
-    assert!(h.shown(NAVIGATOR_LABEL), "over a hidden rail");
+    assert!(h.shown(SIDEBAR_LABEL), "over a hidden rail");
     assert_eq!(remembered(), before, "nothing is written");
 
     toggle_navigator_chord(&mut h);
-    assert!(!h.shown(NAVIGATOR_LABEL) && h.shown(STRIP_LABEL), "folded");
+    assert!(!h.shown(SIDEBAR_LABEL) && h.shown(STRIP_LABEL), "folded");
     assert_eq!(remembered().portrait, RailState::Strip);
     toggle_navigator_chord(&mut h);
-    assert!(h.shown(NAVIGATOR_LABEL), "and back");
+    assert!(h.shown(SIDEBAR_LABEL), "and back");
 }
 
 fn toggle_navigator_chord(h: &mut Harness) {
@@ -1442,7 +1442,7 @@ fn the_collapsed_band_keeps_its_drawer_closed_on_the_empty_stage() {
     let _ambient = setup();
     let h = Harness::connected_from_connect(NARROW);
     assert_empty_stage(&h, "the collapsed band");
-    assert!(!h.shown(NAVIGATOR_LABEL), "the drawer opens on request");
+    assert!(!h.shown(SIDEBAR_LABEL), "the drawer opens on request");
 }
 
 #[test]
@@ -1478,7 +1478,7 @@ fn sessions_with_nothing_attached_opens_the_empty_stage_and_map_the_map() {
     assert_eq!(paths(), [SESSIONS_ROUTE], "the map");
     h.tap_label("Sessions");
     assert_empty_stage(&h, "from the map");
-    assert!(h.shown(NAVIGATOR_LABEL));
+    assert!(h.shown(SIDEBAR_LABEL));
     h.tap_label("Sessions");
     assert_empty_stage(&h, "a second tap stays");
 }
@@ -1738,9 +1738,7 @@ fn a_navigator_revealed_in_one_mode_is_taken_back_in_another() {
     h.settle();
     support::reveal_navigator();
     let ui = WorkbenchUi::ensure();
-    h.pump_until("the navigator revealed", |_| {
-        ui.rail_revealed.get_untracked()
-    });
+    h.pump_until("the sidebar revealed", |_| ui.rail_revealed.get_untracked());
 
     mode::go(&app_nav(), StageMode::Map, true, None);
     h.settle();

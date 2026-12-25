@@ -1,6 +1,6 @@
 //! The tablet workbench: a persistent rail beside a stage. `mode` and `state` are framework-free,
 //! `shell` is the frame `shell_page` mounts, and `stage` holds the session's tab bar and status
-//! line; the other modules feed the navigator column, the switcher and the map.
+//! line; the other modules feed the sidebar, the switcher and the map.
 
 pub mod commands;
 pub mod icons;

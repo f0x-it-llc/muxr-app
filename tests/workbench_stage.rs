@@ -46,7 +46,7 @@ use muxr::routes::{SESSIONS_ROUTE, SETTINGS_ROUTE, app_nav};
 use muxr::ui::palette::{Palette, active_theme};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
-use muxr::workbench::shell::{NAVIGATOR_LABEL, STRIP_LABEL, WorkbenchUi};
+use muxr::workbench::shell::{SIDEBAR_LABEL, STRIP_LABEL, WorkbenchUi};
 use muxr::workbench::sidebar::view::live_model;
 use muxr::{AppState, MuxrApp};
 use peniko::{Brush, Color};
@@ -370,7 +370,7 @@ fn plus_opens_the_new_tab_dialog() {
 
 const SEARCH: &str = "Go to session, tab or pane";
 const ACTIONS: &str = "Session and pane actions";
-const SIDEBAR_SHOWN_STAGE_X: f64 = 56.0 + 272.0;
+const SIDEBAR_SHOWN_STAGE_X: f64 = 56.0 + 248.0;
 const STRIP_STAGE_X: f64 = 56.0;
 const PANE_ROWS: [&str; 6] = [
     "Split right",
@@ -475,7 +475,7 @@ fn the_bar_carries_its_controls_with_the_sidebar_shown_and_hidden() {
     );
 
     h.tap_label("Show sidebar");
-    assert!(h.shown(NAVIGATOR_LABEL) && h.shown("Hide sidebar"));
+    assert!(h.shown(SIDEBAR_LABEL) && h.shown("Hide sidebar"));
     h.tap_label(SEARCH);
     assert!(WorkbenchUi::ensure().palette_open.get_untracked());
 }
@@ -838,10 +838,7 @@ fn immersive_hides_both_bars_and_the_rail() {
         !h.shown("Go to session, tab or pane") && !h.shown("RW"),
         "no bars"
     );
-    assert!(
-        !h.shown(STRIP_LABEL) && !h.shown(NAVIGATOR_LABEL),
-        "no rail"
-    );
+    assert!(!h.shown(STRIP_LABEL) && !h.shown(SIDEBAR_LABEL), "no rail");
 
     run_terminal_command(TerminalCommand::ToggleImmersive);
     h.settle();
@@ -870,11 +867,11 @@ fn the_columns_paint_through_the_insets_while_their_content_stays_inside_them() 
     };
     assert!(reaching(colors.surface, 0.0, 56.0), "the strip column");
     assert!(
-        reaching(colors.surface, 56.0, 56.0 + 272.0),
-        "the navigator column"
+        reaching(colors.surface, 56.0, 56.0 + 248.0),
+        "the sidebar column"
     );
     assert!(
-        reaching(colors.well, 56.0 + 272.0, TABLET.width),
+        reaching(colors.well, 56.0 + 248.0, TABLET.width),
         "the stage, through the bottom and trailing insets"
     );
 
@@ -1030,7 +1027,7 @@ fn the_page_is_laid_out_for_the_stage_between_the_bars() {
     let _ambient = setup();
     let mut h = Harness::attached(TABLET, plain());
     let seen = debug_page_metrics().expect("the page built");
-    assert_eq!(seen.size.width, TABLET.width - 56.0 - 272.0);
+    assert_eq!(seen.size.width, TABLET.width - 56.0 - 248.0);
     assert_eq!(
         seen.size.height,
         TABLET.height - 44.0 - 28.0,
@@ -1394,7 +1391,7 @@ fn a_gone_pane_on_a_stage_as_narrow_as_a_phone_offers_no_panes_button() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::attached(PHONE_SIZED_STAGE, plain());
-    assert!(h.shown(NAVIGATOR_LABEL));
+    assert!(h.shown(SIDEBAR_LABEL));
     let page = debug_page_metrics().expect("a page").size;
     assert!(page.width < 600.0, "the stage reads as a phone: {page:?}");
     let controller = go_live(&mut h);
@@ -1716,7 +1713,7 @@ fn muxr_dark_paints_the_designs_stage_tab_bar_and_navigator_fills() {
     });
     assert!(painted(hex(0x0c, 0x0f, 0x15), None), "the pane well");
     assert!(bar_painted, "the tab bar");
-    assert!(painted(hex(0x16, 0x1a, 0x23), None), "the navigator");
+    assert!(painted(hex(0x16, 0x1a, 0x23), None), "the sidebar");
     let palette = Palette::from_theme(&active_theme());
     assert_eq!(bytes(palette.well), hex(0x0c, 0x0f, 0x15));
     assert_eq!(bytes(palette.bar), hex(0x0d, 0x10, 0x16));
