@@ -32,12 +32,29 @@ use super::workbench_prefs::workbench_prefs;
 pub const CHECKING_PRO_TOAST: &str = "Checking Muxr Pro. Tap the theme again in a moment.";
 
 pub fn theme_page(overlays: NavigatorController<AppState>) -> impl View<AppState> {
-    component(ThemeRoute { overlays })
+    theme_page_at(overlays, None)
 }
 
-/// The route shows the workbench's terminal section scrolled to its themes, or the pushed page.
+/// `brightness` is the route's query value, naming the tab that opens.
+pub fn theme_page_at(
+    overlays: NavigatorController<AppState>,
+    brightness: Option<String>,
+) -> impl View<AppState> {
+    let brightness = match brightness.as_deref() {
+        Some(widgets::DARK_TAB) => Some(ThemeMode::Dark),
+        Some(widgets::LIGHT_TAB) => Some(ThemeMode::Light),
+        _ => None,
+    };
+    component(ThemeRoute {
+        overlays,
+        brightness,
+    })
+}
+
+/// The route shows the workbench's themes block, or the pushed page.
 struct ThemeRoute {
     overlays: NavigatorController<AppState>,
+    brightness: Option<ThemeMode>,
 }
 
 impl Component for ThemeRoute {
@@ -52,10 +69,12 @@ impl Component for ThemeRoute {
         {
             Either::Left(component(AppSettingsScreen::at_themes(
                 self.overlays.clone(),
+                self.brightness,
             )))
         } else {
             Either::Right(component(ThemeScreen {
                 overlays: self.overlays.clone(),
+                brightness: self.brightness,
             }))
         }
     }
@@ -63,6 +82,7 @@ impl Component for ThemeRoute {
 
 pub struct ThemeScreen {
     overlays: NavigatorController<AppState>,
+    brightness: Option<ThemeMode>,
 }
 
 /// What a tap on a theme outside the free set does, as the last build read the entitlement.
@@ -121,8 +141,8 @@ pub struct ThemeState {
     controller: Arc<AppSettingsController>,
     pro: Arc<ProController>,
     catalogue: Vec<ThemeInfo>,
-    /// Seeded from the installed theme at mount, then moved only by the tabs, so the rebuild a
-    /// theme install triggers keeps it.
+    /// Seeded from the route, else the installed theme, at mount, then moved only by the tabs, so
+    /// the rebuild a theme install triggers keeps it.
     tab: ThemeMode,
     access: Access,
 }
@@ -145,7 +165,9 @@ impl Component for ThemeScreen {
         spawn_local(async move { asking.resolve().await });
 
         let catalogue = themes::all();
-        let tab = installed_info(&catalogue, &controller.effective_theme_id()).mode;
+        let tab = self
+            .brightness
+            .unwrap_or_else(|| installed_info(&catalogue, &controller.effective_theme_id()).mode);
         ThemeState {
             overlays: self.overlays.clone(),
             controller,

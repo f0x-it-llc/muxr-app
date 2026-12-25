@@ -9,9 +9,7 @@ use frust::authoring::{
     LayoutCtx, PaintCtx, PaintScene, Point, SemanticsCtx, Size, View, Widget, build_child,
     rebuild_child, route_event_single, teardown_child,
 };
-use frust::icons::{
-    CHEVRON_RIGHT, CLOSE, FORMAT_SIZE, LOCK, NOTIFICATIONS, PALETTE, REFRESH, SETTINGS,
-};
+use frust::icons::{CHEVRON_RIGHT, CLOSE, FORMAT_SIZE, LOCK, NOTIFICATIONS, REFRESH, SETTINGS};
 use frust::{
     Align, Alignment, AnyView, Axis, ButtonStyle, CrossAxisAlignment, EdgeInsets, Either,
     FlexChild, FlexView, GestureDetector, IconSource, Padding, SizedBox, ViewSeq, any, button,
@@ -50,6 +48,7 @@ pub(super) const ROW_GAP: f64 = spacing::BASE;
 /// `.set-ic{width:28px;height:28px}`; the vector is sized above the mock's 12px to match weight.
 const MARK_BOX: f64 = 28.0;
 const MARK_ICON: f64 = spacing::LG;
+const SWATCH_DOT: f64 = spacing::BASE;
 /// `.set-value{margin-top:2px}`.
 pub(super) const ROW_LINE_GAP: f64 = spacing::MICRO;
 /// `.set-chev{font-size:13px}`.
@@ -248,6 +247,8 @@ pub(in super::super) fn group_label<S: 'static>(label: &str, colors: &Palette) -
 pub(super) enum RowMark {
     Vector(IconSource),
     Text(&'static str),
+    /// A theme's background with its accent in the middle.
+    Swatch(Color, Color),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -365,6 +366,35 @@ pub(super) fn switch_row<S: 'static>(
     )))
 }
 
+/// A row whose control, a stepper or a segmented control, sits under its name at the row's full
+/// width.
+pub(super) fn control_row<S: 'static>(
+    mark: RowMark,
+    label: &'static str,
+    sub: Option<&'static str>,
+    control: AnyView<S>,
+    colors: &Palette,
+) -> AnyView<S> // erasure: keep accumulator into Vec<AnyView>
+{
+    let theme = active_theme();
+    let name = text(label).style(inked(&theme.type_scale.label_large, colors.fg));
+    let sub = sub.map(|sub| text(sub).style(inked(&theme.type_scale.body_small, colors.fg_dim)));
+    let body = column::<S>()
+        .cross_axis(CrossAxisAlignment::Start)
+        .gap(ROW_LINE_GAP)
+        .child(name)
+        .children(sub);
+    let head =
+        centered_row(vec![inflexible(mark_tile(mark, colors)), flexible(1, body)]).gap(ROW_GAP);
+    any(stretch_column((
+        Padding(
+            EdgeInsets::symmetric(ROW_PAD_X, ROW_PAD_Y),
+            stretch_column((head, Align(Alignment::new(-1.0, 0.0), control))).gap(ROW_GAP),
+        ),
+        divider(colors.rule),
+    )))
+}
+
 pub(super) type TapAction<S> = Rc<dyn Fn(&mut S)>;
 
 /// A row whose trailing control is its own (a button, a chevron). `on_tap` makes the whole row
@@ -372,7 +402,7 @@ pub(super) type TapAction<S> = Rc<dyn Fn(&mut S)>;
 pub(super) fn action_row<S: 'static>(
     mark: RowMark,
     label: &'static str,
-    value: &'static str,
+    value: impl Into<String>,
     danger: bool,
     trailing: AnyView<S>,
     on_tap: Option<TapAction<S>>,
@@ -387,7 +417,7 @@ pub(super) fn action_row<S: 'static>(
     };
     let body = stretch_column((
         text(label).style(inked(&theme.type_scale.label_large, label_ink)),
-        text(value).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
+        text(value.into()).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
     ))
     .gap(ROW_LINE_GAP);
     let box_ = stretch_column((
@@ -451,14 +481,21 @@ pub(super) fn toned_mark_tile<S: 'static>(
     colors: &Palette,
 ) -> impl View<S> {
     let theme = active_theme();
+    let (fill, border) = match mark {
+        RowMark::Swatch(background, _) => (background, colors.rule),
+        _ => (colors.raised, Color::TRANSPARENT),
+    };
     let content = match mark {
-        RowMark::Vector(source) => Either::Left(icon(source).size(MARK_ICON).color(ink)),
-        RowMark::Text(glyph) => {
-            Either::Right(text(glyph).style(inked(&theme.type_scale.label_small, ink)))
-        }
+        RowMark::Vector(source) => any(icon(source).size(MARK_ICON).color(ink)),
+        RowMark::Text(glyph) => any(text(glyph).style(inked(&theme.type_scale.label_small, ink))),
+        RowMark::Swatch(_, accent) => any(container(SizedBox::<S>(None, None))
+            .fill(accent)
+            .radius(RADIUS_FULL)
+            .size_centered(SWATCH_DOT, SWATCH_DOT)),
     };
     container(content)
-        .fill(colors.raised)
+        .fill(fill)
+        .border(border, HAIRLINE)
         .radius(theme.shape.extra_small)
         .size_centered(MARK_BOX, MARK_BOX)
 }
@@ -474,12 +511,15 @@ fn trailing_slot<S: 'static>(action: RowAction, colors: &Palette) -> Option<impl
 pub(super) const MARK_TOKENS: RowMark = RowMark::Text("#");
 pub(super) const MARK_CREDENTIAL: RowMark = RowMark::Vector(LOCK);
 pub(super) const MARK_FORGET: RowMark = RowMark::Vector(CLOSE);
-pub(super) const MARK_THEME: RowMark = RowMark::Vector(PALETTE);
 pub(super) const MARK_FONT_FAMILY: RowMark = RowMark::Text("abc");
 /// Not the mock's literal `12`, which would go stale when the size changes.
 pub(super) const MARK_FONT_SIZE: RowMark = RowMark::Vector(FORMAT_SIZE);
 pub(super) const MARK_CURSOR: RowMark = RowMark::Text("\u{25ae}");
 pub(super) const MARK_REFRESH: RowMark = RowMark::Vector(REFRESH);
+pub(super) const MARK_BRIGHTNESS: RowMark = RowMark::Text("\u{25d0}");
+pub(super) const MARK_GAP: RowMark = RowMark::Text("\u{25eb}");
+pub(super) const MARK_INSET: RowMark = RowMark::Text("\u{25a3}");
+pub(super) const MARK_PLAN: RowMark = RowMark::Text("\u{25c6}");
 pub(super) const MARK_BELL: RowMark = RowMark::Vector(NOTIFICATIONS);
 pub(super) const MARK_TOUCH: RowMark = RowMark::Text("\u{25cf}");
 pub(super) const MARK_APP_SETTINGS: RowMark = RowMark::Vector(SETTINGS);
@@ -606,6 +646,10 @@ mod tests {
             MARK_VERSION,
             MARK_GETTING_STARTED,
             MARK_THEME_CREDITS,
+            MARK_BRIGHTNESS,
+            MARK_GAP,
+            MARK_INSET,
+            MARK_PLAN,
         ] {
             let RowMark::Text(glyph) = mark else {
                 continue;

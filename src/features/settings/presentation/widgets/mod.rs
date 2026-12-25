@@ -4,6 +4,8 @@
 
 mod appearance_detail;
 mod cards;
+// The inline font buttons have no caller left; the file they live in is edited separately.
+#[allow(dead_code)]
 mod font_picker;
 mod groups;
 mod identity;
@@ -18,19 +20,24 @@ mod theme_row;
 mod tokens;
 mod two_pane;
 
-pub(super) use appearance_detail::{TerminalDetail, TerminalLayout, terminal_rows};
-pub(super) use cards::{CardColumn, ServerCards, card_grid, server_tablet_scroller};
+pub(super) use appearance_detail::{
+    ThemesDetail, appearance_rows, brightness_key, counterpart, grid_columns, preview_block,
+    spacing_rows, terminal_rows, themes_rows,
+};
+pub(super) use cards::{ServerCards, section_card, server_tablet_scroller};
 pub(super) use font_picker::{
     FONT_META_BUILT_IN, FONT_META_DOWNLOADED, FontPicker, FontRow, font_picker_sheet,
 };
-pub use groups::{THEME_CREDITS_LABEL, THEME_LABEL};
+pub use groups::{
+    ABOUT_LINK, BEHAVIOUR_LINK, PRO_LINK, SERVERS_LINK, THEME_CREDITS_LABEL, THEME_LABEL,
+};
 pub(super) use groups::{
-    about_rows, app_settings_rows, appearance_rows, forget_server_row, poll_rows,
-    saved_credential_row, tokens_row,
+    about_rows, app_settings_rows, forget_server_row, saved_credential_row, section_links,
+    tokens_row,
 };
 pub(super) use identity::identity_card;
 pub(super) use misc::{DISCONNECT_COPY, DISCONNECT_LABEL, disconnect_button, lock_button};
-pub(super) use pickers::{Picker, PickerKind, picker_sheet};
+pub(super) use pickers::PickerKind;
 pub(super) use pro::pro_rows;
 pub use pro::{PLAN_LABEL, PRO_GROUP_LABEL, PRO_TAG_LABEL};
 pub(super) use rows::{
@@ -53,4 +60,5 @@ pub(super) use tokens::{
     TOKENS_PAD_X, copy_token_name, open_create_token_dialog, secret_reveal_sheet, token_menu,
     tokens_card, tokens_detail, tokens_phone_page,
 };
-pub(super) use two_pane::{Pane, Section, header_row, two_pane};
+pub(in crate::features::settings) use two_pane::Section;
+pub(super) use two_pane::{Pane, header_row, two_pane};
