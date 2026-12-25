@@ -29,7 +29,7 @@ use crate::ui::recency::age_label;
 use crate::ui::spacing;
 
 use super::navigator::source::NavigatorSource;
-use super::shell::WorkbenchUi;
+use super::shell::{WorkbenchUi, is_current_source};
 
 pub const SESSION_INFO_LABEL: &str = "Session info";
 pub const LAYOUT_HEADING: &str = "LAYOUT \u{b7} TAP A PANE TO OPEN IT";
@@ -262,7 +262,7 @@ fn choose(ui: WorkbenchUi) -> bool {
 fn body(env: &InfoEnv, id: &str) -> AnyView<AppState> {
     let gone = || any(SizedBox::<AppState>(Some(BODY_WIDTH), Some(0.0)));
     // The page can be built once more while its frame is being torn down.
-    if !NavigatorSource::current().is_some_and(|current| Rc::ptr_eq(&current, &env.source)) {
+    if !is_current_source(&env.source) {
         return gone();
     }
     let ShellSessions {
