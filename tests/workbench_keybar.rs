@@ -1,42 +1,61 @@
-//! The workbench key bar under a terminal grid: what a press does to the soft keyboard, and who
-//! wins a drag, the nub or the row's scroller.
+//! The workbench key bar under a terminal grid: its two pages and answer keys, what a press does
+//! to the soft keyboard, and who wins a drag, the nub or the row's scroller.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use frust::authoring::{
-    Brush, Color, EditingState, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, PaintScene,
+    Brush, Color, EditingState, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, PaintScene, Role,
 };
 use frust::{
-    AnyView, Axis, Component, FlexView, Get, RwSignal, View, any, component, flexible, inflexible,
-    provide_context,
+    AnyView, Axis, Component, FlexView, Get, RwSignal, Update, View, any, component, flexible,
+    inflexible, provide_context,
 };
 use frust_core::{PointerPhase, RenderRoot};
 use frust_text::TextContext;
 use kurbo::{BezPath, Point, Rect, Shape, Size};
 
+use muxr::agents::AgentStatus;
+use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
+use muxr::features::attention::di::expect_attention_controller;
+use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_HERDR_ID;
+use muxr::features::sessions::di::expect_mock_sessions_repository;
+use muxr::features::sessions::domain::entities::SessionAgent;
 use muxr::features::terminal::data::feeds::demo_feed::DemoFeed;
+use muxr::features::terminal::data::repositories::mock_terminal_repository::{
+    clear_pane_text_for_tests, clear_verb_log_for_tests, refuse_pane_writes_for_tests,
+    verb_log_for_tests,
+};
 use muxr::features::terminal::domain::feed::TerminalFeed;
 use muxr::features::terminal::presentation::keybar::tablet_key_bar;
 use muxr::features::terminal::presentation::keyrail::KeyRail;
+use muxr::features::terminal::presentation::pages::debug_controller;
 use muxr::features::terminal::presentation::term::{
     InputSeam, LatchState, Modifier, SharedEmulator, SharedFeed, TerminalEmulator, TerminalPalette,
     terminal_grid,
 };
 use muxr::features::terminal::presentation::workbench_keybar::{BarSpec, workbench_key_bar};
 use muxr::responsive::WidthBand;
+use muxr::routes::app_nav;
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
 use muxr::ui::palette::Palette;
+use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    drag, frame_at_sized, ime_bottom_inset, ms, node_center_by_label, pointer, serial, setup, tap,
+    drag, frame_at_sized, frame_sized, ime_bottom_inset, metrics_at, ms, node_center_by_label,
+    node_labels, node_values, pointer, pump_frames, reprovide_metrics, serial, set_workbench,
+    settle_sized, setup, tap,
 };
 
 /// Wide enough that the whole row is on screen.
 const WIDE: Size = Size::new(1194.0, 720.0);
 /// Narrow enough that the row has somewhere to scroll.
-const NARROW: Size = Size::new(520.0, 720.0);
+const NARROW: Size = Size::new(360.0, 720.0);
+/// The narrowest supported tablet, portrait.
+const SMALLEST: Size = Size::new(600.0, 960.0);
 const IN_GRID: Point = Point::new(120.0, 120.0);
 const KEYBOARD: f64 = 300.0;
 
@@ -45,6 +64,7 @@ struct Stage {
     emulator: SharedEmulator,
     rail: KeyRail,
     fn_row: RwSignal<bool>,
+    more: RwSignal<bool>,
     tablet: bool,
 }
 
@@ -55,6 +75,7 @@ impl Component for Stage {
 
     fn build(&self, _state: &mut Self::State) -> impl View<Self::State> {
         let _ = self.fn_row.get();
+        let _ = self.more.get();
         let grid = terminal_grid(
             Rc::clone(&self.emulator),
             0,
@@ -78,8 +99,10 @@ impl Component for Stage {
             any(workbench_key_bar::<Self::State>(
                 spec,
                 self.fn_row,
+                self.more,
                 &self.seam,
                 &self.rail,
+                None,
                 None,
             ))
         };
@@ -114,6 +137,7 @@ impl Mounted {
         let emulator: SharedEmulator = Rc::new(RefCell::new(TerminalEmulator::with_defaults()));
         let rail = KeyRail::new();
         let fn_row = RwSignal::new(false);
+        let more = RwSignal::new(false);
         let screen_seam = seam.clone();
         let logic: Logic = Box::new(move |_: &mut ()| {
             any(component(Stage {
@@ -121,6 +145,7 @@ impl Mounted {
                 emulator: Rc::clone(&emulator),
                 rail: rail.clone(),
                 fn_row,
+                more,
                 tablet,
             }))
         });
@@ -419,6 +444,9 @@ fn a_key_that_sends_or_latches_is_felt_once_on_both_bars() {
                 "{key}, tablet {tablet}"
             );
         }
+        if !tablet {
+            mounted.tap_key("More keys");
+        }
         use_recording_feedback_for_tests();
         mounted.tap_key("Function keys");
         assert_eq!(
@@ -430,4 +458,464 @@ fn a_key_that_sends_or_latches_is_felt_once_on_both_bars() {
         mounted.hardware("q");
         assert_eq!(recorded_feedback_for_tests(), [], "tablet {tablet}");
     }
+}
+
+/// The labels of the row's keys, leading edge first; the nub reads as its group. The row is found
+/// by the key it opens with, so a whole screen around it reads the same.
+fn row_keys<State: 'static>(root: &RenderRoot<State, AnyView<State>>) -> Vec<String> {
+    let nodes = root.semantics().nodes;
+    let line = nodes
+        .iter()
+        .find(|(_, node)| matches!(node.label(), Some("Escape" | "Back to main keys")))
+        .and_then(|(_, node)| node.bounds())
+        .map(|bounds| (bounds.y0 + bounds.y1) / 2.0)
+        .expect("the row's opening key");
+    let mut keys: Vec<(f64, String)> = nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let label = node.label()?.to_string();
+            let bounds = node.bounds()?;
+            let button = node.role() == Role::Button && !NUB_KEYS.contains(&label.as_str());
+            let on_the_line = bounds.y0 <= line && line <= bounds.y1;
+            ((label == NUB || button) && on_the_line).then_some((bounds.x0, label))
+        })
+        .collect();
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    keys.into_iter().map(|(_, label)| label).collect()
+}
+
+fn key_bounds<State: 'static>(root: &RenderRoot<State, AnyView<State>>, label: &str) -> Rect {
+    let bounds = root
+        .semantics()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some(label))
+        .and_then(|(_, node)| node.bounds())
+        .unwrap_or_else(|| panic!("no key labelled {label:?}"));
+    Rect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1)
+}
+
+const NUB: &str = "Arrow and paging keys";
+const NUB_KEYS: [&str; 9] = [
+    "Up arrow",
+    "Down arrow",
+    "Left arrow",
+    "Right arrow",
+    "Home",
+    "Page up",
+    "Page down",
+    "End",
+    "Delete",
+];
+const MAIN_KEYS: [&str; 8] = [
+    "Escape",
+    "Control",
+    "Alt",
+    "Tab",
+    NUB,
+    "Control C, stop",
+    "Paste",
+    "More keys",
+];
+const SECOND_KEYS: [&str; 10] = [
+    "Back to main keys",
+    "Control D, exit",
+    "Control R, history",
+    "Control L, clear",
+    "Control Z, background",
+    "Control A, line start",
+    "Control E, line end",
+    "Control W, delete word",
+    "Shift",
+    "Function keys",
+];
+
+fn with_hide(keys: &[&str]) -> Vec<String> {
+    keys.iter()
+        .chain(&["Hide keyboard"])
+        .map(|key| key.to_string())
+        .collect()
+}
+
+#[test]
+fn the_main_row_holds_its_keys_in_order_and_more_swaps_in_the_second_page() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new(WIDE, KEYBOARD);
+    assert_eq!(row_keys(&mounted.root), with_hide(&MAIN_KEYS));
+
+    mounted.tap_key("More keys");
+    assert!(mounted.drain().is_empty());
+    assert_eq!(row_keys(&mounted.root), with_hide(&SECOND_KEYS));
+
+    mounted.tap_key("Back to main keys");
+    assert!(mounted.drain().is_empty());
+    assert_eq!(row_keys(&mounted.root), with_hide(&MAIN_KEYS));
+}
+
+#[test]
+fn every_key_sends_its_bytes_and_the_second_page_stays() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new(WIDE, 0.0);
+    for (key, bytes) in [("Escape", 0x1b), ("Tab", 0x09), ("Control C, stop", 0x03)] {
+        mounted.tap_key(key);
+        assert_eq!(mounted.drain(), [bytes], "{key}");
+    }
+
+    mounted.tap_key("More keys");
+    for (key, bytes) in SECOND_KEYS[1..8]
+        .iter()
+        .zip([0x04, 0x12, 0x0c, 0x1a, 0x01, 0x05, 0x17])
+    {
+        mounted.tap_key(key);
+        assert_eq!(mounted.drain(), [bytes], "{key}");
+    }
+    assert!(row_keys(&mounted.root).contains(&"Back to main keys".to_string()));
+
+    mounted.tap_key("Shift");
+    assert!(mounted.seam.latch().shift);
+    mounted.tap_key("Back to main keys");
+    mounted.tap_key("Tab");
+    assert_eq!(mounted.drain(), b"\x1b[Z", "the latched Shift takes Tab");
+}
+
+#[test]
+fn fn_on_the_second_page_swaps_the_shortcuts_for_the_function_row() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new(WIDE, 0.0);
+    mounted.tap_key("More keys");
+    mounted.tap_key("Function keys");
+    let keys = row_keys(&mounted.root);
+    assert!(!keys.contains(&"Control D, exit".to_string()), "{keys:?}");
+    for n in 1..=12 {
+        assert!(keys.contains(&format!("F{n}")), "F{n} in {keys:?}");
+    }
+    mounted.tap_key("F1");
+    assert_eq!(mounted.drain(), b"\x1bOP");
+    mounted.tap_key("Function keys");
+    assert_eq!(row_keys(&mounted.root)[1], "Control D, exit");
+}
+
+#[test]
+fn neither_page_scrolls_on_the_smallest_tablet() {
+    let _serial = serial();
+    let _owner = setup();
+    for keyboard in [0.0, KEYBOARD] {
+        let mut mounted = Mounted::new(SMALLEST, keyboard);
+        mounted.tap_key("Control");
+        mounted.tap_key("Alt");
+        for page in ["More keys", "Back to main keys"] {
+            let keys = row_keys(&mounted.root);
+            // What the row itself has: the band's padding and the pinned key taken off.
+            let end = if keyboard > 0.0 {
+                key_bounds(&mounted.root, "Hide keyboard").x0
+            } else {
+                SMALLEST.width - 10.0
+            };
+            for key in keys.iter().filter(|key| *key != "Hide keyboard") {
+                let bounds = key_bounds(&mounted.root, key);
+                assert!(bounds.x0 >= 10.0 && bounds.x1 <= end, "{key}: {bounds:?}");
+            }
+            mounted.tap_key(page);
+        }
+    }
+}
+
+#[test]
+fn turning_the_page_leaves_the_keyboard_as_it_was() {
+    let _serial = serial();
+    let _owner = setup();
+    for (keyboard, asked) in [(0.0, false), (KEYBOARD, true)] {
+        let mut mounted = Mounted::new(WIDE, keyboard);
+        if asked {
+            mounted.tap_at(IN_GRID);
+        }
+        for key in ["More keys", "Back to main keys"] {
+            mounted.tap_key(key);
+            assert_eq!(mounted.asks_for_keyboard(), asked, "{key}");
+        }
+    }
+}
+
+#[test]
+fn every_press_is_felt_once() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut mounted = Mounted::new(WIDE, KEYBOARD);
+    let second = [
+        "Control D, exit",
+        "Shift",
+        "Function keys",
+        "F1",
+        "Back to main keys",
+    ];
+    for key in ["Escape", "Alt", "Tab", "Control C, stop", "More keys"]
+        .into_iter()
+        .chain(second)
+        .chain(["Hide keyboard"])
+    {
+        use_recording_feedback_for_tests();
+        mounted.tap_key(key);
+        assert_eq!(
+            recorded_feedback_for_tests(),
+            [frust::HapticFeedback::Selection],
+            "{key}"
+        );
+    }
+}
+
+type AppLogic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
+
+const DEADLINE: Duration = Duration::from_secs(5);
+const HERDR: &str = "herdr:herdr";
+
+/// The whole app on a tablet with the workbench on, attached to the mock herdr session, whose
+/// pane 40 of tab 3 is the one in front.
+struct App {
+    root: RenderRoot<AppState, AnyView<AppState>>,
+    logic: AppLogic,
+    state: AppState,
+    tcx: TextContext,
+    size: Size,
+}
+
+impl App {
+    fn attached(size: Size) -> Self {
+        static SPENT: OnceLock<()> = OnceLock::new();
+        SPENT.get_or_init(|| {
+            let mut throwaway = MuxrApp.init();
+            let _ = MuxrApp.build(&mut throwaway);
+        });
+        refuse_pane_writes_for_tests(false);
+        clear_pane_text_for_tests();
+        reprovide_metrics(metrics_at(size.width, size.height));
+        let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
+        root.set_theme(Box::new(frust_glyph::baseline()));
+        let state = MuxrApp.init();
+        expect_mock_sessions_repository().seed_agents_for_tests(SEEDED_HERDR_ID, None);
+        reprovide_metrics(metrics_at(size.width, size.height));
+        let mut app = App {
+            root,
+            logic: Box::new(|state: &mut AppState| AnyView::new(MuxrApp.build(state))),
+            state,
+            tcx: TextContext::new(),
+            size,
+        };
+        set_workbench(true);
+        app.frame();
+        expect_connection_controller().connect(ConnectTarget {
+            host: "mock.example".to_string(),
+            port: 7777,
+            trust_mode: TrustMode::System,
+            label: "Mock rig".to_string(),
+            offer_credential: false,
+            token: zeroize::Zeroizing::new(String::new()),
+            remember: false,
+            fingerprint: None,
+        });
+        app_nav().push(&format!("/terminal?session={HERDR}"));
+        app.settle();
+        app.pump_until("the seeded workspace", |app| {
+            node_values(&app.root)
+                .iter()
+                .any(|value| value == "ed@devbox: ~")
+        });
+        debug_controller().expect("mounted").enter_live();
+        app.settle();
+        app.pump_until("the key bar", |app| app.shown("Escape"));
+        clear_verb_log_for_tests();
+        app
+    }
+
+    fn frame(&mut self) {
+        frame_sized(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            self.size,
+        );
+    }
+
+    fn settle(&mut self) {
+        settle_sized(
+            &mut self.root,
+            &mut self.logic,
+            &mut self.state,
+            &mut self.tcx,
+            self.size,
+        );
+    }
+
+    fn pump_until(&mut self, what: &str, done: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + DEADLINE;
+        while !done(self) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}: {:?}",
+                node_labels(&self.root)
+            );
+            pump_frames(
+                &mut self.root,
+                &mut self.logic,
+                &mut self.state,
+                &mut self.tcx,
+                1,
+            );
+        }
+    }
+
+    fn shown(&self, label: &str) -> bool {
+        node_labels(&self.root).iter().any(|l| l == label)
+    }
+
+    fn tap_label(&mut self, label: &str) {
+        let at = node_center_by_label(&self.root, label)
+            .unwrap_or_else(|| panic!("no {label:?} in {:?}", node_labels(&self.root)));
+        tap(&mut self.root, &mut self.state, at);
+        self.settle();
+    }
+}
+
+/// The agent of the pane in front waits.
+fn blocked(seq: u64) -> SessionAgent {
+    SessionAgent {
+        pane_id: 40,
+        tab_position: Some(3),
+        space_id: None,
+        space_name: None,
+        tab_name: "tab3".to_string(),
+        kind: "codex".to_string(),
+        name: None,
+        display_kind: None,
+        status: AgentStatus::Blocked,
+        title: None,
+        summary: None,
+        change_seq: seq,
+        state_since_unix_s: None,
+    }
+}
+
+fn inject(rows: Vec<SessionAgent>) {
+    expect_attention_controller().inject_for_tests(HERDR, rows);
+}
+
+fn writes() -> Vec<String> {
+    verb_log_for_tests()
+        .into_iter()
+        .filter(|entry| entry.starts_with("write_to_pane"))
+        .collect()
+}
+
+const ANSWERS: [&str; 4] = ["Send 1", "Send 2", "Send 3", "Send esc"];
+const TABLET: Size = Size::new(1194.0, 834.0);
+
+#[test]
+fn a_waiting_agent_leads_the_row_with_its_replies_until_it_stops_waiting() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut app = App::attached(TABLET);
+    assert!(!app.shown("Send 1"));
+
+    inject(vec![blocked(9)]);
+    app.pump_until("the answer keys", |app| app.shown("Send 1"));
+    let keys = row_keys(&app.root);
+    let first = keys.iter().position(|key| key == "Send 1").expect("shown");
+    let lead: Vec<&str> = keys[first..].iter().map(String::as_str).take(5).collect();
+    assert_eq!(lead, [&ANSWERS[..], &["Escape"]].concat());
+    inject(Vec::new());
+    app.pump_until("the keys gone", |app| !app.shown("Send 1"));
+    assert!(app.shown("Escape"));
+    assert!(writes().is_empty());
+}
+
+#[test]
+fn an_answer_key_sends_its_byte_to_the_pane_and_is_confirmed_once() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut app = App::attached(TABLET);
+    inject(vec![blocked(9)]);
+    app.pump_until("the answer keys", |app| app.shown("Send 2"));
+
+    use_recording_feedback_for_tests();
+    app.tap_label("Send 2");
+    assert_eq!(
+        recorded_feedback_for_tests(),
+        [frust::HapticFeedback::Light]
+    );
+    app.pump_until("the write", |_| !writes().is_empty());
+    assert_eq!(writes(), ["write_to_pane:herdr:herdr:40:false:32"]);
+    app.pump_until("the keys gone", |app| !app.shown("Send 2"));
+}
+
+#[test]
+fn a_read_only_connection_shows_no_answer_keys() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut app = App::attached(TABLET);
+    inject(vec![blocked(9)]);
+    app.pump_until("the answer keys", |app| app.shown("Send 1"));
+
+    expect_connection_controller().server_info.update(|info| {
+        if let Some(info) = info {
+            info.is_read_only = true;
+        }
+    });
+    app.pump_until("the keys gone", |app| !app.shown("Send 1"));
+    for key in ANSWERS {
+        assert!(!app.shown(key), "{key}");
+    }
+}
+
+#[test]
+fn paste_moves_to_the_second_page_when_the_answer_keys_crowd_it_out() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut app = App::attached(SMALLEST);
+    assert!(app.shown("Paste"), "the plain row has room");
+
+    inject(vec![blocked(9)]);
+    app.pump_until("the answer keys", |app| app.shown("Send 1"));
+    assert!(!app.shown("Paste"), "{:?}", row_keys(&app.root));
+    app.tap_label("More keys");
+    assert!(app.shown("Paste"));
+    assert!(!app.shown("Send 1"), "the answers lead the main row only");
+}
+
+#[test]
+fn an_answer_that_takes_its_key_away_leaves_the_keyboard_up() {
+    let _serial = serial();
+    let _owner = setup();
+    provide_context(ime_bottom_inset(KEYBOARD));
+    let mut app = App::attached(TABLET);
+    inject(vec![blocked(9)]);
+    app.pump_until("the answer keys", |app| app.shown("Send 1"));
+    let grid = app.root.semantics();
+    let (_, node) = grid
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Terminal)
+        .expect("the grid");
+    let bounds = node.bounds().expect("laid out");
+    let at = Point::new(bounds.x0 + 40.0, bounds.y0 + 40.0);
+    tap(&mut app.root, &mut app.state, at);
+    app.settle();
+    let asks = |app: &App| {
+        app.root
+            .ime_state()
+            .is_some_and(|ime| ime.active && !ime.suppress_soft_keyboard)
+    };
+    assert!(asks(&app), "the grid raised the keyboard");
+
+    app.tap_label("Send 1");
+    app.pump_until("the keys gone", |app| !app.shown("Send 1"));
+    app.settle();
+    assert!(asks(&app), "the keyboard is still asked for");
+
+    app.tap_label("Tab");
+    inject(vec![blocked(11)]);
+    app.pump_until("the keys back", |app| app.shown("Send 1"));
+    assert!(asks(&app), "a row that grew ahead of the pressed key");
 }

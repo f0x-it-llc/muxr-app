@@ -1327,7 +1327,7 @@ fn assert_empty_stage(h: &Harness, context: &str) {
     assert!(!h.reads(PANES_BUTTON), "{context}");
     assert!(!h.has_grid(), "{context}: no grid");
     assert!(debug_live_probe().is_none(), "{context}: no stream");
-    for bar in ["Escape", "Function keys", "Hide key bar", "Go to anything"] {
+    for bar in ["Escape", "More keys", "Hide key bar", "Go to anything"] {
         assert!(!h.reads(bar), "{context}: no {bar}");
     }
     assert_eq!(
