@@ -31,6 +31,7 @@ pub enum CommandId {
     Map,
     Monitor,
     Settings,
+    Shortcuts,
     NewTab,
     SplitRight,
     SplitDown,
@@ -191,6 +192,13 @@ pub static COMMANDS: &[Command] = &[
     command!(CommandId::Map, "Overview", "Mod+Shift+M", Navigate, always),
     command!(CommandId::Monitor, "Monitor", "Mod+Alt+M", Navigate, always),
     command!(CommandId::Settings, "Settings", "Mod+,", Navigate, always),
+    command!(
+        CommandId::Shortcuts,
+        "Keyboard shortcuts",
+        "Mod+/",
+        Navigate,
+        always
+    ),
     command!(
         CommandId::SplitRight,
         "Split right",
@@ -366,6 +374,7 @@ impl Runner {
             CommandId::Map => self.go(StageMode::Map, &ctx),
             CommandId::Monitor => self.go(StageMode::Monitor, &ctx),
             CommandId::Settings => self.go(StageMode::Settings, &ctx),
+            CommandId::Shortcuts => self.ui.shortcuts_open.update(|open| *open = !*open),
             CommandId::NewTab => return run_terminal_command(TerminalCommand::NewTab),
             CommandId::SplitRight => return run_terminal_command(TerminalCommand::SplitRight),
             CommandId::SplitDown => return run_terminal_command(TerminalCommand::SplitDown),

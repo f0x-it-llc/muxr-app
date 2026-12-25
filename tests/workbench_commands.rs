@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
-use frust::{AnyView, Component, GetUntracked, Set, spawn_local};
+use frust::{AnyView, Chord, Component, GetUntracked, Set, spawn_local};
 use frust_core::RenderRoot;
 use frust_text::TextContext;
 use kurbo::{Point, Size};
@@ -21,12 +21,13 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
 };
 use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
 use muxr::routes::{BarTitle, MONITOR_ROUTE, SETTINGS_ROUTE, app_nav};
-use muxr::workbench::commands::{CommandId, command};
+use muxr::workbench::commands::{COMMANDS, CommandId, command};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
 use muxr::workbench::rail::EXIT_FOCUS_LABEL;
 use muxr::workbench::session_info::SESSION_INFO_LABEL;
 use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
+use muxr::workbench::shortcuts;
 use muxr::workbench::stage::tab_bar::SEARCH_LABEL;
 use muxr::{AppState, MuxrApp};
 
@@ -573,4 +574,68 @@ fn the_monitor_chord_raises_the_upgrade_sheet_without_pro() {
             .iter()
             .any(|page| page == MONITOR_ROUTE)
     );
+}
+
+fn times_listed(h: &Harness, label: &str) -> usize {
+    node_labels(&h.root).iter().filter(|l| *l == label).count()
+}
+
+#[test]
+fn the_shortcuts_chord_lists_every_bound_command_exactly_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    let bound: Vec<String> = COMMANDS
+        .iter()
+        .filter_map(|command| {
+            let chord = Chord::parse(command.chord?).expect("parses");
+            Some(format!("{}, {}", command.label, chord.display()))
+        })
+        .collect();
+    let slash = Chord::parse("Mod+/").expect("parses").display();
+    let own = format!("Keyboard shortcuts, {slash}");
+    assert!(bound.contains(&own), "{bound:?}");
+    assert_eq!(times_listed(&h, &own), 0);
+
+    h.press(character("/"), false, false);
+    h.pump_until("the sheet", |h| h.shown(&own));
+    for row in &bound {
+        assert_eq!(times_listed(&h, row), 1, "{row}");
+    }
+    let modifier = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        "\u{2318}"
+    } else {
+        "Ctrl"
+    };
+    let lead = format!("{modifier} belongs to Muxr. ctrl and alt go to the terminal.");
+    assert_eq!(shortcuts::lead_line(), lead);
+    assert!(node_values(&h.root).contains(&lead), "{lead}");
+
+    h.press(character("/"), false, false);
+    h.pump_until("the sheet to leave", |h| !h.shown(&own));
+    assert!(!WorkbenchUi::ensure().shortcuts_open.get_untracked());
+}
+
+#[test]
+fn the_shortcuts_sheet_opens_over_a_page_and_over_the_focus_view() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    let row = format!(
+        "Go to, {}",
+        Chord::parse("Mod+K").expect("parses").display()
+    );
+    let ui = WorkbenchUi::ensure();
+
+    h.press(character("m"), true, false);
+    assert!(app_nav().on_sessions());
+    h.press(character("/"), false, false);
+    h.pump_until("the sheet over Overview", |h| h.shown(&row));
+    h.press(character("/"), false, false);
+    h.pump_until("the sheet to leave", |h| !h.shown(&row));
+
+    h.press(character("|"), true, false);
+    h.press(character("/"), false, false);
+    h.pump_until("the sheet over Focus", |h| h.shown(&row));
+    assert!(ui.focused.get_untracked());
 }

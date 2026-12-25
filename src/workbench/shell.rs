@@ -29,8 +29,8 @@ use crate::features::monitor::di::{
 };
 use crate::features::servers::di::{ServersSwitcherController, expect_servers_controller};
 use crate::features::sessions::di::{
-    NavigatorActions, ShellSessions, all_agents_opener, close_info_sheet,
-    request_info_sheet_reopen, shell_sessions, take_info_sheet_reopen,
+    NavigatorActions, ShellSessions, close_info_sheet, request_info_sheet_reopen, shell_sessions,
+    take_info_sheet_reopen,
 };
 use crate::features::sessions::domain::entities::SessionClient;
 use crate::features::settings::di::expect_preferences_repository;
@@ -42,6 +42,7 @@ use crate::routes::{Nav, TERMINAL_SESSION_QUERY_KEY, app_nav, is_empty_stage, st
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::popover::show_popover;
 
+use super::agents::open_all_agents;
 use super::commands::{COMMANDS, CommandId, Group, Runner};
 use super::mode::{StageMode, mode_of};
 use super::navigator::source::NavigatorSource;
@@ -50,6 +51,7 @@ use super::rail::{
     self, OverlayEnv, animated_column, back_host, overlay_frame, rail_column, with_exit_row,
 };
 use super::session_info::{InfoAnchor, InfoEnv, InfoRequest, SessionInfoSync, session_info_host};
+use super::shortcuts::{ShortcutsSync, shortcuts_host};
 use super::sidebar::model::SidebarModel;
 use super::sidebar::view::{SidebarActions, live_actions, live_model, sidebar, sidebar_pending};
 use super::stage::{OpenAnchored, StageEnv, bars, server_label, session_chrome};
@@ -74,6 +76,8 @@ pub struct WorkbenchUi {
     /// another.
     pub reveal_navigator_requests: RwSignal<u64>,
     pane_gone_seen: RwSignal<bool>,
+    /// The keyboard shortcuts sheet is open, or wanted.
+    pub shortcuts_open: RwSignal<bool>,
     /// The sidebar's drawer is open over the stage.
     pub overlay_open: RwSignal<bool>,
     /// While a finger drags the overlay, how far out it is, `0.0..=1.0`.
@@ -130,6 +134,7 @@ impl WorkbenchUi {
             let ui = in_root_owner(|| WorkbenchUi {
                 palette_open: RwSignal::new(false),
                 session_info: RwSignal::new(None),
+                shortcuts_open: RwSignal::new(false),
                 session_clients: RwSignal::new(None),
                 reveal_navigator_requests: RwSignal::new(0),
                 pane_gone_seen: RwSignal::new(false),
@@ -451,9 +456,13 @@ fn needs_you_popover(
 ) -> OpenAnchored {
     let attention = expect_attention_controller();
     let actions = Rc::new(live_actions(nav, inner, source));
-    let (source, server) = (Rc::clone(source), server.to_string());
+    let (nav, source, server) = (nav.clone(), Rc::clone(source), server.to_string());
     Rc::new(move |state: &mut AppState, anchor: Rect| {
-        let show_all = all_agents_opener(&state.overlays);
+        let overlays = state.overlays.clone();
+        let show_all: Rc<dyn Fn()> = {
+            let (nav, source) = (nav.clone(), Rc::clone(&source));
+            Rc::new(move || open_all_agents(&overlays, anchor, &nav, &source))
+        };
         let (attention, actions, source, server) = (
             Arc::clone(&attention),
             Rc::clone(&actions),
@@ -475,9 +484,8 @@ fn needs_you_popover(
             );
             let (all, show_all) = (popover.clone(), show_all.clone());
             let body = needs_you_body(&items, working, &card, move |_: &mut AppState| {
-                if let Some(show_all) = show_all.clone() {
-                    all.close_then(move || show_all());
-                }
+                let show_all = Rc::clone(&show_all);
+                all.close_then(move || show_all());
             });
             scroll_view(body).shrink_wrap(true)
         });
@@ -716,7 +724,12 @@ pub(crate) fn workbench_page(
         .child(bind_commands(frame, &runner))
         .child(palette_host())
         .child(session_info_host())
+        .child(shortcuts_host())
         .child(component(sync))
+        .child(component(ShortcutsSync {
+            ui,
+            window_height: window.map(|window| window.size.height),
+        }))
         .child(component(SessionInfoSync { env: info, window }))
         .child(component(StageHostSync {
             docked: rails[index] == RailState::Shown,

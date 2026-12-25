@@ -567,16 +567,21 @@ pub fn live_actions(
         }),
         open_agent: Rc::new(move |_: &mut AppState, agent: &WaitingAgent| {
             let endpoint = agent_link.server_info.get_untracked();
-            if let Some(info) = endpoint {
-                note_session_opened(&info.endpoint, &agent.session_id);
-            }
-            open_waiting(&agent_nav, agent);
+            open_agent_pane(&agent_nav, endpoint.map(|info| info.endpoint), agent);
         }),
         switch_server: Rc::new(move |state: &mut AppState, endpoint: &str| {
             let gate = strip_gate(&state.overlays, &switch_nav);
             switcher.select_endpoint(endpoint.to_string(), &gate);
         }),
     }
+}
+
+/// Goes to an agent's pane and records the open of its session on `endpoint`.
+pub(crate) fn open_agent_pane(nav: &Nav, endpoint: Option<String>, agent: &WaitingAgent) {
+    if let Some(endpoint) = endpoint {
+        note_session_opened(&endpoint, &agent.session_id);
+    }
+    open_waiting(nav, agent);
 }
 
 /// The waiting pane: focused in place when its session is already attached, else opened.

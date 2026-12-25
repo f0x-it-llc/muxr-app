@@ -4,7 +4,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use frust::{Component, Owner, provide_context};
+use frust::authoring::text::{FontFamily, TextContext};
+use frust::authoring::{Color, PaintScene, Point, Size};
+use frust::{AnyView, Component, Owner, SizedBox, any, provide_context};
+use frust_core::RenderRoot;
+use frust_scene::GlyphRun;
+use kurbo::{Affine, BezPath, Rect};
+use peniko::Brush;
 
 use muxr::connection::expect_connection_controller;
 use muxr::features::sessions::data::repositories::MockSessionsRepository;
@@ -22,11 +28,18 @@ use muxr::features::terminal::presentation::controller::{LiveSession, TerminalCo
 use muxr::features::terminal::presentation::mirrors::{
     ATTACH_SETTLE, MIRROR_BACKOFF, MirrorInputs, MirrorPane, PaneMirrors,
 };
+use muxr::features::terminal::presentation::pane_marks::{AreaCells, PaneGap};
+use muxr::features::terminal::presentation::term::mirror_stage::{
+    MirrorStageView, PaneTileView, StagePane, StageSeam, StageSpec, TileBody,
+};
+use muxr::features::terminal::presentation::term::mirrors::{
+    HINT_FADE, HINT_HOLD, MIRROR_OPACITY, WATCHING_HINT,
+};
 use muxr::responsive::OnWorkbenchStage;
 use muxr::{AppState, MuxrApp};
 
 mod support;
-use support::{serial, setup};
+use support::{ms, node_labels, serial, setup};
 
 const SESSION: &str = "herdr:alpha";
 const INSTANCE: &str = "conn-1-panes";
@@ -651,4 +664,159 @@ fn dropping_the_live_session_closes_its_mirrors() {
     drop(session);
 
     assert_eq!(rig.feed.open_streams(), 0);
+}
+
+/// Records the layers a paint pushes and the glyph runs it draws.
+#[derive(Default)]
+struct Layers {
+    pushed: Vec<(Point, Size, f32)>,
+    glyph_runs: usize,
+}
+
+impl PaintScene for Layers {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+    fn fill_rounded_rect(&mut self, _origin: Point, _size: Size, _radius: f64, _color: Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn draw_glyph_run(&mut self, _run: GlyphRun) {
+        self.glyph_runs += 1;
+    }
+    fn draw_image(&mut self, _data: &peniko::ImageData, _dest: Rect) {}
+    fn fill_path(&mut self, _origin: Point, _path: &BezPath, _brush: &Brush) {}
+    fn stroke_path(&mut self, _origin: Point, _path: &BezPath, _width: f64, _brush: &Brush) {}
+    fn push_transform(&mut self, _transform: Affine) {}
+    fn push_layer(&mut self, origin: Point, size: Size, alpha: f32) {
+        self.pushed.push((origin, size, alpha));
+    }
+}
+
+impl Layers {
+    fn dimmed(&self) -> Vec<(Point, Size)> {
+        let dim = |layer: &&(Point, Size, f32)| layer.2 == MIRROR_OPACITY;
+        self.pushed.iter().filter(dim).map(|l| (l.0, l.1)).collect()
+    }
+
+    /// The opacity the hint's pill was drawn at.
+    fn hint(&self) -> Option<f32> {
+        self.pushed
+            .iter()
+            .find(|layer| layer.1.height == 32.0)
+            .map(|layer| layer.2)
+    }
+}
+
+const STAGE: Size = Size::new(800.0, 500.0);
+
+/// The attach on the left half, `tile` on the right, as the page stacks them.
+fn stage(seam: &StageSeam, tile: fn() -> TileBody) -> MirrorStageView<()> {
+    let pane = |pane_id: u32, x: u32| StagePane {
+        pane_id,
+        at: AreaCells {
+            x,
+            y: 0,
+            cols: 60,
+            rows: 40,
+        },
+        attached: pane_id == 1,
+        title: String::new(),
+        agent: None,
+    };
+    let spec = StageSpec {
+        area: (120, 40),
+        panes: vec![pane(1, 0), pane(2, 60)],
+        separation: 0.0,
+        inset: PaneGap::of(12),
+        family: FontFamily::default(),
+        font_size: 12.0,
+        solo: false,
+    };
+    let tile = PaneTileView {
+        body: tile(),
+        inset: PaneGap::of(12),
+        fill: Color::BLACK,
+        ink: Color::WHITE,
+        origin: seam.tile_origin(2),
+    };
+    let blank = || -> AnyView<()> { any(SizedBox::<()>(None, None)) };
+    MirrorStageView {
+        children: vec![blank(), any(tile), blank()],
+        spec,
+        seam: seam.clone(),
+        on_sized: std::rc::Rc::new(|| {}),
+    }
+}
+
+struct Mounted {
+    root: RenderRoot<(), MirrorStageView<()>>,
+}
+
+impl Mounted {
+    fn new(tile: fn() -> TileBody) -> Mounted {
+        let seam = StageSeam::default();
+        let mut root: RenderRoot<(), MirrorStageView<()>> = RenderRoot::new();
+        root.set_theme(Box::new(frust_glyph::baseline()));
+        root.rebuild(&mut |_: &mut ()| stage(&seam, tile), &mut ());
+        let mut tcx = TextContext::new();
+        let tcx: &mut dyn std::any::Any = &mut tcx;
+        root.layout_with_text(STAGE, tcx);
+        Mounted { root }
+    }
+
+    fn paint(&mut self, at_ms: f64) -> Layers {
+        let mut scene = Layers::default();
+        self.root.paint(&mut scene, ms(at_ms));
+        scene
+    }
+
+    fn says_it_watches(&self) -> bool {
+        node_labels(&self.root).iter().any(|l| l == WATCHING_HINT)
+    }
+}
+
+#[test]
+fn a_mirror_is_dimmed_and_the_attach_beside_it_is_not() {
+    let _owner = setup();
+    let mut mounted = Mounted::new(|| TileBody::Waiting);
+
+    let dimmed = mounted.paint(0.0).dimmed();
+
+    assert_eq!(dimmed, [(Point::new(400.0, 0.0), Size::new(400.0, 500.0))]);
+}
+
+#[test]
+fn a_pane_that_is_not_mirrored_is_neither_dimmed_nor_hinted() {
+    let _owner = setup();
+    let mut mounted = Mounted::new(|| TileBody::NotShown);
+
+    let scene = mounted.paint(0.0);
+
+    assert!(scene.pushed.is_empty(), "{:?}", scene.pushed);
+    assert!(!mounted.says_it_watches());
+}
+
+#[test]
+fn the_watching_hint_shows_once_for_a_session_and_not_again() {
+    let _owner = setup();
+    let hold = HINT_HOLD.as_secs_f64() * 1_000.0;
+    let fade = HINT_FADE.as_secs_f64() * 1_000.0;
+    let mut mounted = Mounted::new(|| TileBody::Waiting);
+
+    let first = mounted.paint(1_000.0);
+    assert_eq!(first.hint(), Some(1.0));
+    assert!(first.glyph_runs > 0);
+    assert!(mounted.says_it_watches());
+
+    assert_eq!(mounted.paint(1_000.0 + hold - 1.0).hint(), Some(1.0));
+    let fading = mounted.paint(1_000.0 + hold + fade / 2.0).hint();
+    assert!(
+        fading.is_some_and(|alpha| alpha > 0.0 && alpha < 1.0),
+        "{fading:?}"
+    );
+
+    let after = mounted.paint(1_000.0 + hold + fade);
+    assert_eq!(after.hint(), None);
+    assert_eq!(after.dimmed().len(), 1, "still quiet");
+    assert!(!mounted.says_it_watches());
+
+    let mut next_tab = Mounted::new(|| TileBody::Waiting);
+    assert_eq!(next_tab.paint(20_000.0).hint(), None);
 }
