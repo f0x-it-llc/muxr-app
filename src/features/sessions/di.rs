@@ -3,11 +3,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use clean_signals::UseCase;
 use frust::{GetUntracked, NavigatorController, Owner, provide_context, spawn_local, use_context};
 
 use crate::AppState;
 
 use crate::connection::{ConnectionController, expect_connection_controller};
+use crate::failure::AppFailure;
 use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::sessions::data::repositories::{
     GrpcSessionsRepository, MockGroupCollapseRepository, MockRecencyRepository,
@@ -16,7 +18,9 @@ use crate::features::sessions::data::repositories::{
 use crate::features::sessions::domain::repositories::{
     GroupCollapseRepository, RecencyRepository, SessionsRepository,
 };
+use crate::features::sessions::domain::use_cases::KillSession;
 pub use crate::features::sessions::presentation::controllers::SessionsController;
+use crate::features::sessions::presentation::controllers::forget_killed;
 pub use crate::features::sessions::presentation::pages::{
     NavigatorActions, request_goto, resolve_poll_interval, start_shell_sessions, waiting_location,
 };
@@ -92,6 +96,25 @@ pub fn note_session_opened(endpoint: &str, session_id: &str) {
     };
     let (endpoint, id) = (endpoint.to_string(), session_id.to_string());
     spawn_local(async move { repository.touch(&endpoint, &id, now_ms).await });
+}
+
+/// The kill for a caller with no list of its own: once it lands, the session's recency entry for
+/// `endpoint` goes and every live list reads again.
+pub async fn kill_session(
+    repository: SharedSessionsRepository,
+    endpoint: Option<String>,
+    id: String,
+) -> Result<(), AppFailure> {
+    KillSession::new(repository).execute(id.clone()).await?;
+    let lists = slot_controllers();
+    let held: Vec<&SessionsController> = lists.iter().map(Arc::as_ref).collect();
+    forget_killed(&held, endpoint, id).await;
+    for list in lists {
+        if !list.core().is_disposed() {
+            spawn_local(async move { list.refresh_background().await });
+        }
+    }
+    Ok(())
 }
 
 pub fn forget_server_recency(endpoint: &str) {

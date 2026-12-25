@@ -22,6 +22,7 @@ use crate::features::sessions::di::{
 };
 use crate::features::settings::di::SharedPreferencesRepository;
 use crate::responsive::Responsive;
+use crate::routes::{TERMINAL_VIEW_ONLY, TERMINAL_VIEW_QUERY_KEY};
 use crate::ui::feedback;
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme};
@@ -268,7 +269,11 @@ fn open(actions: &Actions, agent: &WaitingAgent) {
         _ => true,
     };
     if !same_session || !same_space {
-        actions.app_nav.open_terminal(&waiting_location(agent));
+        let mut location = waiting_location(agent);
+        if same_session && controller.is_view_only() {
+            location = format!("{location}&{TERMINAL_VIEW_QUERY_KEY}={TERMINAL_VIEW_ONLY}");
+        }
+        actions.app_nav.open_terminal(&location);
         return;
     }
     let Some(tab) = agent.tab else {

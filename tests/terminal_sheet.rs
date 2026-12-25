@@ -1,31 +1,45 @@
 //! The session sheet over a mounted phone terminal page: what it draws from the controller's
 //! state, what each entry does, and what a read-only or orphaned sheet refuses.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use frust::{GetUntracked, HapticFeedback, Set, SizedBox, any, provide_context};
+use frust::{GetUntracked, HapticFeedback, Set, SizedBox, any, provide_context, spawn_local};
 use frust_core::PointerPhase;
 use kurbo::Point;
+use tokio::sync::Notify;
 
 use muxr::AppState;
 
+use muxr::agents::AgentSummary;
 use muxr::connection::{CAP_SPLIT_DIRECTION, expect_connection_controller};
 use muxr::failure::AppFailure;
-use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_DEV_ID;
-use muxr::features::sessions::di::{
-    SharedSessionsRepository, expect_mock_sessions_repository, expect_sessions_repository,
+use muxr::features::sessions::data::repositories::mock_sessions_repository::{
+    SEEDED_DEV_ID, SEEDED_HERDR_ID,
 };
-use muxr::features::sessions::domain::entities::SessionClient;
+use muxr::features::sessions::di::{
+    SessionsController, SharedSessionsRepository, ShellSessions, expect_mock_recency_repository,
+    expect_mock_sessions_repository, expect_sessions_repository, leave_page_sessions,
+    note_session_opened, offer_page_sessions,
+};
+use muxr::features::sessions::domain::entities::{
+    CreateSessionParams, RenameRequest, Session, SessionAgent, SessionClient,
+};
+use muxr::features::sessions::domain::repositories::{RecencyRepository, SessionsRepository};
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     add_test_tab, clear_test_tabs, clear_verb_log_for_tests, verb_log_for_tests,
 };
 use muxr::features::terminal::di::{SharedTerminalRepository, expect_terminal_repository};
-use muxr::features::terminal::domain::entities::{Space, TabEntry, TermLine, TerminalCommand};
+use muxr::features::terminal::domain::entities::{
+    AgentStatus, Space, TabEntry, TermLine, TerminalCommand,
+};
 use muxr::features::terminal::domain::feed::LinkStatus;
 use muxr::features::terminal::domain::repositories::{Created, TerminalRepository};
 use muxr::features::terminal::presentation::pages::{
-    debug_controller, debug_live_probe, open_session_sheet, run_terminal_command,
+    debug_controller, debug_live_probe, mounted_controllers_for_tests, open_session_sheet,
+    run_terminal_command,
 };
 use muxr::routes::app_nav;
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
@@ -704,4 +718,331 @@ fn immersive_controls_sit_below_a_link_band_and_leave_its_button_free() {
     let retry = phone.point("Retry");
     let exit = phone.point("Exit fullscreen");
     assert!(exit.y > retry.y + 22.0, "{exit:?} under {retry:?}");
+}
+
+/// Lets a call through only once the test says so.
+type Gate = Arc<Notify>;
+
+struct HeldKill(SharedSessionsRepository, Gate);
+
+#[clean_signals::async_trait]
+impl SessionsRepository for HeldKill {
+    async fn list_sessions(&self) -> Result<Vec<Session>, AppFailure> {
+        self.0.list_sessions().await
+    }
+    async fn create_session(&self, params: CreateSessionParams) -> Result<Session, AppFailure> {
+        self.0.create_session(params).await
+    }
+    async fn rename_session(&self, request: RenameRequest) -> Result<Session, AppFailure> {
+        self.0.rename_session(request).await
+    }
+    async fn kill_session(&self, id: String) -> Result<(), AppFailure> {
+        self.1.notified().await;
+        self.0.kill_session(id).await
+    }
+    async fn list_agents(&self, id: String) -> Result<Vec<SessionAgent>, AppFailure> {
+        self.0.list_agents(id).await
+    }
+    async fn list_clients(&self, id: String) -> Result<Vec<SessionClient>, AppFailure> {
+        self.0.list_clients(id).await
+    }
+}
+
+struct HeldDetach(SharedTerminalRepository, Gate);
+
+#[clean_signals::async_trait]
+impl TerminalRepository for HeldDetach {
+    async fn list_spaces(&self) -> Result<Vec<Space>, AppFailure> {
+        self.0.list_spaces().await
+    }
+    async fn list_tabs(&self) -> Result<Vec<TabEntry>, AppFailure> {
+        self.0.list_tabs().await
+    }
+    async fn tab_lines(&self, key: String) -> Result<Vec<TermLine>, AppFailure> {
+        self.0.tab_lines(key).await
+    }
+    async fn switch_space(&self, space_id: String) -> Result<(), AppFailure> {
+        self.0.switch_space(space_id).await
+    }
+    async fn go_to_tab(&self, tab_id: u64) -> Result<(), AppFailure> {
+        self.0.go_to_tab(tab_id).await
+    }
+    async fn detach_session(&self, id: String) -> Result<(), AppFailure> {
+        self.1.notified().await;
+        self.0.detach_session(id).await
+    }
+}
+
+/// The routed phone terminal on `dev`, its kill and detach each waiting for their gate.
+fn mount_held(kill: &Gate, detach: &Gate) -> Phone {
+    let (kill, detach) = (Arc::clone(kill), Arc::clone(detach));
+    Phone::mount_routed(SEEDED_DEV_ID, move || {
+        expect_mock_sessions_repository().seed_clients_for_tests(SEEDED_DEV_ID, clients());
+        let sessions: SharedSessionsRepository =
+            Arc::new(HeldKill(expect_sessions_repository(), kill));
+        provide_context::<SharedSessionsRepository>(sessions);
+        let terminal: SharedTerminalRepository =
+            Arc::new(HeldDetach(expect_terminal_repository(), detach));
+        provide_context::<SharedTerminalRepository>(terminal);
+    })
+}
+
+fn confirm_kill(phone: &mut Phone) {
+    open(phone);
+    phone.tap(MORE);
+    phone.tap("Kill session");
+    phone.tap("Kill");
+}
+
+/// Releases the held kill and waits past the server's answer for what it does to the pages.
+fn land_kill(phone: &mut Phone, gate: &Gate) {
+    let repository: SharedSessionsRepository = expect_mock_sessions_repository();
+    gate.notify_one();
+    phone.pump_until("the kill", |_| !listed(&repository, SEEDED_DEV_ID));
+    phone.pump_for(Duration::from_millis(400));
+    phone.settle();
+}
+
+#[test]
+fn a_landed_kill_leaves_the_terminal() {
+    let _g = serial();
+    let _ambient = setup();
+    let (kill, detach) = (Gate::default(), Gate::default());
+    let mut phone = mount_held(&kill, &detach);
+    confirm_kill(&mut phone);
+    assert_eq!(mounted_controllers_for_tests().len(), 1);
+
+    land_kill(&mut phone, &kill);
+
+    assert!(mounted_controllers_for_tests().is_empty());
+}
+
+#[test]
+fn a_kill_that_lands_under_another_terminal_leaves_it_alone() {
+    let _g = serial();
+    let _ambient = setup();
+    let (kill, detach) = (Gate::default(), Gate::default());
+    let mut phone = mount_held(&kill, &detach);
+    confirm_kill(&mut phone);
+
+    app_nav().push(&format!("/terminal?session={HERDR}"));
+    phone.pump_until("the second terminal", |_| {
+        mounted_controllers_for_tests().len() == 2
+    });
+    phone.settle();
+    land_kill(&mut phone, &kill);
+
+    let mounted = mounted_controllers_for_tests();
+    assert_eq!(mounted.len(), 2);
+    assert_eq!(mounted[1].session_id().as_deref(), Some(HERDR));
+}
+
+#[test]
+fn a_kill_that_lands_under_an_overlay_leaves_the_pages_alone() {
+    let _g = serial();
+    let _ambient = setup();
+    let (kill, detach) = (Gate::default(), Gate::default());
+    let mut phone = mount_held(&kill, &detach);
+    confirm_kill(&mut phone);
+    let rest = phone.depth();
+
+    phone
+        .nav
+        .push(|| any(SizedBox::<AppState>(Some(1.0), Some(1.0))));
+    phone.settle();
+    land_kill(&mut phone, &kill);
+
+    assert_eq!(phone.depth(), rest + 1);
+    assert_eq!(mounted_controllers_for_tests().len(), 1);
+}
+
+#[test]
+fn a_detach_and_a_kill_in_flight_together_leave_once() {
+    let _g = serial();
+    let _ambient = setup();
+    let (kill, detach) = (Gate::default(), Gate::default());
+    let mut phone = mount_held(&kill, &detach);
+    confirm_kill(&mut phone);
+    open(&mut phone);
+    phone.tap(MORE);
+    phone.tap("Detach");
+
+    land_kill(&mut phone, &kill);
+    assert_eq!(
+        mounted_controllers_for_tests().len(),
+        1,
+        "the detach already has the page"
+    );
+
+    detach.notify_one();
+    phone.pump_until("the detach", |_| mounted_controllers_for_tests().is_empty());
+}
+
+#[test]
+fn a_kill_forgets_the_sessions_recency_for_this_server() {
+    let _g = serial();
+    let _ambient = setup();
+    let list: Rc<RefCell<Option<Arc<SessionsController>>>> = Rc::default();
+    let offered = Rc::clone(&list);
+    let mut phone = Phone::mount(SEEDED_DEV_ID, move || {
+        expect_mock_sessions_repository().seed_clients_for_tests(SEEDED_DEV_ID, clients());
+        let controller = Arc::new(SessionsController::new(expect_sessions_repository()));
+        offer_page_sessions(ShellSessions {
+            controller: Arc::clone(&controller),
+            connection: expect_connection_controller(),
+        });
+        *offered.borrow_mut() = Some(controller);
+    });
+    let list = list.borrow().clone().expect("offered");
+    let loading = Arc::clone(&list);
+    spawn_local(async move { loading.refresh().await });
+    phone.pump_until("the list", |_| list.loaded.get_untracked());
+    phone.settle();
+    let endpoint = expect_connection_controller()
+        .server_info
+        .get_untracked()
+        .expect("connected")
+        .endpoint;
+    note_session_opened(&endpoint, SEEDED_DEV_ID);
+    note_session_opened(&endpoint, HERDR);
+    phone.settle();
+    let store = expect_mock_recency_repository();
+    let stored = || -> Vec<String> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a current-thread runtime")
+            .block_on(store.load(&endpoint))
+            .into_iter()
+            .map(|entry| entry.session_id)
+            .collect()
+    };
+    assert!(stored().iter().any(|id| id == SEEDED_DEV_ID));
+    assert!(list.recency.get_untracked().contains_key(SEEDED_DEV_ID));
+
+    confirm_kill(&mut phone);
+    phone.pump_until("the entry to leave", |_| {
+        !stored().iter().any(|id| id == SEEDED_DEV_ID)
+    });
+
+    assert!(stored().iter().any(|id| id == HERDR));
+    assert!(!list.recency.get_untracked().contains_key(SEEDED_DEV_ID));
+    leave_page_sessions(&list);
+}
+
+/// Ends the attached stream on a gone pane, as the live pump would.
+fn lose_the_pane(phone: &mut Phone) {
+    let controller = debug_controller().expect("mounted");
+    assert!(controller.mirror_link(LinkStatus::Connected, Some("c-1".to_string())));
+    controller.mirror_link(LinkStatus::PaneGone, Some("c-1".to_string()));
+    phone.settle();
+    assert!(controller.is_pane_gone());
+}
+
+#[test]
+fn with_the_pane_gone_a_space_chip_attaches_a_pane_of_that_space() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = mount(HERDR);
+    lose_the_pane(&mut phone);
+    open(&mut phone);
+    let controller = debug_controller().expect("mounted");
+
+    phone.tap("zelli_mobile");
+    phone.pump_until("the revive", |_| {
+        controller.revive_requests.get_untracked() == 1
+    });
+    phone.settle();
+
+    let target = controller.resume_slot().target();
+    assert_eq!(target.space_id.as_deref(), Some("zelli_mobile"));
+    assert!(target.pane_id.is_some(), "{target:?}");
+    assert_eq!(selected(&phone, "zelli_mobile"), Some(true));
+    let toasts = muxr::ui::toasts::app_toasts().pending_untracked();
+    assert!(
+        !toasts.iter().any(|m| m == "Pick a pane first."),
+        "{toasts:?}"
+    );
+    assert!(
+        !verb_log_for_tests()
+            .iter()
+            .any(|v| v.starts_with("switch_space"))
+    );
+}
+
+fn waiting_in(space: &str) -> SessionAgent {
+    SessionAgent {
+        pane_id: 7,
+        tab_position: Some(0),
+        space_id: Some(space.to_string()),
+        space_name: Some(space.to_string()),
+        tab_name: "app".to_string(),
+        kind: "claude".to_string(),
+        name: None,
+        display_kind: None,
+        status: AgentStatus::Blocked,
+        title: None,
+        summary: None,
+        change_seq: 7,
+        state_since_unix_s: None,
+    }
+}
+
+#[test]
+fn open_on_a_view_only_attach_stays_view_only_in_another_space() {
+    let _g = serial();
+    let _ambient = setup();
+    let list: Rc<RefCell<Option<Arc<SessionsController>>>> = Rc::default();
+    let offered = Rc::clone(&list);
+    let location = format!("{SEEDED_HERDR_ID}&view=only");
+    let mut phone = Phone::mount_routed(&location, move || {
+        let sessions = expect_mock_sessions_repository();
+        sessions.seed_agent_rows_for_tests(SEEDED_HERDR_ID, vec![waiting_in("zelli_mobile")]);
+        sessions.seed_agents_for_tests(SEEDED_HERDR_ID, Some(one_blocked()));
+        let controller = Arc::new(SessionsController::new(expect_sessions_repository()));
+        offer_page_sessions(ShellSessions {
+            controller: Arc::clone(&controller),
+            connection: expect_connection_controller(),
+        });
+        *offered.borrow_mut() = Some(controller);
+    });
+    assert!(debug_controller().expect("mounted").is_view_only());
+    let list = list.borrow().clone().expect("offered");
+    let loading = Arc::clone(&list);
+    spawn_local(async move { loading.refresh().await });
+    let pill = |p: &Phone| {
+        node_labels(&p.root)
+            .into_iter()
+            .find(|label| label.contains("need"))
+    };
+    phone.pump_until("the pill", |p| pill(p).is_some());
+    let label = pill(&phone).expect("a pill");
+    phone.tap(&label);
+    let open_card = |p: &Phone| {
+        node_labels(&p.root)
+            .into_iter()
+            .find(|label| label.starts_with("Open "))
+    };
+    phone.pump_until("the card", |p| open_card(p).is_some());
+    let label = open_card(&phone).expect("a card");
+    phone.tap(&label);
+    phone.pump_until("the other space's terminal", |_| {
+        mounted_controllers_for_tests().len() == 2
+    });
+
+    assert_eq!(app_nav().param("space").as_deref(), Some("zelli_mobile"));
+    assert!(mounted_controllers_for_tests()[1].is_view_only());
+    leave_page_sessions(&list);
+}
+
+fn one_blocked() -> AgentSummary {
+    AgentSummary {
+        total: 1,
+        blocked: 1,
+        done: 0,
+        working: 0,
+        idle: 0,
+        unknown: 0,
+        kinds: vec!["claude".to_string()],
+    }
 }

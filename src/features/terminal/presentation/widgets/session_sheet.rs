@@ -375,7 +375,11 @@ fn space_row(facts: &SheetFacts, actions: &Actions, view: &SheetView) -> AnyView
             }
             let controller = Arc::clone(&actions.controller);
             spawn_local(async move {
-                controller.adopt_space(id).await;
+                if controller.is_pane_gone() {
+                    controller.revive_in_space(id).await;
+                } else {
+                    controller.adopt_space(id).await;
+                }
             });
         }))
 }

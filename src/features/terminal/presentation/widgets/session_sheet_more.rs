@@ -3,11 +3,13 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use frust::{AnyView, Set, any, icons, row, spawn_local, text};
+use frust::{AnyView, GetUntracked, Set, any, icons, row, spawn_local, text};
 use frust_glyph::{BadgeVariant, badge};
 
 use crate::AppState;
+use crate::features::sessions::di::kill_session;
 use crate::features::sessions::domain::entities::SessionClient;
+use crate::routes::PageMark;
 use crate::ui::dialogs::confirm_dialog;
 use crate::ui::list_row::{ListRowView, list_row};
 use crate::ui::palette::{Palette, active_theme, inked};
@@ -17,7 +19,7 @@ use crate::ui::toasts::app_toasts;
 use crate::ui::topbar::{BACK_LABEL, icon_button};
 
 use super::super::controller::NO_PANE_TOAST;
-use super::super::pages::Actions;
+use super::super::pages::{Actions, is_top_mount};
 use super::session_sheet::{SheetFacts, SheetPage, SheetView, heading, then_dialog};
 use super::util::{sized, stretch_column};
 
@@ -285,6 +287,18 @@ fn session_section(
     }
 }
 
+/// Takes the killed session's page off, unless something was pushed over it or a detach is
+/// already doing so.
+fn leave_killed(actions: &Actions, mark: PageMark, depth: usize) {
+    if is_top_mount(actions.id)
+        && actions.overlays.depth() == depth
+        && actions.app_nav.mark_top() == mark
+        && actions.controller.claim_leave()
+    {
+        actions.app_nav.pop();
+    }
+}
+
 /// A landed kill leaves the terminal; one that lands after the page left does nothing.
 fn open_kill_dialog(actions: &Actions) {
     let confirmed = actions.clone();
@@ -301,13 +315,18 @@ fn open_kill_dialog(actions: &Actions) {
                 return;
             };
             let actions = confirmed.clone();
+            let endpoint = actions.connection.server_info.get_untracked();
+            let endpoint = endpoint.map(|info| info.endpoint);
+            // The dialog is off by now: this is the terminal with nothing over it.
+            let mark = actions.app_nav.mark_top();
+            let depth = actions.overlays.depth();
             spawn_local(async move {
-                let outcome = actions.sessions.kill_session(id).await;
+                let outcome = kill_session(Arc::clone(&actions.sessions), endpoint, id).await;
                 if !actions.controller.signals_alive() {
                     return;
                 }
                 match outcome {
-                    Ok(()) => actions.app_nav.pop(),
+                    Ok(()) => leave_killed(&actions, mark, depth),
                     Err(failure) => app_toasts().raise(&failure),
                 }
             });
