@@ -36,6 +36,7 @@ use muxr::features::connect::domain::entities::{
 use muxr::features::connect::domain::keyring::Keyring;
 use muxr::features::connect::domain::repositories::CredentialService;
 use muxr::features::connect::presentation::pages::ADD_SERVER_HEADING;
+use muxr::features::connect::presentation::widgets::getting_started::DOCS_URL;
 use muxr::features::connect::presentation::widgets::getting_started::GETTING_STARTED_TITLE;
 use muxr::features::pro::data::repositories::MockEntitlementRepository;
 use muxr::features::pro::di::{
@@ -65,7 +66,7 @@ use muxr::features::settings::presentation::app_pages::{app_settings_page, app_s
 use muxr::features::settings::presentation::controller::{
     AppSettingsController, EpochFence, SavedServersController, ThemeSelection,
 };
-use muxr::features::settings::presentation::pages::settings_page;
+use muxr::features::settings::presentation::pages::{settings_page, settings_page_at};
 use muxr::features::settings::presentation::scramble::{
     TIMELINE_MS, advance_animation_clock_for_tests, set_animation_clock_for_tests,
 };
@@ -75,14 +76,18 @@ use muxr::features::settings::presentation::theme_credits_page::{
 use muxr::features::settings::presentation::theme_page::{CHECKING_PRO_TOAST, theme_page};
 use muxr::features::settings::presentation::token_pages::{open_new_token, tokens_page};
 use muxr::features::settings::presentation::widgets::{
-    ABOUT_LINK, BEHAVIOUR_LINK, CONNECTED_META, CREDENTIAL_CHIP, CURRENT_THEME_VALUE, DARK_TAB,
-    DELETE_LABEL, FORGET_SERVER_LABEL, LIGHT_TAB, NEW_TOKEN_ACTION, NO_MATCH_LABEL, PLAN_LABEL,
-    PRO_LINK, PRO_TAG_LABEL, SAVED_CREDENTIAL_LABEL, SERVERS_LINK, SHEET_FOOTNOTE, SWITCH_LABEL,
+    ABOUT_LINK, BEHAVIOUR_LINK, CREDENTIAL_CHIP, CURRENT_THEME_VALUE, DARK_TAB, DELETE_LABEL,
+    FORGET_SERVER_LABEL, LIGHT_TAB, NEW_TOKEN_ACTION, NO_MATCH_LABEL, PLAN_LABEL, PRO_LINK,
+    PRO_TAG_LABEL, SAVED_CREDENTIAL_LABEL, SERVERS_LINK, SHEET_FOOTNOTE, SWITCH_LABEL,
     THEME_CREDITS_LABEL, THEME_LABEL, THIS_DEVICE_PREFIX, THIS_SERVER_CHIP, TokenMenu,
     set_copy_name_sink_for_tests, token_actions_label,
 };
+use muxr::features::settings::presentation::widgets::{
+    CLOSE_LABEL, CONNECTED_META, HOW_TO_UPDATE_LABEL,
+};
 use muxr::fonts::catalog::{CatalogStatus, FontState};
 use muxr::fonts::source::FontSource;
+use muxr::links::set_link_opener_for_tests;
 use muxr::routes::{APP_SETTINGS_ROUTE, TOKENS_ROUTE, app_nav, install_app_router};
 use muxr::ui::feedback;
 use muxr::ui::themes::{MUXR_DARK_ID, MUXR_LIGHT_ID, ThemeMode, all as all_themes};
@@ -184,6 +189,7 @@ enum Page {
     Server,
     Tokens,
     App,
+    ServerSection(&'static str),
     AppSection(&'static str),
     Theme,
     ThemeCredits,
@@ -267,6 +273,7 @@ impl Harness {
                 Page::Server => any(settings_page(screen_nav)),
                 Page::Tokens => any(tokens_page(screen_nav)),
                 Page::App => any(app_settings_page(screen_nav)),
+                Page::ServerSection(key) => any(settings_page_at(screen_nav, Some(key.into()))),
                 Page::AppSection(key) => any(app_settings_page_at(screen_nav, Some(key.into()))),
                 Page::Theme => any(theme_page(screen_nav)),
                 Page::ThemeCredits => any(theme_credits_page()),
@@ -290,7 +297,11 @@ impl Harness {
             surface: match page {
                 Page::Theme => THEME_SURFACE,
                 Page::ThemeCredits => CREDITS_SURFACE,
-                Page::Server | Page::Tokens | Page::App | Page::AppSection(_) => SURFACE,
+                Page::Server
+                | Page::Tokens
+                | Page::App
+                | Page::ServerSection(_)
+                | Page::AppSection(_) => SURFACE,
             },
         };
         harness.frame();
@@ -620,15 +631,16 @@ fn the_server_page_shows_only_its_own_groups_and_the_disconnect_action() {
 
     assert_eq!(
         group_labels_in_order(&h),
-        SERVER_GROUPS,
+        ["ACCESS"],
         "{:?}",
         node_values(&h.root)
     );
     let values = node_values(&h.root);
     for label in [
-        "TLS",
-        "LATENCY",
-        "ZELLIJ",
+        "Address",
+        "Certificate",
+        "muxrd",
+        "Multiplexers",
         "auth tokens",
         FORGET_SERVER_LABEL,
         APP_SETTINGS_ROW,
@@ -641,7 +653,7 @@ fn the_server_page_shows_only_its_own_groups_and_the_disconnect_action() {
     for gone in ["server url", "tls certificate", "zellij version"] {
         assert!(
             !values.iter().any(|v| v == gone),
-            "the identity card replaced the {gone:?} row: {values:?}"
+            "the connection rows replaced the {gone:?} row: {values:?}"
         );
     }
     for moved in [
@@ -1061,132 +1073,174 @@ fn value_after(values: &[String], needle: &str) -> String {
 }
 
 #[test]
-fn the_identity_card_prints_the_live_servers_facts() {
-    let _g = serial();
-    let _ambient = setup();
-    let h = Harness::connected();
-
-    let values = node_values(&h.root);
-    assert!(
-        values.iter().any(|v| v == "mock.example"),
-        "an unsaved server is named by its host: {values:?}"
-    );
-    assert!(
-        values.iter().any(|v| v == "mock.example:7777"),
-        "the endpoint is the connected one: {values:?}"
-    );
-    assert!(
-        node_labels(&h.root).iter().any(|l| l == CONNECTED_META),
-        "the connected chip renders: {:?}",
-        node_labels(&h.root)
-    );
-    assert_eq!(value_after(&values, "TLS"), "insecure (plaintext)");
-    assert_eq!(value_after(&values, "LATENCY"), MOCK_LATENCY_VALUE);
-    assert_eq!(
-        value_after(&values, "ZELLIJ"),
-        "0.44.3",
-        "the version prints without the product name"
-    );
-    assert!(
-        !values.iter().any(|v| v == "HERDR"),
-        "a single-backend server gets one version cell: {values:?}"
-    );
-}
-
-fn shown_text(h: &Harness) -> Vec<String> {
-    let mut shown = node_values(&h.root);
-    shown.extend(node_labels(&h.root));
-    shown
-}
-
-#[test]
-fn the_identity_card_prints_the_daemon_version_and_no_update_chip_when_current() {
+fn the_connection_rows_print_the_live_servers_facts() {
     let _g = serial();
     let _ambient = setup();
     muxr::connection::set_mock_latest_version_for_tests(None);
     let h = Harness::connected();
 
     let values = node_values(&h.root);
+    let status = format!("connected \u{b7} {MOCK_LATENCY_VALUE}");
+    assert!(values.contains(&status), "{values:?}");
+    assert_eq!(value_after(&values, "Address"), "mock.example:7777");
+    assert_eq!(value_after(&values, "Certificate"), "insecure (plaintext)");
     assert_eq!(
-        value_after(&values, "MUXRD"),
+        value_after(&values, "muxrd"),
         muxr::connection::MOCK_MUXRD_VERSION
     );
-    let shown = shown_text(&h);
+    assert_eq!(value_after(&values, "Multiplexers"), "zellij");
     assert!(
-        !shown.iter().any(|text| text.contains("available")),
-        "a current server announces nothing: {shown:?}"
+        !values.iter().any(|v| v.contains("available")),
+        "a current server announces nothing: {values:?}"
     );
 }
 
-#[test]
-fn the_identity_card_names_the_newer_release_the_server_reports() {
-    struct ResetLatest;
-    impl Drop for ResetLatest {
-        fn drop(&mut self) {
-            muxr::connection::set_mock_latest_version_for_tests(None);
-        }
-    }
+struct ResetLatest;
 
+impl Drop for ResetLatest {
+    fn drop(&mut self) {
+        muxr::connection::set_mock_latest_version_for_tests(None);
+    }
+}
+
+fn outdated() -> ResetLatest {
+    muxr::connection::set_mock_latest_version_for_tests(Some("9.9.9"));
+    ResetLatest
+}
+
+fn update_value() -> String {
+    format!(
+        "{} \u{b7} 9.9.9 available",
+        muxr::connection::MOCK_MUXRD_VERSION
+    )
+}
+
+#[test]
+fn the_daemon_row_names_the_newer_release_the_server_reports() {
     let _g = serial();
     let _ambient = setup();
-    let _reset = ResetLatest;
-    muxr::connection::set_mock_latest_version_for_tests(Some("9.9.9"));
+    let _reset = outdated();
     let h = Harness::connected();
 
     let values = node_values(&h.root);
-    assert_eq!(
-        value_after(&values, "MUXRD"),
+    assert_eq!(value_after(&values, "muxrd"), update_value());
+}
+
+#[test]
+fn a_current_server_has_no_update_sheet_to_open() {
+    let _g = serial();
+    let _ambient = setup();
+    muxr::connection::set_mock_latest_version_for_tests(None);
+    let mut h = Harness::connected();
+
+    h.tap_value("muxrd");
+    h.settle();
+    assert_eq!(h.depth(), 1, "the row is inert");
+}
+
+fn record_links() -> Arc<Mutex<Vec<String>>> {
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&opened);
+    set_link_opener_for_tests(move |url| sink.lock().expect("unpoisoned").push(url.to_string()));
+    opened
+}
+
+#[test]
+fn the_update_row_opens_a_sheet_on_a_phone_and_a_dialog_on_a_tablet() {
+    let _g = serial();
+    let _ambient = setup();
+    let _reset = outdated();
+    let opened = record_links();
+    let body = format!(
+        "mock.example runs {}. Updating happens on the server, not from this device.",
         muxr::connection::MOCK_MUXRD_VERSION
     );
-    let shown = shown_text(&h);
-    assert!(
-        shown.iter().any(|text| text == "9.9.9 available"),
-        "the update chip renders: {shown:?}"
+
+    for metrics in [
+        Some(support::metrics_at(400.0, 800.0)),
+        Some(support::metrics_at(1024.0, 720.0)),
+    ] {
+        let mut h = connected_with_metrics(metrics);
+        h.frame();
+        h.tap_value("muxrd");
+        h.settle();
+        assert_eq!(h.depth(), 2, "the sheet is its own page");
+        let values = node_values(&h.root);
+        assert!(
+            values.iter().any(|v| v == "muxrd 9.9.9 is available"),
+            "{values:?}"
+        );
+        assert!(values.contains(&body), "{values:?}");
+
+        opened.lock().expect("unpoisoned").clear();
+        h.tap_label(HOW_TO_UPDATE_LABEL);
+        h.settle();
+        assert_eq!(
+            *opened.lock().expect("unpoisoned"),
+            [DOCS_URL.to_string()],
+            "the documentation link"
+        );
+
+        h.tap_label(CLOSE_LABEL);
+        h.flush();
+        assert_eq!(h.depth(), 1, "closed");
+    }
+}
+
+#[test]
+fn the_multiplexers_row_pushes_its_sub_page() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+
+    h.tap_value("Multiplexers");
+    h.settle();
+
+    let pushed = h
+        .nav
+        .route_stack()
+        .current_route()
+        .cloned()
+        .expect("a route is pushed");
+    assert_eq!(pushed.path, "/settings");
+    assert_eq!(
+        pushed.query.get("section").map(String::as_str),
+        Some("multiplexers")
     );
 }
 
 #[test]
-fn a_disconnected_identity_card_says_not_connected_on_the_daemon_row() {
+fn the_multiplexers_page_lists_each_backend_with_its_version_and_session_count() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_page(Page::ServerSection("multiplexers"), || {});
+    expect_connection_controller().connect(mock_target(TrustMode::NoVerification));
+    h.pump_until_values("the session count", |values| {
+        values.iter().any(|v| v == "2 sessions")
+    });
+
+    let values = node_values(&h.root);
+    assert!(values.iter().any(|v| v == "MULTIPLEXERS"), "{values:?}");
+    assert_eq!(value_after(&values, "zellij"), "2 sessions");
+    assert!(values.iter().any(|v| v == "0.44.3"), "{values:?}");
+    for absent in ["herdr", "tmux", "rex", "Address", "auth tokens"] {
+        assert!(!values.iter().any(|v| v == absent), "{absent}: {values:?}");
+    }
+}
+
+#[test]
+fn disconnected_rows_say_not_connected() {
     let _g = serial();
     let _ambient = setup();
     let h = Harness::mount();
 
     let values = node_values(&h.root);
-    assert_eq!(value_after(&values, "MUXRD"), "not connected");
-    let shown = shown_text(&h);
+    for row in ["Address", "Certificate", "muxrd", "Multiplexers"] {
+        assert_eq!(value_after(&values, row), "not connected", "{row}");
+    }
     assert!(
-        !shown.iter().any(|text| text.contains("available")),
-        "{shown:?}"
-    );
-}
-
-#[test]
-fn the_identity_card_prefers_the_saved_label_over_the_host() {
-    let _g = serial();
-    let _ambient = setup();
-    let (h, _recording) = server_page_on_cred(true);
-
-    let values = node_values(&h.root);
-    assert!(values.iter().any(|v| v == CRED_LABEL), "{values:?}");
-    assert!(values.iter().any(|v| v == CRED_ENDPOINT), "{values:?}");
-    assert_eq!(value_after(&values, "TLS"), "public CA");
-}
-
-#[test]
-fn a_disconnected_identity_card_says_not_connected_in_every_cell() {
-    let _g = serial();
-    let _ambient = setup();
-    let h = Harness::mount();
-
-    let values = node_values(&h.root);
-    assert!(
-        values.iter().filter(|v| *v == "not connected").count() >= 4,
-        "the name and each stat say so: {values:?}"
-    );
-    assert_eq!(value_after(&values, "LATENCY"), "not connected");
-    assert!(
-        !node_labels(&h.root).iter().any(|l| l == CONNECTED_META),
-        "no connected chip with nothing connected"
+        values.iter().filter(|v| *v == "not connected").count() >= 5,
+        "the status line and each row say so: {values:?}"
     );
     for absent in [FORGET_SERVER_LABEL, SAVED_CREDENTIAL_LABEL] {
         assert!(
@@ -1203,14 +1257,14 @@ fn a_disconnected_identity_card_says_not_connected_in_every_cell() {
 }
 
 #[test]
-fn the_tls_stat_warns_only_for_the_posture_that_skips_validation() {
+fn the_certificate_row_names_each_posture() {
     let _g = serial();
     let _ambient = setup();
 
     let insecure = Harness::connected_with(TrustMode::NoVerification);
     let values = node_values(&insecure.root);
     assert_eq!(
-        value_after(&values, "TLS"),
+        value_after(&values, "Certificate"),
         "insecure (plaintext)",
         "the unverified posture is named by its consequence: {values:?}"
     );
@@ -1218,7 +1272,11 @@ fn the_tls_stat_warns_only_for_the_posture_that_skips_validation() {
 
     let validated = Harness::connected_with(TrustMode::System);
     let values = node_values(&validated.root);
-    assert_eq!(value_after(&values, "TLS"), "public CA", "{values:?}");
+    assert_eq!(
+        value_after(&values, "Certificate"),
+        "public CA",
+        "{values:?}"
+    );
     assert!(
         !values.iter().any(|v| v == "insecure (plaintext)"),
         "…and never as the insecure one: {values:?}"
@@ -1226,19 +1284,19 @@ fn the_tls_stat_warns_only_for_the_posture_that_skips_validation() {
 }
 
 #[test]
-fn the_identity_stats_are_informational() {
+fn the_address_and_certificate_rows_are_informational() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
     app_toasts().clear();
 
-    for stat in ["TLS", "LATENCY"] {
-        h.tap_value(stat);
+    for row in ["Address", "Certificate"] {
+        h.tap_value(row);
         h.frame();
         let pending = app_toasts().pending_untracked();
         assert!(
             pending.is_empty(),
-            "{stat:?} is inert, no toast: {pending:?}"
+            "{row:?} is inert, no toast: {pending:?}"
         );
         assert_eq!(h.depth(), 1, "…and it pushed nothing");
     }
@@ -1312,7 +1370,14 @@ fn server_page_on_cred(has_credential: bool) -> (Harness, Arc<RecordingRevoke>) 
     });
     expect_connection_controller().connect(connected_to_cred());
     harness.await_tokens();
-    await_label(&mut harness, CRED_LABEL);
+    await_label(
+        &mut harness,
+        if has_credential {
+            SAVED_CREDENTIAL_LABEL
+        } else {
+            FORGET_SERVER_LABEL
+        },
+    );
     let recording = recording.borrow_mut().take().expect("the seed ran");
     (harness, recording)
 }
@@ -3039,7 +3104,7 @@ fn with_vault_credential(page: Page, unlocked: bool, pro: bool) -> Harness {
     });
     expect_connection_controller().connect(mock_target(TrustMode::NoVerification));
     match page {
-        Page::Server | Page::Tokens => harness.await_tokens(),
+        Page::Server | Page::ServerSection(_) | Page::Tokens => harness.await_tokens(),
         Page::App | Page::AppSection(_) => await_label(&mut harness, CRED_LABEL),
         Page::Theme | Page::ThemeCredits => {}
     }
@@ -4471,7 +4536,7 @@ fn disconnect_confirms_first_then_deauthenticates_and_lands_on_connect() {
     h.frame();
     assert!(
         node_values(&h.root).iter().any(|v| v == "not connected"),
-        "the identity card cleared: {:?}",
+        "the connection rows cleared: {:?}",
         node_values(&h.root)
     );
     match app_nav().resolve("/sessions") {
@@ -4548,7 +4613,7 @@ fn a_full_band_tablet_packs_the_cards_into_two_columns() {
         !values.iter().any(|v| v == "auth tokens"),
         "the tokens card replaces the tokens row: {values:?}"
     );
-    let identity = value_center(&h, "TLS");
+    let identity = value_center(&h, "Certificate");
     let access = value_center(&h, "ACCESS");
     let this_server = value_center(&h, "THIS SERVER");
     let tokens = value_center(&h, TABLET_TOKENS_TITLE);
@@ -4556,8 +4621,9 @@ fn a_full_band_tablet_packs_the_cards_into_two_columns() {
         identity.y < access.y && access.y < this_server.y,
         "the left column runs identity, access, this server: {identity:?} {access:?} {this_server:?}"
     );
+    let app_row = value_center(&h, APP_SETTINGS_ROW);
     assert!(
-        (identity.x - access.x).abs() < 120.0 && (access.x - this_server.x).abs() < 20.0,
+        (identity.x - app_row.x).abs() < 20.0 && (access.x - this_server.x).abs() < 20.0,
         "…in one column: {identity:?} {access:?} {this_server:?}"
     );
     assert!(tokens.x > access.x + 100.0, "side by side: {tokens:?}");
@@ -4616,7 +4682,7 @@ fn a_collapsed_band_tablet_stacks_the_cards() {
     let mut h = connected_with_metrics(Some(support::metrics_at(720.0, 720.0)));
     h.frame();
 
-    let identity = value_center(&h, "TLS");
+    let identity = value_center(&h, "Certificate");
     let access = value_center(&h, "ACCESS");
     let this_server = value_center(&h, "THIS SERVER");
     let tokens_row = value_center(&h, "auth tokens");
@@ -6157,7 +6223,7 @@ mod workbench_settings {
             let mut wb = Wb::connected(size);
             wb.push(&server_at("connection"));
             let pane = detail_pane(&wb);
-            let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("TLS"));
+            let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("Certificate"));
             assert_inset(card, pane, "the card");
             assert!(
                 card.y0 - pane.y0 >= PANE_HEADER_GAP,
@@ -6173,7 +6239,7 @@ mod workbench_settings {
         let mut wb = Wb::on_cred(FULL);
         wb.push(&server_at("connection"));
         let pane = detail_pane(&wb);
-        let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("TLS"));
+        let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("Certificate"));
         let label = text_bounds(&wb, "forget server");
         let value = text_bounds(&wb, "remove the profile and its credential");
         assert_inset(label, pane, "the forget row's label");
@@ -6211,6 +6277,35 @@ mod workbench_settings {
         assert_eq!(wb.selected_sections(), ["connection"]);
         wb.switch(THEME_ROUTE);
         assert_eq!(wb.selected_sections(), ["appearance"]);
+    }
+
+    #[test]
+    fn the_multiplexers_detail_opens_beside_the_list_and_goes_back_to_the_connection() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&server_at("connection"));
+
+        wb.tap_label("Multiplexers");
+        wb.until("the session count", |wb| wb.shows("2 sessions"));
+        assert!(wb.shows("0.44.3"), "{}", wb.digest());
+        assert!(!wb.shows("Address"), "{}", wb.digest());
+        assert_eq!(wb.selected_sections(), ["connection"]);
+        assert_eq!(app_nav().inner_stack_for_tests().len(), 2);
+
+        wb.tap_label("\u{2039} Back");
+        wb.until("the connection rows", |wb| wb.shows("Address"));
+        assert!(!wb.shows("2 sessions"), "{}", wb.digest());
+    }
+
+    #[test]
+    fn the_phone_bar_is_titled_with_the_saved_label() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::on_cred(Size::new(402.0, 874.0));
+        wb.push(SETTINGS_ROUTE);
+        assert!(wb.shows(CRED_LABEL), "{}", wb.digest());
+        assert!(!wb.shows("server settings"), "{}", wb.digest());
     }
 
     #[test]
@@ -6305,11 +6400,12 @@ mod workbench_settings {
                 server_at("connection"),
                 &[
                     "mock.example:7777",
-                    "TLS",
+                    "connected \u{b7} 36ms",
+                    "Address",
+                    "Certificate",
                     "public CA",
-                    "LATENCY",
-                    "36ms",
-                    "MUXRD",
+                    "muxrd",
+                    "Multiplexers",
                 ],
             ),
             (

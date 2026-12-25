@@ -1,24 +1,26 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use clean_signals::UseCase;
+use clean_signals::{NoParams, UseCase};
 use frust::{GetUntracked, NavigatorController, Owner, provide_context, spawn_local, use_context};
 
 use crate::AppState;
 
-use crate::connection::{ConnectionController, expect_connection_controller};
+use crate::connection::{ConnectionController, ServerBackend, expect_connection_controller};
 use crate::failure::AppFailure;
 use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::sessions::data::repositories::{
     GrpcSessionsRepository, MockGroupCollapseRepository, MockRecencyRepository,
     MockSessionsRepository, PrefsGroupCollapseRepository, PrefsRecencyRepository,
 };
+use crate::features::sessions::domain::entities::SessionBackend;
 use crate::features::sessions::domain::repositories::{
     GroupCollapseRepository, RecencyRepository, SessionsRepository,
 };
-use crate::features::sessions::domain::use_cases::KillSession;
+use crate::features::sessions::domain::use_cases::{KillSession, ListSessions};
 pub use crate::features::sessions::presentation::controllers::SessionsController;
 use crate::features::sessions::presentation::controllers::forget_killed;
 pub use crate::features::sessions::presentation::pages::{
@@ -115,6 +117,25 @@ pub async fn kill_session(
         }
     }
     Ok(())
+}
+
+/// One read of the server's sessions, counted by the multiplexer each runs on, for a page with
+/// no list of its own.
+pub async fn session_counts(
+    repository: SharedSessionsRepository,
+) -> Result<HashMap<ServerBackend, usize>, AppFailure> {
+    let sessions = ListSessions::new(repository).execute(NoParams).await?;
+    let mut counts = HashMap::new();
+    for session in sessions {
+        let backend = match session.backend {
+            SessionBackend::Zellij => ServerBackend::Zellij,
+            SessionBackend::Herdr => ServerBackend::Herdr,
+            SessionBackend::Tmux => ServerBackend::Tmux,
+            SessionBackend::Rex => ServerBackend::Rex,
+        };
+        *counts.entry(backend).or_insert(0) += 1;
+    }
+    Ok(counts)
 }
 
 pub fn forget_server_recency(endpoint: &str) {

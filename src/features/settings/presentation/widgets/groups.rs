@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use frust::{AnyView, ButtonStyle, any, button};
 
-use crate::connection::{ServerBackend, TrustMode};
+use crate::connection::TrustMode;
 use crate::features::settings::presentation::app_pages::AppSettingsState;
 use crate::features::settings::presentation::controller::TokenListView;
 use crate::features::settings::presentation::pages::{self, SettingsState};
@@ -94,15 +94,6 @@ pub(in super::super) fn forget_server_row(colors: &Palette) -> AnyView<SettingsS
         })),
         colors,
     )
-}
-
-pub(super) fn backend_stat_label(backend: ServerBackend) -> &'static str {
-    match backend {
-        ServerBackend::Zellij => "zellij",
-        ServerBackend::Herdr => "herdr",
-        ServerBackend::Tmux => "tmux",
-        ServerBackend::Rex => "rex",
-    }
 }
 
 /// Branches on the [`TrustMode`] variant, never on `ServerInfo::tls_label` (display text).

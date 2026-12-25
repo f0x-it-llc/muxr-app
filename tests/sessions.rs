@@ -5493,9 +5493,9 @@ fn each_notice_action_opens_its_page() {
     let _g = serial();
     let _ambient = setup();
     for (condition, title) in [
-        (Condition::Security, BarTitle::Fixed("server settings")),
+        (Condition::Security, BarTitle::ServerLabel),
         (Condition::Health, BarTitle::ConnectedHost),
-        (Condition::Update, BarTitle::Fixed("server settings")),
+        (Condition::Update, BarTitle::ServerLabel),
     ] {
         let (mut h, _rig) = phone_home(PHONE, &[condition]);
         h.tap_label(condition.action().expect("an action"));

@@ -33,6 +33,8 @@ const TITLE_SIZE: f32 = 20.0;
 const SUBTITLE_SIZE: f32 = 11.5;
 const FOOT_BUTTON_HEIGHT: f64 = 40.0;
 const APP_GROUP: &str = "app";
+/// `/settings`' sub page under the connection section.
+pub(in crate::features::settings) const MULTIPLEXERS_KEY: &str = "multiplexers";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::features::settings) enum Section {
@@ -137,7 +139,7 @@ impl Section {
     /// The same for `/settings`.
     pub(in super::super) fn of_server(key: Option<&str>) -> (Section, bool) {
         match key {
-            Some("connection") => (Section::Connection, true),
+            Some("connection") | Some(MULTIPLEXERS_KEY) => (Section::Connection, true),
             Some("lock") => (Section::Lock, true),
             _ => (Section::Connection, false),
         }
@@ -288,8 +290,11 @@ fn section_list<S: 'static>(
     )))
 }
 
-/// The one-pane detail's back row, above the header.
-fn back_row<S: 'static>(back: impl Fn() + 'static, colors: &Palette) -> AnyView<S> {
+/// A detail's back row, above the header.
+pub(in super::super) fn back_row<S: 'static>(
+    back: impl Fn() + 'static,
+    colors: &Palette,
+) -> AnyView<S> {
     any(SizedBox::<S>(None, Some(BACK_ROW_HEIGHT)).child(Padding(
         EdgeInsets::symmetric(spacing::XS, 0.0),
         list_row::<S>(BACK_LABEL)
