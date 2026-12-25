@@ -18,7 +18,9 @@ use frust::{
 use crate::AppState;
 use crate::connection::ConnectionController;
 use crate::features::connect::presentation::pages::{add_server_page, connect_page};
+use crate::features::connect::presentation::widgets::getting_started::DOCS_URL;
 use crate::features::monitor::presentation::pages::monitor_page;
+use crate::features::servers::di::expect_servers_controller;
 use crate::features::sessions::presentation::pages::{BodyInput, install_body_slot, sessions_page};
 use crate::features::sessions::presentation::widgets::host_of;
 use crate::features::settings::di::workbench_prefs;
@@ -126,6 +128,8 @@ pub(crate) fn home_page(overlays: NavigatorController<AppState>) -> impl View<Ap
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarTitle {
     ConnectedHost,
+    /// The connected server's saved label, else its host.
+    ServerLabel,
     Fixed(&'static str),
 }
 
@@ -161,11 +165,22 @@ impl RouteMeta {
                 .get()
                 .map(|info| host_of(&info.endpoint).to_string())
                 .unwrap_or_else(|| DISCONNECTED_TITLE.to_string()),
+            BarTitle::ServerLabel => connection.server_info.get().map_or_else(
+                || SERVER_SETTINGS_TITLE.to_string(),
+                |info| {
+                    expect_servers_controller()
+                        .strip_faces()
+                        .into_iter()
+                        .find(|face| face.endpoint == info.endpoint)
+                        .map_or_else(|| host_of(&info.endpoint).to_string(), |face| face.label)
+                },
+            ),
         }
     }
 }
 
 const DISCONNECTED_TITLE: &str = "muxrd";
+const SERVER_SETTINGS_TITLE: &str = "server settings";
 
 /// `None` for a bar-less route; the bar-bearing routes are exactly the shell's children.
 pub fn route_meta(path: &str) -> Option<RouteMeta> {
@@ -183,7 +198,7 @@ pub fn route_meta(path: &str) -> Option<RouteMeta> {
             guarded: true,
         }),
         SETTINGS_ROUTE => Some(RouteMeta {
-            title: BarTitle::Fixed("server settings"),
+            title: BarTitle::ServerLabel,
             leading: BarLeading::Back,
             action: None,
             guarded: true,
@@ -958,6 +973,11 @@ pub(crate) fn session_guard_with(
             None
         }
     }
+}
+
+/// The documentation site, at the address the connect page's guide links.
+pub fn open_docs() {
+    crate::links::open_external(DOCS_URL);
 }
 
 /// Goes to the map: the stage's own switch to the sessions page, as the Map mode does.

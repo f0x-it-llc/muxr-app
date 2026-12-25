@@ -45,6 +45,8 @@ const HOST: &str = "mock.example";
 const PORT: u16 = 7777;
 
 const BRAND: &str = "muxr";
+/// Server settings' bar is titled with the server's label, the host for an unsaved one.
+const SERVER_SETTINGS_TITLE: &str = HOST;
 const BACK: &str = "Back";
 const GEAR: &str = "Settings";
 const TABLET: Size = Size::new(1024.0, 768.0);
@@ -399,7 +401,7 @@ fn back_out_home(mut h: Harness) {
 fn settings_is_titled_and_backed_and_pops_home() {
     let _g = serial();
     let _ambient = setup();
-    round_trip_through("/settings", "server settings");
+    round_trip_through("/settings", SERVER_SETTINGS_TITLE);
 }
 
 #[test]
@@ -421,7 +423,13 @@ fn a_tablet_bars_gear_reaches_settings() {
     h.tap_label(GEAR);
     h.settle();
 
-    assert_titled(&h, "server settings");
+    assert_titled(&h, SERVER_SETTINGS_TITLE);
+    let labels = h.labels();
+    assert!(labels.iter().any(|l| l == BACK), "pushed: {labels:?}");
+    assert!(
+        !labels.iter().any(|l| l == GEAR),
+        "no gear here: {labels:?}"
+    );
 }
 
 fn open_overlay(h: &mut Harness) {
@@ -687,7 +695,7 @@ fn a_route_pushed_as_a_sheet_closes_keeps_its_bar_entry_under_the_next_overlay()
     h.park();
 
     assert_eq!(h.overlay_depth(), REST_DEPTH, "the sheet's page went");
-    assert_titled(&h, "server settings");
+    assert_titled(&h, SERVER_SETTINGS_TITLE);
 
     h.dispatch(&pointer(PointerPhase::Move, IDLE_MOVE));
 
@@ -709,7 +717,7 @@ fn a_route_pushed_as_a_sheet_closes_keeps_its_bar_entry_under_the_next_overlay()
     h.park();
 
     assert_eq!(h.overlay_depth(), REST_DEPTH, "the overlay popped");
-    assert_titled(&h, "server settings");
+    assert_titled(&h, SERVER_SETTINGS_TITLE);
     assert!(
         h.labels().iter().any(|l| l == BACK),
         "…back affordance and all — the route's own entry survived: {:?}",
@@ -819,7 +827,7 @@ fn settings_back_sessions_back_connect_retitles_the_bar_at_every_step() {
     assert_home(&h, HOST);
 
     h.push("/settings");
-    assert_titled(&h, "server settings");
+    assert_titled(&h, SERVER_SETTINGS_TITLE);
     assert!(h.labels().iter().any(|l| l == BACK));
 
     // back → sessions — an in-shell pop, same observer, no mirror to desync.
@@ -1262,7 +1270,7 @@ fn on_app_settings_over_server_settings(unlocked: bool) -> Harness {
     unlock_pro(&mut h);
     seed_saved_server(unlocked);
     h.push("/settings");
-    assert_titled(&h, "server settings");
+    assert_titled(&h, SERVER_SETTINGS_TITLE);
     h.push("/settings/app");
     await_saved_row(&mut h);
     assert_titled(&h, APP_SETTINGS_TITLE);
@@ -1404,7 +1412,11 @@ fn a_settings_switch_settling_after_back_lands_on_sessions_still_connected() {
     assert_ne!(connected_endpoint().as_deref(), Some(SAVED_ENDPOINT));
     press_back(&mut h);
     assert_eq!(h.overlay_depth(), REST_DEPTH, "Back took the sheet down");
-    for title in [APP_SETTINGS_TITLE, "server settings", &server_title(HOST)] {
+    for title in [
+        APP_SETTINGS_TITLE,
+        SERVER_SETTINGS_TITLE,
+        &server_title(HOST),
+    ] {
         h.tap_label(BACK);
         h.settle();
         h.park();
@@ -1648,7 +1660,7 @@ fn a_connect_from_app_settings_inside_a_sessions_shell_returns_to_app_settings()
         h.values()
     );
     press_back(&mut h);
-    assert_titled(&h, "server settings");
+    assert_titled(&h, ADDED_HOST);
     assert_eq!(h.overlay_depth(), REST_DEPTH, "Back popped, asking nothing");
 }
 
@@ -1667,7 +1679,7 @@ fn a_sheet_switch_from_a_deep_settings_stack_lands_on_the_sessions_root() {
     tap(&mut h.root, &mut h.state, live);
     h.settle();
     h.park();
-    assert_titled(&h, "server settings");
+    assert_titled(&h, LIVE_LABEL);
     h.push("/settings/app");
     await_saved_row(&mut h);
     assert_titled(&h, APP_SETTINGS_TITLE);
@@ -1750,11 +1762,9 @@ fn an_unwind_with_the_add_page_covering_takes_it_and_the_shell_off() {
     );
 }
 
-fn leaving_page_x(scene: &RecScene) -> f64 {
-    largest(&scene.rounded)
+fn leaving_page_chrome(settled: &RecScene) -> (Point, Size) {
+    largest(&settled.rounded)
         .unwrap_or_else(|| panic!("the leaving page painted no chrome to track"))
-        .0
-        .x
 }
 
 fn rect_sized(rects: &[(Point, Size)], size: Size) -> Option<(Point, Size)> {
@@ -1855,8 +1865,17 @@ fn reduce_motion_collapses_the_route_slide_to_a_pure_crossfade() {
     let _ambient = setup();
 
     let (settled, _pre_split, post_split) = probe_push_transition(true);
-    let base_x = leaving_page_x(&settled);
-    let mid_x = leaving_page_x(&post_split);
+    let (base, size) = leaving_page_chrome(&settled);
+    let base_x = base.x;
+    let mid_x = rect_sized(&post_split.rounded, size)
+        .unwrap_or_else(|| {
+            panic!(
+                "the leaving page's {size:?} chrome: {:?}",
+                post_split.rounded
+            )
+        })
+        .0
+        .x;
 
     assert!(
         (mid_x - base_x).abs() < EPSILON,
@@ -1874,7 +1893,7 @@ fn the_bar_still_retitles_under_reduce_motion() {
     h.push("/sessions");
     assert_home(&h, HOST);
     h.push("/settings");
-    assert_titled(&h, "server settings");
+    assert_titled(&h, SERVER_SETTINGS_TITLE);
     assert!(
         h.labels().iter().any(|l| l == BACK),
         "…back button included: {:?}",

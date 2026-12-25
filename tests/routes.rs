@@ -406,7 +406,9 @@ fn app_settings_pushed_from_server_settings_pops_back_to_it() {
     assert_eq!(state.nav.controller().depth(), 2, "the shell stays placed");
     let values = shown(&root);
     assert!(
-        values.iter().any(|v| v == "server settings") && !values.iter().any(|v| v == "font family"),
+        values.iter().any(|v| v == "mock.example")
+            && values.iter().any(|v| v == "Address")
+            && !values.iter().any(|v| v == "font family"),
         "back landed on server settings: {values:?}"
     );
 }
@@ -441,7 +443,9 @@ fn the_tokens_page_pushed_from_server_settings_wears_its_bar_and_pops_back_to_it
 
     let values = shown(&root);
     assert!(
-        values.iter().any(|v| v == "server settings") && !values.iter().any(|v| v == "New token"),
+        values.iter().any(|v| v == "mock.example")
+            && values.iter().any(|v| v == "Address")
+            && !values.iter().any(|v| v == "New token"),
         "back landed on server settings: {values:?}"
     );
 }
