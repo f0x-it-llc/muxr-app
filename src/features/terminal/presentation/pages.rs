@@ -8,14 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use clean_signals_frust::{use_controller, use_failure_listener};
-use frust::authoring::text::FontStyle;
-use frust::authoring::{Point, Rect, Size, WindowInsets};
+use frust::authoring::{Point, Rect, WindowInsets};
 use frust::{
     AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3, FlexView,
-    GestureDetector, Get, GetUntracked, IconData, NavigatorController, Owner, Padding, PopResult,
-    RwSignal, Set, SizedBox, SystemUiMode, View, WindowMetrics, any, column, component, container,
-    flexible, icons, inflexible, on_cleanup, row, safe_area, set_system_ui_mode, spawn_local,
-    stack, text, use_context,
+    GestureDetector, Get, GetUntracked, NavigatorController, Owner, Padding, PopResult, RwSignal,
+    Set, SizedBox, SystemUiMode, View, WindowMetrics, any, column, component, container, flexible,
+    inflexible, on_cleanup, row, safe_area, set_system_ui_mode, spawn_local, stack, use_context,
 };
 use frust_glyph::{show_glyph_dialog, show_glyph_menu};
 
@@ -44,12 +42,10 @@ use crate::routes::{Nav, app_nav};
 use crate::ui::dialogs::name_input_dialog;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::SheetHandle;
-use crate::ui::side_sheet::show_side_sheet;
-use crate::ui::spacing;
 use crate::ui::toasts::app_toasts;
-use crate::ui::topbar::{BAR_HEIGHT, icon_button};
+use crate::ui::topbar::BAR_HEIGHT;
 
-use super::actions::{AfterCommit, rail_view};
+use super::actions::rail_view;
 use super::chrome::{WRAP_PAD, dimmed, immersive_controls};
 use super::controller::{LiveSession, TerminalController, pinch_opens_map, tab_shows_fullscreen};
 use super::keybar;
@@ -60,9 +56,7 @@ use super::term;
 use super::term::mirror_stage::{
     MirrorStageView, PaneTileView, StagePane, StageSeam, StageSpec, TileBody,
 };
-use super::widgets::agents_section::{
-    AgentsData, FocusedPane, PressAgent, agents_section, tree_split,
-};
+use super::widgets::agents_section::{AgentsData, FocusedPane, PressAgent, agents_section};
 use super::widgets::attention_host;
 use super::widgets::card::{CardInk, card_body, pane_lines};
 use super::widgets::hint::long_press_hint;
@@ -79,23 +73,15 @@ use super::widgets::pane_menu::{
 use super::widgets::rail::MiniActions;
 use super::widgets::session_sheet::{close_dialogs_off_compact, show_session_sheet};
 use super::widgets::side_sheet_tree::{
-    PressMenu, RowTarget, TabPath, TreeActions, TreeData, TreeMode, TreeMutations,
-    auto_expand_after_cascade, tree_body,
+    RowTarget, TabPath, TreeActions, TreeData, TreeMutations, auto_expand_after_cascade, tree_body,
 };
 use super::widgets::status::{
-    PanesControl, PhoneTitle, StatusOptions, TerminalMenuChoice, status_row, terminal_menu,
-    terminal_menu_choice,
+    PhoneTitle, StatusOptions, TerminalMenuChoice, status_row, terminal_menu, terminal_menu_choice,
 };
-use super::widgets::util::{centered_row, h_gap, sized, stretch_column, v_gap};
 use super::workbench_keybar::{BarSpec, ExitPress, STAGE_FOOT, workbench_key_bar};
 
 /// `setTimeout(closeSheet, 260)` in the mock: the selection visibly moves before the sheet closes.
-pub(super) const SHEET_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(260);
-
-const SHEET_TITLE: &str = "panes & tabs";
-const FOOTER_RENAME_LABEL: &str = "Rename session";
-const FOOTER_DETACH_LABEL: &str = "Detach session";
-const FOOTER_TIP: &str = "hold a row to rename";
+const SHEET_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(260);
 
 const RENAME_TITLE: &str = "Rename session";
 const CREATE_SPACE_TITLE: &str = "New space";
@@ -103,7 +89,7 @@ const RENAME_SPACE_TITLE: &str = "Rename space";
 const RENAME_TAB_TITLE: &str = "Rename tab";
 const RENAME_PANE_TITLE: &str = "Rename pane";
 const DETACHED_TOAST: &str = "detached";
-/// The sheet has no disabled row state, so a row a read-only credential may not use says this.
+/// A menu entry has no disabled state, so one a read-only credential may not use says this.
 const READ_ONLY_TOAST: &str = "read-only session";
 
 /// The stage's padding around the pane frames, as the design's `padding:14px 8px 6px`.
@@ -441,14 +427,6 @@ pub fn open_terminal_menu(_state: &mut AppState) {
     let actions = TERMINAL_CHROME.with(|cell| cell.borrow().clone());
     if let Some(actions) = actions.filter(|actions| actions.tablet.get()) {
         actions.open_terminal_menu();
-    }
-}
-
-/// The tree sheet has no entry point left in the app; its suites open it here.
-#[doc(hidden)]
-pub fn open_tree_sheet_for_tests(_state: &mut AppState) {
-    if let Some(actions) = TERMINAL_CHROME.with(|cell| cell.borrow().clone()) {
-        actions.open_tree_sheet();
     }
 }
 
@@ -972,17 +950,12 @@ impl Component for TerminalScreen {
             } else {
                 Vec::new()
             };
-            let panes = (fullscreen && !tablet).then(|| {
-                PanesControl::new(|state: &mut TerminalState| state.actions.open_sheet())
-                    .with_attention(controller.has_blocked_agent())
-            });
             let mut card_children = vec![inflexible(status_row(
                 &title,
                 &crumbs,
                 StatusOptions {
                     fullscreen,
                     read_only,
-                    panes,
                 },
                 &colors,
                 &ink,
@@ -1582,24 +1555,6 @@ impl Actions {
         show_session_sheet(self);
     }
 
-    /// Refreshes the layout without blocking the open: a slow link costs a late row, never a
-    /// stuck sheet. Dismissal resets the whole browse.
-    fn open_tree_sheet(&self) {
-        self.controller.seed_expansion();
-        let body_actions = self.clone();
-        let footer_actions = self.clone();
-        let reset_controller = Arc::clone(&self.controller);
-        show_side_sheet(
-            &self.overlays,
-            SHEET_TITLE,
-            move |sheet| sheet_tree_body(&body_actions, sheet),
-            move |sheet| sheet_footer(&footer_actions, sheet),
-            move || reset_controller.reset_browse(),
-        );
-        let controller = Arc::clone(&self.controller);
-        spawn_local(async move { controller.reload_tabs().await });
-    }
-
     pub fn toggle_tree_space(&self, id: &str, expanded: bool) {
         if expanded {
             self.controller.close_space(id);
@@ -1645,24 +1600,21 @@ impl Actions {
 
     /// `SwitchSpace` has no read-only gate on the wire, so a read-only credential reaches this; a
     /// server refusal surfaces as a toast.
-    fn commit_tree_pane(&self, after: &AfterCommit, path: &TabPath, pane_id: u32, is_plugin: bool) {
+    fn commit_tree_pane(&self, path: &TabPath, pane_id: u32, is_plugin: bool) {
         let Some(space_id) = &path.space_id else {
-            self.commit_pane_then(after, &path.tab_key, pane_id, is_plugin);
+            self.commit_pane_then(None, &path.tab_key, pane_id, is_plugin);
             return;
         };
         let controller = Arc::clone(&self.controller);
-        let after = after.clone();
-        let stamp = after.stamp();
         let space_id = space_id.clone();
         let tab_key = path.tab_key.clone();
         spawn_local(async move {
-            if !controller
+            if controller
                 .commit_pane_in_space(space_id, tab_key, pane_id, is_plugin)
                 .await
             {
-                return;
+                controller.settle_rest();
             }
-            after.land(&controller, stamp).await;
         });
     }
 
@@ -1670,37 +1622,40 @@ impl Actions {
     /// beat, which re-times the one pending close. Read-only reaches it: neither `GoToTab` nor
     /// `FocusPane` has a read-only gate on the wire.
     pub fn commit_pane(&self, sheet: &SheetHandle, tab_key: &str, pane_id: u32, is_plugin: bool) {
-        self.commit_pane_then(
-            &AfterCommit::Close(sheet.clone()),
-            tab_key,
-            pane_id,
-            is_plugin,
-        );
+        self.commit_pane_then(Some(sheet), tab_key, pane_id, is_plugin);
     }
 
-    fn commit_agent(&self, after: &AfterCommit, agent: &AgentEntry) {
+    fn commit_agent(&self, agent: &AgentEntry) {
         let controller = Arc::clone(&self.controller);
-        let after = after.clone();
-        let stamp = after.stamp();
         let agent = agent.clone();
         spawn_local(async move {
             if controller.commit_agent(&agent).await {
-                after.land(&controller, stamp).await;
+                controller.settle_rest();
             }
         });
     }
 
-    fn commit_pane_then(&self, after: &AfterCommit, tab_key: &str, pane_id: u32, is_plugin: bool) {
+    /// A landed commit closes `sheet` a beat later; with none, the docked rail re-rests.
+    fn commit_pane_then(
+        &self,
+        sheet: Option<&SheetHandle>,
+        tab_key: &str,
+        pane_id: u32,
+        is_plugin: bool,
+    ) {
         let controller = Arc::clone(&self.controller);
-        let after = after.clone();
-        let stamp = after.stamp();
+        // Stamped at the tap, before the commit's first await: see [`SheetHandle::close_after`].
+        let close = sheet.map(|sheet| (sheet.clone(), sheet.overlay_stamp()));
         let tab_key = tab_key.to_string();
         spawn_local(async move {
             if !controller.commit_pane(tab_key, pane_id, is_plugin).await {
                 // A refused verb toasts on its own; a dropped tap leaves the close to the first.
                 return;
             }
-            after.land(&controller, stamp).await;
+            match close {
+                Some((sheet, stamp)) => sheet.close_after(SHEET_CLOSE_DELAY, stamp).await,
+                None => controller.settle_rest(),
+            }
         });
     }
 
@@ -1744,12 +1699,12 @@ impl Actions {
             on_tab: Rc::new(move |_state: &mut TerminalState, target: &TabEntry| {
                 let focused = target.panes.iter().find(|pane| pane.focused);
                 if let Some(pane) = focused.or_else(|| target.panes.first()) {
-                    tab.commit_pane_then(&AfterCommit::Rest, &target.key, pane.id, pane.is_plugin);
+                    tab.commit_pane_then(None, &target.key, pane.id, pane.is_plugin);
                 }
             }),
             on_pane: Rc::new(
                 move |_state: &mut TerminalState, key: &str, target: &PaneEntry| {
-                    pane.commit_pane_then(&AfterCommit::Rest, key, target.id, target.is_plugin);
+                    pane.commit_pane_then(None, key, target.id, target.is_plugin);
                 },
             ),
             on_exit_immersive: Rc::new(move |_state: &mut TerminalState| exit.toggle_fullscreen()),
@@ -1826,24 +1781,17 @@ impl Actions {
     }
 
     /// A row under a browsed space switches to it first, so the tab lands where the user pointed;
-    /// this is also the only way into an empty space. `admit` is asked at the moment the dialog
-    /// would open, after the switch: the tree that was tapped may be a sheet on its way out.
-    pub fn open_new_tab_dialog_in(
-        &self,
-        space_id: Option<&str>,
-        admit: impl Fn() -> bool + 'static,
-    ) {
+    /// this is also the only way into an empty space.
+    pub fn open_new_tab_dialog_in(&self, space_id: Option<&str>) {
         let Some(space_id) = space_id.map(str::to_string) else {
-            if admit() {
-                self.open_new_tab_dialog();
-            }
+            self.open_new_tab_dialog();
             return;
         };
         let controller = Arc::clone(&self.controller);
         let actions = self.clone();
         spawn_local(async move {
             // Opening behind a refused or dropped switch would create in the wrong space.
-            if controller.adopt_space(space_id).await && admit() {
+            if controller.adopt_space(space_id).await {
                 actions.open_new_tab_dialog();
             }
         });
@@ -2119,24 +2067,7 @@ impl Actions {
     }
 }
 
-fn sheet_tree_body(actions: &Actions, sheet: &SheetHandle) -> impl View<AppState> + use<> {
-    // A root overlay page can outlive the screen: one untracked liveness check guards the
-    // tracked reads below, which panic on a disposed owner.
-    if !actions.controller.signals_alive() {
-        return Either::Left(stretch_column(Vec::new()));
-    }
-    let after = AfterCommit::Close(sheet.clone());
-    let agents = agents_view(actions, after.clone());
-    Either::Right(tree_split(
-        tree_view(actions, TreeMode::Sheet, after),
-        agents,
-    ))
-}
-
-pub(super) fn agents_view<S: 'static>(
-    actions: &Actions,
-    after: AfterCommit,
-) -> Option<impl View<S> + use<S>> {
+pub(super) fn agents_view<S: 'static>(actions: &Actions) -> Option<impl View<S> + use<S>> {
     let controller = &actions.controller;
     let agents = controller.agents.get();
     if agents.is_empty() {
@@ -2163,7 +2094,7 @@ pub(super) fn agents_view<S: 'static>(
         });
     let jump = actions.clone();
     let on_agent: PressAgent<S> = Rc::new(move |_state: &mut S, agent: &AgentEntry| {
-        jump.commit_agent(&after, agent);
+        jump.commit_agent(agent);
     });
     let data = AgentsData {
         agents: &agents,
@@ -2172,11 +2103,7 @@ pub(super) fn agents_view<S: 'static>(
     Some(agents_section(&data, &on_agent))
 }
 
-pub(super) fn tree_view<S: 'static>(
-    actions: &Actions,
-    mode: TreeMode,
-    after: AfterCommit,
-) -> impl View<S> + use<S> {
+pub(super) fn tree_view<S: 'static>(actions: &Actions) -> impl View<S> + use<S> {
     let controller = &actions.controller;
     let spaces = controller.spaces.get();
     let tabs = controller.tabs.get();
@@ -2192,11 +2119,10 @@ pub(super) fn tree_view<S: 'static>(
         expanded_tab: expanded_tab.as_deref(),
         has_spaces,
     };
-    let docked = mode == TreeMode::Docked;
-    tree_body(&data, &tree_actions(actions, after, docked), mode)
+    tree_body(&data, &tree_actions(actions))
 }
 
-fn tree_actions<S: 'static>(actions: &Actions, after: AfterCommit, docked: bool) -> TreeActions<S> {
+fn tree_actions<S: 'static>(actions: &Actions) -> TreeActions<S> {
     let read_only = actions.read_only();
 
     let toggle_space_actions = actions.clone();
@@ -2211,50 +2137,30 @@ fn tree_actions<S: 'static>(actions: &Actions, after: AfterCommit, docked: bool)
         let new_tab_actions = actions.clone();
         let new_pane_actions = actions.clone();
         let menu_actions = actions.clone();
-        // Every dialog this tree opens asks first: one pushed over a sheet that is closing is
-        // popped in the sheet's place and strands the sheet's page (see `SheetHandle::admit_overlay`).
-        let (space_gate, tab_gate, pane_gate, new_space_gate, new_tab_gate) = (
-            after.clone(),
-            after.clone(),
-            after.clone(),
-            after.clone(),
-            after.clone(),
-        );
         TreeMutations {
             on_rename_space: Rc::new(move |_app: &mut S, id: &str, label: &str| {
-                if space_gate.admits_overlay() {
-                    rename_space_actions.open_rename_space_dialog(id, label);
-                }
+                rename_space_actions.open_rename_space_dialog(id, label);
             }),
             on_rename_tab: Rc::new(move |_app: &mut S, tab_id: u64, label: &str| {
-                if tab_gate.admits_overlay() {
-                    rename_tab_actions.open_rename_tab_dialog(tab_id, label);
-                }
+                rename_tab_actions.open_rename_tab_dialog(tab_id, label);
             }),
             on_rename_pane: Rc::new(
                 move |_app: &mut S, pane_id: u32, is_plugin: bool, title: &str| {
-                    if pane_gate.admits_overlay() {
-                        rename_pane_actions.open_rename_pane_dialog(pane_id, is_plugin, title);
-                    }
+                    rename_pane_actions.open_rename_pane_dialog(pane_id, is_plugin, title);
                 },
             ),
             on_new_space: Rc::new(move |_app: &mut S| {
-                if new_space_gate.admits_overlay() {
-                    new_space_actions.open_create_space_dialog();
-                }
+                new_space_actions.open_create_space_dialog();
             }),
             // A create lands where the connection is, so targeting is a switch, not a flag.
             on_new_tab: Rc::new(move |_app: &mut S, space: Option<&str>| {
-                let gate = new_tab_gate.clone();
-                new_tab_actions.open_new_tab_dialog_in(space, move || gate.admits_overlay());
+                new_tab_actions.open_new_tab_dialog_in(space);
             }),
             on_new_pane: Rc::new(move |_app: &mut S, path: &TabPath| {
                 new_pane_actions.new_tree_pane(path);
             }),
-            on_menu: docked.then(|| {
-                Rc::new(move |_app: &mut S, anchor: Rect, target: &RowTarget| {
-                    menu_actions.open_row_menu(anchor, target);
-                }) as PressMenu<S>
+            on_menu: Rc::new(move |_app: &mut S, anchor: Rect, target: &RowTarget| {
+                menu_actions.open_row_menu(anchor, target);
             }),
         }
     });
@@ -2268,85 +2174,11 @@ fn tree_actions<S: 'static>(actions: &Actions, after: AfterCommit, docked: bool)
         }),
         on_pane: Rc::new(
             move |_app: &mut S, path: &TabPath, pane_id: u32, is_plugin: bool| {
-                commit_actions.commit_tree_pane(&after, path, pane_id, is_plugin);
+                commit_actions.commit_tree_pane(path, pane_id, is_plugin);
             },
         ),
         mutations,
     }
-}
-
-/// Both presses check [`TerminalController::signals_alive`]: this root overlay page outlives
-/// the screen, and an orphaned press would read a disposed signal or pop the wrong stack.
-fn sheet_footer(actions: &Actions, sheet: &SheetHandle) -> impl View<AppState> + use<> {
-    let theme = active_theme();
-    let colors = Palette::from_theme(&theme);
-
-    let mut tip_style = sized(&theme.type_scale.body_small, FOOTER_TIP_SIZE, colors.fg_dim);
-    tip_style.style = FontStyle::Italic;
-
-    let rename = {
-        let actions = actions.clone();
-        let sheet = sheet.clone();
-        footer_action(
-            icons::EDIT,
-            FOOTER_RENAME_LABEL,
-            &colors,
-            move |_app: &mut AppState| {
-                if !actions.controller.signals_alive() {
-                    return;
-                }
-                // `close_then`: an unchained dialog push lands ahead of the sheet's staged exit.
-                let actions = actions.clone();
-                sheet.close_then(move || actions.open_rename_dialog());
-            },
-        )
-    };
-    let detach = {
-        let actions = actions.clone();
-        let sheet = sheet.clone();
-        footer_action(
-            icons::LOGOUT,
-            FOOTER_DETACH_LABEL,
-            &colors,
-            move |_app: &mut AppState| {
-                if !actions.controller.signals_alive() {
-                    return;
-                }
-                // Detach pops the route stack, not this overlay host, so a plain close has no ordering hazard.
-                sheet.close();
-                actions.detach();
-            },
-        )
-    };
-
-    column()
-        .child(text(FOOTER_TIP).style(tip_style))
-        .child(v_gap(spacing::SM))
-        .child(centered_row(vec![
-            inflexible(rename),
-            h_gap(spacing::MD),
-            inflexible(detach),
-        ]))
-        .cross_axis(CrossAxisAlignment::Stretch)
-}
-
-/// The connect screen's delete affordance size.
-const FOOTER_ICON_SIZE: f64 = 18.0;
-/// The platform-minimum touch target.
-const FOOTER_TARGET: f64 = 44.0;
-const FOOTER_TIP_SIZE: f32 = 10.0;
-
-fn footer_action(
-    mark: impl Into<IconData>,
-    label: &'static str,
-    colors: &Palette,
-    on_press: impl Fn(&mut AppState) + 'static,
-) -> impl View<AppState> {
-    icon_button(mark, label, on_press)
-        .ink(colors.fg_dim)
-        .icon_size(FOOTER_ICON_SIZE)
-        .box_size(Size::new(FOOTER_TARGET, FOOTER_TARGET))
-        .radius(FOOTER_TARGET / 2.0)
 }
 
 #[cfg(test)]

@@ -54,7 +54,7 @@ use muxr::features::terminal::presentation::controller::{
 use muxr::features::terminal::presentation::keyrail::CHORD_CHIP_MIN_WIDTH;
 use muxr::features::terminal::presentation::pages::{
     debug_controller, debug_grid_hooks, debug_live_probe, open_session_sheet, open_terminal_menu,
-    open_tree_sheet_for_tests, run_terminal_command, terminal_page,
+    run_terminal_command, terminal_page,
 };
 use muxr::routes::{BarAction, app_nav, install_app_router, route_meta};
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
@@ -66,8 +66,8 @@ mod support;
 use support::terminal::Phone;
 use support::{
     EPSILON, RecScene, added, by_width, center, char_key, drag, frame, frame_at_sized, largest, ms,
-    named_key, node_centers_by_label, node_centers_by_name, node_centers_by_value, node_labels,
-    node_values, pointer, pump_frames, rounded_in, same, serial, setup, tap,
+    named_key, node_by_label, node_centers_by_label, node_centers_by_name, node_centers_by_value,
+    node_labels, node_values, pointer, pump_frames, rounded_in, same, serial, setup, tap,
 };
 
 /// Taller than the default 800×600 so the sheet's own rows never fall below the fold.
@@ -89,8 +89,6 @@ const LINES_PER_TAB: usize = 4;
 const EXPAND: &str = "Fullscreen";
 const COLLAPSE: &str = "Exit fullscreen";
 const PANES: &str = "Panes & tabs";
-const SHEET_TITLE: &str = "panes & tabs";
-const CLOSE: &str = "Close";
 const MORE_ROW: &str = "More: float, rename, detach, close, kill";
 /// The session sheet's action grid, in its own words.
 const CELLS: [&str; 5] = ["new pane", "split right", "split down", "zoom", "new tab"];
@@ -122,12 +120,6 @@ const ADD_SPACE_LABEL: &str = "new space";
 const ADD_TAB_LABEL: &str = "new tab";
 /// A button announces its text as a name, not a run, so it is tapped through `tap_label`.
 const NEW_TAB_SUBMIT_LABEL: &str = "Create";
-
-const LUMEN_TITLE: &str = "ed@lumen: ~/api";
-
-const FOOTER_RENAME_LABEL: &str = "Rename session";
-const FOOTER_DETACH_LABEL: &str = "Detach session";
-const RENAME_DIALOG_TITLE: &str = "Rename session";
 
 const HERDR_SESSION_ID: &str = "herdr:work";
 
@@ -469,12 +461,9 @@ impl Harness {
         self.frame_at(from_ms + 1_020.0)
     }
 
-    /// The tree sheet, which only the suites can still open.
-    fn open_sheet(&mut self) -> (RecScene, RecScene) {
-        let before = self.frame();
-        open_tree_sheet_for_tests(&mut self.state);
-        let after = self.settle();
-        (before, after)
+    fn open_session_sheet(&mut self) {
+        open_session_sheet(&mut self.state);
+        self.settle();
     }
 
     fn value_point(&self, value: &str) -> Point {
@@ -501,18 +490,6 @@ impl Harness {
             })
     }
 
-    fn tap_footer_rename(&mut self) -> RecScene {
-        let point = self.label_point(FOOTER_RENAME_LABEL);
-        self.tap(point);
-        self.settle()
-    }
-
-    fn tap_footer_detach(&mut self) {
-        let point = self.label_point(FOOTER_DETACH_LABEL);
-        self.tap(point);
-        self.flush();
-    }
-
     /// A navigator always keeps one page, so without a floor a stray pop is absorbed invisibly.
     fn push_route_floor(&mut self) -> usize {
         self.nav.push(|| {
@@ -537,20 +514,6 @@ impl Harness {
                 1,
             );
         }
-    }
-
-    /// The sheet's one 26px disc: it lives inside the navigator, so it has no semantics node.
-    fn close_disc(&mut self) -> Point {
-        let scene = self.frame();
-        let disc = scene
-            .rounded
-            .iter()
-            .copied()
-            .find(|(_, size)| {
-                (size.width - 26.0).abs() < EPSILON && (size.height - 26.0).abs() < EPSILON
-            })
-            .expect("the sheet's 26px close disc");
-        center(disc)
     }
 
     fn unmount_screen(&mut self) {
@@ -643,12 +606,22 @@ fn pill(radius: f64, size: &Size) -> bool {
     (radius - size.width.min(size.height) / 2.0).abs() < EPSILON
 }
 
-/// Wide and not transparent: excludes the mark box, the focused dot and the add-pane row.
+/// The rail's own fills, clear of the card beside it.
+fn rail_fills_at(scene: &RecScene, radius: f64) -> Vec<(Point, Size)> {
+    let mut fills = rounded_fills_at(scene, radius);
+    fills.retain(|(origin, size)| origin.x + size.width <= RAIL_EDGE);
+    fills
+}
+
+/// Wide, inside the rail and not transparent: excludes the mark box, the focused dot and the
+/// add-pane row.
 fn tree_pane_rows(scene: &RecScene) -> Vec<(Point, Size)> {
     let mut candidates: Vec<(Point, Size)> = scene
         .rounded_fills
         .iter()
-        .filter(|(_, size, r, color)| pill(*r, size) && *color != Color::TRANSPARENT)
+        .filter(|(origin, size, r, color)| {
+            pill(*r, size) && *color != Color::TRANSPARENT && origin.x + size.width <= RAIL_EDGE
+        })
         .map(|(origin, size, _, _)| (*origin, *size))
         .collect();
     let widest = candidates
@@ -832,7 +805,6 @@ fn the_panes_button_opens_the_session_sheet_and_closing_it_keeps_fullscreen() {
         "the panes button mounts the sheet"
     );
     assert!(h.labelled(MORE_ROW), "{:?}", node_labels(&h.root));
-    assert!(!h.shows(SHEET_TITLE), "not the tree sheet");
     assert!(
         app_nav().bar().fullscreen,
         "the app bar stays hidden under the sheet"
@@ -1145,7 +1117,6 @@ fn the_phone_bar_names_the_session_and_tab_and_its_title_opens_the_sheet() {
 
     assert_eq!(h.depth(), REST_DEPTH + 1);
     assert!(h.labelled(MORE_ROW), "{:?}", node_labels(&h.root));
-    assert!(!h.shows(SHEET_TITLE), "not the tree sheet");
 }
 
 #[test]
@@ -1211,17 +1182,15 @@ fn the_terminal_menu_opens_nothing_on_a_phone() {
 }
 
 #[test]
-fn opening_the_sheet_shows_the_tree_pre_expanded_on_the_sessions_own_tab() {
+fn the_rail_promotes_a_zellij_sessions_tabs_and_shows_the_active_tabs_panes() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
-
-    let (_before, after) = h.open_sheet();
-    assert_eq!(h.depth(), REST_DEPTH + 1, "the sheet is a pushed page");
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
+    let scene = h.frame();
 
     // zellij has no spaces: its tabs promote to the card shape and nothing wears the tab rect.
     assert!(
-        rounded_fills_at(&after, TREE_TAB_RADIUS).is_empty(),
+        rail_fills_at(&scene, TREE_TAB_RADIUS).is_empty(),
         "a zellij session's tabs never wear the nested tab rect"
     );
 
@@ -1232,27 +1201,25 @@ fn opening_the_sheet_shows_the_tree_pre_expanded_on_the_sessions_own_tab() {
 fn a_herdr_session_is_the_only_one_offered_spaces() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
-
-    let (_before, after) = h.open_sheet();
+    let mut h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
+    let scene = h.frame();
 
     assert!(
-        !rounded_fills_at(&after, TREE_TAB_RADIUS).is_empty(),
+        !rail_fills_at(&scene, TREE_TAB_RADIUS).is_empty(),
         "herdr's tabs wear the nested tab rect, unlike a promoted zellij one"
     );
 }
 
 #[test]
-fn a_tab_row_browses_locally_and_leaves_the_card_and_the_sheet_alone() {
+fn a_tab_row_browses_locally_and_leaves_the_card_and_the_session_alone() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
+    clear_verb_log_for_tests();
 
-    h.open_sheet();
-    // The active tab opens pre-expanded and its header collapses it, so this taps a collapsed one.
-    let point = h.value_point("btop");
-    h.tap(point);
-    h.settle();
+    // The active tab rests expanded and its header collapses it, so this taps a collapsed one.
+    h.tap(h.value_point("btop"));
+    h.settle_motion(0.0);
 
     assert!(h.shows("ed@workbench zsh"), "btop's panes are now visible");
     assert!(
@@ -1261,30 +1228,11 @@ fn a_tab_row_browses_locally_and_leaves_the_card_and_the_sheet_alone() {
     );
     assert!(!h.shows(BTOP_TITLE));
     h.pump_for(2 * CLOSE_DELAY);
-    assert_eq!(
-        h.depth(),
-        REST_DEPTH + 1,
-        "a browse is not a destination: only a pane row dismisses"
+    assert!(
+        verb_log_for_tests().is_empty(),
+        "a browse is not a destination: {:?}",
+        verb_log_for_tests()
     );
-}
-
-#[test]
-fn a_pane_row_commits_the_browse_and_then_closes_the_sheet() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount();
-
-    h.open_sheet();
-    h.tap(h.value_point("btop"));
-    let browsed = h.settle();
-    h.tap(center(tree_pane_rows(&browsed)[0]));
-
-    h.pump_until_values("the btop tab", |values| {
-        values.iter().any(|v| v == BTOP_TITLE)
-    });
-    assert!(h.shows(BTOP_TITLE), "the card followed the pane");
-    h.pump_until_closed("the sheet to close", |h| h.depth() == REST_DEPTH);
-    assert_eq!(h.depth(), REST_DEPTH, "…and the sheet closed behind it");
 }
 
 #[test]
@@ -1293,9 +1241,9 @@ fn a_landed_herdr_commit_closes_the_sheet_on_the_documented_beat() {
     let _ambient = setup();
     let mut h = Harness::mount_session(HERDR_SESSION_ID);
 
-    let (_before, after) = h.open_sheet();
+    h.open_session_sheet();
     // On herdr `FocusPane` is the whole move: the server re-points this connection's relay.
-    h.tap(center(tree_pane_rows(&after)[1]));
+    h.tap_label("ed@devbox zsh");
     assert_eq!(
         h.depth(),
         REST_DEPTH + 1,
@@ -1306,34 +1254,34 @@ fn a_landed_herdr_commit_closes_the_sheet_on_the_documented_beat() {
     h.pump_until_closed("the sheet to close", |h| h.depth() == REST_DEPTH);
     assert_eq!(h.depth(), REST_DEPTH, "…and the beat is the documented one");
 
-    let (_, reopened) = h.open_sheet();
+    h.open_session_sheet();
     assert_eq!(
-        tree_focused_row(&reopened),
-        Some(1),
+        node_by_label(&h.root, "ed@devbox zsh").and_then(|node| node.is_selected()),
+        Some(true),
         "the optimistic badge stands, and the layout read behind the reopen \
          confirms it rather than reverting it"
     );
 }
 
 #[test]
-fn the_focused_badge_follows_a_commit_the_next_time_the_sheet_opens() {
+fn the_rails_focused_badge_follows_a_commit() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
+    let opened = h.frame();
 
-    let (_, opened) = h.open_sheet();
     assert_eq!(
         tree_focused_row(&opened),
         Some(0),
         "the mock seeds the first pane focused"
     );
 
+    clear_verb_log_for_tests();
     h.tap(center(tree_pane_rows(&opened)[1]));
-    h.pump_until_closed("the sheet to close", |h| h.depth() == REST_DEPTH);
+    h.pump_until("the commit", |_| !verb_log_for_tests().is_empty());
 
-    let (_, reopened) = h.open_sheet();
     assert_eq!(
-        tree_focused_row(&reopened),
+        tree_focused_row(&h.settle_motion(0.0)),
         Some(1),
         "the badge moved with the commit, without waiting for a reload"
     );
@@ -1343,18 +1291,16 @@ fn the_focused_badge_follows_a_commit_the_next_time_the_sheet_opens() {
 fn a_pane_commit_replays_the_reveal_from_the_top() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
     let settled = runs_at(&mut h, 2_000.0);
 
-    h.open_sheet();
     h.tap(h.value_point("btop"));
-    let browsed = h.settle();
-    h.tap(center(tree_pane_rows(&browsed)[0]));
+    h.settle_motion(0.0);
+    h.tap(h.value_point("ed@workbench zsh"));
     h.pump_until_values("the btop tab", |values| {
         values.iter().any(|v| v == BTOP_TITLE)
     });
-    h.pump_until_closed("the sheet to close", |h| h.depth() == REST_DEPTH);
 
     let restarted = runs_at(&mut h, 0.0);
     let refilled = runs_at(&mut h, 2_000.0);
@@ -1363,42 +1309,6 @@ fn a_pane_commit_replays_the_reveal_from_the_top() {
         "the reveal replayed ({restarted} → {refilled})"
     );
     assert_eq!(refilled, settled, "…to the same four lines");
-}
-
-#[test]
-fn the_sheets_close_button_dismisses_it() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount();
-
-    h.open_sheet();
-    assert_eq!(h.depth(), REST_DEPTH + 1);
-    let scene = h.settle_motion(0.0);
-    let close = scene
-        .rounded
-        .iter()
-        .copied()
-        .find(|(_, size)| {
-            (size.width - 26.0).abs() < EPSILON && (size.height - 26.0).abs() < EPSILON
-        })
-        .expect("the sheet's 26px close disc");
-    h.tap(center(close));
-    h.flush();
-
-    assert_eq!(h.depth(), REST_DEPTH, "the sheet closed");
-    assert!(!node_labels(&h.root).iter().any(|l| l == CLOSE));
-}
-
-#[test]
-fn the_scrim_dismisses_the_sheet_too() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount();
-
-    h.open_sheet();
-    h.tap(SCRIM_POINT);
-    h.flush();
-    assert_eq!(h.depth(), REST_DEPTH);
 }
 
 // A pane row leaves the sheet up for `CLOSE_DELAY`; each test fires a second dismissal inside
@@ -1411,19 +1321,14 @@ fn a_second_pane_row_inside_the_close_beat_still_closes_the_sheet_only_once() {
     let mut h = Harness::mount();
     let floor = h.push_route_floor();
 
-    h.open_sheet();
+    h.open_session_sheet();
     assert_eq!(h.depth(), floor + 1, "the sheet is up over the route");
-    h.tap(h.value_point("btop"));
-    let scene = h.settle();
-    h.tap(center(tree_pane_rows(&scene)[0]));
-    h.tap(h.value_point("lumen-api"));
-    let scene = h.settle();
-    h.tap(center(tree_pane_rows(&scene)[0]));
+    clear_verb_log_for_tests();
+    h.tap_label("ed@devbox zsh");
+    h.tap_label("ed@devbox");
 
     // The commit is single-flight, so the second row is dropped, not raced.
-    h.pump_until_values("the btop tab", |values| {
-        values.iter().any(|v| v == BTOP_TITLE)
-    });
+    h.pump_until("the commit", |_| !verb_log_for_tests().is_empty());
     // `<=`: two stacked closes can land in one rebuild, and the test must report that.
     h.pump_until_closed("the sheet to close", |h| h.depth() <= floor);
     h.pump_for(2 * CLOSE_DELAY);
@@ -1433,10 +1338,10 @@ fn a_second_pane_row_inside_the_close_beat_still_closes_the_sheet_only_once() {
         floor,
         "no second close popped the route under the sheet"
     );
-    assert!(
-        h.shows(BTOP_TITLE) && !h.shows(LUMEN_TITLE),
-        "the dropped row moved neither the card nor the session: {:?}",
-        h.values()
+    assert_eq!(
+        verb_log_for_tests(),
+        ["focus_pane:41"],
+        "the dropped row moved nothing"
     );
 }
 
@@ -1447,8 +1352,8 @@ fn a_scrim_dismissal_inside_the_close_beat_leaves_the_route_alone() {
     let mut h = Harness::mount();
     let floor = h.push_route_floor();
 
-    let (_before, after) = h.open_sheet();
-    h.tap(center(tree_pane_rows(&after)[0]));
+    h.open_session_sheet();
+    h.tap_label("ed@devbox zsh");
     h.tap(SCRIM_POINT);
     h.flush();
     assert_eq!(h.depth(), floor, "the scrim closed it, once");
@@ -1462,38 +1367,11 @@ fn a_scrim_dismissal_inside_the_close_beat_leaves_the_route_alone() {
 }
 
 #[test]
-fn the_close_button_inside_the_close_beat_leaves_the_route_alone() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount();
-    let floor = h.push_route_floor();
-
-    let (_before, after) = h.open_sheet();
-    h.tap(center(tree_pane_rows(&after)[0]));
-    let close = h.close_disc();
-    h.tap(close);
-    h.flush();
-    assert_eq!(h.depth(), floor, "the close button closed it, once");
-
-    h.pump_for(2 * CLOSE_DELAY);
-    assert_eq!(
-        h.depth(),
-        floor,
-        "…and the row's late close found the sheet already gone"
-    );
-    assert!(
-        !node_labels(&h.root).iter().any(|l| l == CLOSE),
-        "the sheet is gone, not reopened"
-    );
-}
-
-#[test]
 fn browsing_a_non_selected_space_lists_its_tabs_without_switching_the_connection() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
+    let mut h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
 
-    h.open_sheet();
     // `zelli_mobile` is not the connected space (`forgekit`): expanding it is a read-only peek.
     h.tap(h.value_point("zelli_mobile"));
     h.pump_until("zelli_mobile's own tab to auto-expand", |h| {
@@ -1519,9 +1397,8 @@ fn browsing_a_non_selected_space_lists_its_tabs_without_switching_the_connection
 fn an_empty_non_selected_space_shows_the_hint_row_once_browsed() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
+    let mut h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
 
-    h.open_sheet();
     assert!(
         !h.shows("no tabs yet"),
         "quill is collapsed and unread before the tap"
@@ -1535,10 +1412,9 @@ fn an_empty_non_selected_space_shows_the_hint_row_once_browsed() {
 fn the_add_tab_row_under_an_empty_browsed_space_switches_onto_it_first() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
+    let mut h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
     app_toasts().clear();
 
-    h.open_sheet();
     let floor = h.depth();
 
     // `quill` has no tabs, so its add-tab row is the only way onto it.
@@ -1576,9 +1452,8 @@ fn the_add_tab_row_under_an_empty_browsed_space_switches_onto_it_first() {
 fn unmounting_mid_browse_leaves_the_auto_expansion_nothing_to_panic_on() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
+    let mut h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
 
-    h.open_sheet();
     // Both resume against signals whose owner is gone; a plain read there panics on this pump.
     h.tap(h.value_point("zelli_mobile"));
     h.unmount_screen();
@@ -1592,16 +1467,12 @@ fn unmounting_mid_browse_leaves_the_auto_expansion_nothing_to_panic_on() {
 }
 
 #[test]
-fn a_cross_space_commit_switches_the_connection_and_closes_the_sheet_exactly_once() {
+fn a_cross_space_commit_switches_the_connection_and_rests_the_rail_there() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
+    let mut h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
+    clear_verb_log_for_tests();
 
-    h.open_sheet();
-    assert_eq!(h.depth(), REST_DEPTH + 1, "the sheet is up");
-
-    // Waited on through the controller's signal: the pinned-zero paint clock never retracts
-    // forgekit's reveal, so its stale rows sit where this browse's rows land.
     h.tap(h.value_point("zelli_mobile"));
     h.pump_until("zelli_mobile's own tab to auto-expand", |_| {
         debug_controller()
@@ -1611,16 +1482,12 @@ fn a_cross_space_commit_switches_the_connection_and_closes_the_sheet_exactly_onc
             .as_deref()
             == Some("logs")
     });
-    let scene = h.settle_motion(0.0);
+    h.settle_motion(0.0);
+    h.settle_motion(2_000.0);
 
-    h.tap(center(tree_pane_rows(&scene)[0]));
-
-    h.pump_until_closed("the sheet to close", |h| h.depth() == REST_DEPTH);
-    assert_eq!(
-        h.depth(),
-        REST_DEPTH,
-        "one close, and no double pop of the route under it"
-    );
+    h.tap(h.value_point("ed@zelli zsh"));
+    h.pump_until("the commit", |_| verb_log_for_tests().len() >= 2);
+    h.pump_for(2 * CLOSE_DELAY);
 
     // The tab world and the space list's `selected` flag both move with the landed `switch_space`.
     let controller = debug_controller().expect("mounted");
@@ -1639,7 +1506,7 @@ fn a_cross_space_commit_switches_the_connection_and_closes_the_sheet_exactly_onc
     assert_eq!(
         selected,
         ["zelli_mobile"],
-        "…and the sheet's own space list followed it too"
+        "…and the rail's own space list followed it too"
     );
     let keys: Vec<String> = controller
         .tabs
@@ -1648,15 +1515,15 @@ fn a_cross_space_commit_switches_the_connection_and_closes_the_sheet_exactly_onc
         .map(|tab| tab.key.clone())
         .collect();
     assert_eq!(keys, ["logs", "worker"], "…onto zelli_mobile's own tabs");
+    assert_eq!(h.depth(), REST_DEPTH, "nothing closed, nothing opened");
 }
 
 #[test]
 fn unmounting_mid_commit_leaves_the_switch_round_trip_nothing_to_panic_on() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
+    let mut h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
 
-    h.open_sheet();
     h.tap(h.value_point("zelli_mobile"));
     h.pump_until("zelli_mobile's own tab to auto-expand", |_| {
         debug_controller()
@@ -1666,10 +1533,10 @@ fn unmounting_mid_commit_leaves_the_switch_round_trip_nothing_to_panic_on() {
             .as_deref()
             == Some("logs")
     });
-    let scene = h.settle_motion(0.0);
+    h.settle_motion(0.0);
 
     // The commit parks in its `switch_space` round trip while the screen goes away under it.
-    h.tap(center(tree_pane_rows(&scene)[0]));
+    h.tap(h.value_point("ed@zelli zsh"));
     pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 1);
     h.unmount_screen();
     h.pump_for(Duration::from_millis(600));
@@ -1682,52 +1549,14 @@ fn unmounting_mid_commit_leaves_the_switch_round_trip_nothing_to_panic_on() {
 }
 
 #[test]
-fn a_back_press_dismisses_the_sheet_once_and_resets_the_browse_for_the_next_open() {
+fn the_tablet_menus_rename_round_trips_into_the_sessions_repository() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
-    let floor = h.push_route_floor();
-
-    h.open_sheet();
-    assert_eq!(h.depth(), floor + 1, "the sheet is up over the route");
-
-    h.tap(h.value_point("zelli_mobile"));
-    h.pump_until("zelli_mobile's own tab to auto-expand", |h| {
-        h.shows("ed@zelli zsh")
-    });
-    assert!(
-        h.shows("2 tabs"),
-        "the browse populated zelli_mobile's own tab count: {:?}",
-        h.values()
-    );
-
-    frust::push_back_press();
-    h.settle();
-
-    assert_eq!(
-        h.depth(),
-        floor,
-        "the back press staged-dismissed the sheet — and only the sheet, \
-         leaving the route under it alone"
-    );
-
-    h.open_sheet();
-    assert!(
-        !h.shows("2 tabs"),
-        "the dismissal reset the browse cache: {:?}",
-        h.values()
-    );
-}
-
-#[test]
-fn the_footers_rename_row_round_trips_into_the_sessions_repository() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
     let before = h.frame();
-    h.open_sheet();
-    let after = h.tap_footer_rename();
+    h.choose_terminal_menu(MENU_RENAME);
+    let after = h.settle();
     assert_eq!(h.depth(), REST_DEPTH + 1, "the rename dialog is up");
 
     let dialog = added(&before.rounded, &after.rounded);
@@ -1761,43 +1590,17 @@ fn session_named(
 }
 
 #[test]
-fn the_footers_detach_row_pops_the_terminal_route() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount();
-    app_toasts().clear();
-
-    // The record-only navigator never drains, so neither `Nav::bar().meta` nor `depth()` moves;
-    // the detach toast, raised with the pop, is the one observable landing.
-    h.open_sheet();
-    h.tap_footer_detach();
-    let deadline = Instant::now() + PUMP_DEADLINE;
-    while app_toasts().pending_untracked().is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for the detach"
-        );
-        pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 1);
-    }
-    assert_eq!(
-        app_toasts().pending_untracked(),
-        vec![DETACHED_TOAST.to_string()],
-        "the detach landed, popping /terminal"
-    );
-}
-
-#[test]
 fn a_second_detach_while_the_first_is_in_flight_pops_once() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     app_toasts().clear();
 
-    // Neither `tap_footer_detach` nor `settle` pumps the task queue: both requests precede landing.
-    h.open_sheet();
-    h.tap_footer_detach();
-    h.open_sheet();
-    h.tap_footer_detach();
+    // Neither `flush` nor `settle` pumps the task queue: both requests precede landing.
+    h.tap_label(RAIL_DETACH);
+    h.flush();
+    h.tap_label(RAIL_DETACH);
+    h.flush();
 
     let deadline = Instant::now() + PUMP_DEADLINE;
     while app_toasts().pending_untracked().is_empty() {
@@ -1824,82 +1627,18 @@ fn make_read_only(h: &mut Harness) {
 }
 
 #[test]
-fn a_read_only_credential_withdraws_the_trees_three_create_rows() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
-    make_read_only(&mut h);
-
-    h.open_sheet();
-    assert!(
-        !h.shows(ADD_SPACE_LABEL) && !h.shows(ADD_TAB_LABEL) && !h.shows(NEW_PANE_LABEL),
-        "a read-only session is offered no create row: {:?}",
-        h.values()
-    );
-    h.tap(h.value_point("btop"));
-    h.settle();
-    assert!(h.shows("ed@workbench zsh"), "the browse moved");
-}
-
-#[test]
-fn a_read_only_credential_navigates_across_spaces() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
-    app_toasts().clear();
-    make_read_only(&mut h);
-
-    h.open_sheet();
-    h.tap(h.value_point("zelli_mobile"));
-    // Waited on through the controller's signal, for the stale-reveal reason above.
-    h.pump_until("zelli_mobile's own tab to auto-expand", |_| {
-        debug_controller()
-            .expect("mounted")
-            .expanded_tab
-            .get_untracked()
-            .as_deref()
-            == Some("logs")
-    });
-    // Settled three times: one settle still paints forgekit's pane row under the tap.
-    h.settle_motion(0.0);
-    h.settle_motion(2_000.0);
-    let scene = h.settle_motion(4_000.0);
-    h.tap(center(tree_pane_rows(&scene)[0]));
-    h.pump_until_closed("the sheet to close", |h| h.depth() == REST_DEPTH);
-
-    // `SwitchSpace`, `GoToTab` and `FocusPane` carry no read-only gate on the wire.
-    let controller = debug_controller().expect("mounted");
-    assert_eq!(
-        controller.active_tab.get_untracked(),
-        "logs",
-        "the commit's `switch_space` landed — the connection followed it"
-    );
-    let selected: Vec<String> = controller
-        .spaces
-        .get_untracked()
-        .into_iter()
-        .filter(|space| space.selected)
-        .map(|space| space.name)
-        .collect();
-    assert_eq!(
-        selected,
-        ["zelli_mobile"],
-        "…and the sheet's own space list followed it"
-    );
-}
-
-#[test]
 fn a_read_only_credential_navigates_across_tabs() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     app_toasts().clear();
     make_read_only(&mut h);
+    let scene = h.frame();
+    clear_verb_log_for_tests();
 
-    let (_before, after) = h.open_sheet();
-
-    h.tap(center(tree_pane_rows(&after)[1]));
-    h.pump_until_closed("the sheet to close", |h| h.depth() == REST_DEPTH);
+    h.tap(center(tree_pane_rows(&scene)[1]));
+    h.pump_until("the pane commit", |_| !verb_log_for_tests().is_empty());
+    h.pump_for(2 * CLOSE_DELAY);
     assert!(
         !app_toasts()
             .pending_untracked()
@@ -1909,36 +1648,32 @@ fn a_read_only_credential_navigates_across_tabs() {
         app_toasts().pending_untracked()
     );
 
-    h.open_sheet();
     h.tap(h.value_point("btop"));
-    let scene = h.settle();
-    h.tap(center(tree_pane_rows(&scene)[0]));
+    h.settle_motion(0.0);
+    h.tap(h.value_point("ed@workbench zsh"));
 
     h.pump_until_values("the btop tab", |values| {
         values.iter().any(|v| v == BTOP_TITLE)
     });
     assert!(h.shows(BTOP_TITLE), "the commit's `go_to_tab` landed");
-    h.pump_until_closed("the sheet to close", |h| h.depth() == REST_DEPTH);
-    assert_eq!(h.depth(), REST_DEPTH, "…and the sheet closed behind it");
 }
 
 #[test]
 fn a_read_only_credential_navigates_panes_on_herdr() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
+    let mut h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
     app_toasts().clear();
     make_read_only(&mut h);
+    let scene = h.frame();
+    clear_verb_log_for_tests();
 
-    let (_before, after) = h.open_sheet();
+    h.tap(center(tree_pane_rows(&scene)[1]));
+    h.pump_until("the pane commit", |_| !verb_log_for_tests().is_empty());
+    h.pump_for(2 * CLOSE_DELAY);
 
-    h.tap(center(tree_pane_rows(&after)[1]));
-    h.pump_until_closed("the sheet to close", |h| h.depth() == REST_DEPTH);
-    assert_eq!(h.depth(), REST_DEPTH, "the sheet closed");
-
-    let (_, reopened) = h.open_sheet();
     assert_eq!(
-        tree_focused_row(&reopened),
+        tree_focused_row(&h.settle_motion(0.0)),
         Some(1),
         "the focused pane moved with the commit"
     );
@@ -1948,12 +1683,11 @@ fn a_read_only_credential_navigates_panes_on_herdr() {
 fn a_read_only_credential_refuses_the_rename_dialog_and_says_why() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     app_toasts().clear();
     make_read_only(&mut h);
 
-    h.open_sheet();
-    h.tap_footer_rename();
+    h.choose_terminal_menu(MENU_RENAME);
     h.flush();
 
     assert_eq!(
@@ -1966,41 +1700,7 @@ fn a_read_only_credential_refuses_the_rename_dialog_and_says_why() {
             .pending_untracked()
             .iter()
             .any(|message| message == READ_ONLY_TOAST),
-        "the row stays on screen and says why: {:?}",
-        app_toasts().pending_untracked()
-    );
-}
-
-#[test]
-fn an_orphaned_sheets_footer_presses_are_quiet_no_ops() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount();
-    app_toasts().clear();
-
-    h.open_sheet();
-    let floor = h.depth();
-    // The sheet outlives the screen that pushed it, and its footer rebuilds whole.
-    h.unmount_screen();
-    h.tap_footer_rename();
-    h.flush();
-
-    assert_eq!(h.depth(), floor, "no dialog over the orphaned sheet");
-    assert!(
-        !h.shows(RENAME_DIALOG_TITLE),
-        "…and nothing asking for a name that has no session left to write it \
-         to: {:?}",
-        h.values()
-    );
-
-    h.tap_footer_detach();
-    h.pump_for(2 * CLOSE_DELAY);
-    assert!(
-        !app_toasts()
-            .pending_untracked()
-            .iter()
-            .any(|message| message == DETACHED_TOAST),
-        "no detach went out either: {:?}",
+        "the entry stays on screen and says why: {:?}",
         app_toasts().pending_untracked()
     );
 }
@@ -2046,12 +1746,12 @@ fn a_frame_of_this_screen_never_paints_a_fallback_glyph_as_chrome() {
 fn the_screen_reads_the_attached_session_off_the_route_it_was_pushed_with() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
     // The rename dialog seeds the current name, which the screen only knows from `?session=`.
     let before = h.frame();
-    h.open_sheet();
-    let after = h.tap_footer_rename();
+    h.choose_terminal_menu(MENU_RENAME);
+    let after = h.settle();
     assert_eq!(
         h.depth(),
         REST_DEPTH + 1,
@@ -2119,16 +1819,16 @@ fn a_phone_in_landscape_draws_no_card_and_insets_the_terminal_by_eight() {
 }
 
 // The create affordances: both rows open a dialog, only the space one keeps a non-blank guard,
-// and the sheet stays up however the repository answers.
+// and nothing else opens however the repository answers.
 
 #[test]
 fn the_add_space_row_opens_an_empty_dialog_and_a_typed_label_reaches_the_repository() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
+    let mut h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
     app_toasts().clear();
 
-    let (_before, after) = h.open_sheet();
+    let after = h.frame();
     let floor = h.depth();
 
     h.tap(h.add_space_row_point());
@@ -2151,7 +1851,7 @@ fn the_add_space_row_opens_an_empty_dialog_and_a_typed_label_reaches_the_reposit
     assert_eq!(
         h.depth(),
         floor,
-        "the submit closed the dialog, back onto the sheet"
+        "the submit closed the dialog, back onto the rail"
     );
     h.await_toast(INTERNAL_FAILURE_TOAST);
 }
@@ -2160,10 +1860,10 @@ fn the_add_space_row_opens_an_empty_dialog_and_a_typed_label_reaches_the_reposit
 fn the_add_tab_row_opens_an_empty_dialog_and_a_typed_name_reaches_the_repository() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     app_toasts().clear();
 
-    let (_before, after) = h.open_sheet();
+    let after = h.frame();
     let floor = h.depth();
 
     h.tap(h.add_tab_row_point());
@@ -2181,7 +1881,7 @@ fn the_add_tab_row_opens_an_empty_dialog_and_a_typed_name_reaches_the_repository
     assert_eq!(
         h.depth(),
         floor,
-        "the submit closed the dialog, back onto the sheet"
+        "the submit closed the dialog, back onto the rail"
     );
     h.await_toast(INTERNAL_FAILURE_TOAST);
 }
@@ -2190,10 +1890,10 @@ fn the_add_tab_row_opens_an_empty_dialog_and_a_typed_name_reaches_the_repository
 fn a_blank_confirm_on_the_add_tab_dialog_still_submits_unnamed() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     app_toasts().clear();
 
-    let (_before, after) = h.open_sheet();
+    let after = h.frame();
     let floor = h.depth();
 
     h.tap(h.add_tab_row_point());
@@ -2211,7 +1911,7 @@ fn a_blank_confirm_on_the_add_tab_dialog_still_submits_unnamed() {
     assert_eq!(
         h.depth(),
         floor,
-        "the blank confirm still closed the dialog, back onto the sheet"
+        "the blank confirm still closed the dialog, back onto the rail"
     );
     h.await_toast(INTERNAL_FAILURE_TOAST);
 }
@@ -2220,10 +1920,10 @@ fn a_blank_confirm_on_the_add_tab_dialog_still_submits_unnamed() {
 fn cancelling_the_add_tab_dialog_reaches_the_repository_not_at_all() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     app_toasts().clear();
 
-    let (_before, after) = h.open_sheet();
+    let after = h.frame();
     let floor = h.depth();
 
     h.tap(h.add_tab_row_point());
@@ -2246,13 +1946,12 @@ fn cancelling_the_add_tab_dialog_reaches_the_repository_not_at_all() {
 }
 
 #[test]
-fn a_tap_on_the_new_pane_row_opens_no_dialog_and_leaves_the_sheet_up() {
+fn a_tap_on_the_new_pane_row_opens_no_dialog() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     app_toasts().clear();
 
-    h.open_sheet();
     let floor = h.depth();
     let point = h.new_pane_row_point();
 
@@ -2261,7 +1960,7 @@ fn a_tap_on_the_new_pane_row_opens_no_dialog_and_leaves_the_sheet_up() {
 
     assert_eq!(h.depth(), floor, "no dialog on a tap either");
     h.await_toast(INTERNAL_FAILURE_TOAST);
-    assert_eq!(h.depth(), floor, "…and the sheet stayed up");
+    assert_eq!(h.depth(), floor, "…and nothing else opened");
 }
 
 // The rename gesture's tap region is disjoint from the chip's main one.
@@ -2270,10 +1969,9 @@ fn a_tap_on_the_new_pane_row_opens_no_dialog_and_leaves_the_sheet_up() {
 fn holding_a_space_row_renames_it_without_toggling_it() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
+    let mut h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
     app_toasts().clear();
 
-    h.open_sheet();
     let floor = h.depth();
     let before = h.frame();
 
@@ -2305,10 +2003,9 @@ fn holding_a_space_row_renames_it_without_toggling_it() {
 fn holding_a_tab_row_renames_it_without_toggling_it() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     app_toasts().clear();
 
-    h.open_sheet();
     let floor = h.depth();
     let before = h.frame();
 
@@ -2333,11 +2030,12 @@ fn holding_a_tab_row_renames_it_without_toggling_it() {
 fn holding_a_pane_row_renames_it_without_committing_it() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     app_toasts().clear();
 
-    let (_, opened) = h.open_sheet();
+    let opened = h.frame();
     let floor = h.depth();
+    clear_verb_log_for_tests();
     // The mock seeds the first pane focused, so committing the second is an observable move.
     let point = center(tree_pane_rows(&opened)[1]);
     h.long_press(point);
@@ -2356,10 +2054,12 @@ fn holding_a_pane_row_renames_it_without_committing_it() {
     assert_eq!(h.depth(), floor, "the submit closed the dialog");
     h.await_toast(INTERNAL_FAILURE_TOAST);
     h.pump_for(2 * CLOSE_DELAY);
-    assert_eq!(
-        h.depth(),
-        floor,
-        "the edit tap never committed the pane it names — the sheet is still up"
+    assert!(
+        !verb_log_for_tests()
+            .iter()
+            .any(|v| v.starts_with("focus_pane")),
+        "the edit tap never committed the pane it names: {:?}",
+        verb_log_for_tests()
     );
     assert_eq!(
         tree_focused_row(&h.frame()),
@@ -2369,18 +2069,19 @@ fn holding_a_pane_row_renames_it_without_committing_it() {
 
     let scene = h.settle_motion(0.0);
     h.tap(center(tree_pane_rows(&scene)[1]));
-    // `floor - 1`: the sheet is already at `floor`, so this waits for its own pop.
-    h.pump_until_closed("the sheet to close", |h| h.depth() == floor - 1);
-    assert_eq!(h.depth(), floor - 1, "a plain tap still commits and closes");
+    h.pump_until("the plain tap's commit", |_| {
+        verb_log_for_tests()
+            .iter()
+            .any(|v| v.starts_with("focus_pane"))
+    });
 }
 
 #[test]
 fn a_drag_past_slop_mid_hold_cancels_both_the_rename_and_the_toggle() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
+    let mut h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
 
-    h.open_sheet();
     let floor = h.depth();
     // A landed toggle would show the hint row and a landed hold the dialog; a drag fires neither.
     let point = h.value_point("quill");
@@ -2404,10 +2105,9 @@ fn a_drag_past_slop_mid_hold_cancels_both_the_rename_and_the_toggle() {
 fn a_read_only_credential_withdraws_every_rows_press_and_hold() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
+    let mut h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
     make_read_only(&mut h);
 
-    h.open_sheet();
     let floor = h.depth();
     // A read-only credential gets no `TreeMutations`, so the tree wires no `on_long_press`.
     h.long_press(h.value_point("btop"));
@@ -2416,7 +2116,7 @@ fn a_read_only_credential_withdraws_every_rows_press_and_hold() {
     assert_eq!(
         h.depth(),
         floor,
-        "a read-only session offers no rename affordance anywhere on the sheet"
+        "a read-only session offers no rename affordance anywhere on the rail"
     );
 }
 
@@ -2426,6 +2126,7 @@ const TABLET_COLLAPSED: (f64, f64) = (720.0, 720.0);
 /// The zellij mock's header line (four tabs, two panes apiece).
 const RAIL_SUMMARY: &str = "4 tabs \u{b7} 8 panes";
 const EXIT_IMMERSIVE: &str = "Exit immersive";
+const RAIL_DETACH: &str = "detach";
 
 fn mount_tablet(session: &str, (width, height): (f64, f64)) -> Harness {
     let metrics = Some(support::metrics_at(width, height));
@@ -2527,22 +2228,6 @@ fn the_rails_rows_carry_the_float_tag_the_exited_mark_and_the_bell() {
 }
 
 #[test]
-fn the_compact_sheet_draws_none_of_the_rails_marks_or_menus() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount();
-    h.open_sheet();
-
-    let labels = node_labels(&h.root);
-    assert!(
-        !labels
-            .iter()
-            .any(|l| l == "float" || l == "bell" || l.ends_with(" actions")),
-        "{labels:?}"
-    );
-}
-
-#[test]
 fn a_read_only_rail_withdraws_add_rows_and_overflow_buttons_but_still_browses() {
     let _g = serial();
     let _ambient = setup();
@@ -2581,6 +2266,7 @@ fn an_overflow_menus_rename_opens_the_rows_own_dialog() {
 }
 
 /// The kebab menu: Rename, Immersive, Show key bar, a separator, Detach.
+const MENU_RENAME: usize = 0;
 const MENU_IMMERSIVE: usize = 1;
 const MENU_KEY_BAR: usize = 2;
 const MENU_DETACH: usize = 4;
@@ -2602,8 +2288,17 @@ fn the_tablet_kebab_opens_a_glyph_menu_and_no_sheet() {
     let _ambient = setup();
     let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
-    h.open_sheet();
-    assert_eq!(h.depth(), REST_DEPTH + 1, "one page: the menu, not a sheet");
+    open_terminal_menu(&mut h.state);
+    h.settle();
+    assert_eq!(h.depth(), REST_DEPTH + 1, "one page: the menu");
+    assert!(!h.labelled(MORE_ROW), "not the session sheet");
+    h.nav.pop_with_result(PopResult::of(MENU_IMMERSIVE));
+    h.flush();
+    h.settle();
+    assert!(
+        app_nav().bar().fullscreen,
+        "…and it was the terminal's menu"
+    );
 }
 
 #[test]
@@ -2772,6 +2467,15 @@ fn a_read_only_rail_lands_a_pane_tap_right_behind_a_space_browse() {
         expanded(&controller),
         (Some("zelli_mobile".to_string()), Some("logs".to_string()))
     );
+    let selected: Vec<String> = controller
+        .spaces
+        .get_untracked()
+        .into_iter()
+        .filter(|space| space.selected)
+        .map(|space| space.name)
+        .collect();
+    assert_eq!(selected, ["zelli_mobile"], "the rail's space list followed");
+    assert_eq!(controller.active_tab.get_untracked(), "logs");
     assert_eq!(h.depth(), REST_DEPTH);
 }
 
@@ -3235,18 +2939,6 @@ fn await_agents(h: &mut Harness, count: usize) {
 const RAIL_EDGE: f64 = 265.0;
 
 #[test]
-fn with_no_agents_the_sheet_mounts_one_scroll_view() {
-    let _g = serial();
-    let _ambient = setup();
-    clear_test_agents();
-    let mut h = Harness::mount();
-    let before = scroll_views(&h).len();
-    h.open_sheet();
-    assert_eq!(scroll_views(&h).len(), before + 1, "the tree alone");
-    assert!(agent_row_labels(&h).is_empty() && !h.shows("AI AGENTS \u{b7} 0"));
-}
-
-#[test]
 fn with_no_agents_the_rail_mounts_one_scroll_view() {
     let _g = serial();
     let _ambient = setup();
@@ -3254,20 +2946,7 @@ fn with_no_agents_the_rail_mounts_one_scroll_view() {
     let h = mount_tablet(SESSION_ID, TABLET_FULL);
     assert_eq!(scroll_views_between(&h, 0.0, RAIL_EDGE).len(), 1);
     assert!(h.shows(RAIL_SUMMARY), "no agent count: {:?}", h.values());
-}
-
-#[test]
-fn with_agents_the_sheet_splits_into_two_independently_scrolling_halves() {
-    let _g = serial();
-    let _ambient = setup();
-    let _agents = seed(many_agents());
-    let mut h = Harness::mount();
-    await_agents(&mut h, 8);
-    let before = scroll_views(&h).len();
-    h.open_sheet();
-    assert_eq!(scroll_views(&h).len(), before + 2, "tree over agents");
-    assert!(h.shows("AI AGENTS \u{b7} 8"), "{:?}", h.values());
-    halves_scroll_independently(&mut h, SURFACE.width / 2.0, SURFACE.width);
+    assert!(agent_row_labels(&h).is_empty() && !h.shows("AI AGENTS \u{b7} 0"));
 }
 
 #[test]
@@ -3297,9 +2976,8 @@ fn agent_rows_read_blocked_then_done_then_working_then_idle_newest_first() {
         agent("newer", at(41), AgentStatus::Working, 7),
         agent("closer", at(40), AgentStatus::Done, 3),
     ]);
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     await_agents(&mut h, 5);
-    h.open_sheet();
     let names: Vec<String> = agent_row_labels(&h)
         .iter()
         .map(|label| label.split(' ').next().unwrap_or_default().to_string())
@@ -3327,30 +3005,6 @@ fn park_on_zelli(h: &mut Harness) {
     h.frame();
     app_toasts().clear();
     clear_verb_log_for_tests();
-}
-
-#[test]
-fn an_agent_row_in_another_space_jumps_like_a_pane_row_and_closes_the_sheet_once() {
-    let _g = serial();
-    let _ambient = setup();
-    let _agents = seed(vec![btop_agent()]);
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
-    park_on_zelli(&mut h);
-    let floor = h.push_route_floor();
-
-    open_tree_sheet_for_tests(&mut h.state);
-    h.settle();
-    assert_eq!(h.depth(), floor + 1, "the sheet is up");
-    h.tap_label(&agent_row_labels(&h)[0]);
-    h.pump_until("the jump", |_| verb_log_for_tests().len() >= 3);
-    h.pump_until_closed("the sheet to close", |h| h.depth() == floor);
-
-    assert_eq!(
-        verb_log_for_tests(),
-        ["switch_space:forgekit", "go_to_tab:1", "focus_pane:11"],
-        "exactly a pane row's cross-space commit"
-    );
-    assert_eq!(h.depth(), floor, "one close, the route under it untouched");
 }
 
 #[test]
@@ -3389,9 +3043,9 @@ fn an_agents_pane_shows_its_tile_and_dot_and_its_tab_the_rollup() {
         AgentStatus::Blocked,
         1,
     )]);
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     await_agents(&mut h, 1);
-    let (_, scene) = h.open_sheet();
+    let scene = h.settle_motion(0.0);
 
     assert!(
         node_labels(&h.root).iter().any(|l| l == "C"),
@@ -3735,7 +3389,6 @@ fn the_mux_key_opens_the_session_sheet_without_resizing_the_grid() {
 
     assert_eq!(h.depth(), REST_DEPTH + 1, "one sheet");
     assert!(h.labelled(MORE_ROW), "{:?}", node_labels(&h.root));
-    assert!(!h.shows(SHEET_TITLE), "not the tree sheet");
     assert_eq!(probe.emulator.borrow_mut().take_pending_resize(), None);
     assert_eq!(probe.emulator.borrow().screen().size(), rows);
 }
@@ -4221,20 +3874,19 @@ fn felt() -> usize {
 fn a_tree_tap_is_felt_only_when_it_leaves_the_current_tab() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::mount();
+    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
-    let (_, opened) = h.open_sheet();
+    let opened = h.frame();
     use_recording_feedback_for_tests();
     h.tap(center(tree_pane_rows(&opened)[1]));
     assert_eq!(felt(), 0, "a pane of the current tab");
-    h.pump_until_closed("the sheet to close", |h| h.depth() == REST_DEPTH);
+    h.pump_for(2 * CLOSE_DELAY);
 
-    h.open_sheet();
     use_recording_feedback_for_tests();
     h.tap(h.value_point("btop"));
-    let browsed = h.settle();
+    h.settle_motion(0.0);
     assert_eq!(felt(), 0, "a tab row only browses");
-    h.tap(center(tree_pane_rows(&browsed)[0]));
+    h.tap(h.value_point("ed@workbench zsh"));
     assert_eq!(felt(), 1);
 }
 
