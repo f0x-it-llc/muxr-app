@@ -3056,6 +3056,7 @@ struct WbScreen {
     generation: RwSignal<u64>,
     toggle: RwSignal<bool>,
     fn_row: RwSignal<bool>,
+    more: RwSignal<bool>,
     read_only: bool,
     rail: KeyRail,
 }
@@ -3080,7 +3081,15 @@ impl Component for WbScreen {
             available: true,
             lap: 0.0,
         };
-        let bar = workbench_key_bar::<Self::State>(spec, self.fn_row, &self.seam, &self.rail, None);
+        let bar = workbench_key_bar::<Self::State>(
+            spec,
+            self.fn_row,
+            self.more,
+            &self.seam,
+            &self.rail,
+            None,
+            None,
+        );
         any(FlexView::new(
             Axis::Vertical,
             vec![flexible(1, grid), inflexible(bar)],
@@ -3107,6 +3116,7 @@ impl WbMounted {
         let generation = RwSignal::new(0u64);
         let toggle = RwSignal::new(toggled_on);
         let fn_row = RwSignal::new(false);
+        let more = RwSignal::new(false);
         let rail = KeyRail::new();
         let logic: Logic = Box::new(move |_state: &mut ()| {
             any(component(WbScreen {
@@ -3115,6 +3125,7 @@ impl WbMounted {
                 generation,
                 toggle,
                 fn_row,
+                more,
                 read_only,
                 rail: rail.clone(),
             }))
@@ -3188,10 +3199,12 @@ fn the_workbench_bar_keys_send_their_documented_bytes() {
     let _serial = serial();
     let _owner = setup();
     let mut bar = WbMounted::new(WIDE, true, false);
+    for (label, hex) in [("Escape", "1b"), ("Tab", "09"), ("Control C, stop", "03")] {
+        bar.tap_key(label);
+        assert_eq!(bar.drain_hex(), hex, "{label}");
+    }
+    bar.tap_key("More keys");
     let keys = [
-        ("Escape", "1b"),
-        ("Tab", "09"),
-        ("Control C, stop", "03"),
         ("Control D, exit", "04"),
         ("Control R, history", "12"),
         ("Control L, clear", "0c"),
@@ -3244,15 +3257,16 @@ fn the_function_key_swaps_the_shortcuts_for_f1_to_f12() {
     let _owner = setup();
     let mut bar = WbMounted::new(WIDE, true, false);
     assert!(bar.bounds("F1").is_none());
+    bar.tap_key("More keys");
     bar.tap_key("Function keys");
-    assert!(bar.bounds("Control C, stop").is_none());
+    assert!(bar.bounds("Control D, exit").is_none());
     for n in 1..=12 {
         assert!(bar.bounds(&format!("F{n}")).is_some(), "F{n}");
     }
     bar.tap_key("F5");
     assert_eq!(bar.drain_hex(), "1b5b31357e");
     bar.tap_key("Function keys");
-    assert!(bar.bounds("Control C, stop").is_some());
+    assert!(bar.bounds("Control D, exit").is_some());
 }
 
 #[test]
@@ -3303,12 +3317,12 @@ fn without_a_keyboard_the_workbench_bar_shows_only_with_the_toggle_on() {
 fn a_stage_narrower_than_the_bar_scrolls_it_sideways() {
     let _serial = serial();
     let _owner = setup();
-    let bar = WbMounted::new(Size::new(480.0, 720.0), true, false);
+    let bar = WbMounted::new(Size::new(360.0, 720.0), true, false);
     let first = bar.bounds("Escape").expect("the first key");
-    assert!(first.x0 >= 0.0 && first.x1 <= 480.0);
-    let last = bar.bounds("Paste");
+    assert!(first.x0 >= 0.0 && first.x1 <= 360.0);
+    let last = bar.bounds("More keys");
     assert!(
-        last.is_none_or(|rect| rect.x1 > 480.0),
+        last.is_none_or(|rect| rect.x1 > 360.0),
         "the far end waits off screen: {last:?}"
     );
 }

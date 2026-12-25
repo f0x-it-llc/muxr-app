@@ -78,7 +78,7 @@ use super::widgets::side_sheet_tree::{
 use super::widgets::status::{
     PhoneTitle, StatusOptions, TerminalMenuChoice, status_row, terminal_menu, terminal_menu_choice,
 };
-use super::workbench_keybar::{BarSpec, ExitPress, STAGE_FOOT, workbench_key_bar};
+use super::workbench_keybar::{Answers, BarSpec, ExitPress, STAGE_FOOT, workbench_key_bar};
 
 /// `setTimeout(closeSheet, 260)` in the mock: the selection visibly moves before the sheet closes.
 const SHEET_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(260);
@@ -128,6 +128,8 @@ pub struct TerminalState {
     pub(super) live: Option<Rc<LiveSession>>,
     /// The phone's key rail, kept across the rail's own mounts.
     pub rail: KeyRail,
+    /// Whether the workbench's key bar shows its second page.
+    more_keys: RwSignal<bool>,
     holding: Rc<Holding>,
     /// A session adopted from another page, taken by the first `build`.
     adopted: Option<Rc<LiveSession>>,
@@ -592,6 +594,7 @@ impl Component for TerminalScreen {
             actions,
             live: None,
             rail,
+            more_keys: RwSignal::new(false),
             holding,
             adopted: adopted_live,
             stage: StageSeam::default(),
@@ -995,11 +998,20 @@ impl Component for TerminalScreen {
                         available: !pane_gone,
                         lap: STAGE_FOOT + home,
                     };
+                    let answers = (!read_only && !pane_gone)
+                        .then(|| attention_host::on_screen_agent(&state.actions))
+                        .flatten()
+                        .map(|agent| Answers {
+                            attention: Arc::clone(&state.actions.attention),
+                            agent,
+                        });
                     EitherOf3::A(workbench_key_bar::<TerminalState>(
                         spec,
                         controller.fn_row_visible,
+                        state.more_keys,
                         &session.input,
                         &state.rail,
+                        answers,
                         fullscreen.then(|| Rc::new(toggle_fullscreen) as ExitPress<TerminalState>),
                     ))
                 } else if tablet {
