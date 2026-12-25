@@ -13,9 +13,7 @@ use frust_text::TextContext;
 use kurbo::{Point, Size};
 
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
-use muxr::features::settings::domain::entities::{
-    Orientation, RailMemory, RailState, WorkbenchPrefs,
-};
+use muxr::features::settings::domain::entities::RailState;
 use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     clear_verb_log_for_tests, verb_log_for_tests,
 };
@@ -23,7 +21,9 @@ use muxr::features::terminal::presentation::pages::{debug_controller, debug_live
 use muxr::routes::{BarTitle, MONITOR_ROUTE, SETTINGS_ROUTE, app_nav};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
+use muxr::workbench::rail::EXIT_FOCUS_LABEL;
 use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
+use muxr::workbench::stage::tab_bar::SEARCH_LABEL;
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -34,7 +34,7 @@ use support::{
 
 const TABLET: Size = Size::new(1194.0, 834.0);
 const PHONE: Size = Size::new(390.0, 844.0);
-/// Portrait and still the Full band, so the rail is the remembered portrait state.
+/// Portrait and still the Full band, where the sidebar is the drawer.
 const LARGE_PORTRAIT: Size = Size::new(1032.0, 1376.0);
 const DEADLINE: Duration = Duration::from_secs(5);
 /// Longer than the mock's own latency, so a verb that was going to land has.
@@ -250,22 +250,104 @@ fn new_tab_opens_the_create_dialog_and_creating_reaches_the_controller() {
 }
 
 #[test]
-fn the_navigator_and_focus_chords_change_the_laid_out_columns() {
+fn the_sidebar_chord_docks_and_undocks_the_sidebar_in_landscape() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::attached(TABLET);
-    assert!(h.shown(SIDEBAR_LABEL), "expanded");
+    let landscape = || workbench_prefs_handle().get_untracked().rail.landscape;
+    assert!(h.shown(SIDEBAR_LABEL), "shown");
 
     h.press(character("\\"), false, false);
     assert!(!h.shown(SIDEBAR_LABEL), "the sidebar column closed");
+    assert_eq!(landscape(), RailState::Hidden);
+    assert!(h.shown(SEARCH_LABEL), "the top bar stays");
 
     h.press(character("\\"), false, false);
     assert!(h.shown(SIDEBAR_LABEL), "and opens again");
+    assert_eq!(landscape(), RailState::Shown);
+}
+
+#[test]
+fn the_focus_chord_hides_the_sidebar_and_the_top_bar_and_restores_both() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    let remembered = workbench_prefs_handle().get_untracked();
 
     h.press(character("|"), true, false);
-    assert!(!h.shown(SIDEBAR_LABEL), "focus hides the rail");
+    assert!(!h.shown(SIDEBAR_LABEL), "no sidebar");
+    assert!(!h.shown(SEARCH_LABEL), "no top bar");
+    assert_eq!(workbench_prefs_handle().get_untracked(), remembered);
+
     h.press(character("|"), true, false);
     assert!(h.shown(SIDEBAR_LABEL));
+    assert!(h.shown(SEARCH_LABEL));
+    assert_eq!(workbench_prefs_handle().get_untracked(), remembered);
+}
+
+#[test]
+fn leaving_focus_over_a_hidden_sidebar_brings_back_only_the_top_bar() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    h.press(character("\\"), false, false);
+
+    h.press(character("|"), true, false);
+    assert!(!h.shown(SEARCH_LABEL));
+    h.press(character("|"), true, false);
+    assert!(h.shown(SEARCH_LABEL));
+    assert!(!h.shown(SIDEBAR_LABEL), "as it was");
+}
+
+#[test]
+fn the_sidebar_chord_ends_focus_with_the_sidebar_shown() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+
+    h.press(character("|"), true, false);
+    h.press(character("\\"), false, false);
+    assert!(h.shown(SIDEBAR_LABEL));
+    assert!(h.shown(SEARCH_LABEL));
+    assert!(!WorkbenchUi::ensure().focused.get_untracked());
+}
+
+#[test]
+fn the_focused_drawer_carries_the_way_out_for_touch() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    h.press(character("|"), true, false);
+    assert!(!h.shown(EXIT_FOCUS_LABEL), "only in the drawer");
+
+    WorkbenchUi::ensure().open_overlay();
+    h.settle();
+    h.pump_until("the drawer", |h| h.shown(EXIT_FOCUS_LABEL));
+    h.pump_for(QUIET);
+    let exit = node_centers_by_label(&h.root, EXIT_FOCUS_LABEL)[0];
+    tap(&mut h.root, &mut h.state, exit);
+    h.pump_for(QUIET);
+    h.settle();
+    assert!(!WorkbenchUi::ensure().overlay_open.get_untracked());
+    assert!(!WorkbenchUi::ensure().focused.get_untracked());
+    h.pump_until("the top bar", |h| h.shown(SEARCH_LABEL));
+}
+
+#[test]
+fn the_sidebar_chord_works_the_drawer_in_portrait_and_writes_nothing() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(LARGE_PORTRAIT);
+    let remembered = workbench_prefs_handle().get_untracked();
+    assert!(
+        !h.shown(SIDEBAR_LABEL),
+        "portrait starts with the stage alone"
+    );
+
+    h.press(character("\\"), false, false);
+    assert!(WorkbenchUi::ensure().overlay_open.get_untracked());
+    assert!(h.shown(SIDEBAR_LABEL));
+    assert_eq!(workbench_prefs_handle().get_untracked(), remembered);
 }
 
 #[test]
@@ -294,40 +376,6 @@ fn every_stage_mode_keeps_the_users_rail() {
     h.settle();
     assert!(h.shown(SIDEBAR_LABEL), "session");
     assert_eq!(remembered(), before);
-}
-
-#[test]
-fn the_focus_chord_acts_on_the_portrait_rail_in_a_portrait_window() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::attached(LARGE_PORTRAIT);
-    workbench_prefs_handle().publish(WorkbenchPrefs {
-        enabled: true,
-        rail: RailMemory::new(RailState::Strip, RailState::Expanded),
-        ..WorkbenchPrefs::default()
-    });
-    h.settle();
-    let rail = |o| workbench_prefs_handle().get_untracked().rail.get(o);
-
-    h.press(character("|"), true, false);
-    assert_eq!(
-        rail(Orientation::Portrait),
-        RailState::Hidden,
-        "focus hides the portrait rail"
-    );
-    assert_eq!(
-        rail(Orientation::Landscape),
-        RailState::Strip,
-        "landscape untouched"
-    );
-
-    h.press(character("|"), true, false);
-    assert_eq!(
-        rail(Orientation::Portrait),
-        RailState::Expanded,
-        "and brings it back"
-    );
-    assert_eq!(rail(Orientation::Landscape), RailState::Strip);
 }
 
 #[test]

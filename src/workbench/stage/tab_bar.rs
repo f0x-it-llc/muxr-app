@@ -90,7 +90,7 @@ pub enum BarAction {
 }
 
 pub fn tab_bar(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppState> + use<> {
-    let hidden = env.rail != RailState::Expanded;
+    let hidden = env.rail == RailState::Hidden;
     let mut bar = row::<AppState>()
         .cross_axis(CrossAxisAlignment::Center)
         .child(sidebar_toggle(env));
@@ -123,14 +123,14 @@ pub fn tab_bar(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppStat
 }
 
 fn sidebar_toggle(env: &StageEnv<'_>) -> impl View<AppState> + use<> {
-    let label = if env.rail == RailState::Expanded {
-        HIDE_SIDEBAR_LABEL
-    } else {
+    let label = if env.rail == RailState::Hidden {
         SHOW_SIDEBAR_LABEL
+    } else {
+        HIDE_SIDEBAR_LABEL
     };
     let runner = Rc::clone(env.runner);
     icon_button(SIDEBAR_ICON, label, move |_state: &mut AppState| {
-        runner.run(CommandId::ToggleNavigator);
+        runner.run(CommandId::ToggleSidebar);
     })
     .ink(env.colors.fg_dim)
     .icon_size(SIDEBAR_MARK)

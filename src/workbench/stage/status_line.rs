@@ -79,8 +79,8 @@ pub fn status_line(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<App
                 .min_width(PATH_MIN_WIDTH)
                 .priority(3)
                 .on_press(move |_state: &mut AppState| {
-                    if rail != RailState::Expanded {
-                        runner.run(CommandId::ToggleNavigator);
+                    if rail == RailState::Hidden {
+                        runner.run(CommandId::ToggleSidebar);
                     }
                 }),
         );

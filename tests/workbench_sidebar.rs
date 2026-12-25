@@ -1216,7 +1216,7 @@ fn a_gone_pane_brings_the_folded_sidebar_out() {
     h.attach_dev_and_follow();
     let prefs = muxr::workbench::presentation::workbench_prefs_handle();
     prefs.publish(WorkbenchPrefs {
-        rail: RailMemory::new(RailState::Strip, RailState::Strip),
+        rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
         ..prefs.get_untracked()
     });
     h.settle();
@@ -1231,8 +1231,8 @@ fn a_gone_pane_brings_the_folded_sidebar_out() {
     h.settle();
     controller.link.set(Some(LinkStatus::PaneGone));
 
-    h.pump_until("the reveal", |_| {
-        WorkbenchUi::ensure().rail_revealed.get_untracked()
+    h.pump_until("the drawer", |_| {
+        WorkbenchUi::ensure().overlay_open.get_untracked()
     });
     h.settle();
     assert!(h.has_label(SIDEBAR_LABEL) && h.row(DEV).is_some());

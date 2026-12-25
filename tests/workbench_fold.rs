@@ -1401,22 +1401,39 @@ fn an_unlock_on_the_workbench_lands_on_the_empty_stage_beside_its_navigator() {
 }
 
 #[test]
-fn the_empty_stage_opens_the_navigator_over_any_remembered_rail_until_it_is_folded() {
+fn the_empty_stage_docks_the_sidebar_over_a_hidden_memory_until_it_is_folded() {
     let _g = serial();
     let _ambient = setup();
     let remembered = || workbench_prefs_handle().get_untracked().rail;
-    let mut h = Harness::connected_from_connect(LARGE_PORTRAIT);
+    let mut h = Harness::connected_from_connect(TABLET);
+    let prefs = workbench_prefs_handle();
+    prefs.publish(WorkbenchPrefs {
+        rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
+        ..prefs.get_untracked()
+    });
+    h.settle();
+    h.pump_for(Duration::from_millis(300));
     let before = remembered();
-    assert_eq!(before.portrait, RailState::Hidden, "the default");
-    assert_empty_stage(&h, "portrait");
+    assert_empty_stage(&h, "landscape");
     assert!(h.shown(SIDEBAR_LABEL), "over a hidden rail");
     assert_eq!(remembered(), before, "nothing is written");
 
     toggle_navigator_chord(&mut h);
     assert!(!h.shown(SIDEBAR_LABEL), "folded");
-    assert_eq!(remembered().portrait, RailState::Strip);
+    assert_eq!(remembered().landscape, RailState::Hidden);
     toggle_navigator_chord(&mut h);
     assert!(h.shown(SIDEBAR_LABEL), "and back");
+    assert_eq!(remembered().landscape, RailState::Shown);
+}
+
+#[test]
+fn a_portrait_empty_stage_keeps_its_drawer_closed() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::connected_from_connect(LARGE_PORTRAIT);
+    assert_empty_stage(&h, "portrait");
+    assert!(!h.shown(SIDEBAR_LABEL));
+    assert!(!WorkbenchUi::ensure().overlay_open.get_untracked());
 }
 
 fn toggle_navigator_chord(h: &mut Harness) {
@@ -1741,26 +1758,26 @@ fn sessions_goes_back_to_the_terminal_the_stage_left() {
 }
 
 #[test]
-fn a_navigator_revealed_in_one_mode_is_taken_back_in_another() {
+fn a_drawer_opened_by_a_reveal_closes_when_the_mode_changes() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions", TERMINAL_AT]);
     let prefs = workbench_prefs_handle();
     prefs.publish(WorkbenchPrefs {
-        rail: RailMemory::new(RailState::Strip, RailState::Strip),
+        rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
         ..prefs.get_untracked()
     });
     mode::go(&app_nav(), StageMode::Monitor, true, None);
     h.settle();
     support::reveal_navigator();
     let ui = WorkbenchUi::ensure();
-    h.pump_until("the sidebar revealed", |_| ui.rail_revealed.get_untracked());
+    h.pump_until("the drawer", |_| ui.overlay_open.get_untracked());
 
     mode::go(&app_nav(), StageMode::Map, true, None);
     h.settle();
-    h.pump_until("the reveal dropped", |_| !ui.rail_revealed.get_untracked());
+    h.pump_until("the drawer gone", |_| !ui.overlay_open.get_untracked());
     assert!(
-        muxr::stage_host::stage_host().is_some_and(|host| !host.rail_expanded()),
+        muxr::stage_host::stage_host().is_some_and(|host| !host.sidebar_docked()),
         "the map lays out no sidebar again"
     );
 }

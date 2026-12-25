@@ -30,6 +30,7 @@ const HANDLE_HEIGHT: f64 = 72.0;
 const HANDLE_ALPHA: f32 = 0.45;
 pub const OVERLAY_LABEL: &str = "Rail";
 pub const EXIT_IMMERSIVE_LABEL: &str = "Exit immersive";
+pub const EXIT_FOCUS_LABEL: &str = "Exit focus";
 const EXIT_ICON_SIZE: f64 = 20.0;
 
 thread_local! {
@@ -97,22 +98,28 @@ pub struct OverlayEnv<'a> {
     pub colors: &'a Palette,
 }
 
-/// The panel's foot while immersive: the sidebar above, an "Exit immersive" row
-/// below. The press runs the command the palette runs, then closes the overlay.
+/// The panel's foot while immersive or focused: the sidebar above, the way out below. The press
+/// runs `exit`, the command the palette runs, then closes the overlay.
 pub fn with_exit_row<P: View<AppState>>(
     panel: P,
+    exit: CommandId,
     runner: &Rc<Runner>,
     colors: &Palette,
 ) -> impl View<AppState> + use<P> {
     let runner = Rc::clone(runner);
-    let row = list_row::<AppState>(EXIT_IMMERSIVE_LABEL)
+    let label = if exit == CommandId::Focus {
+        EXIT_FOCUS_LABEL
+    } else {
+        EXIT_IMMERSIVE_LABEL
+    };
+    let row = list_row::<AppState>(label)
         .leading(
             icon(icons::FULLSCREEN_EXIT)
                 .size(EXIT_ICON_SIZE)
                 .color(colors.fg),
         )
         .on_press(move |_state: &mut AppState| {
-            runner.run(CommandId::Immersive);
+            runner.run(exit);
             runner.ui().close_overlay();
         });
     column::<AppState>()

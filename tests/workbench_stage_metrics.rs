@@ -246,14 +246,14 @@ fn the_stage_derives_its_class_and_band_from_its_own_width() {
         (frame.class, frame.band),
         (SizeClass::Tablet, WidthBand::Full)
     );
-    let stage = Responsive::of(Some(stage_metrics(window, RailState::Expanded)));
+    let stage = Responsive::of(Some(stage_metrics(window, RailState::Shown)));
     assert_eq!(
         (stage.class, stage.band),
         (SizeClass::Tablet, WidthBand::Collapsed),
         "951 less the sidebar is 703"
     );
-    let strip = Responsive::of(Some(stage_metrics(window, RailState::Strip)));
-    assert_eq!(strip.band, WidthBand::Full, "951 wide");
+    let hidden = Responsive::of(Some(stage_metrics(window, RailState::Hidden)));
+    assert_eq!(hidden.band, WidthBand::Full, "951 wide");
 }
 
 #[test]
@@ -263,7 +263,7 @@ fn the_map_monitor_and_settings_keep_the_users_rail() {
     let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
     grant_pro(&mut h);
     give_host_vitals();
-    for (rail, docked) in [(RailState::Expanded, true), (RailState::Strip, false)] {
+    for (rail, docked) in [(RailState::Shown, true), (RailState::Hidden, false)] {
         rails(rail, rail);
         for route in ["/sessions", "/monitor", "/settings"] {
             app_nav().switch_leaf(route);
@@ -283,11 +283,9 @@ fn the_stage_is_the_window_less_a_docked_sidebar_in_both_orientations() {
     let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
     h.open_terminal();
     let cases = [
-        (LANDSCAPE_WIDE, RailState::Expanded, 703.0),
-        (LANDSCAPE_WIDE, RailState::Strip, 951.0),
+        (LANDSCAPE_WIDE, RailState::Shown, 703.0),
         (LANDSCAPE_WIDE, RailState::Hidden, 951.0),
-        (PORTRAIT_FULL, RailState::Expanded, 592.0),
-        (PORTRAIT_FULL, RailState::Strip, 840.0),
+        (PORTRAIT_FULL, RailState::Shown, 840.0),
         (PORTRAIT_FULL, RailState::Hidden, 840.0),
     ];
     for (size, rail, width) in cases {
@@ -304,7 +302,34 @@ fn the_stage_is_the_window_less_a_docked_sidebar_in_both_orientations() {
 }
 
 #[test]
-fn the_navigator_button_on_settings_folds_the_docked_sidebar_and_brings_it_back() {
+fn the_terminal_only_view_takes_the_whole_window_in_both_orientations() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE_WIDE);
+    h.open_terminal();
+    for size in [LANDSCAPE_WIDE, PORTRAIT_FULL] {
+        h.resize(size, WindowInsets::default());
+        WorkbenchUi::ensure().focused.set(true);
+        h.pump_for(Duration::from_millis(400));
+        let page = debug_page_metrics().expect("the page built").size;
+        assert_eq!(
+            (page.width, page.height),
+            (size.width, size.height),
+            "{size:?}"
+        );
+        WorkbenchUi::ensure().focused.set(false);
+        h.pump_for(Duration::from_millis(400));
+        let page = debug_page_metrics().expect("the page built").size;
+        assert_eq!(
+            page.height,
+            size.height - 72.0,
+            "{size:?}: the bars are back"
+        );
+    }
+}
+
+#[test]
+fn the_sidebar_button_on_settings_folds_the_docked_sidebar_and_brings_it_back() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(Size::new(1194.0, 834.0));
@@ -319,17 +344,17 @@ fn the_navigator_button_on_settings_folds_the_docked_sidebar_and_brings_it_back(
         h.pump_for(Duration::from_millis(500));
     };
 
-    tap_button(&mut h, "Hide navigator");
+    tap_button(&mut h, "Hide sidebar");
     assert!(!h.shown(SIDEBAR_LABEL), "folded");
     let landscape = workbench_prefs_handle().get_untracked().rail.landscape;
-    assert_eq!(landscape, RailState::Strip);
+    assert_eq!(landscape, RailState::Hidden);
 
-    tap_button(&mut h, "Show navigator");
+    tap_button(&mut h, "Show sidebar");
     assert!(h.shown(SIDEBAR_LABEL), "the sidebar came out");
 }
 
 #[test]
-fn a_portrait_window_with_the_rail_open_keeps_the_frame_and_the_map_without_a_navigator() {
+fn a_portrait_window_keeps_the_whole_width_for_the_map() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(PORTRAIT_NARROW);
@@ -337,18 +362,9 @@ fn a_portrait_window_with_the_rail_open_keeps_the_frame_and_the_map_without_a_na
     assert!(h.stage_is_tablet(), "the whole 669 pt width is the stage");
 
     h.resize(PORTRAIT_FULL, WindowInsets::default());
-    rails(RailState::Hidden, RailState::Expanded);
+    rails(RailState::Shown, RailState::Shown);
     h.pump_for(Duration::from_millis(200));
-    assert!(
-        h.shown(SIDEBAR_LABEL),
-        "the map docks the sidebar: {:?}",
-        h.labels()
-    );
-    assert!(!h.stage_is_tablet(), "592 pt of stage reads as a phone");
-
-    rails(RailState::Hidden, RailState::Strip);
-    h.pump_for(Duration::from_millis(200));
-    assert!(!h.shown(SIDEBAR_LABEL));
+    assert!(!h.shown(SIDEBAR_LABEL), "{:?}", h.labels());
     assert!(h.stage_is_tablet(), "840 pt of stage reads as a tablet");
 }
 
@@ -367,7 +383,7 @@ fn a_rail_toggle_across_the_line_swaps_no_arrangement_and_leaves_a_live_terminal
     let outer = app_nav().outer_generation_for_tests();
     let ui = WorkbenchUi::ensure();
 
-    for (landscape, wide) in [(RailState::Strip, true), (RailState::Expanded, false)] {
+    for (landscape, wide) in [(RailState::Hidden, true), (RailState::Shown, false)] {
         rails(landscape, RailState::Hidden);
         h.pump_for(Duration::from_millis(300));
         let stage = Responsive::of(Some(stage_metrics(
@@ -389,10 +405,10 @@ fn a_rail_toggle_across_the_line_swaps_no_arrangement_and_leaves_a_live_terminal
 
     app_nav().pop();
     h.settle();
-    rails(RailState::Strip, RailState::Hidden);
+    rails(RailState::Hidden, RailState::Hidden);
     h.pump_for(Duration::from_millis(200));
     assert!(h.stage_is_tablet());
-    rails(RailState::Expanded, RailState::Hidden);
+    rails(RailState::Shown, RailState::Hidden);
     h.pump_for(Duration::from_millis(200));
     assert!(
         !h.stage_is_tablet(),
@@ -454,7 +470,7 @@ fn a_rail_toggle_animates_the_columns_and_resizes_a_live_terminal_once() {
     h.animate(5);
     let before = h.animate(1).pop().flatten().expect("a first resize");
 
-    rails(RailState::Strip, RailState::Hidden);
+    rails(RailState::Hidden, RailState::Hidden);
     let seen = h.animate(150);
     let mut changes = vec![before];
     for size in seen.into_iter().flatten() {

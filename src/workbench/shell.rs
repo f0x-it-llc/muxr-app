@@ -54,8 +54,8 @@ use super::sidebar::model::SidebarModel;
 use super::sidebar::view::{SidebarActions, live_actions, live_model, sidebar, sidebar_pending};
 use super::stage::{OpenAnchored, StageEnv, bars, server_facts, session_chrome};
 use super::state::{
-    Reveal, SIDEBAR_WIDTH, corner_clearance, effective_rail, empty_stage_rail, reveal_for,
-    shown_rail, sidebar_width, stage_insets, stage_metrics, without_bars,
+    SIDEBAR_WIDTH, corner_clearance, docks, effective_rail, empty_stage_rail, sidebar_width,
+    stage_insets, stage_metrics, without_bars,
 };
 use super::switcher::view::{PaletteSync, palette_host};
 
@@ -81,14 +81,12 @@ pub struct WorkbenchUi {
     /// another.
     pub reveal_navigator_requests: RwSignal<u64>,
     pane_gone_seen: RwSignal<bool>,
-    /// The rail's overlay form (the peek, or the drawer on the Collapsed band) is open.
+    /// The sidebar's drawer is open over the stage.
     pub overlay_open: RwSignal<bool>,
     /// While a finger drags the overlay, how far out it is, `0.0..=1.0`.
     pub overlay_progress: RwSignal<Option<f64>>,
-    /// A Strip rail docks its sidebar, without that being the remembered state.
-    pub rail_revealed: RwSignal<bool>,
-    /// The stage mode the sidebar was revealed in: another mode drops the reveal.
-    revealed_in: RwSignal<Option<StageMode>>,
+    /// The terminal-only view: the sidebar and both bars are out, over an untouched memory.
+    pub focused: RwSignal<bool>,
     /// The rail was changed on the empty stage, which until then lays out its sidebar.
     pub empty_stage_folded: RwSignal<bool>,
     /// The terminal location the stage last showed, and the server it belongs to, so Sessions
@@ -144,8 +142,7 @@ impl WorkbenchUi {
                 pane_gone_seen: RwSignal::new(false),
                 overlay_open: RwSignal::new(false),
                 overlay_progress: RwSignal::new(None),
-                rail_revealed: RwSignal::new(false),
-                revealed_in: RwSignal::new(None),
+                focused: RwSignal::new(false),
                 empty_stage_folded: RwSignal::new(false),
                 last_terminal: RwSignal::new(None),
                 reveal_seen: RwSignal::new(0),
@@ -300,26 +297,15 @@ impl WorkbenchUi {
         self.close_overlay();
     }
 
-    /// Acts once on the request `requests` numbers, as the frame that saw it decided.
-    fn take_reveal(&self, requests: u64, reveal: Reveal, mode: Option<StageMode>) {
+    /// Acts once on the request `requests` numbers: a sidebar that is not docked comes over the
+    /// stage.
+    fn take_reveal(&self, requests: u64, docked: bool) {
         if self.reveal_seen.get_untracked() == requests {
             return;
         }
         self.reveal_seen.set(requests);
-        match reveal {
-            Reveal::Nothing => {}
-            Reveal::ExpandRail => {
-                self.revealed_in.set(mode);
-                self.rail_revealed.set(true);
-            }
-            Reveal::Overlay => self.open_overlay(),
-        }
-    }
-
-    /// Takes back a reveal; the remembered rail is untouched.
-    pub fn hide_revealed(&self) {
-        if self.rail_revealed.get_untracked() {
-            self.rail_revealed.set(false);
+        if !docked {
+            self.open_overlay();
         }
     }
 
@@ -454,11 +440,7 @@ pub(crate) fn workbench_page(
     let chrome = session_chrome(mode);
     let immersive = chrome.as_ref().is_some_and(|chrome| chrome.immersive);
     let ui = WorkbenchUi::ensure();
-    // A reveal belongs to the mode it was asked in: leaving that mode takes it back.
-    let revealed = ui.rail_revealed.get() && ui.revealed_in.get_untracked() == mode;
-    if ui.rail_revealed.get_untracked() && !revealed {
-        spawn_local(async move { ui.hide_revealed() });
-    }
+    let focused = ui.focused.get();
     let here = nav.route_observer().current();
     let empty_stage = here.as_ref().is_some_and(is_empty_stage);
     if !empty_stage && ui.empty_stage_folded.get_untracked() {
@@ -474,15 +456,15 @@ pub(crate) fn workbench_page(
         spawn_local(async move { ui.note_terminal(endpoint, location) });
     }
     let rails = [Orientation::Landscape, Orientation::Portrait].map(|orientation| {
-        if immersive {
+        if immersive || focused {
             RailState::Hidden
         } else {
             let remembered = effective_rail(prefs.rail, orientation, rule.band);
-            let shown = shown_rail(remembered, revealed);
             if empty_stage {
-                empty_stage_rail(shown, rule.band, ui.empty_stage_folded.get())
+                let dockable = docks(orientation, rule.band);
+                empty_stage_rail(remembered, dockable, ui.empty_stage_folded.get())
             } else {
-                shown
+                remembered
             }
         }
     });
@@ -494,9 +476,9 @@ pub(crate) fn workbench_page(
         }
     });
     if let Some(host) = stage_host() {
-        let _ = host.expanded.try_set(rails[index] == RailState::Expanded);
+        let _ = host.docked.try_set(rails[index] == RailState::Shown);
     }
-    let bars_shown = chrome.as_ref().is_some_and(|chrome| !chrome.immersive);
+    let bars_shown = !focused && chrome.as_ref().is_some_and(|chrome| !chrome.immersive);
     let metrics = window.map(|window| {
         let stage = stage_metrics(window, rails[index]);
         if bars_shown {
@@ -511,7 +493,7 @@ pub(crate) fn workbench_page(
     } else {
         Orientation::Landscape
     }));
-    let overlay_ok = rails[index] != RailState::Expanded;
+    let overlay_ok = rails[index] == RailState::Hidden;
     if !overlay_ok && ui.overlay_open.get_untracked() {
         spawn_local(async move { ui.close_overlay() });
     }
@@ -521,8 +503,8 @@ pub(crate) fn workbench_page(
     }
     let requests = ui.reveal_navigator_requests.get();
     if requests != ui.reveal_seen.get_untracked() {
-        let reveal = reveal_for(rails[index], rule.band);
-        spawn_local(async move { ui.take_reveal(requests, reveal, mode) });
+        let docked = !overlay_ok;
+        spawn_local(async move { ui.take_reveal(requests, docked) });
     }
     let band = Rc::new(Cell::new(rule.band));
     ui.note_pane_gone(
@@ -549,13 +531,10 @@ pub(crate) fn workbench_page(
         latency_ms,
         inner,
         source: &source,
-        waiting: waiting_count(
-            &source,
-            chrome.is_some() && rails[index] != RailState::Expanded,
-        ),
+        waiting: waiting_count(&source, bars_shown && rails[index] == RailState::Hidden),
         open_needs_you: needs_you_popover(nav, inner, &source, &server),
     };
-    let bars = bars(&env, chrome.as_ref());
+    let bars = bars(&env, chrome.as_ref().filter(|_| !focused));
     let page = column::<AppState>()
         .cross_axis(CrossAxisAlignment::Stretch)
         .child(bars.top)
@@ -621,7 +600,20 @@ pub(crate) fn workbench_page(
         let rail_panel =
             container(safe_area(rail_panel).bottom(false).right(false)).fill(colors.surface);
         if immersive {
-            any(with_exit_row(rail_panel, &runner, &colors))
+            any(with_exit_row(
+                rail_panel,
+                CommandId::Immersive,
+                &runner,
+                &colors,
+            ))
+        } else if focused {
+            // The bars are gone, so touch needs its own way back.
+            any(with_exit_row(
+                rail_panel,
+                CommandId::Focus,
+                &runner,
+                &colors,
+            ))
         } else {
             any(rail_panel)
         }
@@ -632,7 +624,7 @@ pub(crate) fn workbench_page(
         ui,
         available: overlay_ok,
         edge: overlay_ok,
-        handle: overlay_ok && (immersive || rule.band == WidthBand::Full),
+        handle: overlay_ok && (immersive || focused || rule.band == WidthBand::Full),
         colors: &colors,
     };
     let frame = overlay_frame(columns, panel, &env);
@@ -654,8 +646,7 @@ pub(crate) fn workbench_page(
             source: Rc::clone(&panel_source),
         }))
         .child(component(StageHostSync {
-            expanded: rails[index] == RailState::Expanded,
-            ui,
+            docked: rails[index] == RailState::Shown,
             runner,
         }))
 }
@@ -663,13 +654,12 @@ pub(crate) fn workbench_page(
 /// Lends the monitor the frame's rail state and a way to ask for the sidebar while the frame is
 /// mounted. Zero size.
 struct StageHostSync {
-    expanded: bool,
-    ui: WorkbenchUi,
+    docked: bool,
     runner: Rc<Runner>,
 }
 
 struct HostState {
-    expanded: RwSignal<bool>,
+    docked: RwSignal<bool>,
     /// The latest build's: its layout cells are the ones the columns write.
     runner: Rc<RefCell<Rc<Runner>>>,
     _registered: StageHostGuard,
@@ -679,37 +669,27 @@ impl Component for StageHostSync {
     type State = HostState;
 
     fn init(&self) -> HostState {
-        let expanded = RwSignal::new(self.expanded);
-        let ui = self.ui;
-        let requests = ui.reveal_navigator_requests;
-        // A task: the bump must not happen inside the build that reads it.
-        let reveal = Rc::new(move || {
-            spawn_local(async move { requests.set(requests.get_untracked() + 1) });
-        });
+        let docked = RwSignal::new(self.docked);
         let runner = Rc::new(RefCell::new(Rc::clone(&self.runner)));
         let held = Rc::clone(&runner);
-        // A revealed sidebar is taken back; a docked one folds as the tab bar's button folds it.
-        let hide = Rc::new(move || {
+        // Showing and hiding are the one toggle; a task, so no write lands inside a build.
+        let toggle: Rc<dyn Fn()> = Rc::new(move || {
             let held = Rc::clone(&held);
             spawn_local(async move {
-                if ui.rail_revealed.get_untracked() {
-                    ui.hide_revealed();
-                } else {
-                    let runner = Rc::clone(&held.borrow());
-                    runner.run(CommandId::ToggleNavigator);
-                }
+                let runner = Rc::clone(&held.borrow());
+                runner.run(CommandId::ToggleSidebar);
             });
         });
         HostState {
-            expanded,
+            docked,
             runner,
-            _registered: register_stage_host(expanded, reveal, hide),
+            _registered: register_stage_host(docked, Rc::clone(&toggle), toggle),
         }
     }
 
     fn build(&self, state: &mut HostState) -> impl View<HostState> {
         *state.runner.borrow_mut() = Rc::clone(&self.runner);
-        let (signal, wanted) = (state.expanded, self.expanded);
+        let (signal, wanted) = (state.docked, self.docked);
         if signal.get_untracked() != wanted {
             spawn_local(async move {
                 let _ = signal.try_set(wanted);
@@ -938,9 +918,8 @@ mod tests {
     use crate::features::settings::domain::entities::RailState;
 
     #[test]
-    fn the_sidebar_column_shows_only_when_expanded() {
-        assert_eq!(sidebar_width(RailState::Expanded), 248.0);
-        assert_eq!(sidebar_width(RailState::Strip), 0.0);
+    fn the_sidebar_column_takes_width_only_when_shown() {
+        assert_eq!(sidebar_width(RailState::Shown), 248.0);
         assert_eq!(sidebar_width(RailState::Hidden), 0.0);
     }
 }

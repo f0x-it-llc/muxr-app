@@ -6,12 +6,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use clean_signals::UseCase;
-use frust::{GetUntracked, Set, Update, spawn_local};
+use frust::{GetUntracked, Set, Update};
 
 use crate::features::settings::di::SharedPreferencesRepository;
-use crate::features::settings::domain::entities::{Orientation, RailMemory, WorkbenchPrefs};
-use crate::features::settings::domain::use_cases::UpdateWorkbenchPrefs;
+use crate::features::settings::domain::entities::{Orientation, RailState, WorkbenchPrefs};
 use crate::features::terminal::di::{TerminalCommand, run_terminal_command, terminal_facts};
 use crate::responsive::WidthBand;
 use crate::routes::{Nav, is_empty_stage};
@@ -20,13 +18,13 @@ use super::mode::{self, StageMode, mode_of};
 use super::presentation::WorkbenchPrefsHandle;
 use super::shell::{WorkbenchUi, resumable_terminal};
 use super::stage::mirrored_panes;
-use super::state::{empty_stage_rail, shown_rail, toggle_focus, toggle_navigator};
+use super::state::{docks, empty_stage_rail, toggle_sidebar};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CommandId {
     GoToAnything,
     FilterSessions,
-    ToggleNavigator,
+    ToggleSidebar,
     Focus,
     Map,
     Monitor,
@@ -164,7 +162,7 @@ macro_rules! unbound {
 }
 
 /// Shift on `\` reads as `|` on a keyboard, and a chord ignores Shift on a symbol key, so focus
-/// is bound to `Mod+|`: `Mod+Shift+\` would be the same chord as the navigator toggle.
+/// is bound to `Mod+|`: `Mod+Shift+\` would be the same chord as the sidebar toggle.
 pub static COMMANDS: &[Command] = &[
     command!(
         CommandId::GoToAnything,
@@ -181,8 +179,8 @@ pub static COMMANDS: &[Command] = &[
         always
     ),
     command!(
-        CommandId::ToggleNavigator,
-        "Toggle navigator",
+        CommandId::ToggleSidebar,
+        "Sidebar",
         "Mod+\\",
         Navigate,
         always
@@ -291,8 +289,6 @@ pub struct Runner {
     orientation: Rc<Cell<Orientation>>,
     /// Written by the frame's build with the window's band: the Collapsed band has a drawer, not a rail.
     band: Rc<Cell<WidthBand>>,
-    /// Counts preference changes; only the newest one's save may republish.
-    rail_saves: Rc<Cell<u64>>,
 }
 
 impl Runner {
@@ -311,7 +307,6 @@ impl Runner {
             store,
             orientation,
             band,
-            rail_saves: Rc::new(Cell::new(0)),
         }
     }
 
@@ -364,11 +359,8 @@ impl Runner {
             CommandId::GoToAnything => self.ui.palette_open.set(true),
             CommandId::FilterSessions => self.ui.palette_open.set(true),
             CommandId::Inspector => self.ui.inspector_open.update(|open| *open = !*open),
-            CommandId::ToggleNavigator if self.band.get() == WidthBand::Collapsed => {
-                self.ui.toggle_overlay();
-            }
-            CommandId::ToggleNavigator => self.update_rail(toggle_navigator),
-            CommandId::Focus => self.update_rail(toggle_focus),
+            CommandId::ToggleSidebar => self.toggle_sidebar(),
+            CommandId::Focus => self.toggle_focus(),
             CommandId::Map => self.go(StageMode::Map, &ctx),
             CommandId::Monitor => self.go(StageMode::Monitor, &ctx),
             CommandId::Settings => self.go(StageMode::Settings, &ctx),
@@ -405,33 +397,48 @@ impl Runner {
         mode::go(&self.nav, mode, ctx.has_session, resumable_terminal());
     }
 
-    /// The new rail applies at once; the store catches up, and what it answers is the live value.
-    fn update_rail(&self, change: fn(RailMemory, Orientation) -> RailMemory) {
-        let current = self.prefs.get_untracked();
+    /// Where the sidebar cannot dock this works the drawer and remembers nothing.
+    fn toggle_sidebar(&self) {
         let orientation = self.orientation.get();
-        // A revealed Strip reads as Expanded, and so does any rail on the empty stage: the change
-        // starts from what the user sees.
-        let mut seen = shown_rail(
-            current.rail.get(orientation),
-            self.ui.rail_revealed.get_untracked(),
-        );
+        if !docks(orientation, self.band.get()) {
+            self.ui.toggle_overlay();
+            return;
+        }
+        let current = self.prefs();
+        // The change starts from what the user sees: hidden while focused, docked on the empty
+        // stage until folded there.
+        let focused = self.ui.focused.get_untracked();
+        let mut seen = if focused {
+            RailState::Hidden
+        } else {
+            current.rail.get(orientation)
+        };
         let here = self.nav.route_observer().current();
-        if here.as_ref().is_some_and(is_empty_stage) && self.band.get() == WidthBand::Full {
+        if here.as_ref().is_some_and(is_empty_stage) {
             let folded = self.ui.empty_stage_folded;
-            seen = empty_stage_rail(seen, WidthBand::Full, folded.get_untracked());
+            if !focused {
+                seen = empty_stage_rail(seen, true, folded.get_untracked());
+            }
             folded.set(true);
         }
-        let next = WorkbenchPrefs {
-            rail: change(current.rail.with(orientation, seen), orientation),
-            ..current
-        };
-        self.ui.rail_revealed.set(false);
+        if focused {
+            self.ui.focused.set(false);
+        }
         self.ui.close_overlay();
-        self.save_prefs(next);
+        self.save_prefs(WorkbenchPrefs {
+            rail: toggle_sidebar(current.rail.with(orientation, seen), orientation),
+            ..current
+        });
+    }
+
+    /// The terminal-only view: nothing is remembered, so leaving it brings back what was there.
+    fn toggle_focus(&self) {
+        self.ui.focused.update(|focused| *focused = !*focused);
+        self.ui.close_overlay();
     }
 
     fn toggle_show_all_panes(&self) {
-        let current = self.prefs.get_untracked();
+        let current = self.prefs();
         self.save_prefs(WorkbenchPrefs {
             show_all_panes: !current.show_all_panes,
             ..current
@@ -439,31 +446,7 @@ impl Runner {
     }
 
     fn save_prefs(&self, next: WorkbenchPrefs) {
-        self.prefs.publish(next);
-        let save = UpdateWorkbenchPrefs::new(Arc::clone(&self.store));
-        let live = self.prefs;
-        let saves = Rc::clone(&self.rail_saves);
-        let ticket = saves.get() + 1;
-        saves.set(ticket);
-        spawn_local(async move {
-            save_rail(&save, next, ticket, &saves, |stored| live.publish(stored)).await;
-        });
-    }
-}
-
-/// Republishes what the store answered only while `ticket` is still the newest change, so a slow
-/// answer to an older save never takes the live preference backwards.
-async fn save_rail(
-    save: &UpdateWorkbenchPrefs,
-    next: WorkbenchPrefs,
-    ticket: u64,
-    latest: &Cell<u64>,
-    publish: impl FnOnce(WorkbenchPrefs),
-) {
-    match save.execute(next).await {
-        Ok(stored) if latest.get() == ticket => publish(stored),
-        Ok(_) => {}
-        Err(err) => log::warn!("workbench: the preference was not saved: {err}"),
+        self.prefs.save(Arc::clone(&self.store), next);
     }
 }
 
@@ -471,37 +454,6 @@ async fn save_rail(
 mod tests {
     use super::*;
     use frust::Chord;
-
-    #[test]
-    fn a_late_answer_to_an_older_rail_save_never_republishes() {
-        use crate::features::settings::di::MockPreferencesRepository;
-        use crate::features::settings::domain::entities::RailState;
-
-        let shared: SharedPreferencesRepository = Arc::new(MockPreferencesRepository::seeded());
-        let save = UpdateWorkbenchPrefs::new(shared);
-        let first = WorkbenchPrefs {
-            enabled: true,
-            rail: RailMemory::new(RailState::Strip, RailState::Hidden),
-            ..WorkbenchPrefs::default()
-        };
-        let second = WorkbenchPrefs {
-            enabled: true,
-            rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
-            ..WorkbenchPrefs::default()
-        };
-        let latest = Cell::new(2);
-        let live = Cell::new(second);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .expect("a current-thread runtime");
-        runtime.block_on(async {
-            // The second change answers first; the first answers late and must not republish.
-            save_rail(&save, second, 2, &latest, |stored| live.set(stored)).await;
-            save_rail(&save, first, 1, &latest, |stored| live.set(stored)).await;
-        });
-        assert_eq!(live.get(), second);
-    }
 
     fn ctx() -> CommandContext {
         CommandContext {

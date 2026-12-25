@@ -172,16 +172,18 @@ fn write_appearance(store: &SharedPreferences, prefs: AppearancePrefs) {
 
 fn rail_to_key(state: RailState) -> &'static str {
     match state {
-        RailState::Expanded => "expanded",
-        RailState::Strip => "strip",
+        RailState::Shown => "expanded",
         RailState::Hidden => "hidden",
     }
 }
 
+/// `strip` is what an earlier version wrote for a collapsed, still visible rail.
 fn rail_from_key(key: &str) -> Option<RailState> {
-    [RailState::Expanded, RailState::Strip, RailState::Hidden]
-        .into_iter()
-        .find(|state| rail_to_key(*state) == key)
+    match key {
+        "expanded" | "strip" => Some(RailState::Shown),
+        "hidden" => Some(RailState::Hidden),
+        _ => None,
+    }
 }
 
 /// Absent or unreadable values keep the default, field by field.
@@ -691,11 +693,26 @@ mod tests {
     }
 
     #[test]
-    fn rail_keys_round_trip_for_every_state() {
-        for state in [RailState::Expanded, RailState::Strip, RailState::Hidden] {
-            assert_eq!(rail_from_key(rail_to_key(state)), Some(state));
-        }
+    fn rail_keys_load_old_values_and_write_only_the_two_new_ones() {
+        assert_eq!(rail_from_key("expanded"), Some(RailState::Shown));
+        assert_eq!(rail_from_key("strip"), Some(RailState::Shown));
+        assert_eq!(rail_from_key("hidden"), Some(RailState::Hidden));
         assert_eq!(rail_from_key("floating"), None);
+        assert_eq!(rail_to_key(RailState::Shown), "expanded");
+        assert_eq!(rail_to_key(RailState::Hidden), "hidden");
+    }
+
+    #[test]
+    fn a_stored_strip_is_rewritten_as_expanded_on_the_next_save() {
+        let store = SharedPreferences::in_memory();
+        store
+            .set_string(KEY_WORKBENCH_RAIL_LANDSCAPE, "strip")
+            .expect("in-memory write");
+        write_workbench(&store, read_workbench(&store));
+        assert_eq!(
+            store.get_string(KEY_WORKBENCH_RAIL_LANDSCAPE).as_deref(),
+            Some("expanded")
+        );
     }
 
     #[test]
@@ -703,7 +720,7 @@ mod tests {
         let store = SharedPreferences::in_memory();
         let prefs = WorkbenchPrefs {
             enabled: true,
-            rail: RailMemory::new(RailState::Strip, RailState::Expanded),
+            rail: RailMemory::new(RailState::Hidden, RailState::Shown),
             ..WorkbenchPrefs::default()
         };
         write_workbench(&store, prefs);
@@ -752,8 +769,8 @@ mod tests {
 
         let read = read_workbench(&store);
         assert!(!read.enabled);
-        assert_eq!(read.rail.landscape, RailState::Expanded);
-        assert_eq!(read.rail.portrait, RailState::Strip);
+        assert_eq!(read.rail.landscape, RailState::Shown);
+        assert_eq!(read.rail.portrait, RailState::Shown);
         assert!(read.show_all_panes, "a store without the field keeps it on");
     }
 
@@ -762,13 +779,13 @@ mod tests {
         let store = SharedPreferences::in_memory();
         let prefs = WorkbenchPrefs {
             enabled: true,
-            rail: RailMemory::new(RailState::Hidden, RailState::Strip),
+            rail: RailMemory::new(RailState::Hidden, RailState::Shown),
             ..WorkbenchPrefs::default()
         };
         let saved = save_through_the_repository(over(&store).save_workbench_prefs(prefs))
             .expect("saving never fails");
         await_write("the portrait rail", || {
-            store.get_string(KEY_WORKBENCH_RAIL_PORTRAIT).as_deref() == Some("strip")
+            store.get_string(KEY_WORKBENCH_RAIL_PORTRAIT).as_deref() == Some("expanded")
         });
         await_write("the switch", || {
             store.get_bool(KEY_WORKBENCH_ENABLED) == Some(true)
@@ -786,12 +803,12 @@ mod tests {
         let writes = WorkbenchWrites::default();
         let first = WorkbenchPrefs {
             enabled: true,
-            rail: RailMemory::new(RailState::Expanded, RailState::Hidden),
+            rail: RailMemory::new(RailState::Shown, RailState::Hidden),
             ..WorkbenchPrefs::default()
         };
         let second = WorkbenchPrefs {
             enabled: true,
-            rail: RailMemory::new(RailState::Strip, RailState::Hidden),
+            rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
             ..WorkbenchPrefs::default()
         };
         let (a, b) = (writes.ticket(), writes.ticket());

@@ -6842,8 +6842,8 @@ mod workbench_settings {
         assert!(title.height() > subtitle.height(), "{title:?} {subtitle:?}");
     }
 
-    const SHOW_NAVIGATOR: &str = "Show navigator";
-    const HIDE_NAVIGATOR: &str = "Hide navigator";
+    const SHOW_SIDEBAR: &str = "Show sidebar";
+    const HIDE_SIDEBAR: &str = "Hide sidebar";
 
     #[test]
     fn the_list_header_navigator_button_folds_a_docked_sidebar_and_brings_it_back() {
@@ -6852,22 +6852,22 @@ mod workbench_settings {
         let mut wb = Wb::connected(FULL);
         wb.push(APP_ROUTE);
         wb.until("the section list", |wb| wb.listed("behaviour"));
-        wb.until("the hide button", |wb| wb.shows(HIDE_NAVIGATOR));
+        wb.until("the hide button", |wb| wb.shows(HIDE_SIDEBAR));
         assert!(
-            muxr::stage_host::stage_host().is_some_and(|host| host.rail_expanded()),
+            muxr::stage_host::stage_host().is_some_and(|host| host.sidebar_docked()),
             "settings keeps the docked sidebar: {}",
             wb.digest()
         );
 
-        wb.tap_label(HIDE_NAVIGATOR);
-        wb.until("the sidebar folded", |wb| wb.shows(SHOW_NAVIGATOR));
+        wb.tap_label(HIDE_SIDEBAR);
+        wb.until("the sidebar folded", |wb| wb.shows(SHOW_SIDEBAR));
         assert!(
-            muxr::stage_host::stage_host().is_some_and(|host| !host.rail_expanded()),
+            muxr::stage_host::stage_host().is_some_and(|host| !host.sidebar_docked()),
             "the stage alone"
         );
 
-        wb.tap_label(SHOW_NAVIGATOR);
-        wb.until("the sidebar back", |wb| wb.shows(HIDE_NAVIGATOR));
+        wb.tap_label(SHOW_SIDEBAR);
+        wb.until("the sidebar back", |wb| wb.shows(HIDE_SIDEBAR));
     }
 
     #[test]
@@ -6876,11 +6876,11 @@ mod workbench_settings {
         let _ambient = setup();
         let mut wb = Wb::connected(PORTRAIT);
         wb.push(APP_ROUTE);
-        wb.until("the navigator button", |wb| wb.shows(SHOW_NAVIGATOR));
+        wb.until("the navigator button", |wb| wb.shows(SHOW_SIDEBAR));
         let ui = muxr::workbench::shell::WorkbenchUi::ensure();
         assert!(!ui.overlay_open.get_untracked());
 
-        wb.tap_label(SHOW_NAVIGATOR);
+        wb.tap_label(SHOW_SIDEBAR);
         wb.until("the drawer", |_| ui.overlay_open.get_untracked());
     }
 
