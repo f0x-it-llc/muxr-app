@@ -1,5 +1,5 @@
-//! The `/monitor`, `/monitor/cpu` and `/monitor/processes` screens: one scaffold per route over the
-//! app-scoped vitals session and process lists, with the Pro guard, the host strip, the
+//! The `/monitor` screens (overview, cpu, memory, disks, processes): one scaffold per route over
+//! the app-scoped vitals session and process lists, with the Pro guard, the host strip, the
 //! reconnecting notice and the full-page states.
 
 use std::cell::RefCell;
@@ -22,7 +22,7 @@ use crate::connection::{ConnectionController, expect_connection_controller, host
 use crate::failure::AppFailure;
 use crate::features::monitor::di::{
     close_docked_process, dock_process, docked_process, expect_monitor_controller,
-    expect_process_lists, take_process_sheet_reopen,
+    expect_monitor_repository, expect_process_lists, take_process_sheet_reopen,
 };
 use crate::features::monitor::domain::entities::{HistoryRange, ProcessSnapshot};
 use crate::features::monitor::presentation::controllers::{Link, MonitorController, ProcessesHold};
@@ -45,13 +45,15 @@ use super::actions::{
     CLOCK_OFFSET_S, PanelSheetGuard, ProcessPanelScreen, SheetOpener, choose_sort, now_ms,
 };
 use super::widgets::{
-    ControlTaps, CpuReadings, HostStrip, Overview, OverviewForm, OverviewTaps, PANEL_LABEL,
-    PANEL_WIDTH, ProcessList, ProcessTable, ProcessTaps, STAGE_CPU_TITLE, STAGE_PROCESSES_TITLE,
+    ControlTaps, CpuReadings, DisksDetail, HostStrip, MemoryDetail, MemoryTaps, MemoryTrail,
+    Overview, OverviewForm, OverviewTaps, PANEL_LABEL, PANEL_WIDTH, ProcessList, ProcessTable,
+    ProcessTaps, STAGE_CPU_TITLE, STAGE_DISKS_TITLE, STAGE_MEMORY_TITLE, STAGE_PROCESSES_TITLE,
     StageControls, StageStatus, StageTable, StageTableTaps, TableTaps, branded_identity,
-    cpu_detail, cpu_identity, cpu_reading, deciding_state, dimmed, disabled_state, host_strip,
-    menu_body, offline_state, overview, process_table, processes_identity, processes_meta,
-    processes_view, stage_controls, stage_processes, stage_status, unsupported_state,
-    unverified_state, uptime_label,
+    cpu_detail, cpu_identity, cpu_reading, deciding_state, dimmed, disabled_state, disks_detail,
+    host_strip, largest_process, memory_detail, memory_range_series, menu_body, offline_state,
+    overview, process_table, processes_identity, processes_meta, processes_view, seed_trail,
+    stage_controls, stage_processes, stage_status, unsupported_state, unverified_state,
+    uptime_label,
 };
 
 const CLAMP_WIDTH: f64 = 640.0;
@@ -82,6 +84,9 @@ pub struct MonitorState {
     nav: Nav,
     list: Arc<ProcessesHold>,
     top: Option<Arc<ProcessesHold>>,
+    /// The memory view's own list and live minute.
+    largest: Option<Arc<ProcessesHold>>,
+    trail: RefCell<MemoryTrail>,
     cover: Arc<Cover>,
     chips: Arc<AtomicBool>,
     bar_pending: RwSignal<bool>,
@@ -98,8 +103,8 @@ impl MonitorState {
     fn idle(&self) {
         self.chips.store(false, Ordering::SeqCst);
         self.list.run(false);
-        if let Some(top) = &self.top {
-            top.run(false);
+        for held in [&self.top, &self.largest].into_iter().flatten() {
+            held.run(false);
         }
     }
 }
@@ -312,6 +317,10 @@ impl Component for MonitorScreen {
         if self.view == MonitorView::Cpu {
             follow_the_cpu_view(&controller);
         }
+        if self.view == MonitorView::Memory {
+            let held = Arc::clone(&controller);
+            on_cleanup(move || held.select_range(HistoryRange::OneMinute));
+        }
         let chips = toast_range_failures(&controller);
         let lists = expect_process_lists();
         let list = Arc::new(ProcessesHold::new(lists.shared));
@@ -319,11 +328,13 @@ impl Component for MonitorScreen {
             self.publish_menu(&controller);
             Arc::new(ProcessesHold::new(lists.top))
         });
-        let (unmounted, unmounted_top) = (Arc::clone(&list), top.clone());
+        let largest =
+            (self.view == MonitorView::Memory).then(|| Arc::new(ProcessesHold::new(lists.largest)));
+        let (unmounted, held) = (Arc::clone(&list), [top.clone(), largest.clone()]);
         on_cleanup(move || {
             unmounted.run(false);
-            if let Some(top) = &unmounted_top {
-                top.run(false);
+            for list in held.iter().flatten() {
+                list.run(false);
             }
         });
         let staged = Arc::new(AtomicBool::new(false));
@@ -354,6 +365,8 @@ impl Component for MonitorScreen {
             nav: app_nav(),
             list,
             top,
+            largest,
+            trail: RefCell::default(),
             cover: Arc::default(),
             chips,
             bar_pending: RwSignal::new(false),
@@ -461,7 +474,7 @@ impl MonitorScreen {
     fn run_lists(&self, state: &MonitorState, stage: bool) {
         let paused = state.controller.paused.get();
         let on_top = state.nav.route_observer().path() == monitor_location(self.view);
-        let chips = stage || self.view == MonitorView::Cpu;
+        let chips = stage || matches!(self.view, MonitorView::Cpu | MonitorView::Memory);
         state.chips.store(chips && on_top, Ordering::SeqCst);
         // Every stage mount builds, so only the one on top runs the table's list there; the
         // overview needs it too while a process is docked over it.
@@ -474,6 +487,10 @@ impl MonitorScreen {
         if let Some(top) = &state.top {
             let uncovered = state.cover.uncovered(on_top);
             top.run(uncovered && !paused);
+        }
+        if let Some(largest) = &state.largest {
+            largest.run(on_top && !paused);
+            largest.list().observe();
         }
     }
 
@@ -515,6 +532,8 @@ impl MonitorScreen {
             },
             &OverviewTaps {
                 on_cpu: push(MonitorView::Cpu),
+                on_memory: push(MonitorView::Memory),
+                on_disks: push(MonitorView::Disks),
                 on_processes: push(MonitorView::Processes),
                 on_open: Rc::new(move |row| {
                     if live {
@@ -535,6 +554,99 @@ impl MonitorScreen {
             Rc::new(move |range| selector.select_range(range)),
             colors,
         )
+    }
+
+    /// Paused, the largest process opens nothing.
+    fn memory_page(
+        &self,
+        state: &MonitorState,
+        list: &Arc<ProcessesHold>,
+        colors: &Palette,
+    ) -> impl View<MonitorState> + use<> {
+        let controller = &state.controller;
+        let sample = controller.latest.get();
+        let interval_ms = controller.interval_ms.get();
+        let history = controller.history.get();
+        let selected = controller.range.get().unwrap_or_default();
+        let range = controller
+            .range_series
+            .get()
+            .and_then(|shown| history.filter(|fetched| fetched.range == shown.range));
+        let fetched = range
+            .as_ref()
+            .and_then(|fetched| memory_range_series(&fetched.history));
+        let mut trail = state.trail.borrow_mut();
+        if trail.follow(sample.as_ref(), interval_ms)
+            && let Some(series) = trail.series().cloned()
+        {
+            let repository = expect_monitor_repository();
+            spawn_local(async move {
+                match repository.vitals_history(HistoryRange::OneMinute).await {
+                    Ok(past) => seed_trail(&series, &past, interval_ms),
+                    Err(failure) => log::debug!("monitor: seeding memory failed: {failure}"),
+                }
+            });
+        }
+        let snapshot = list.list().snapshot.get();
+        let largest = snapshot
+            .as_ref()
+            .and_then(|snapshot| largest_process(&snapshot.rows));
+        let opener = SheetOpener::new(
+            self.overlays.clone(),
+            Arc::clone(list.list()),
+            Arc::clone(&state.connection),
+            false,
+        );
+        let selector = Arc::clone(controller);
+        let live = !controller.paused.get();
+        memory_detail(
+            &MemoryDetail {
+                sample: sample.as_ref(),
+                selected,
+                shown: range.map_or(HistoryRange::OneMinute, |fetched| fetched.range),
+                used: fetched.as_ref().or_else(|| trail.series()),
+                meters: &controller.meters,
+                largest,
+            },
+            &MemoryTaps {
+                on_range: Rc::new(move |range| selector.select_range(range)),
+                on_open: Rc::new(move |row| {
+                    if live {
+                        opener.open(row);
+                    }
+                }),
+            },
+            colors,
+        )
+    }
+
+    fn disks_page(
+        &self,
+        state: &MonitorState,
+        colors: &Palette,
+    ) -> impl View<MonitorState> + use<> {
+        let sample = state.controller.latest.get();
+        let meters = state.controller.disks.get();
+        disks_detail(
+            &DisksDetail {
+                sample: sample.as_ref(),
+                meters: &meters,
+            },
+            colors,
+        )
+    }
+
+    /// The cpu, memory or disks cards; none for the other views.
+    fn detail_page(&self, state: &MonitorState, colors: &Palette) -> Option<AnyView<MonitorState>> {
+        match self.view {
+            MonitorView::Cpu => Some(any(self.cpu_page(state, colors))),
+            MonitorView::Memory => state
+                .largest
+                .as_ref()
+                .map(|list| any(self.memory_page(state, list, colors))),
+            MonitorView::Disks => Some(any(self.disks_page(state, colors))),
+            MonitorView::Overview | MonitorView::Processes => None,
+        }
     }
 
     /// The full band's process table; paused, it holds still and takes no taps.
@@ -712,6 +824,8 @@ impl MonitorScreen {
                 back: match self.view {
                     MonitorView::Overview => None,
                     MonitorView::Cpu => Some(STAGE_CPU_TITLE),
+                    MonitorView::Memory => Some(STAGE_MEMORY_TITLE),
+                    MonitorView::Disks => Some(STAGE_DISKS_TITLE),
                     MonitorView::Processes => Some(STAGE_PROCESSES_TITLE),
                 },
                 full,
@@ -730,12 +844,14 @@ impl MonitorScreen {
                 let body = scroll_view(self.overview_page(state, top, form, colors));
                 self.docked_over(state, any(dimmed(body, stale)), full)
             }
-            (MonitorView::Cpu, _) => any(dimmed(scroll_view(self.cpu_page(state, colors)), stale)),
             (MonitorView::Processes, _) => {
                 let body = self.stage_table(state, full, colors);
                 self.docked_over(state, any(dimmed(body, stale)), full)
             }
-            _ => any(SizedBox::<MonitorState>(Some(0.0), Some(0.0))),
+            _ => match self.detail_page(state, colors) {
+                Some(page) => any(dimmed(scroll_view(page), stale)),
+                None => any(SizedBox::<MonitorState>(Some(0.0), Some(0.0))),
+            },
         };
         let mut items = vec![inflexible(any(status))];
         if let Some(notice) = self.overview_notice(link) {
@@ -892,6 +1008,16 @@ impl MonitorScreen {
                 let snapshot = state.list.list().snapshot.get();
                 (processes_identity(snapshot.as_ref()), None)
             }
+            MonitorView::Memory => {
+                let sample = state.controller.latest.get();
+                let total = sample.map(|s| s.memory.total).filter(|total| *total > 0);
+                (total.map(format::installed), None)
+            }
+            MonitorView::Disks => {
+                let sample = state.controller.latest.get();
+                let volumes = sample.map(|s| s.disks.len()).filter(|count| *count > 0);
+                (volumes.map(format::volume_count), None)
+            }
             MonitorView::Overview => (None, None),
         };
         let strip = host_strip::<MonitorState>(
@@ -916,16 +1042,16 @@ impl MonitorScreen {
                 let page = self.overview_page(state, top, form, colors);
                 any(safe_area(scroll_view(page)).top(false))
             }
-            (MonitorView::Cpu, _) => {
-                any(safe_area(scroll_view(self.cpu_page(state, colors))).top(false))
-            }
             (MonitorView::Processes, _) if full => {
                 any(safe_area(self.table_page(state, colors)).top(false))
             }
             (MonitorView::Processes, _) => {
                 any(safe_area(self.processes_page(state, colors)).top(false))
             }
-            _ => any(SizedBox::<MonitorState>(Some(0.0), Some(0.0))),
+            _ => match self.detail_page(state, colors) {
+                Some(page) => any(safe_area(scroll_view(page)).top(false)),
+                None => any(SizedBox::<MonitorState>(Some(0.0), Some(0.0))),
+            },
         };
         let mut items = vec![inflexible(any(strip))];
         if let Some(notice) = self.overview_notice(link) {

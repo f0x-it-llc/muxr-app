@@ -1,10 +1,12 @@
 //! The monitor screens' widget clusters: the host strip, the full-page states, the overflow menu,
-//! the card chrome, the overview tiles, the cpu cards, the range chips, the process line, list,
+//! the card chrome, the overview tiles, the cpu, memory and disks cards, the range chips, the process line, list,
 //! sheet and table, and the workbench stage's chrome.
 
 mod card;
 mod cpu_detail;
+mod disks_detail;
 mod host_strip;
+mod memory_detail;
 mod menu;
 mod overview;
 mod process_panel;
@@ -22,15 +24,25 @@ pub use cpu_detail::{
     MAX_SYSTEM_TEMPERATURES, RANGE_CHIPS, RANGES, SYSTEM_TITLE, USAGE_CHART_LABEL, USAGE_TITLE,
     cpu_detail, span_label, system_facts, usage_split,
 };
+pub use disks_detail::{
+    ACTIVITY_TITLE, DISKS_NOTE, DisksDetail, READING_ROW, VOLUMES_TITLE, WRITING_ROW, by_fullness,
+    disk_bar_label, disks_detail,
+};
 pub use host_strip::{
     HostStrip, branded_identity, cpu_identity, cpu_reading, frequency_label, host_strip,
     uptime_label,
 };
+pub use memory_detail::{
+    LARGEST_ROW, MEMORY_BAR_LABEL, MEMORY_CHART_LABEL, MEMORY_FACTS_TITLE, MemoryDetail,
+    MemoryTaps, MemoryTrail, NO_SWAP, SWAP_ROW, largest_label, largest_process, memory_detail,
+    memory_range_series, seed_trail,
+};
 pub use menu::{MENU_TITLE, PAUSE_LABEL, RESUME_LABEL, menu_body};
 pub use overview::{
-    CPU_CARD_LABEL, CPU_CHART_LABEL, CPU_TITLE, DISKS_TITLE, MEMORY_METER_LABEL, MEMORY_TITLE,
-    NETWORK_CHART_LABEL, NETWORK_TITLE, OVERVIEW_ROWS, Overview, OverviewForm, OverviewTaps,
-    PROCESSES_TITLE, TABLET_ROWS, TOP_PROCESSES_TITLE, overview, processes_meta,
+    CPU_CARD_LABEL, CPU_CHART_LABEL, CPU_TITLE, DISKS_CARD_LABEL, DISKS_TITLE, MEMORY_CARD_LABEL,
+    MEMORY_METER_LABEL, MEMORY_TITLE, NETWORK_CHART_LABEL, NETWORK_TITLE, OVERVIEW_ROWS, Overview,
+    OverviewForm, OverviewTaps, PROCESSES_TITLE, TABLET_ROWS, TOP_PROCESSES_TITLE, overview,
+    processes_meta,
 };
 pub use process_panel::{
     BASIC_SIGNALS, COMMAND_HIDDEN, MORE_SIGNALS, OTHER_SIGNALS_LINK, PANEL_CLOSE, PANEL_LABEL,
@@ -62,7 +74,7 @@ pub use states::{
     placeholder, unsupported_body, unsupported_state, unverified_state,
 };
 pub use workbench_stage::{
-    BACK_BUTTON, ControlTaps, PAUSE_BUTTON, RESUME_BUTTON, STAGE_CPU_TITLE, STAGE_PROCESSES_TITLE,
-    STAGE_RANGE_LABELS, STAGE_RANGES, StageControls, StageStatus, link_label, stage_controls,
-    stage_processes, stage_status,
+    BACK_BUTTON, ControlTaps, PAUSE_BUTTON, RESUME_BUTTON, STAGE_CPU_TITLE, STAGE_DISKS_TITLE,
+    STAGE_MEMORY_TITLE, STAGE_PROCESSES_TITLE, STAGE_RANGE_LABELS, STAGE_RANGES, StageControls,
+    StageStatus, link_label, stage_controls, stage_processes, stage_status,
 };

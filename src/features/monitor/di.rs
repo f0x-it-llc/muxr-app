@@ -105,6 +105,8 @@ pub fn expect_monitor_controller() -> Arc<MonitorController> {
 pub struct ProcessLists {
     pub shared: Arc<ProcessesController>,
     pub top: Arc<ProcessesController>,
+    /// The one row holding the most memory, for the memory page.
+    pub largest: Arc<ProcessesController>,
     /// The pid the workbench's docked inspector shows.
     pub docked: RwSignal<Option<u32>>,
     /// The mounts drawing the workbench stage: the docked inspector goes with the last of them.
@@ -117,9 +119,15 @@ pub fn provide_process_lists() -> ProcessLists {
         limit: TABLET_ROWS,
         ..default_process_query()
     };
+    let largest = ProcessQuery {
+        sort: ProcessSort::Memory,
+        limit: 1,
+        ..default_process_query()
+    };
     let lists = ProcessLists {
         shared: Arc::new(ProcessesController::new(monitor_env())),
         top: Arc::new(ProcessesController::with_query(monitor_env(), top)),
+        largest: Arc::new(ProcessesController::with_query(monitor_env(), largest)),
         docked: RwSignal::new(None),
         stages: Arc::default(),
     };

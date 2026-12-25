@@ -102,6 +102,29 @@ pub fn used_of(used: u64, total: u64) -> String {
     )
 }
 
+/// `used of total` in the total's unit.
+pub fn used_of_total(used: u64, total: u64) -> String {
+    let unit = magnitude(total as f64);
+    format!(
+        "{} of {} {}",
+        in_unit(used as f64, unit),
+        in_unit(total as f64, unit),
+        UNITS[unit]
+    )
+}
+
+pub fn installed(total: u64) -> String {
+    format!("{} installed", bytes(total))
+}
+
+pub fn volume_count(volumes: usize) -> String {
+    if volumes == 1 {
+        "1 volume".to_string()
+    } else {
+        format!("{volumes} volumes")
+    }
+}
+
 pub fn uptime(uptime: Duration) -> String {
     uptime_label(uptime)
 }
@@ -284,6 +307,10 @@ mod tests {
         assert_eq!(bytes_parts(12 * GIB), ("12.0".to_string(), "GB"));
         assert_eq!(used_of(GIB / 2, 8 * GIB), "0.5 / 8.0 GB");
         assert_eq!(used_of(412 * GIB, 1_000 * GIB), "412 / 1000 GB");
+        assert_eq!(used_of_total(GIB / 2, 8 * GIB), "0.5 of 8.0 GB");
+        assert_eq!(installed(16 * GIB), "16.0 GB installed");
+        assert_eq!(volume_count(1), "1 volume");
+        assert_eq!(volume_count(2), "2 volumes");
     }
 
     #[test]

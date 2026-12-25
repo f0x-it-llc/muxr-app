@@ -57,14 +57,18 @@ use muxr::features::monitor::presentation::widgets::{
     CPU_HEADING, DETAILS, MEM_HEADING, PID_HEADING, PROCESS_HEADING, SELECTED, USER_HEADING,
     action_meta,
 };
+use muxr::features::monitor::presentation::widgets::{
+    DISKS_CARD_LABEL, DISKS_NOTE, MEMORY_BAR_LABEL, MEMORY_CARD_LABEL, MEMORY_CHART_LABEL, NO_SWAP,
+    STAGE_DISKS_TITLE, STAGE_MEMORY_TITLE, disk_bar_label,
+};
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::servers::di::expect_servers_controller;
 use muxr::features::servers::domain::entities::PageSnapshot;
 use muxr::features::servers::presentation::controller::ReconnectSeed;
 use muxr::routes::{
-    MONITOR_CPU_ROUTE, MONITOR_PROCESSES_ROUTE, MONITOR_ROUTE, MonitorView, app_nav,
-    monitor_location,
+    MONITOR_CPU_ROUTE, MONITOR_DISKS_ROUTE, MONITOR_MEMORY_ROUTE, MONITOR_PROCESSES_ROUTE,
+    MONITOR_ROUTE, MonitorView, app_nav, monitor_location,
 };
 use muxr::ui::palette::{Palette, active_theme};
 use muxr::ui::spacing;
@@ -506,6 +510,8 @@ fn the_sub_views_mount_with_their_titles_and_back_returns_to_the_overview(layout
 
     for (view, title) in [
         (MonitorView::Cpu, "cpu"),
+        (MonitorView::Memory, "memory"),
+        (MonitorView::Disks, "disks"),
         (MonitorView::Processes, "processes"),
     ] {
         let location = monitor_location(view);
@@ -1178,13 +1184,13 @@ fn the_cpu_tile_and_the_all_processes_row_open_their_routes(layout: Layout) {
     let _ambient = setup();
     let mut h = Harness::overview_with(layout, overview_sample(8));
 
-    for title in [MEMORY_TITLE, DISKS_TITLE, NETWORK_TITLE] {
-        assert!(
-            !h.tappable_at(&title.to_uppercase()),
-            "{layout:?}: {title} has no tap target"
-        );
+    assert!(
+        !h.tappable_at(&NETWORK_TITLE.to_uppercase()),
+        "{layout:?}: the network tile has no tap target"
+    );
+    for title in [CPU_TITLE, MEMORY_TITLE, DISKS_TITLE] {
+        assert!(h.tappable_at(&title.to_uppercase()), "{layout:?}: {title}");
     }
-    assert!(h.tappable_at(&CPU_TITLE.to_uppercase()), "{layout:?}");
     assert!(h.tappable_at(ALL_214), "{layout:?}");
 
     h.tap(CPU_CARD_LABEL);
@@ -1200,6 +1206,237 @@ fn the_cpu_tile_and_the_all_processes_row_open_their_routes(layout: Layout) {
 }
 
 both_layouts!(the_cpu_tile_and_the_all_processes_row_open_their_routes);
+
+const LARGEST_CARGO: &str = "cargo \u{b7} 1.2 GB";
+
+impl Harness {
+    /// The overview's tile `label` tapped, on the known sample.
+    fn detail(layout: Layout, label: &str, shown: &str) -> Self {
+        let mut h = Harness::overview_with(layout, overview_sample(8));
+        h.tap(label);
+        h.until("the detail page", |h| h.shows(shown));
+        h
+    }
+
+    fn labelled(&self, label: &str) -> bool {
+        node_center_by_label(&self.root, label).is_some()
+    }
+}
+
+fn the_memory_page_shows_the_samples_numbers_and_the_largest_process(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::detail(layout, MEMORY_CARD_LABEL, "GB used");
+    expect_mock_monitor_repository().push_snapshot(overview_snapshot());
+    h.until("the largest process", |h| h.shows(LARGEST_CARGO));
+
+    for text in [
+        "memory",
+        "9.8",
+        "61%",
+        "used 9.8 GB",
+        "cache 3.0 GB",
+        "free 3.2 GB",
+        "Swap",
+        "0.5 of 4.0 GB",
+        "Largest",
+        "LAST 60S",
+    ] {
+        assert!(h.shows(text), "{layout:?} {text}: {:?}", h.texts());
+    }
+    assert!(h.labelled(MEMORY_BAR_LABEL), "{layout:?}: {:?}", h.texts());
+    assert!(
+        h.labelled(MEMORY_CHART_LABEL),
+        "{layout:?}: {:?}",
+        h.texts()
+    );
+    assert!(!h.shows(TOP_PROCESSES_TITLE), "{layout:?}");
+    let query = last_open();
+    assert_eq!((query.sort, query.limit), (ProcessSort::Memory, 1));
+
+    h.tap("open cargo");
+    h.until("the process sheet", |h| h.shows(SIGNAL_HINT));
+}
+
+both_layouts!(the_memory_page_shows_the_samples_numbers_and_the_largest_process);
+
+fn a_host_without_swap_reads_none_and_no_rows_omit_the_largest(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(layout);
+    let mock = expect_mock_monitor_repository();
+    h.push(MONITOR_MEMORY_ROUTE);
+    h.until("the memory page", |h| h.shows(LIVE_3S));
+    mock.push_sample(VitalsSample {
+        swap_used_bytes: 0,
+        swap_total_bytes: 0,
+        ..overview_sample(8)
+    });
+    mock.push_snapshot(ProcessSnapshot {
+        rows: vec![process("kworker", "root", "", 18.2, None)],
+        ..overview_snapshot()
+    });
+    h.until("no swap", |h| h.shows(NO_SWAP));
+
+    assert!(h.shows("Swap"), "{layout:?}");
+    assert!(!h.shows("Largest"), "{layout:?}: {:?}", h.texts());
+}
+
+both_layouts!(a_host_without_swap_reads_none_and_no_rows_omit_the_largest);
+
+fn the_memory_range_chips_change_the_history_and_leaving_restores_the_minute(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::detail(layout, MEMORY_CARD_LABEL, "GB used");
+
+    h.tap("5m");
+    h.until("the 5m range", |h| h.shows("LAST 5M"));
+    assert_eq!(history_calls(HistoryRange::FiveMinutes), 1);
+    assert!(h.labelled(MEMORY_CHART_LABEL), "{layout:?}");
+
+    h.back_to_the_overview();
+    h.tap(MEMORY_CARD_LABEL);
+    h.until("the live minute", |h| h.shows("LAST 60S"));
+}
+
+both_layouts!(the_memory_range_chips_change_the_history_and_leaving_restores_the_minute);
+
+fn the_disks_page_lists_the_volumes_fullest_first_and_the_rates(layout: Layout) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::detail(layout, DISKS_CARD_LABEL, DISKS_NOTE);
+
+    for text in [
+        "disks",
+        "1.7 of 2.0 TB",
+        "118 of 256 GB",
+        "87%",
+        "46%",
+        "Reading",
+        "12.0 MB/s",
+        "Writing",
+        "3.4 MB/s",
+    ] {
+        assert!(h.shows(text), "{layout:?} {text}: {:?}", h.texts());
+    }
+    assert!(h.center_of("/data").y < h.center_of("/").y, "{layout:?}");
+    assert!(h.labelled(&disk_bar_label("/data")), "{layout:?}");
+    let colors = Palette::from_theme(&active_theme());
+    assert_eq!(h.ink_of("87%"), Brush::Solid(colors.error), "{layout:?}");
+    assert_eq!(h.ink_of("46%"), Brush::Solid(colors.cyan), "{layout:?}");
+
+    let disk = |mount: &str, used| DiskVolume {
+        mount: mount.to_string(),
+        total_bytes: 100 * GIB,
+        used_bytes: used * GIB,
+        ..DiskVolume::default()
+    };
+    expect_mock_monitor_repository().push_sample(VitalsSample {
+        unix_ms: 1_790_086_503_000,
+        disks: vec![disk("/under", 84), disk("/at", 85)],
+        ..overview_sample(8)
+    });
+    h.until("the pushed volumes", |h| h.shows("/at"));
+    assert!(h.center_of("/at").y < h.center_of("/under").y, "{layout:?}");
+    let colors = Palette::from_theme(&active_theme());
+    assert_eq!(h.ink_of("85%"), Brush::Solid(colors.error), "{layout:?}");
+    assert_eq!(h.ink_of("84%"), Brush::Solid(colors.cyan), "{layout:?}");
+
+    h.back_to_the_overview();
+}
+
+both_layouts!(the_disks_page_lists_the_volumes_fullest_first_and_the_rates);
+
+fn a_detail_route_shows_the_off_state(layout: Layout, route: &str) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(layout);
+    expect_mock_monitor_repository().set_disabled(true);
+
+    h.push(route);
+    h.until("the off state", |h| h.shows(DISABLED_TITLE));
+}
+
+fn a_detail_route_shows_the_too_old_state(layout: Layout, route: &str) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(layout);
+    let connection = expect_connection_controller();
+    let mut info = connection.server_info.get_untracked().expect("connected");
+    info.capabilities.clear();
+    connection.server_info.set(Some(info));
+
+    h.push(route);
+
+    assert!(h.shows(UNSUPPORTED_TITLE), "{route}: {:?}", h.texts());
+    assert_eq!(full_opens(), 0, "{route}");
+}
+
+fn a_detail_route_shows_the_offline_state(layout: Layout, route: &str) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::pro(layout);
+    h.push(route);
+    h.until("the live strip", |h| h.shows(LIVE_3S));
+
+    expect_connection_controller().disconnect();
+    h.until("the offline state", |h| h.shows(OFFLINE_TITLE));
+}
+
+fn a_detail_route_without_pro_offers_the_upgrade(layout: Layout, route: &str) {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::free(layout);
+
+    h.push(route);
+    h.until("the upgrade sheet", |h| h.shows(SHEET_TITLE));
+
+    assert!(
+        expect_mock_monitor_repository().vitals_opens().is_empty(),
+        "{route}: no stream was opened"
+    );
+}
+
+macro_rules! route_states {
+    ($name:ident, $route:ident, $path:literal) => {
+        mod $name {
+            macro_rules! state {
+                ($state:ident) => {
+                    mod $state {
+                        #[test]
+                        fn compact() {
+                            super::super::$state(
+                                super::super::Layout::Compact,
+                                super::super::$route,
+                            );
+                        }
+
+                        #[test]
+                        fn tablet() {
+                            super::super::$state(
+                                super::super::Layout::Tablet,
+                                super::super::$route,
+                            );
+                        }
+                    }
+                };
+            }
+
+            #[test]
+            fn path() {
+                assert_eq!(super::$route, $path);
+            }
+
+            state!(a_detail_route_shows_the_off_state);
+            state!(a_detail_route_shows_the_too_old_state);
+            state!(a_detail_route_shows_the_offline_state);
+            state!(a_detail_route_without_pro_offers_the_upgrade);
+        }
+    };
+}
+
+route_states!(memory_states, MONITOR_MEMORY_ROUTE, "/monitor/memory");
+route_states!(disks_states, MONITOR_DISKS_ROUTE, "/monitor/disks");
 
 fn a_top_row_opens_the_process_sheet(layout: Layout) {
     let _g = serial();
@@ -1333,6 +1570,8 @@ fn before_the_first_sample_the_tiles_show_dashes_and_the_list_skeleton_rows() {
     };
     let taps = OverviewTaps {
         on_cpu: Rc::new(|| {}),
+        on_memory: Rc::new(|| {}),
+        on_disks: Rc::new(|| {}),
         on_processes: Rc::new(|| {}),
         on_open: Rc::new(|_| {}),
     };
@@ -2752,6 +2991,29 @@ fn the_stage_shows_the_tiles_and_each_route_its_own_page_on_both_bands() {
             !h.shows(TOP_PROCESSES_TITLE),
             "{layout:?}: no list on the cpu view"
         );
+        assert_eq!(full_opens(), screens, "{layout:?}: one vitals stream");
+    }
+}
+
+#[test]
+fn the_stage_memory_and_disks_pages_have_their_back_rows_on_both_bands() {
+    let _g = serial();
+    let _ambient = setup();
+    for layout in [Layout::WorkbenchFull, Layout::WorkbenchNarrow] {
+        let mut h = Harness::stage_with_readings(layout);
+        let screens = full_opens();
+        for (card, title, text) in [
+            (MEMORY_CARD_LABEL, STAGE_MEMORY_TITLE, "0.5 of 4.0 GB"),
+            (DISKS_CARD_LABEL, STAGE_DISKS_TITLE, "1.7 of 2.0 TB"),
+        ] {
+            h.tap(card);
+            h.until("the detail stage", |h| h.shows(title));
+            assert!(h.shows(MONITOR_TITLE), "{layout:?}: the page bar");
+            assert!(h.shows(text), "{layout:?} {text}: {:?}", h.texts());
+            assert!(!h.shows(TOP_PROCESSES_TITLE), "{layout:?}");
+            h.tap(BACK);
+            h.until("the overview stage", |h| h.shows(TOP_PROCESSES_TITLE));
+        }
         assert_eq!(full_opens(), screens, "{layout:?}: one vitals stream");
     }
 }
