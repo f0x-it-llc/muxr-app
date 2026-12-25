@@ -13,7 +13,7 @@ use frust::authoring::{
     PaintCtx, PaintScene, Point, Rect, SemanticsCtx, Size, Widget, build_child, rebuild_child,
     route_event_single, teardown_child,
 };
-use frust::{AnyView, Get, GetUntracked, SizedBox, View, any, container};
+use frust::{AnyView, Get, GetUntracked, NavigatorController, SizedBox, View, any, container};
 
 use crate::AppState;
 use crate::connection::{CAP_PANE_STREAMS, host_of};
@@ -27,15 +27,8 @@ use super::mode::StageMode;
 use super::navigator::source::NavigatorSource;
 use super::state::{STATUS_LINE_HEIGHT, TAB_BAR_HEIGHT};
 
-/// Corner radius of the tab bar's controls and its go-to pill (design: 7).
+/// Corner radius of the workbench's bar controls (design: 7).
 pub const CONTROL_RADIUS: f64 = 7.0;
-
-/// Below this stage width the split and zoom tools fold into the more menu.
-pub const COMPACT_STAGE_WIDTH: f64 = 720.0;
-
-pub fn is_compact(stage_width: Option<f64>) -> bool {
-    stage_width.is_some_and(|width| width < COMPACT_STAGE_WIDTH)
-}
 
 /// The mounted terminal's chrome while the stage shows the session. Tracked: a terminal mounting
 /// or leaving wakes the reader through the navigator's attached view, the rest through the
@@ -74,6 +67,9 @@ pub fn mirrored_panes(pane_attached: bool, prefs: WorkbenchPrefs) -> Option<usiz
     Some(tab.pane_titles.len())
 }
 
+/// A press handler that opens something anchored to the pressed control's window rect.
+pub type OpenAnchored = Rc<dyn Fn(&mut AppState, Rect)>;
+
 pub struct StageEnv<'a> {
     pub nav: &'a Nav,
     pub runner: &'a Rc<Runner>,
@@ -83,6 +79,12 @@ pub struct StageEnv<'a> {
     pub stage_width: Option<f64>,
     pub server: &'a str,
     pub latency_ms: Option<u32>,
+    pub inner: &'a NavigatorController<AppState>,
+    pub source: &'a Rc<NavigatorSource>,
+    /// Agents that need the user; counted only while the sidebar is hidden.
+    pub waiting: usize,
+    /// Opens the waiting agents anchored to the pill's window rect.
+    pub open_needs_you: OpenAnchored,
 }
 
 pub struct Bars {
@@ -181,17 +183,5 @@ impl Widget for AnchorProbeWidget {
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         self.child.semantics_child(ctx);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_stage_under_720_is_compact() {
-        assert!(is_compact(Some(719.0)));
-        assert!(!is_compact(Some(720.0)));
-        assert!(!is_compact(None));
     }
 }

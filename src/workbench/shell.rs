@@ -8,17 +8,20 @@ use std::sync::Arc;
 
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color, EventCtx, EventResult, InputEvent,
-    LayoutCtx, PaintCtx, PaintScene, Point, SemanticsCtx, Size, View, Widget, build_child,
+    LayoutCtx, PaintCtx, PaintScene, Point, Rect, SemanticsCtx, Size, View, Widget, build_child,
     rebuild_child, route_event_single, teardown_child,
 };
 use frust::{
     Component, CrossAxisAlignment, Get, GetUntracked, NavigatorController, Owner, RwSignal, Set,
     SizedBox, WindowInsets, WindowMetrics, any, column, component, container, navigator,
-    provide_context, row, safe_area, semantics, shortcuts, spawn_local, stack,
+    provide_context, row, safe_area, scroll_view, semantics, shortcuts, spawn_local, stack,
 };
 
 use crate::AppState;
 use crate::connection::connected_endpoint;
+use crate::features::attention::di::{
+    CardActions, WaitingAgent, expect_attention_controller, needs_you_body,
+};
 use crate::features::monitor::di::{
     STAGE_HEADER_HEIGHT, StageHostGuard, close_docked_process, close_process_sheet,
     dock_process as dock_monitor_pid, register_stage_host, request_process_sheet_reopen,
@@ -26,7 +29,8 @@ use crate::features::monitor::di::{
 };
 use crate::features::servers::di::{ServersSwitcherController, expect_servers_controller};
 use crate::features::sessions::di::{
-    NavigatorActions, close_info_sheet, request_info_sheet_reopen, take_info_sheet_reopen,
+    NavigatorActions, all_agents_opener, close_info_sheet, request_info_sheet_reopen,
+    take_info_sheet_reopen,
 };
 use crate::features::sessions::domain::entities::SessionClient;
 use crate::features::settings::di::{
@@ -38,6 +42,7 @@ use crate::features::terminal::domain::feed::LinkStatus;
 use crate::responsive::{OnWorkbenchStage, Responsive, SizeClass, WidthBand};
 use crate::routes::{Nav, app_nav, is_empty_stage, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
+use crate::ui::popover::show_popover;
 
 use super::commands::{COMMANDS, Group, Runner};
 use super::inspector::{InspectorEnv, InspectorFeed, InspectorSync, dock, inspector_host};
@@ -50,7 +55,8 @@ use super::presentation::workbench_prefs_handle;
 use super::rail::{
     self, OverlayEnv, animated_column, back_host, overlay_frame, rail_column, with_exit_row,
 };
-use super::stage::{StageEnv, bars, server_facts, session_chrome};
+use super::sidebar::view::live_actions;
+use super::stage::{OpenAnchored, StageEnv, bars, server_facts, session_chrome};
 use super::state::{
     NAVIGATOR_WIDTH, Reveal, STRIP_WIDTH, corner_clearance, effective_rail, empty_stage_rail,
     navigator_width, rail_for_mode, reveal_for, shown_rail, stage_insets, stage_metrics,
@@ -365,6 +371,59 @@ fn in_root_owner<T>(make: impl FnOnce() -> T) -> T {
     owner.with(make)
 }
 
+/// Tracked: the agents that need the user on this server, for the bar's pill; zero unless `shown`.
+fn waiting_count(source: &NavigatorSource, shown: bool) -> usize {
+    if !shown {
+        return 0;
+    }
+    let attention = expect_attention_controller();
+    let sessions = source.sessions();
+    attention.refresh(&sessions.controller);
+    attention.waiting(&sessions).len()
+}
+
+/// The pill's popover: the waiting agents with their answer keys.
+fn needs_you_popover(
+    nav: &Nav,
+    inner: &NavigatorController<AppState>,
+    source: &Rc<NavigatorSource>,
+    server: &str,
+) -> OpenAnchored {
+    let attention = expect_attention_controller();
+    let actions = Rc::new(live_actions(nav, inner, source));
+    let (source, server) = (Rc::clone(source), server.to_string());
+    Rc::new(move |state: &mut AppState, anchor: Rect| {
+        let show_all = all_agents_opener(&state.overlays);
+        let (attention, actions, source, server) = (
+            Arc::clone(&attention),
+            Rc::clone(&actions),
+            Rc::clone(&source),
+            server.clone(),
+        );
+        show_popover(&state.overlays, anchor, move |popover| {
+            let sessions = source.sessions();
+            let items = attention.waiting(&sessions);
+            let working = attention.working_count(&sessions);
+            let (actions, opened) = (Rc::clone(&actions), popover.clone());
+            let card = CardActions::new(
+                &attention,
+                server.clone(),
+                move |state: &mut AppState, agent: &WaitingAgent| {
+                    (actions.open_agent)(state, agent);
+                    opened.close();
+                },
+            );
+            let (all, show_all) = (popover.clone(), show_all.clone());
+            let body = needs_you_body(&items, working, &card, move |_: &mut AppState| {
+                if let Some(show_all) = show_all.clone() {
+                    all.close_then(move || show_all());
+                }
+            });
+            scroll_view(body).shrink_wrap(true)
+        });
+    })
+}
+
 /// No app bar, FAB or card-switcher stage: the frame replaces all three.
 pub(crate) fn workbench_page(
     inner: &NavigatorController<AppState>,
@@ -487,6 +546,13 @@ pub(crate) fn workbench_page(
         stage_width: metrics.map(|metrics| metrics.size.width),
         server: &server,
         latency_ms,
+        inner,
+        source: &source,
+        waiting: waiting_count(
+            &source,
+            chrome.is_some() && rails[index] != RailState::Expanded,
+        ),
+        open_needs_you: needs_you_popover(nav, inner, &source, &server),
     };
     let bars = bars(&env, chrome.as_ref());
     // The monitor's and the map's own header is their top bar, so the cards seat below it as they

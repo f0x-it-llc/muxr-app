@@ -290,7 +290,7 @@ fn empty_line<S: 'static>(loaded: bool, colors: &Palette) -> impl View<S> + use<
     )
 }
 
-fn session_row<S: 'static>(
+pub(in crate::workbench) fn session_row<S: 'static>(
     entry: &SessionEntry,
     actions: &SidebarActions<S>,
     colors: &Palette,

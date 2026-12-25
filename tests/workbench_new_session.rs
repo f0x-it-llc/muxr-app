@@ -43,6 +43,9 @@ const SERVER_MENU: &str = "mock.example server menu";
 const PICK_SUBMIT: &str = "Create & attach";
 const FIXED_NEW: &str = "New zellij session";
 const OPS_ACTIONS: &str = "ops actions";
+const BAR_ACTIONS: &str = "Session and pane actions";
+/// The session header and its four rows, then the pane header, come first.
+const SPLIT_RIGHT_ROW: usize = 6;
 const MENU_VIEW_ONLY: &str = "Attach view only";
 const BACKENDS: [&str; 4] = ["zellij", "herdr", "tmux", "rex"];
 
@@ -495,10 +498,15 @@ fn tap_grid_and_try_tools(h: &mut Harness) -> bool {
         h.tap_at(grid);
     }
     let keyboard = h.root.ime_state().is_some_and(|ime| ime.active);
-    for tool in ["Split right", "Split down", "New tab"] {
-        if h.shown(tool) {
-            h.tap_label(tool);
-        }
+    h.tap_label(BAR_ACTIONS);
+    let split = node_labels(&h.root)
+        .iter()
+        .any(|label| label.starts_with("Split right"));
+    // With the split row absent, the first header's row only closes the menu.
+    h.choose(if split { SPLIT_RIGHT_ROW } else { 0 });
+    h.pump_for(Duration::from_millis(300));
+    if h.shown("New tab") {
+        h.tap_label("New tab");
     }
     keyboard
 }

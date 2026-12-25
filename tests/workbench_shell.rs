@@ -261,7 +261,7 @@ impl Harness {
     fn attach_terminal(&mut self) {
         app_nav().push("/terminal?session=zellij:dev");
         self.settle();
-        self.pump_until("the tab bar", |h| h.has_label("Go to anything"));
+        self.pump_until("the tab bar", |h| h.has_label("Go to session, tab or pane"));
     }
 
     fn pump_until(&mut self, what: &str, done: impl Fn(&Harness) -> bool) {
@@ -578,12 +578,12 @@ fn the_tab_bar_rail_button_acts_on_the_portrait_rail_in_portrait() {
     h.park();
     h.attach_terminal();
 
-    h.tap_label("Show rail");
+    h.tap_label("Show sidebar");
     let memory = workbench_prefs_handle().get_untracked().rail;
     assert_eq!(memory.get(Orientation::Portrait), RailState::Expanded);
     assert_eq!(memory.get(Orientation::Landscape), RailState::Strip);
 
-    h.tap_label("Collapse navigator");
+    h.tap_label("Hide sidebar");
     let memory = workbench_prefs_handle().get_untracked().rail;
     assert_eq!(memory.get(Orientation::Portrait), RailState::Strip);
     assert_eq!(memory.get(Orientation::Landscape), RailState::Strip);
@@ -932,7 +932,7 @@ fn pressing_exit_immersive_leaves_immersive_and_closes_the_peek() {
     assert_eq!(full, LANDSCAPE.height, "immersive has no bars");
 
     h.tap_label(EXIT_IMMERSIVE);
-    h.pump_until("the bars", |h| h.has_label("Go to anything"));
+    h.pump_until("the bars", |h| h.has_label("Go to session, tab or pane"));
     assert!(!WorkbenchUi::ensure().overlay_open.get_untracked());
     assert!(!h.has_label(EXIT_IMMERSIVE));
     let height = debug_page_metrics().expect("the page built").size.height;
@@ -948,14 +948,14 @@ fn immersive_shows_where_to_swipe_on_either_band() {
         rails(RailState::Hidden, RailState::Hidden);
         h.attach_terminal();
         run_terminal_command(TerminalCommand::ToggleImmersive);
-        h.pump_until("no bars", |h| !h.has_label("Go to anything"));
+        h.pump_until("no bars", |h| !h.has_label("Go to session, tab or pane"));
         h.pump_for(Duration::from_millis(300));
         assert!(
             handle_hint_painted(&h.timed_frame()),
             "the edge hint while immersive at {size:?}"
         );
         run_terminal_command(TerminalCommand::ToggleImmersive);
-        h.pump_until("the bars", |h| h.has_label("Go to anything"));
+        h.pump_until("the bars", |h| h.has_label("Go to session, tab or pane"));
     }
 }
 

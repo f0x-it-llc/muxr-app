@@ -9,7 +9,7 @@ use crate::workbench::mode::StageMode;
 
 pub use crate::features::servers::di::STRIP_WIDTH;
 pub const NAVIGATOR_WIDTH: f32 = 272.0;
-pub const TAB_BAR_HEIGHT: f32 = 40.0;
+pub const TAB_BAR_HEIGHT: f32 = 44.0;
 pub const STATUS_LINE_HEIGHT: f32 = 28.0;
 
 /// The rail's overlay form, strip and navigator side by side: the peek and the drawer.
@@ -384,7 +384,7 @@ mod tests {
         let window = WindowMetrics::new(Size::new(1000.0, 700.0), 2.0, WindowInsets::default());
         let stage = stage_metrics(window, RailState::Hidden);
         let inner = without_bars(stage);
-        assert_eq!(inner.size, Size::new(1000.0, 700.0 - 68.0));
+        assert_eq!(inner.size, Size::new(1000.0, 700.0 - 72.0));
         assert_eq!(inner.scale, 2.0);
         let tiny = without_bars(WindowMetrics::new(
             Size::new(300.0, 50.0),

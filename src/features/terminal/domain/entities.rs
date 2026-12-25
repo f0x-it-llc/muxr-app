@@ -431,6 +431,7 @@ pub struct TerminalChrome {
     pub tabs: Vec<TabChip>,
     /// Session, space and tab names, the ones that exist.
     pub crumbs: Vec<String>,
+    pub spaces: Vec<Space>,
     /// One-based, among the active tab's panes.
     pub pane_ordinal: Option<usize>,
     /// Columns and rows of the live emulator, once the terminal page has published them.
