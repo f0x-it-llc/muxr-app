@@ -24,7 +24,7 @@ use crate::features::attention::di::{
     CardActions, WaitingAgent, expect_attention_controller, needs_you_body,
 };
 use crate::features::monitor::di::{
-    StageHostGuard, close_docked_process, close_process_sheet, dock_process as dock_monitor_pid,
+    StageHostGuard, close_docked_process, close_process_sheet, dock_picked as dock_monitor_pick,
     register_stage_host, request_process_sheet_reopen, stage_host, take_process_sheet_reopen,
 };
 use crate::features::servers::di::{ServersSwitcherController, expect_servers_controller};
@@ -230,8 +230,8 @@ impl WorkbenchUi {
                     request_info_sheet_reopen();
                 }
                 // The docked process inspector becomes the process sheet on the phone page.
-                if let Some(pid) = close_docked_process() {
-                    request_process_sheet_reopen(pid);
+                if let Some(picked) = close_docked_process() {
+                    request_process_sheet_reopen(picked);
                     self.reopen_as_sheet.set(Some(SheetKind::Process));
                 }
                 self.close_overlay();
@@ -255,9 +255,9 @@ impl WorkbenchUi {
                     self.open_session_info(session, InfoAnchor::Corner);
                 }
                 if workbench_prefs_handle().get_untracked().enabled
-                    && let Some(pid) = close_process_sheet()
+                    && let Some(picked) = close_process_sheet()
                 {
-                    dock_monitor_pid(pid);
+                    dock_monitor_pick(picked);
                 }
                 if self.reopen_as_sheet.get_untracked() == Some(SheetKind::Process) {
                     self.dock_process();
@@ -391,8 +391,8 @@ impl WorkbenchUi {
 
     /// A process sheet that was queued but never opened docks as the inspector.
     fn dock_process(&self) {
-        if let Some(pid) = take_process_sheet_reopen() {
-            dock_monitor_pid(pid);
+        if let Some(picked) = take_process_sheet_reopen() {
+            dock_monitor_pick(picked);
         }
     }
 }

@@ -483,8 +483,8 @@ impl MonitorScreen {
             );
         state.chips.store(chips && on_top, Ordering::SeqCst);
         // Every stage mount builds, so only the one on top runs the table's list there; the
-        // overview needs it too while a process is docked over it.
-        let docked = stage && self.view == MonitorView::Overview && docked_process().is_some();
+        // other pages drawing the docked inspector need it too while a process is docked.
+        let docked = stage && self.view != MonitorView::Cpu && docked_process().is_some();
         let shared = (docked || self.view == MonitorView::Processes) && (!stage || on_top);
         state.list.run(shared && !paused);
         if shared {
@@ -800,7 +800,7 @@ impl MonitorScreen {
         if state.nav.route_observer().path() != monitor_location(self.view) {
             return;
         }
-        let Some(pid) = take_process_sheet_reopen() else {
+        let Some(picked) = take_process_sheet_reopen() else {
             return;
         };
         let opener = SheetOpener::new(
@@ -810,20 +810,27 @@ impl MonitorScreen {
             false,
         );
         let list = Arc::clone(state.list.list());
+        let connection = Arc::clone(&state.connection);
         spawn_local(async move {
-            let listed = list
-                .snapshot
-                .try_get_untracked()
-                .flatten()
-                .and_then(|snapshot| snapshot.rows.iter().find(|row| row.pid == pid).cloned());
-            if let Some(row) = listed {
+            if connection.connection_epoch.try_get_untracked() != Some(picked.epoch) {
+                return;
+            }
+            let listed = list.snapshot.try_get_untracked().flatten().and_then(|s| {
+                s.rows.into_iter().find(|row| {
+                    row.pid == picked.pid
+                        && picked.start_unix_s.is_none_or(|s| s == row.start_unix_s)
+                })
+            });
+            if let Some(row) = listed.or(picked.live) {
+                list.adopt((row.pid, row.start_unix_s), Some(row.clone()));
                 opener.open(&row);
             }
         });
     }
 
-    /// The workbench stage: the status row over the tiles, the cpu detail or the process table,
-    /// which docks the inspector over the trailing edge (Full) or in a side sheet (Collapsed).
+    /// The workbench stage: the status row over the tiles, a detail page or the process table; all
+    /// but the cpu detail dock the inspector over the trailing edge (Full) or in a side sheet
+    /// (Collapsed).
     fn stage_page(
         &self,
         state: &MonitorState,
@@ -872,8 +879,15 @@ impl MonitorScreen {
                 let body = self.stage_table(state, full, colors);
                 self.docked_over(state, any(dimmed(body, stale)), full)
             }
-            _ => match self.detail_page(state, colors) {
-                Some(page) => any(dimmed(scroll_view(page), stale)),
+            (view, _) => match self.detail_page(state, colors) {
+                Some(page) => {
+                    let body = any(dimmed(scroll_view(page), stale));
+                    if view == MonitorView::Cpu {
+                        body
+                    } else {
+                        self.docked_over(state, body, full)
+                    }
+                }
                 None => any(SizedBox::<MonitorState>(Some(0.0), Some(0.0))),
             },
         };

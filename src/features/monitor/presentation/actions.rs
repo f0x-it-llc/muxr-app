@@ -17,11 +17,14 @@ use frust_glyph::{
 
 use crate::AppState;
 use crate::connection::{CAP_SIGNALS_EXTENDED, ConnectionController, host_of};
+use crate::failure::AppFailure;
 use crate::features::monitor::di::{
     close_docked_process, docked_process, expect_process_lists, track_process_sheet,
 };
 use crate::features::monitor::domain::entities::{ProcessRow, ProcessSignal, ProcessSort};
-use crate::features::monitor::presentation::controllers::ProcessesController;
+use crate::features::monitor::presentation::controllers::{
+    MONITOR_UNAVAILABLE, ProcessesController,
+};
 use crate::ui::dialogs::confirm_dialog;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::{SheetHandle, show_scroll_sheet};
@@ -109,9 +112,11 @@ impl SheetOpener {
     pub fn open(&self, row: &ProcessRow) {
         self.controller.select(Some((row.pid, row.start_unix_s)));
         let (opener, opened) = (self.clone(), row.clone());
-        let pid = row.pid;
+        let pick = (row.pid, row.start_unix_s);
+        let list = Arc::clone(&self.controller);
+        let epoch = self.connection.connection_epoch.get_untracked();
         show_scroll_sheet(&self.overlays, move |sheet| {
-            track_process_sheet(pid, sheet.clone());
+            track_process_sheet(pick, Arc::clone(&list), epoch, sheet.clone());
             component(ProcessSheetScreen {
                 opener: opener.clone(),
                 opened: opened.clone(),
@@ -138,6 +143,7 @@ impl SheetOpener {
             pending,
             epoch: self.connection.connection_epoch.get_untracked(),
             sheet: None,
+            reports_refusal: false,
         };
         self.confirm(signal, row, sent);
     }
@@ -170,7 +176,13 @@ impl SheetOpener {
 
     /// Only the server the sheet was opened on, and only once at a time.
     fn send(&self, signal: ProcessSignal, pick: (u32, i64), name: String, sent: Sent) {
-        if !self.still_open(pick, sent.epoch) || sent.busy() {
+        if sent.busy() {
+            return;
+        }
+        if !self.still_open(pick, sent.epoch) {
+            if sent.reports_refusal {
+                app_toasts().raise(&AppFailure::Internal(MONITOR_UNAVAILABLE.to_string()));
+            }
             return;
         }
         let _ = sent.pending.try_set(true);
@@ -197,6 +209,8 @@ struct Sent {
     pending: RwSignal<bool>,
     epoch: u64,
     sheet: Option<SheetHandle>,
+    /// The docked inspector says so when the pick or the server is gone by the confirmation.
+    reports_refusal: bool,
 }
 
 impl Sent {
@@ -230,10 +244,12 @@ impl Component for ProcessSheetScreen {
     fn init(&self) -> ProcessSheetState {
         let (controller, pick) = (Arc::clone(&self.opener.controller), self.pick());
         let keeps = self.opener.keeps_pick;
-        let docked = expect_process_lists().docked;
+        let lists = expect_process_lists();
+        let docked = lists.docked;
+        let inspected = Arc::ptr_eq(&controller, &lists.shared);
         on_cleanup(move || {
-            // A sheet that became the docked inspector hands its pin over.
-            let handed_over = docked.try_get_untracked().flatten() == Some(pick.0);
+            // Only the inspector's own list hands its pin over to it.
+            let handed_over = inspected && docked.try_get_untracked().flatten() == Some(pick.0);
             if !keeps && !handed_over && controller.selected.try_get_untracked() == Some(Some(pick))
             {
                 controller.select(None);
@@ -257,6 +273,8 @@ impl Component for ProcessSheetScreen {
             .as_ref()
             .filter(|_| current_server)
             .and_then(|s| s.rows.iter().find(|r| (r.pid, r.start_unix_s) == pick));
+        let carried = controller.carried(pick).filter(|_| current_server);
+        let listed = listed.or(carried.as_ref());
         let row = listed.unwrap_or(&self.opened);
         let parent = row.parent_pid.and_then(|ppid| {
             snapshot
@@ -271,6 +289,7 @@ impl Component for ProcessSheetScreen {
             pending: state.pending,
             epoch: state.epoch,
             sheet: Some(self.sheet.clone()),
+            reports_refusal: false,
         };
         let (opener, opened) = (self.opener.clone(), self.opened.clone());
         let others = state.others;
@@ -332,9 +351,13 @@ impl Component for ProcessPanelScreen {
         let snapshot = controller.snapshot.try_get().flatten();
         let pick = controller.selected.try_get().flatten();
         let rows = snapshot.as_ref().map(|s| s.rows.as_slice()).unwrap_or(&[]);
+        let carried = pick
+            .filter(|pick| pick.0 == pid)
+            .and_then(|pick| controller.carried(pick));
         let listed = rows
             .iter()
             .find(|row| Some((row.pid, row.start_unix_s)) == pick)
+            .or(carried.as_ref())
             .or_else(|| rows.iter().find(|row| row.pid == pid));
         let gone = ProcessRow {
             pid,
@@ -352,6 +375,7 @@ impl Component for ProcessPanelScreen {
             pending: state.pending,
             epoch: connection.connection_epoch.get_untracked(),
             sheet: None,
+            reports_refusal: true,
         };
         let (opener, target, others) = (self.opener.clone(), row.clone(), state.others);
         let signal_sent = sent.clone();
