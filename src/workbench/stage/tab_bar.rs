@@ -35,6 +35,7 @@ use crate::ui::topbar::icon_button;
 
 use super::super::commands::{CommandContext, CommandId, Runner, command};
 use super::super::navigator::source::NavigatorSource;
+use super::super::session_info::InfoAnchor;
 use super::super::sidebar::view::{SidebarActions, live_actions, live_model, session_row};
 use super::{AnchorProbe, StageEnv};
 
@@ -509,6 +510,9 @@ fn open_menu(
         move |state: &mut AppState, result: PopResult| {
             let chosen = result.take::<usize>();
             match chosen.and_then(|at| actions.get(at).copied().flatten()) {
+                Some(BarAction::Run(CommandId::Inspector)) => {
+                    runner.show_session_info(InfoAnchor::Button(anchor));
+                }
                 Some(BarAction::Run(id)) => {
                     runner.run(id);
                 }

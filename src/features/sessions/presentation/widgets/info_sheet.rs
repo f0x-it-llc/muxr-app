@@ -112,7 +112,7 @@ fn open_with(actions: &Actions, id: &str, offer: Offer) {
     let (actions, id) = (actions.clone(), id.to_string());
     show_scroll_sheet(&actions.overlays.clone(), move |sheet| {
         // So a Compact -> Tablet change can close it: the root overlay host outlives the swap.
-        track_info_sheet(sheet.clone());
+        track_info_sheet(sheet.clone(), &id);
         component(InfoSheet {
             actions: actions.clone(),
             sheet: sheet.clone(),

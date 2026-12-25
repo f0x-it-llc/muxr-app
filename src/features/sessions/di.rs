@@ -490,18 +490,18 @@ fn take_if(
 
 thread_local! {
     /// The info sheet a Compact page last opened; it outlives a class change, so only a close ends it.
-    static INFO_SHEET: RefCell<Option<SheetHandle>> = const { RefCell::new(None) };
+    static INFO_SHEET: RefCell<Option<(SheetHandle, String)>> = const { RefCell::new(None) };
     static INFO_SHEET_REOPEN: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(in crate::features::sessions) fn track_info_sheet(sheet: SheetHandle) {
-    INFO_SHEET.with(|cell| *cell.borrow_mut() = Some(sheet));
+pub(in crate::features::sessions) fn track_info_sheet(sheet: SheetHandle, session_id: &str) {
+    INFO_SHEET.with(|cell| *cell.borrow_mut() = Some((sheet, session_id.to_string())));
 }
 
-/// Closes the info sheet when one is still open; true when it was.
-pub fn close_info_sheet() -> bool {
-    let sheet = INFO_SHEET.with(|cell| cell.borrow().clone());
-    sheet.is_some_and(|sheet| sheet.close())
+/// Closes the info sheet when one is still open, and names the session it was about.
+pub fn close_info_sheet() -> Option<String> {
+    let (sheet, session_id) = INFO_SHEET.with(|cell| cell.borrow().clone())?;
+    sheet.close().then_some(session_id)
 }
 
 pub fn request_info_sheet_reopen() {

@@ -15,7 +15,9 @@ use crate::responsive::WidthBand;
 use crate::routes::{Nav, is_empty_stage};
 
 use super::mode::{self, StageMode, mode_of};
+use super::navigator::source::NavigatorSource;
 use super::presentation::WorkbenchPrefsHandle;
+use super::session_info::InfoAnchor;
 use super::shell::{WorkbenchUi, resumable_terminal};
 use super::stage::mirrored_panes;
 use super::state::{docks, empty_stage_rail, toggle_sidebar};
@@ -250,7 +252,7 @@ pub static COMMANDS: &[Command] = &[
     tab_command!(9, "Tab 9", "Mod+9"),
     command!(
         CommandId::Inspector,
-        "Inspector",
+        "Session info",
         "Mod+I",
         Session,
         in_session
@@ -358,7 +360,13 @@ impl Runner {
         match id {
             CommandId::GoToAnything => self.ui.palette_open.set(true),
             CommandId::FilterSessions => self.ui.palette_open.set(true),
-            CommandId::Inspector => self.ui.inspector_open.update(|open| *open = !*open),
+            CommandId::Inspector => {
+                if self.ui.session_info.get_untracked().is_some() {
+                    self.ui.session_info.set(None);
+                } else {
+                    return self.show_session_info(InfoAnchor::Corner);
+                }
+            }
             CommandId::ToggleSidebar => self.toggle_sidebar(),
             CommandId::Focus => self.toggle_focus(),
             CommandId::Map => self.go(StageMode::Map, &ctx),
@@ -388,6 +396,18 @@ impl Runner {
             }
             CommandId::ShowAllPanes => self.toggle_show_all_panes(),
         }
+        true
+    }
+
+    /// The attached session's info, hung from `anchor`; false with nothing attached.
+    pub fn show_session_info(&self, anchor: InfoAnchor) -> bool {
+        let attached = NavigatorSource::current()
+            .and_then(|source| source.attached.get_untracked())
+            .map(|view| view.session_id);
+        let Some(session) = attached else {
+            return false;
+        };
+        self.ui.open_session_info(session, anchor);
         true
     }
 

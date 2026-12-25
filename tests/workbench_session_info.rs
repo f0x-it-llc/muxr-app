@@ -1,16 +1,16 @@
-//! The session inspector, mounted through the whole app at tablet size with the workbench on: Cmd+I
-//! docks it over the stage without touching a live terminal's grid, its layout grid focuses panes,
-//! its footer reuses the existing dialogs, and it folds into the phone's info sheet.
+//! The session-info popover, mounted through the whole app at tablet size with the workbench on:
+//! each entry point opens it beside what asked, its pane map focuses or attaches, its rows run the
+//! existing dialogs, and a window-class change hands it to the phone's info sheet.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use frust::authoring::{InputEvent, Key, KeyEvent, Modifiers};
-use frust::{AnyView, Component, GetUntracked, Update};
+use frust::{AnyView, Component, GetUntracked, PopResult, Update};
 use frust_core::{PointerButton, PointerPhase, RenderRoot, WindowInsets, WindowMetrics};
 use frust_reactive::ReactiveRuntime;
 use frust_text::TextContext;
-use kurbo::Size;
+use kurbo::{Point, Size};
 
 use muxr::connection::{
     CAP_SESSION_CLIENTS, ConnectTarget, TrustMode, expect_connection_controller,
@@ -23,26 +23,27 @@ use muxr::features::terminal::presentation::pages::{
     debug_controller, debug_live_probe, run_terminal_command,
 };
 use muxr::routes::app_nav;
-use muxr::workbench::inspector::{
-    CLOSE_LABEL, DETACH_LABEL, INSPECTOR_LABEL, KILL_LABEL, RENAME_LABEL,
+use muxr::workbench::session_info::{
+    CLIENTS_HEADING, KILL_LABEL, LAYOUT_HEADING, RENAME_LABEL, SESSION_INFO_LABEL,
 };
 use muxr::workbench::shell::WorkbenchUi;
+use muxr::workbench::stage::tab_bar::{ACTIONS_LABEL, MENU_CLIENTS};
 use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    RecScene, SETTLE_MS, frame_at_sized, metrics_at, ms, node_centers_by_label, node_labels,
-    node_values, pointer, reprovide_metrics, serial, set_workbench, setup, tap,
+    RecScene, SETTLE_MS, frame_at_sized, metrics_at, ms, node_by_label, node_centers_by_label,
+    node_labels, node_values, pointer, reprovide_metrics, serial, set_workbench, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
-/// A tablet whose width is under the full band: the rail and the inspector collapse.
+/// A tablet whose width is under the full band.
 const NARROW_TABLET: Size = Size::new(700.0, 900.0);
 const PHONE: Size = Size::new(390.0, 844.0);
 const DEADLINE: Duration = Duration::from_secs(5);
 const TERMINAL_AT: &str = "/terminal?session=zellij:dev&tab=2&pane=31";
 const OPS_ROW: &str = "ops";
-const PHONE_SHEET_ONLY: &str = "LAYOUT";
+const SIDEBAR_EDGE: f64 = 248.0;
 
 fn mock_target() -> ConnectTarget {
     ConnectTarget {
@@ -193,6 +194,38 @@ impl Harness {
         self.pump_for(Duration::from_millis(100));
     }
 
+    fn center(&self, label: &str) -> Point {
+        *node_centers_by_label(&self.root, label)
+            .first()
+            .unwrap_or_else(|| panic!("nothing labelled {label:?}: {:?}", node_labels(&self.root)))
+    }
+
+    fn reads(&self, text: &str) -> bool {
+        self.shown(text) || node_values(&self.root).iter().any(|v| v == text)
+    }
+
+    /// A menu row reads as its label, then `, ` and the shortcut when it has one.
+    fn menu_row(&self, label: &str) -> Option<Point> {
+        let with_chord = format!("{label}, ");
+        self.root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.label()
+                    .is_some_and(|l| l == label || l.starts_with(&with_chord))
+            })
+            .find_map(|(_, node)| {
+                let b = node.bounds()?;
+                Some(Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0))
+            })
+    }
+
+    /// The popover leaves over a few painted frames.
+    fn wait_gone(&mut self) {
+        self.pump_until("the popover to leave", |h| !h.shown(SESSION_INFO_LABEL));
+    }
+
     fn resize(&mut self, size: Size) {
         self.size = size;
         reprovide_metrics(WindowMetrics::new(size, 1.0, WindowInsets::default()));
@@ -201,7 +234,7 @@ impl Harness {
     }
 
     /// Cmd+I (Ctrl+I off Apple platforms).
-    fn chord_inspector(&mut self) {
+    fn chord_info(&mut self) {
         let apple = cfg!(any(target_os = "macos", target_os = "ios"));
         self.root.event(
             &mut self.state,
@@ -233,7 +266,7 @@ impl Harness {
         }
         self.settle();
         self.pump_for(Duration::from_millis(100));
-        self.pump_until("the inspector", |_| open());
+        self.wait_for(SESSION_INFO_LABEL);
     }
 
     /// Frames on a running clock, the last resize the terminal's feed saw after each.
@@ -249,7 +282,7 @@ impl Harness {
 }
 
 fn open() -> bool {
-    WorkbenchUi::ensure().inspector_open.get_untracked()
+    WorkbenchUi::ensure().session_info.get_untracked().is_some()
 }
 
 fn allow_client_lists() {
@@ -271,36 +304,67 @@ fn client(is_caller: bool, read_only: bool, attached: u64) -> SessionClient {
 }
 
 #[test]
-fn cmd_i_docks_the_panel_over_the_stage_and_the_terminal_is_never_resized() {
+fn cmd_i_opens_the_popover_over_the_stage_and_the_terminal_is_never_resized() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
     let before = h.resizes_over(5).pop().flatten().expect("a first resize");
-    assert!(!h.shown(INSPECTOR_LABEL));
+    assert!(!h.shown(SESSION_INFO_LABEL));
 
-    h.chord_inspector();
+    h.chord_info();
     assert!(open());
-    assert!(h.shown(INSPECTOR_LABEL), "{:?}", node_labels(&h.root));
-    assert!(h.shown("layout \u{b7} 4 tabs, 9 panes"));
+    h.wait_for(SESSION_INFO_LABEL);
+    assert!(h.reads(LAYOUT_HEADING), "{:?}", node_labels(&h.root));
     assert!(h.shown("Pane btop"), "{:?}", node_labels(&h.root));
     for seen in h.resizes_over(40) {
-        assert_eq!(seen, Some(before), "the grid kept its size under the panel");
+        assert_eq!(
+            seen,
+            Some(before),
+            "the grid kept its size under the popover"
+        );
     }
+    let at = h.center(SESSION_INFO_LABEL);
+    assert!(
+        at.x > TABLET.width / 2.0,
+        "under the bar's trailing end: {at:?}"
+    );
 
-    h.chord_inspector();
-    assert!(!open());
-    assert!(!h.shown(INSPECTOR_LABEL));
+    h.chord_info();
+    assert!(!open(), "the chord closes it again");
+    h.wait_gone();
     for seen in h.resizes_over(40) {
         assert_eq!(seen, Some(before), "and closing it gave nothing back");
     }
 }
 
 #[test]
-fn the_panel_adds_the_focused_tabs_grid_and_no_tab_or_pane_rows() {
+fn the_stats_count_tabs_panes_clients_and_agents() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
-    // A row would add a node titled after its tab or pane; a tile adds only its "Pane ..." one.
+
+    h.info_on("herdr");
+
+    for stat in ["tabs", "panes", "clients", "agents"] {
+        assert!(h.shown(stat), "{stat}: {:?}", node_labels(&h.root));
+    }
+    let agents = node_by_label(&h.root, "agents").expect("the agents tile");
+    assert_eq!(agents.description(), Some("4"), "herdr reports four agents");
+    let panes = node_by_label(&h.root, "panes").expect("the panes tile");
+    assert!(
+        panes
+            .description()
+            .is_some_and(|d| d.parse::<u32>().is_ok())
+    );
+    assert!(!h.shown(RENAME_LABEL), "herdr cannot be renamed");
+    assert!(!h.shown(KILL_LABEL), "and refuses a kill");
+}
+
+#[test]
+fn the_popover_draws_the_focused_tabs_grid_and_no_tab_or_pane_rows() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_terminal(TABLET);
     let titles = [
         "main",
         "build",
@@ -313,7 +377,8 @@ fn the_panel_adds_the_focused_tabs_grid_and_no_tab_or_pane_rows() {
     ];
     let before: Vec<usize> = titles.iter().map(|title| h.count(title)).collect();
 
-    h.chord_inspector();
+    h.chord_info();
+    h.wait_for(SESSION_INFO_LABEL);
 
     let after: Vec<usize> = titles.iter().map(|title| h.count(title)).collect();
     assert_eq!(after, before, "no tab rows and no pane rows");
@@ -324,7 +389,7 @@ fn the_panel_adds_the_focused_tabs_grid_and_no_tab_or_pane_rows() {
 }
 
 #[test]
-fn a_grid_cell_focuses_its_pane_in_the_attached_terminal() {
+fn a_grid_cell_focuses_its_pane_in_the_attached_terminal_and_closes() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
@@ -337,7 +402,8 @@ fn a_grid_cell_focuses_its_pane_in_the_attached_terminal() {
             .map(|tab| tab.index)
     };
     assert_eq!(shown_tab(), Some(3), "attached at the third tab");
-    h.chord_inspector();
+    h.chord_info();
+    h.wait_for(SESSION_INFO_LABEL);
 
     h.tap_label("Pane ed@workbench:~");
 
@@ -347,7 +413,8 @@ fn a_grid_cell_focuses_its_pane_in_the_attached_terminal() {
         Some("31"),
         "no new attach"
     );
-    assert!(open(), "the panel stays");
+    assert!(!open());
+    h.wait_gone();
 }
 
 #[test]
@@ -362,6 +429,7 @@ fn a_grid_cell_of_another_session_attaches_at_that_pane() {
     assert_eq!(app_nav().param("session").as_deref(), Some(SEEDED_TMUX_ID));
     assert_eq!(app_nav().param("tab").as_deref(), Some("0"));
     assert_eq!(app_nav().param("pane").as_deref(), Some("1"));
+    assert!(!open());
 }
 
 #[test]
@@ -369,48 +437,65 @@ fn the_focused_panes_cell_leaves_the_attach_as_it_is() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
-    h.chord_inspector();
+    h.chord_info();
+    h.wait_for(SESSION_INFO_LABEL);
 
     h.tap_label("Pane btop");
 
     assert_eq!(app_nav().param("session").as_deref(), Some("zellij:dev"));
     assert_eq!(app_nav().param("pane").as_deref(), Some("31"));
-    assert!(open());
-    assert!(h.shown("Pane btop"));
+    h.wait_gone();
 }
 
 #[test]
-fn a_sidebar_rows_info_opens_the_inspector_on_that_session() {
+fn a_sidebar_rows_info_opens_beside_the_row_on_that_session() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
     assert!(!h.shown("Pane htop"), "ops's grid is not shown yet");
+    let row = h.center(OPS_ROW);
 
     h.info_on(OPS_ROW);
 
-    assert!(open());
-    assert!(h.shown(INSPECTOR_LABEL));
-    assert!(h.shown("layout \u{b7} 2 tabs, 3 panes"));
     assert!(h.shown("Pane htop"), "ops's own grid");
     assert!(!h.shown("monitor"), "with no tab rows");
-    assert!(!h.shown(DETACH_LABEL), "ops is not the attached session");
+    let at = h.center(SESSION_INFO_LABEL);
+    assert!(at.x > SIDEBAR_EDGE && at.x < TABLET.width / 2.0, "{at:?}");
+    assert!(at.y >= row.y - 30.0, "{at:?} against the row at {row:?}");
 }
 
 #[test]
-fn agent_rows_show_by_label_for_a_session_that_reports_them() {
+fn the_menus_clients_entry_opens_below_the_menu_button_for_the_attached_session() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
+    let button = h.center(ACTIONS_LABEL);
 
-    h.info_on("herdr");
+    h.tap_label(ACTIONS_LABEL);
+    h.pump_until("the menu", |h| h.menu_row(MENU_CLIENTS).is_some());
+    // The menu answers with the row's position: its header, then Clients.
+    h.state.overlays.pop_with_result(PopResult::of(1usize));
+    h.settle();
+    h.pump_for(Duration::from_millis(100));
+    h.wait_for(SESSION_INFO_LABEL);
 
-    h.wait_for("agents \u{b7} 4");
-    h.wait_for("reviewer");
-    for agent in ["reviewer", "planner", "scout", "notes"] {
-        assert!(h.shown(agent), "{agent}: {:?}", node_labels(&h.root));
-    }
-    assert!(!h.shown(RENAME_LABEL), "herdr cannot be renamed");
-    assert!(!h.shown(KILL_LABEL), "or killed");
+    assert!(h.shown("Pane btop"), "the attached session");
+    let at = h.center(SESSION_INFO_LABEL);
+    assert!(at.y > button.y && at.x > TABLET.width / 2.0, "{at:?}");
+}
+
+#[test]
+fn an_outside_tap_closes_the_popover() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_terminal(TABLET);
+    h.info_on(OPS_ROW);
+
+    tap(&mut h.root, &mut h.state, Point::new(900.0, 700.0));
+    h.settle();
+
+    h.wait_gone();
+    assert!(!open());
 }
 
 #[test]
@@ -424,24 +509,33 @@ fn clients_list_with_the_capability_and_count_alone_without() {
     );
 
     h.info_on(OPS_ROW);
-    assert!(h.shown("clients \u{b7} 1"), "the count the poll carries");
+    assert!(h.shown("clients"), "the count the poll carries");
     h.pump_for(Duration::from_millis(300));
-    assert!(!h.shown("this device"), "no rows without the capability");
+    assert!(!h.reads(CLIENTS_HEADING), "no list without the capability");
+    assert!(!h.shown("this device"));
 
     allow_client_lists();
     h.pump_until("the client rows", |h| h.shown("this device"));
+    assert!(h.reads(CLIENTS_HEADING));
     assert!(h.shown("client 2"), "the later attach is the second client");
 }
 
 #[test]
-fn kill_opens_the_confirm_and_confirming_kills_the_session() {
+fn kill_closes_the_popover_opens_one_confirm_and_confirming_kills() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
     h.info_on(OPS_ROW);
     assert!(h.shown(RENAME_LABEL));
+    let at = h.center(KILL_LABEL);
 
-    h.tap_label(KILL_LABEL);
+    let rest = h.state.overlays.depth();
+    tap(&mut h.root, &mut h.state, at);
+    tap(&mut h.root, &mut h.state, at);
+    h.settle();
+    h.wait_gone();
+
+    assert_eq!(h.state.overlays.depth(), rest + 1, "one confirm");
     assert!(h.shown("Kill session?"), "{:?}", node_labels(&h.root));
     h.tap_label("Kill");
     h.pump_until("the session to go", |_| {
@@ -450,6 +544,25 @@ fn kill_opens_the_confirm_and_confirming_kills_the_session() {
             .iter()
             .any(|session| session.id == SEEDED_TMUX_ID)
     });
+}
+
+#[test]
+fn rename_closes_the_popover_and_opens_the_rename_dialog() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_terminal(TABLET);
+    h.info_on(OPS_ROW);
+    let rest = h.state.overlays.depth();
+
+    h.tap_label(RENAME_LABEL);
+    h.wait_gone();
+
+    assert_eq!(h.state.overlays.depth(), rest + 1);
+    assert!(
+        node_labels(&h.root).iter().any(|l| l.starts_with("Rename")),
+        "{:?}",
+        node_labels(&h.root)
+    );
 }
 
 #[test]
@@ -468,68 +581,55 @@ fn read_only_hides_rename_and_kill() {
     h.settle();
     h.pump_for(Duration::from_millis(100));
 
-    assert!(h.shown(INSPECTOR_LABEL));
+    assert!(h.shown(SESSION_INFO_LABEL));
     assert!(!h.shown(RENAME_LABEL));
     assert!(!h.shown(KILL_LABEL));
 }
 
 #[test]
-fn detach_shows_for_the_attached_session_only() {
+fn immersive_closes_the_popover() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
-
-    h.chord_inspector();
-    assert!(h.shown(DETACH_LABEL), "the attached session");
-
-    h.info_on(OPS_ROW);
-    assert!(!h.shown(DETACH_LABEL), "another session");
-}
-
-#[test]
-fn immersive_closes_the_panel() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::on_terminal(TABLET);
-    h.chord_inspector();
-    assert!(h.shown(INSPECTOR_LABEL));
+    h.chord_info();
+    h.wait_for(SESSION_INFO_LABEL);
 
     run_terminal_command(TerminalCommand::ToggleImmersive);
     h.settle();
     h.pump_for(Duration::from_millis(200));
 
-    assert!(!h.shown(INSPECTOR_LABEL));
+    h.wait_gone();
     assert!(!open(), "and it stays closed on the way out");
 }
 
 #[test]
-fn the_collapsed_band_opens_the_panel_as_a_side_sheet() {
+fn a_narrow_tablet_gets_the_same_popover() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(NARROW_TABLET);
 
-    h.chord_inspector();
+    h.chord_info();
 
-    h.wait_for(INSPECTOR_LABEL);
-    assert!(h.shown("Pane btop"), "the sheet carries the same grid");
-    assert!(
-        !h.shown(CLOSE_LABEL),
-        "not the docked panel's own close button"
-    );
+    h.wait_for(SESSION_INFO_LABEL);
+    assert!(h.shown("Pane btop"));
 }
 
 #[test]
-fn shrinking_to_a_phone_with_the_panel_open_opens_the_info_sheet() {
+fn shrinking_to_a_phone_with_the_popover_open_opens_that_sessions_info_sheet() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_terminal(TABLET);
-    h.chord_inspector();
-    assert!(open());
+    app_nav().go("/sessions");
+    h.settle();
+    h.info_on(OPS_ROW);
 
     h.resize(PHONE);
 
     assert!(!open());
-    h.pump_until(PHONE_SHEET_ONLY, |h| {
-        node_values(&h.root).iter().any(|v| v == PHONE_SHEET_ONLY)
-    });
+    h.pump_until("the sheet", |h| h.reads("LAYOUT"));
+    let values = node_values(&h.root);
+    assert!(
+        values.iter().any(|v| v == OPS_ROW) && values.iter().any(|v| v == "ed@ops:~"),
+        "{values:?}"
+    );
 }

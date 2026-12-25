@@ -13,7 +13,7 @@ use frust::authoring::{
 use frust::icons::{ADD, SETTINGS};
 use frust::{
     AnyView, CrossAxisAlignment, EdgeInsets, GestureDetector, Get, GetUntracked, IconSource,
-    MainAxisAlignment, NavigatorController, Padding, Set, SizedBox, View, any, colored_box, column,
+    MainAxisAlignment, NavigatorController, Padding, SizedBox, View, any, colored_box, column,
     container, icon, row, scroll_view, semantics, text,
 };
 
@@ -41,6 +41,7 @@ use crate::ui::spacing;
 use crate::workbench::mode::{StageMode, mode_of};
 use crate::workbench::navigator::source::NavigatorSource;
 use crate::workbench::server_menu::{ServerMenuActions, go_to, monitor_allowed, open_server_menu};
+use crate::workbench::session_info::InfoAnchor;
 use crate::workbench::shell::WorkbenchUi;
 
 use super::model::{
@@ -541,7 +542,9 @@ pub fn live_actions(
         open_server_menu: Rc::new(move |state: &mut AppState, anchor| {
             open_server_menu(state, &menu_nav, anchor, menu.clone());
         }),
-        open_session_info: Rc::new(|_: &mut AppState, _, id: &str| open_inspector(id)),
+        open_session_info: Rc::new(|_: &mut AppState, anchor, id: &str| {
+            WorkbenchUi::ensure().open_session_info(id.to_string(), InfoAnchor::Row(anchor));
+        }),
         attach: Rc::new(move |state: &mut AppState, id: &str| {
             // The session already on the stage is where the press would lead.
             let on_stage = mode_of(&attach_nav.route_observer().path()) == Some(StageMode::Session)
@@ -574,13 +577,6 @@ pub fn live_actions(
             switcher.select_endpoint(endpoint.to_string(), &gate);
         }),
     }
-}
-
-/// The sidebar lives in the workbench frame, where a session's info docks as the inspector.
-fn open_inspector(id: &str) {
-    let ui = WorkbenchUi::ensure();
-    ui.inspected.set(Some(id.to_string()));
-    ui.inspector_open.set(true);
 }
 
 /// The waiting pane: focused in place when its session is already attached, else opened.

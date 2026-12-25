@@ -19,9 +19,11 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
 };
 use muxr::features::terminal::presentation::pages::{debug_controller, debug_live_probe};
 use muxr::routes::{BarTitle, MONITOR_ROUTE, SETTINGS_ROUTE, app_nav};
+use muxr::workbench::commands::{CommandId, command};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
 use muxr::workbench::rail::EXIT_FOCUS_LABEL;
+use muxr::workbench::session_info::SESSION_INFO_LABEL;
 use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
 use muxr::workbench::stage::tab_bar::SEARCH_LABEL;
 use muxr::{AppState, MuxrApp};
@@ -414,7 +416,10 @@ fn the_later_surfaces_only_raise_their_signals() {
     h.press(character("p"), false, false);
     assert!(ui.palette_open.get_untracked(), "filtering is Go to");
     h.press(character("i"), false, false);
-    assert!(ui.inspector_open.get_untracked());
+    h.pump_until("the popover", |h| h.shown(SESSION_INFO_LABEL));
+    assert!(ui.session_info.get_untracked().is_some());
+    let label = command(CommandId::Inspector).map(|command| command.label);
+    assert_eq!(label, Some(SESSION_INFO_LABEL));
 }
 
 #[test]

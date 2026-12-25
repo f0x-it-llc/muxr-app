@@ -511,9 +511,12 @@ fn the_menu_lists_both_sections_and_every_row_runs_its_command() {
     h.choose_menu_row(0);
 
     h.choose_action("Clients");
-    assert!(ui.inspector_open.get_untracked());
-    ui.inspector_open.set(false);
+    assert!(ui.session_info.get_untracked().is_some());
+    ui.session_info.set(None);
     h.settle();
+    h.pump_for(Duration::from_millis(100));
+    h.settle();
+    assert!(!h.shown("Session info"), "{:?}", node_labels(&h.root));
 
     for (row, dialog) in [
         ("Rename", "Rename session"),
