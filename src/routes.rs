@@ -25,7 +25,7 @@ use crate::features::settings::di::workbench_prefs;
 use crate::features::settings::presentation::app_pages::app_settings_page_at;
 use crate::features::settings::presentation::pages::settings_page_at;
 use crate::features::settings::presentation::theme_credits_page::theme_credits_page;
-use crate::features::settings::presentation::theme_page::theme_page;
+use crate::features::settings::presentation::theme_page::theme_page_at;
 use crate::features::settings::presentation::token_pages::tokens_page;
 use crate::features::terminal::presentation::pages::terminal_page;
 
@@ -40,6 +40,8 @@ pub const THEME_CREDITS_ROUTE: &str = "/settings/app/theme-credits";
 /// The workbench's settings sections: `/settings/app` and `/settings` carry the one the stage
 /// shows, and a bare route opens that route's first section.
 pub const SETTINGS_SECTION_QUERY_KEY: &str = "section";
+/// The theme page's `dark` or `light` tab; without it the installed theme's brightness opens.
+pub const THEME_BRIGHTNESS_QUERY_KEY: &str = "brightness";
 pub const MONITOR_ROUTE: &str = "/monitor";
 pub const MONITOR_CPU_ROUTE: &str = "/monitor/cpu";
 pub const MONITOR_MEMORY_ROUTE: &str = "/monitor/memory";
@@ -72,6 +74,11 @@ pub const fn monitor_location(view: MonitorView) -> &'static str {
 /// encoded.
 pub fn settings_section_location(route: &str, section: &str) -> String {
     format!("{route}?{SETTINGS_SECTION_QUERY_KEY}={section}")
+}
+
+/// The theme page opened on one brightness's themes.
+pub fn theme_location(brightness: &str) -> String {
+    format!("{THEME_ROUTE}?{THEME_BRIGHTNESS_QUERY_KEY}={brightness}")
 }
 
 /// The `/terminal` query keys, shared by the screens that push it and the one that reads it.
@@ -425,6 +432,34 @@ impl Nav {
                 wanted
             }),
         });
+    }
+
+    /// Another settings section in place of the one on screen: a [`Self::switch_leaf`] under the
+    /// workbench, else a replace of the top page, which keeps whatever lies below it and needs no
+    /// connection.
+    pub fn switch_section(&self, location: &str) {
+        if crate::workbench::shell::WorkbenchUi::ensure().workbench_mounted() {
+            self.switch_leaf(location);
+            return;
+        }
+        if !self.shell_is_placed() || self.shell_is_covered() {
+            self.go(location);
+            return;
+        }
+        if let Resolution::Matched {
+            location: resolved,
+            pages,
+            ..
+        } = self.router.resolve(location)
+        {
+            *self.last_location.borrow_mut() = Some(resolved);
+            if self.inner.depth() <= 1
+                && let Some(leaf) = pages.into_iter().next_back()
+            {
+                *self.landing.borrow_mut() = Some(leaf);
+            }
+        }
+        self.router.replace(location);
     }
 
     /// A pick of a terminal target. In the workbench (frame mounted, shell not covered) it replaces the
@@ -1029,7 +1064,12 @@ pub(crate) fn build_routes(
                 }),
                 Route::new(THEME_ROUTE, {
                     let overlays = overlays.clone();
-                    move |_params: &RouteParams| theme_page(overlays.clone())
+                    move |params: &RouteParams| {
+                        theme_page_at(
+                            overlays.clone(),
+                            params.get(THEME_BRIGHTNESS_QUERY_KEY).cloned(),
+                        )
+                    }
                 }),
                 Route::new(THEME_CREDITS_ROUTE, |_params: &RouteParams| {
                     theme_credits_page()

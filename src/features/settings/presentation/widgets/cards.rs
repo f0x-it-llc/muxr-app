@@ -1,5 +1,5 @@
-//! The Tablet card grid: two independent columns, so a short card never holds its
-//! neighbour's row open.
+//! The settings cards: the phone's grouped app sections, and the server screen's Tablet grid of
+//! two independent columns, so a short card never holds its neighbour's row open.
 
 use frust::{
     Align, Alignment, AnyView, Axis, CrossAxisAlignment, EdgeInsets, FlexChild, FlexView, Padding,
@@ -16,13 +16,6 @@ use super::rows::{SCROLL_PAD_BOTTOM, SCROLL_PAD_TOP, group_label};
 const CARD_GRID_MAX_WIDTH: f64 = 920.0;
 const CARD_GAP: f64 = spacing::LG;
 
-/// Which Full-band column a group's card sits in; the Collapsed band keeps the given order.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in super::super) enum CardColumn {
-    Left,
-    Right,
-}
-
 fn group_card<S: 'static>(
     label: &str,
     rows: Vec<AnyView<S>>,
@@ -32,6 +25,26 @@ fn group_card<S: 'static>(
         FlexView::new(Axis::Vertical, rows.into_iter().map(inflexible).collect())
             .cross_axis(CrossAxisAlignment::Stretch),
     )
+}
+
+/// One phone card: a captioned group, or with no label a bare run of rows.
+pub(in super::super) fn section_card<S: 'static>(
+    label: Option<&str>,
+    rows: Vec<AnyView<S>>,
+    colors: &Palette,
+) -> AnyView<S> // erasure: keep accumulator into Vec<AnyView>
+{
+    let card = match label {
+        Some(label) => any(group_card(label, rows, colors)),
+        None => any(glyph_card::<S>().desc(
+            FlexView::new(Axis::Vertical, rows.into_iter().map(inflexible).collect())
+                .cross_axis(CrossAxisAlignment::Stretch),
+        )),
+    };
+    any(Padding(
+        EdgeInsets::symmetric(spacing::BASE, spacing::SM),
+        card,
+    ))
 }
 
 fn card_children<S: 'static, V: View<S>>(children: Vec<V>, flex: Option<u32>) -> Vec<FlexChild<S>> {
@@ -90,42 +103,6 @@ pub(in super::super) fn server_tablet_scroller(
         vec![identity, access, this_server]
     };
     lines.extend(tokens);
-    grid_shell(lines)
-}
-
-pub(in super::super) fn card_grid<S: 'static>(
-    groups: Vec<(CardColumn, &'static str, Vec<AnyView<S>>)>,
-    full: bool,
-    tail: Option<AnyView<S>>,
-    colors: &Palette,
-) -> impl View<S> + use<S> {
-    // erasure: keep accumulator into Vec<AnyView>
-    let mut lines: Vec<AnyView<S>> = if full {
-        let (left, right): (Vec<_>, Vec<_>) = groups
-            .into_iter()
-            .partition(|(column, _, _)| *column == CardColumn::Left);
-        let column = |groups: Vec<(CardColumn, &'static str, Vec<AnyView<S>>)>| {
-            let cards = groups
-                .into_iter()
-                .map(|(_, label, rows)| group_card(label, rows, colors))
-                .collect();
-            FlexView::new(Axis::Vertical, card_children(cards, None))
-                .gap(CARD_GAP)
-                .cross_axis(CrossAxisAlignment::Stretch)
-        };
-        vec![any(FlexView::new(
-            Axis::Horizontal,
-            card_children(vec![column(left), column(right)], Some(1)),
-        )
-        .gap(CARD_GAP)
-        .cross_axis(CrossAxisAlignment::Start))]
-    } else {
-        groups
-            .into_iter()
-            .map(|(_, label, rows)| any(group_card(label, rows, colors)))
-            .collect()
-    };
-    lines.extend(tail);
     grid_shell(lines)
 }
 
