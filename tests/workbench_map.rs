@@ -39,6 +39,7 @@ use support::{
 };
 
 const LANDSCAPE: Size = Size::new(1194.0, 834.0);
+const SIDEBAR_RIGHT: f64 = 248.0;
 const FRAME_MS: f64 = 16.0;
 const PARK_FRAME_CAP: usize = 600;
 const TOKEN: &str = "t0ken-s3cr3t";
@@ -232,6 +233,13 @@ impl Harness {
 
     fn has(&self, label: &str) -> bool {
         self.labels().iter().any(|l| l == label)
+    }
+
+    /// Whether the map, not the sidebar beside it, shows `label`.
+    fn on_map(&self, label: &str) -> bool {
+        support::node_centers_by_label(&self.root, label)
+            .iter()
+            .any(|at| at.x > SIDEBAR_RIGHT)
     }
 
     fn has_value(&self, value: &str) -> bool {
@@ -442,15 +450,15 @@ fn the_filter_shows_one_server_connected_or_not_and_all_of_them_again() {
     let mut h = on_the_map();
     cache_b();
     h.park();
-    assert!(h.has("api") && h.has("dev"), "{:?}", h.labels());
+    assert!(h.on_map("api") && h.on_map("dev"), "{:?}", h.labels());
     h.choose_server("All servers", B.0);
-    assert!(h.has("api") && !h.has("dev"), "{:?}", h.labels());
+    assert!(h.on_map("api") && !h.on_map("dev"), "{:?}", h.labels());
     assert_eq!(regions(&h).len(), 1, "{:?}", h.labels());
     assert_eq!(connected_endpoint().as_deref(), Some(A.1));
     h.choose_server(B.0, A.0);
-    assert!(h.has("dev") && !h.has("api"), "{:?}", h.labels());
+    assert!(h.on_map("dev") && !h.on_map("api"), "{:?}", h.labels());
     h.choose_server(A.0, "All servers");
-    assert!(h.has("dev") && h.has("api"), "{:?}", h.labels());
+    assert!(h.on_map("dev") && h.on_map("api"), "{:?}", h.labels());
 }
 
 #[test]
@@ -493,13 +501,13 @@ fn forgetting_the_chosen_server_falls_back_to_all_of_them() {
     let _ambient = setup();
     let mut h = on_the_map();
     h.choose_server("All servers", C.0);
-    assert!(!h.has("dev"), "{:?}", h.labels());
+    assert!(!h.on_map("dev"), "{:?}", h.labels());
     expect_saved_servers().remove(C.1).expect("mock store");
     expect_servers_controller().refresh_faces();
     h.settle();
     h.park();
     assert!(h.has("Server filter: All servers"), "{:?}", h.labels());
-    assert!(h.has("dev"), "{:?}", h.labels());
+    assert!(h.on_map("dev"), "{:?}", h.labels());
     assert_eq!(regions(&h).len(), 2, "{:?}", h.labels());
 }
 
@@ -525,7 +533,9 @@ fn a_thumbnail_of_the_attached_session_leaves_exactly_one_terminal() {
     app_nav().push(&format!("/terminal?session={SESSION}"));
     h.settle();
     h.pump_until(|h| node_values(&h.root).iter().any(|v| v == DEVBOX_TITLE));
-    h.tap_label("Map");
+    app_nav().switch_leaf("/sessions");
+    h.settle();
+    h.park();
     h.pump_until(|h| h.has("dev build"));
     h.tap_in_canvas("dev build");
     assert_eq!(terminal_leaves(), 1, "{:?}", stack());

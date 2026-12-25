@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use frust::{AnyView, Component, GetUntracked, Set, SizedBox, Update, any, provide_context, row};
+use frust::{
+    AnyView, Component, GetUntracked, Set, SizedBox, Update, any, provide_context, row, spawn_local,
+};
 use frust_core::accesskit::Role;
 use frust_core::{PointerButton, RenderRoot};
 use frust_text::TextContext;
@@ -18,6 +20,8 @@ use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::failure::AppFailure;
 use muxr::features::attention::di::{PanePreview, WaitingAgent, WaitingElsewhere};
 use muxr::features::monitor::di::VitalsSummary;
+use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
+use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::sessions::data::repositories::MockSessionsRepository;
 use muxr::features::sessions::data::repositories::mock_sessions_repository::{
     SEEDED_DEV_ID, SEEDED_HERDR_ID, SEEDED_PEACH_ID, SEEDED_TMUX_ID,
@@ -53,7 +57,7 @@ mod support;
 use support::{
     RecScene, frame_sized, long_press, metrics_at, node_by_label, node_center_by_label,
     node_centers_by_label, node_centers_by_value, node_labels, node_values, pointer, pump_frames,
-    reprovide_metrics, reveal_navigator, serial, set_workbench, settle_sized, setup, tap,
+    reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
 };
 
 const WINDOW_SIZE: Size = Size::new(1194.0, 834.0);
@@ -764,26 +768,14 @@ impl App {
         expect_connection_controller().connect(mock_target());
         app_nav().push("/sessions");
         h.settle();
-        if workbench {
-            h.reveal_sidebar();
-        }
         h
     }
 
-    /// The map shows the strip alone: the sidebar comes out on the reveal request.
-    fn reveal_sidebar(&mut self) {
-        reveal_navigator();
-        self.pump_until("the sidebar revealed", |_| {
-            WorkbenchUi::ensure().rail_revealed.get_untracked()
-        });
-        self.settle();
-    }
-
-    /// The sidebar's row for `name`: the one in the column beside the strip.
+    /// The sidebar's row for `name`: the one in the column, not on the stage.
     fn row(&self, name: &str) -> Option<Point> {
         node_centers_by_label(&self.root, name)
             .into_iter()
-            .find(|at| at.x > 56.0 && at.x < 304.0)
+            .find(|at| at.x < 248.0)
     }
 
     /// The dev row as this mode shows it: the sidebar's with the workbench on (the stage then
@@ -1091,7 +1083,6 @@ fn a_page_that_mounted_first_leaving_for_the_frame_mid_load_drops_its_reply() {
     let mut h = App::first_load_in_flight(false);
     set_workbench(true);
     h.settle();
-    h.reveal_sidebar();
     assert!(
         NavigatorSource::current().is_some(),
         "the frame took over from the page"
@@ -1306,4 +1297,91 @@ fn a_community_theme_sidebar_rows_paint_no_fill_at_rest() {
             "a rounded fill under {row:?}"
         );
     }
+}
+
+const SETTINGS_ROW: &str = "Settings";
+
+impl App {
+    fn grant_pro(&mut self) {
+        mock_entitlement()
+            .expect("mock entitlement")
+            .set_entitlement(Entitlement::Pro);
+        let pro = expect_pro_controller();
+        let refreshing = Arc::clone(&pro);
+        spawn_local(async move { refreshing.refresh().await });
+        self.pump_until("Pro", |_| pro.is_pro_untracked());
+        self.settle();
+    }
+
+    /// Where the open menu shows `text`, as a node's label or value.
+    fn in_menu(&self, text: &str) -> Option<Point> {
+        node_centers_by_label(&self.root, text)
+            .into_iter()
+            .chain(node_centers_by_value(&self.root, text))
+            .next()
+    }
+
+    fn open_server_menu(&mut self) {
+        let row = node_centers_by_label(&self.root, SERVER_ROW)
+            .first()
+            .copied();
+        self.tap_at(row, "the server row");
+        self.pump_until("the menu", |h| h.in_menu("Server settings").is_some());
+        self.settle();
+    }
+
+    fn pick(&mut self, text: &str) {
+        let at = self.in_menu(text);
+        self.tap_at(at, text);
+        self.pump_until("the menu to close", |h| h.state.overlays.depth() == 1);
+        self.settle();
+    }
+}
+
+#[test]
+fn the_server_row_opens_the_server_menu_below_itself() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(true);
+    let row = node_by_label(&h.root, SERVER_ROW)
+        .and_then(|node| node.bounds())
+        .expect("the server row");
+
+    h.open_server_menu();
+
+    assert_eq!(h.state.overlays.depth(), 2, "one popover");
+    let first = h.in_menu("Add server").expect("the menu");
+    assert!(
+        first.y > row.y1 && first.x > row.x0 && first.x < 400.0,
+        "{first:?} against the row {row:?}"
+    );
+}
+
+#[test]
+fn the_menus_pages_and_the_settings_foot_switch_the_stage_alone() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(true);
+    h.grant_pro();
+    let generation = app_nav().outer_generation_for_tests();
+    let top = || app_nav().inner_stack_for_tests().pop().unwrap_or_default();
+
+    h.open_server_menu();
+    h.pick("Monitor");
+    h.pump_until("the monitor", |_| top() == "/monitor");
+    h.settle();
+
+    h.open_server_menu();
+    h.pick("Server settings");
+    h.pump_until("the server settings", |_| top() == "/settings");
+    h.settle();
+
+    app_nav().switch_leaf("/sessions");
+    h.settle();
+    let foot = node_centers_by_label(&h.root, SETTINGS_ROW)
+        .into_iter()
+        .find(|at| at.x < 248.0);
+    h.tap_at(foot, SETTINGS_ROW);
+    h.pump_until("the settings", |_| top() == "/settings");
+    assert_eq!(app_nav().outer_generation_for_tests(), generation);
 }

@@ -21,6 +21,7 @@ use muxr::features::connect::domain::keyring::Keyring;
 use muxr::features::monitor::di::expect_vitals_summary;
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::{Entitlement, ProFeature};
+use muxr::features::pro::presentation::widgets::upgrade_sheet::RESTORE_LABEL;
 use muxr::features::servers::di::{expect_servers_controller, use_last_seen};
 use muxr::features::servers::domain::entities::{PageSnapshot, SeenServer};
 use muxr::features::sessions::di::expect_mock_sessions_repository;
@@ -45,7 +46,7 @@ const A: (&str, &str) = ("mock.example", "mock.example:7777");
 const B: (&str, &str) = ("bravo.example", "bravo.example:50051");
 const C: (&str, &str) = ("charlie.example", "charlie.example:50051");
 
-/// Clear of the strip and the navigator, so the menu's nodes are told apart by position.
+/// Clear of the sidebar, so the menu's nodes are told apart by position.
 const ANCHOR: Rect = Rect::new(600.0, 20.0, 700.0, 60.0);
 const MENU_RIGHT: f64 = 940.0;
 const OUTSIDE: Point = Point::new(1100.0, 700.0);
@@ -440,6 +441,35 @@ fn the_free_tier_meets_the_paywall_instead_of_a_second_server() {
     assert!(!h.has_value("switch to bravo.example"));
     assert_eq!(connected_endpoint().as_deref(), Some(A.1));
     assert_eq!(epoch(), before, "nothing dialed");
+}
+
+/// The paywall's own retry runs only while the frame says it is still on screen.
+#[test]
+fn unlocking_from_the_paywall_runs_the_blocked_switch() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = workbench_with_three(true);
+    set_entitlement(&mut h, Entitlement::Free);
+    cache(B.1, 3_600_000);
+    h.park();
+    let _menu = open_menu(&mut h);
+    h.tap_row(B.0);
+    h.tap_label("switch to bravo.example");
+    h.pump_until(|h| h.overlay_depth() == 2);
+    assert_eq!(connected_endpoint().as_deref(), Some(A.1));
+    mock_entitlement()
+        .expect("mock entitlement")
+        .set_entitlement(Entitlement::Pro);
+    h.tap_label(RESTORE_LABEL);
+    // The sheet closes on an animation before it runs the retry, so frames have to settle.
+    let runtime = ReactiveRuntime::get().expect("setup() installs the reactive runtime");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while connected_endpoint().as_deref() != Some(B.1) {
+        assert!(Instant::now() < deadline, "the retry never ran");
+        runtime.pump_local();
+        std::thread::sleep(Duration::from_millis(1));
+        h.settle();
+    }
 }
 
 #[test]

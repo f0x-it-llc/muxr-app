@@ -30,6 +30,7 @@ use crate::features::servers::di::{
 };
 use crate::features::servers::domain::entities::{FaceKind, ServerFace, SessionGlimpse};
 use crate::features::sessions::di::shell_sessions;
+use crate::features::terminal::di::terminal_facts;
 use crate::routes::Nav;
 use crate::ui::list_row::{ListRowView, list_row};
 use crate::ui::paint::RADIUS_FULL;
@@ -38,7 +39,9 @@ use crate::ui::popover::{SheetHandle, show_popover};
 use crate::ui::recency;
 use crate::ui::spacing;
 
+use super::mode::{StageMode, go};
 use super::navigator::model::posture_text;
+use super::shell::resumable_terminal;
 
 pub const ADD_SERVER_LABEL: &str = "Add server";
 pub const LOCK_LABEL: &str = "Lock keyring";
@@ -81,6 +84,15 @@ impl ServerMenuActions {
         }
     }
 
+    /// The page rows onto the frame's own stage.
+    pub(super) fn on_stage(nav: &Nav) -> Self {
+        let (monitor, settings) = (nav.clone(), nav.clone());
+        ServerMenuActions::new(
+            move || go_to(&monitor, StageMode::Monitor),
+            move || go_to(&settings, StageMode::Settings),
+        )
+    }
+
     pub fn open_monitor(&self) {
         (self.open_monitor)();
     }
@@ -88,6 +100,11 @@ impl ServerMenuActions {
     pub fn open_server_settings(&self) {
         (self.open_server_settings)();
     }
+}
+
+/// Switches the stage to `mode`'s page; only the inner navigator moves.
+pub(super) fn go_to(nav: &Nav, mode: StageMode) {
+    go(nav, mode, terminal_facts().is_some(), resumable_terminal());
 }
 
 /// Resolved at the press that opens the menu: a row acts after the popover's exit.
@@ -230,7 +247,7 @@ impl MenuEnv {
         } else {
             Either::Right(note_text(seen, colors))
         };
-        // A cached server peeks first, as its strip tile does; the others switch at once.
+        // A cached server peeks first; the others switch at once.
         let peek = matches!(face.kind, FaceKind::Cached { .. });
         let env = self.clone();
         let (face_then, current) = (face.clone(), current.map(str::to_string));
@@ -463,7 +480,7 @@ pub fn peek_of(face: &ServerFace, current: Option<&str>, now_ms: i64) -> Option<
 }
 
 /// The cached server's peek, whose confirm runs the switch; `current` names the live server.
-pub(super) fn open_peek(
+fn open_peek(
     overlays: &NavigatorController<AppState>,
     switcher: &Arc<ServersSwitcherController>,
     nav: &Nav,

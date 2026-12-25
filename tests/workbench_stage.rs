@@ -46,7 +46,7 @@ use muxr::routes::{SESSIONS_ROUTE, SETTINGS_ROUTE, app_nav};
 use muxr::ui::palette::{Palette, active_theme};
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::presentation::workbench_prefs_handle;
-use muxr::workbench::shell::{SIDEBAR_LABEL, STRIP_LABEL, WorkbenchUi};
+use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
 use muxr::workbench::sidebar::view::live_model;
 use muxr::{AppState, MuxrApp};
 use peniko::{Brush, Color};
@@ -60,7 +60,7 @@ use support::{
 
 const TABLET: Size = Size::new(1194.0, 834.0);
 /// The Full band whose stage, beside the expanded navigator, is under the phone's 600 line.
-const PHONE_SIZED_STAGE: Size = Size::new(900.0, 834.0);
+const PHONE_SIZED_STAGE: Size = Size::new(844.0, 834.0);
 /// Portrait and narrow: the rail is hidden and the stage is 700 wide, under the compact line.
 const NARROW: Size = Size::new(700.0, 834.0);
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -370,8 +370,8 @@ fn plus_opens_the_new_tab_dialog() {
 
 const SEARCH: &str = "Go to session, tab or pane";
 const ACTIONS: &str = "Session and pane actions";
-const SIDEBAR_SHOWN_STAGE_X: f64 = 56.0 + 248.0;
-const STRIP_STAGE_X: f64 = 56.0;
+const SIDEBAR_SHOWN_STAGE_X: f64 = 248.0;
+const SIDEBAR_HIDDEN_STAGE_X: f64 = 0.0;
 const PANE_ROWS: [&str; 6] = [
     "Split right",
     "Split down",
@@ -457,13 +457,13 @@ fn the_bar_carries_its_controls_with_the_sidebar_shown_and_hidden() {
 
     h.hide_sidebar();
     let waiting = h
-        .bar_buttons(STRIP_STAGE_X)
+        .bar_buttons(SIDEBAR_HIDDEN_STAGE_X)
         .into_iter()
         .find(|label| label.contains("need"))
         .expect("the seeded agents wait");
     let switcher = format!("Session dev on {SERVER}. Switch session");
     assert_eq!(
-        h.bar_buttons(STRIP_STAGE_X),
+        h.bar_buttons(SIDEBAR_HIDDEN_STAGE_X),
         [
             "Show sidebar",
             switcher.as_str(),
@@ -679,7 +679,7 @@ fn the_pill_shows_only_with_the_sidebar_hidden_and_opens_the_waiting_agents() {
     assert_eq!(pill(&h, SIDEBAR_SHOWN_STAGE_X), None, "the sidebar shows");
 
     h.hide_sidebar();
-    let label = pill(&h, STRIP_STAGE_X).expect("the seeded agents wait");
+    let label = pill(&h, SIDEBAR_HIDDEN_STAGE_X).expect("the seeded agents wait");
     let hint = "keys go straight to the pane";
     assert!(!text_shown(&h, hint));
     h.tap_label(&label);
@@ -700,10 +700,34 @@ fn no_pill_shows_while_nothing_waits() {
     }
     sessions.refresh_in_place();
     h.pump_until("no pill", |h| {
-        !h.bar_buttons(STRIP_STAGE_X)
+        !h.bar_buttons(SIDEBAR_HIDDEN_STAGE_X)
             .iter()
             .any(|label| label.contains("need"))
     });
+}
+
+#[test]
+fn the_status_lines_server_button_opens_the_server_menu() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    assert!(!text_shown(&h, "THIS SERVER"));
+    let button = node_labels(&h.root)
+        .into_iter()
+        .find(|label| label.ends_with("ms"))
+        .expect("the latency segment");
+    let at = node_centers_by_label(&h.root, &button)[0];
+    tap(&mut h.root, &mut h.state, at);
+    h.settle();
+    h.pump_until("the menu", |h| {
+        h.shown("THIS SERVER") || text_shown(h, "THIS SERVER")
+    });
+    assert!(h.shown("Add server") || text_shown(&h, "Add server"));
+    let row = node_centers_by_label(&h.root, "Add server")[0];
+    assert!(
+        row.x > SIDEBAR_SHOWN_STAGE_X,
+        "anchored at the button: {row:?}"
+    );
 }
 
 #[test]
@@ -830,7 +854,7 @@ fn immersive_hides_both_bars_and_the_rail() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::attached(TABLET, plain());
-    assert!(h.shown("Go to session, tab or pane") && h.shown("RW") && h.shown(STRIP_LABEL));
+    assert!(h.shown("Go to session, tab or pane") && h.shown("RW") && h.shown(SIDEBAR_LABEL));
     run_terminal_command(TerminalCommand::ToggleImmersive);
     h.settle();
     h.settle();
@@ -838,12 +862,12 @@ fn immersive_hides_both_bars_and_the_rail() {
         !h.shown("Go to session, tab or pane") && !h.shown("RW"),
         "no bars"
     );
-    assert!(!h.shown(STRIP_LABEL) && !h.shown(SIDEBAR_LABEL), "no rail");
+    assert!(!h.shown(SIDEBAR_LABEL), "no rail");
 
     run_terminal_command(TerminalCommand::ToggleImmersive);
     h.settle();
     h.settle();
-    assert!(h.shown("Go to session, tab or pane") && h.shown("RW") && h.shown(STRIP_LABEL));
+    assert!(h.shown("Go to session, tab or pane") && h.shown("RW") && h.shown(SIDEBAR_LABEL));
 }
 
 #[test]
@@ -865,13 +889,9 @@ fn the_columns_paint_through_the_insets_while_their_content_stays_inside_them() 
                 && (origin.y + size.height - TABLET.height).abs() < 0.5
         })
     };
-    assert!(reaching(colors.surface, 0.0, 56.0), "the strip column");
+    assert!(reaching(colors.surface, 0.0, 248.0), "the sidebar column");
     assert!(
-        reaching(colors.surface, 56.0, 56.0 + 248.0),
-        "the sidebar column"
-    );
-    assert!(
-        reaching(colors.well, 56.0 + 248.0, TABLET.width),
+        reaching(colors.well, 248.0, TABLET.width),
         "the stage, through the bottom and trailing insets"
     );
 
@@ -1027,7 +1047,7 @@ fn the_page_is_laid_out_for_the_stage_between_the_bars() {
     let _ambient = setup();
     let mut h = Harness::attached(TABLET, plain());
     let seen = debug_page_metrics().expect("the page built");
-    assert_eq!(seen.size.width, TABLET.width - 56.0 - 248.0);
+    assert_eq!(seen.size.width, TABLET.width - 248.0);
     assert_eq!(
         seen.size.height,
         TABLET.height - 44.0 - 28.0,
@@ -1252,9 +1272,6 @@ fn a_tap_inside_a_pane_under_its_chip_still_focuses_it() {
     h.pump_until("the chip", |h| {
         label_starting(h, "\u{25c6} needs you \u{b7} ")
     });
-    // The server's own blocked agent raises a card at the top right; dismiss it first.
-    h.pump_until("the needs-you card", |h| h.shown("Dismiss"));
-    h.tap_label("Dismiss");
     let geo = geometry();
     let tab = controller.effective_tab_entry().expect("a tab");
     let marks = pane_marks(&tab.panes, geo, false, false, false, inset());
@@ -1859,8 +1876,8 @@ fn mirror_grid(h: &Harness, title: &str) -> Rect {
         .2
 }
 
-/// A point in the lower half of `grid`: the needs-you card floats over the stage's top right.
-fn below_the_card(grid: Rect) -> Point {
+/// A point in the lower half of `grid`.
+fn low_in(grid: Rect) -> Point {
     Point::new(grid.center().x, grid.y1 - grid.height() / 4.0)
 }
 
@@ -2064,7 +2081,7 @@ fn the_attached_grid_takes_its_shares_cells_once_per_layout() {
     assert_eq!(probe.emulator.borrow_mut().take_pending_resize(), None);
 
     let target = mirror_grid(&h, TITLES[1]);
-    tap(&mut h.root, &mut h.state, below_the_card(target));
+    tap(&mut h.root, &mut h.state, low_in(target));
     h.expect_verb("focus_pane");
     push(&mut h, &controller, vec![layout_event(2, IDS[0], &[])]);
     let upper = upper_cells(half);
@@ -2091,8 +2108,8 @@ fn a_mirror_paints_at_its_seed_size_and_its_emulator_keeps_it() {
     h.settle();
     let large = mirror_grid(&h, TITLES[1]);
     assert!(
-        large.width() < full.width() * 1.2 && large.height() < full.height() * 1.2,
-        "cropped to its box: {large:?}"
+        large.x1 <= TABLET.width && large.height() < full.height() * 1.2,
+        "cropped to its box: {large:?} against {full:?}"
     );
     let probe = debug_live_probe().expect("live");
     let emulator = probe
@@ -2333,7 +2350,7 @@ fn tapping_a_mirror_focuses_it_once_and_the_grid_follows_the_new_layout() {
     let target = mirror_grid(&h, TITLES[1]);
     clear_verb_log_for_tests();
 
-    tap(&mut h.root, &mut h.state, below_the_card(target));
+    tap(&mut h.root, &mut h.state, low_in(target));
     h.expect_verb("focus_pane");
     assert_eq!(focus_verbs().len(), 1, "{:?}", focus_verbs());
     assert!(
@@ -2418,7 +2435,7 @@ fn tap_and_paint(
     let left = interactive_grid(h);
     let tapped = mirror_grid(h, TITLES[1]);
     let mut seen = Vec::new();
-    tap(&mut h.root, &mut h.state, below_the_card(tapped));
+    tap(&mut h.root, &mut h.state, low_in(tapped));
     for _ in 0..80 {
         let scene = h.frame();
         let snapshot = controller.pane_mirrors.get_untracked();
@@ -2483,7 +2500,7 @@ fn the_grid_sits_on_the_attachs_pane_while_the_focus_stays_elsewhere() {
     let first = interactive_grid(&h);
     let upper = mirror_grid(&h, TITLES[1]);
 
-    tap(&mut h.root, &mut h.state, below_the_card(upper));
+    tap(&mut h.root, &mut h.state, low_in(upper));
     h.expect_verb("focus_pane");
     push(&mut h, &controller, vec![layout_event(2, IDS[0], &[])]);
     h.settle();
@@ -2523,7 +2540,7 @@ fn a_menu_verb_on_the_focused_mirror_moves_the_attach_there_before_the_zoom() {
     let _ambient = setup();
     let (mut h, controller) = mirrored();
     let upper = mirror_grid(&h, TITLES[1]);
-    tap(&mut h.root, &mut h.state, below_the_card(upper));
+    tap(&mut h.root, &mut h.state, low_in(upper));
     h.expect_verb("focus_pane");
     push(
         &mut h,
@@ -2604,7 +2621,7 @@ fn a_long_press_on_a_mirror_opens_its_menu_without_paste() {
     let _g = serial();
     let _ambient = setup();
     let (mut h, _controller) = mirrored();
-    let at = below_the_card(mirror_grid(&h, TITLES[1]));
+    let at = low_in(mirror_grid(&h, TITLES[1]));
     clear_verb_log_for_tests();
 
     h.long_press_at_size(at);

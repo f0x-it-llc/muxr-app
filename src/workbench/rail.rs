@@ -1,4 +1,4 @@
-//! The rail's moving parts: the animated columns, the overlay form (peek and drawer) that follows
+//! The rail's moving parts: the animated column, the overlay form (peek and drawer) that follows
 //! the finger, and the back token that lets a Back press close the overlay before anything else.
 
 use std::cell::{Cell, RefCell};
@@ -97,7 +97,7 @@ pub struct OverlayEnv<'a> {
     pub colors: &'a Palette,
 }
 
-/// The panel's foot while immersive: the strip and sidebar above, an "Exit immersive" row
+/// The panel's foot while immersive: the sidebar above, an "Exit immersive" row
 /// below. The press runs the command the palette runs, then closes the overlay.
 pub fn with_exit_row<P: View<AppState>>(
     panel: P,
@@ -184,37 +184,33 @@ pub fn animated_column<V: View<AppState>>(
     child: V,
     full: f64,
     target: f64,
-    clears_corner: bool,
     colors: &Palette,
     orientation: &Rc<Cell<Orientation>>,
 ) -> impl View<AppState> + use<V> {
-    animated_size(rail_column(child, full, clears_corner, colors, orientation)).width(target)
+    animated_size(rail_column(child, full, colors, orientation)).width(target)
 }
 
 /// A column of fixed width, for the overlay's panel.
 pub fn rail_column<V: View<AppState>>(
     child: V,
     full: f64,
-    clears_corner: bool,
     colors: &Palette,
     orientation: &Rc<Cell<Orientation>>,
 ) -> RailColumnView<V> {
     RailColumnView {
         child,
         full,
-        clears_corner,
         fill: colors.surface,
         orientation: Rc::clone(orientation),
     }
 }
 
 /// A tight width from the parent is the extent to show; otherwise the column is `full` wide. A zero
-/// extent hides it from paint, input and the accessibility tree. The leading column starts its
-/// content below the top-leading window control.
+/// extent hides it from paint, input and the accessibility tree. It stands at the leading edge, so
+/// its content starts below the top-leading window control.
 pub struct RailColumnView<V> {
     child: V,
     full: f64,
-    clears_corner: bool,
     fill: Color,
     /// Written at layout with the window's orientation, for the commands that act on the rail.
     orientation: Rc<Cell<Orientation>>,
@@ -223,7 +219,6 @@ pub struct RailColumnView<V> {
 pub struct RailColumnWidget {
     child: ChildPod,
     full: f64,
-    clears_corner: bool,
     fill: Color,
     shown: bool,
     orientation: Rc<Cell<Orientation>>,
@@ -236,7 +231,6 @@ impl<State: 'static, V: View<State>> View<State> for RailColumnView<V> {
         RailColumnWidget {
             child: build_child(&self.child, ctx),
             full: self.full,
-            clears_corner: self.clears_corner,
             fill: self.fill,
             shown: false,
             orientation: Rc::clone(&self.orientation),
@@ -251,9 +245,8 @@ impl<State: 'static, V: View<State>> View<State> for RailColumnView<V> {
     ) -> ChangeFlags {
         let mut flags = rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
         element.orientation = Rc::clone(&self.orientation);
-        if prev.full != self.full || prev.clears_corner != self.clears_corner {
+        if prev.full != self.full {
             element.full = self.full;
-            element.clears_corner = self.clears_corner;
             flags |= ChangeFlags::LAYOUT;
         }
         if prev.fill != self.fill {
@@ -281,11 +274,7 @@ impl Widget for RailColumnWidget {
         } else {
             bc.min().height
         };
-        let top = if self.clears_corner {
-            ctx.window_insets().corner_insets.top_left.height.max(0.0)
-        } else {
-            0.0
-        };
+        let top = ctx.window_insets().corner_insets.top_left.height.max(0.0);
         let bottom = ctx.window_insets().padding().bottom;
         let content = if self.shown {
             Size::new(self.full, (height - top - bottom).max(0.0))

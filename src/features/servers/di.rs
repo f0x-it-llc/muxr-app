@@ -28,9 +28,6 @@ use crate::features::connect::di::{
 };
 use crate::features::connect::domain::entities::{SavedServer, epoch_millis};
 use crate::features::pro::di::expect_pro_controller;
-use crate::features::pro::domain::entities::ProFeature;
-use crate::features::pro::presentation::UpgradeContext;
-use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
 use crate::features::sessions::di::{clear_recency, forget_server_recency};
 use crate::routes::app_nav;
 
@@ -451,19 +448,6 @@ pub fn phone_gate(
         home_here: Some(Rc::new(move || home.on_sessions())),
         ..strip_gate(overlays, nav)
     }
-}
-
-/// The free tier's Monitor mode opens the same upgrade sheet the vitals teaser does.
-pub fn show_monitor_upgrade(overlays: &NavigatorController<AppState>) {
-    show_upgrade_sheet_for(
-        overlays,
-        expect_pro_controller(),
-        ProFeature::ServerMonitor,
-        UpgradeContext {
-            on_unlocked: std::rc::Rc::new(|| {}),
-            server_limit: None,
-        },
-    );
 }
 
 /// The faces Connect's strip draws, for the route and the splash alike: the switcher's when it is provided, else `saved` as never-connected tiles.

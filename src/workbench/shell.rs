@@ -1,5 +1,5 @@
-//! The workbench frame `shell_page` mounts on a tablet: a strip and the sidebar column beside a
-//! stage hosting the inner navigator, whose pages read the stage's own size. Which columns show
+//! The workbench frame `shell_page` mounts on a tablet: the sidebar column beside a stage
+//! hosting the inner navigator, whose pages read the stage's own size. Whether the sidebar docks
 //! follows the rail state for the window's orientation, read at layout, not at build.
 
 use std::cell::{Cell, RefCell};
@@ -24,9 +24,8 @@ use crate::features::attention::di::{
     CardActions, WaitingAgent, expect_attention_controller, needs_you_body,
 };
 use crate::features::monitor::di::{
-    STAGE_HEADER_HEIGHT, StageHostGuard, close_docked_process, close_process_sheet,
-    dock_process as dock_monitor_pid, register_stage_host, request_process_sheet_reopen,
-    stage_host, take_process_sheet_reopen,
+    StageHostGuard, close_docked_process, close_process_sheet, dock_process as dock_monitor_pid,
+    register_stage_host, request_process_sheet_reopen, stage_host, take_process_sheet_reopen,
 };
 use crate::features::servers::di::{ServersSwitcherController, expect_servers_controller};
 use crate::features::sessions::di::{
@@ -34,9 +33,7 @@ use crate::features::sessions::di::{
     take_info_sheet_reopen,
 };
 use crate::features::sessions::domain::entities::SessionClient;
-use crate::features::settings::di::{
-    SETTINGS_BACK_ROW_HEIGHT, SETTINGS_HEADER_HEIGHT, expect_preferences_repository,
-};
+use crate::features::settings::di::expect_preferences_repository;
 use crate::features::settings::domain::entities::{Orientation, RailState, WorkbenchPrefs};
 use crate::features::terminal::di::discard_parked_terminal;
 use crate::features::terminal::domain::feed::LinkStatus;
@@ -45,12 +42,10 @@ use crate::routes::{Nav, app_nav, is_empty_stage, stage_transition};
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::popover::show_popover;
 
-use super::commands::{COMMANDS, Group, Runner};
+use super::commands::{COMMANDS, CommandId, Group, Runner};
 use super::inspector::{InspectorEnv, InspectorFeed, InspectorSync, dock, inspector_host};
-use super::map::view::HEADER_HEIGHT as MAP_HEADER_HEIGHT;
 use super::mode::{StageMode, mode_of};
 use super::navigator::source::NavigatorSource;
-use super::needs_you::{band_reserve, needs_you_host};
 use super::presentation::workbench_prefs_handle;
 use super::rail::{
     self, OverlayEnv, animated_column, back_host, overlay_frame, rail_column, with_exit_row,
@@ -59,14 +54,11 @@ use super::sidebar::model::SidebarModel;
 use super::sidebar::view::{SidebarActions, live_actions, live_model, sidebar, sidebar_pending};
 use super::stage::{OpenAnchored, StageEnv, bars, server_facts, session_chrome};
 use super::state::{
-    Reveal, SIDEBAR_WIDTH, STRIP_WIDTH, corner_clearance, effective_rail, empty_stage_rail,
-    rail_for_mode, reveal_for, shown_rail, sidebar_width, stage_insets, stage_metrics, strip_width,
-    without_bars,
+    Reveal, SIDEBAR_WIDTH, corner_clearance, effective_rail, empty_stage_rail, reveal_for,
+    shown_rail, sidebar_width, stage_insets, stage_metrics, without_bars,
 };
-use super::strip::strip_view;
 use super::switcher::view::{PaletteSync, palette_host};
 
-pub const STRIP_LABEL: &str = "Servers and modes";
 pub const SIDEBAR_LABEL: &str = "Sidebar";
 
 /// What the commands that open a later surface ask for. The palette renders from `palette_open`;
@@ -93,7 +85,7 @@ pub struct WorkbenchUi {
     pub overlay_open: RwSignal<bool>,
     /// While a finger drags the overlay, how far out it is, `0.0..=1.0`.
     pub overlay_progress: RwSignal<Option<f64>>,
-    /// A Strip rail shows its sidebar too, without being the remembered state.
+    /// A Strip rail docks its sidebar, without that being the remembered state.
     pub rail_revealed: RwSignal<bool>,
     /// The stage mode the sidebar was revealed in: another mode drops the reveal.
     revealed_in: RwSignal<Option<StageMode>>,
@@ -298,7 +290,7 @@ impl WorkbenchUi {
         }
     }
 
-    /// Every navigation from the overlay (a session, tab or pane pick, a strip pick, a command)
+    /// Every navigation from the overlay (a session, tab or pane pick, a server pick, a command)
     /// changes the stage's location, so this one check closes the overlay after any of them.
     fn note_location(&self, location: String) {
         if self.route_seen.get_untracked() == location {
@@ -486,7 +478,7 @@ pub(crate) fn workbench_page(
             RailState::Hidden
         } else {
             let remembered = effective_rail(prefs.rail, orientation, rule.band);
-            let shown = shown_rail(rail_for_mode(remembered, mode), revealed);
+            let shown = shown_rail(remembered, revealed);
             if empty_stage {
                 empty_stage_rail(shown, rule.band, ui.empty_stage_folded.get())
             } else {
@@ -519,7 +511,7 @@ pub(crate) fn workbench_page(
     } else {
         Orientation::Landscape
     }));
-    let overlay_ok = rails[index] == RailState::Hidden;
+    let overlay_ok = rails[index] != RailState::Expanded;
     if !overlay_ok && ui.overlay_open.get_untracked() {
         spawn_local(async move { ui.close_overlay() });
     }
@@ -564,38 +556,15 @@ pub(crate) fn workbench_page(
         open_needs_you: needs_you_popover(nav, inner, &source, &server),
     };
     let bars = bars(&env, chrome.as_ref());
-    // The monitor's and the map's own header is their top bar, so the cards seat below it as they
-    // do below a band.
-    let reserve = match mode_of(&nav.route_observer().path()) {
-        Some(StageMode::Monitor) => STAGE_HEADER_HEIGHT,
-        Some(StageMode::Map) => MAP_HEADER_HEIGHT,
-        // The settings detail header is the top bar, under the scaffold's back row when one pane shows.
-        Some(StageMode::Settings) => {
-            let back = if rule.band == WidthBand::Collapsed {
-                SETTINGS_BACK_ROW_HEIGHT
-            } else {
-                0.0
-            };
-            SETTINGS_HEADER_HEIGHT + back
-        }
-        _ => chrome
-            .as_ref()
-            .map_or(0.0, |chrome| band_reserve(chrome.read_only, chrome.link)),
-    };
     let page = column::<AppState>()
         .cross_axis(CrossAxisAlignment::Stretch)
         .child(bars.top)
-        .flex(
-            1,
-            stack()
-                .child(scaffold)
-                .child(needs_you_host(nav, ui, reserve)),
-        )
+        .flex(1, scaffold)
         .child(bars.bottom);
     let inspector = InspectorEnv {
         ui,
         source: Rc::clone(&source),
-        actions: NavigatorActions::new(inner, source.sessions().controller),
+        actions: NavigatorActions::new(&nav.inner_navigator(), source.sessions().controller),
     };
     // Closed while immersive: the signal follows, so leaving fullscreen does not bring it back.
     if immersive && ui.inspector_open.get_untracked() {
@@ -612,7 +581,7 @@ pub(crate) fn workbench_page(
         child: page,
         metrics,
         window_width: window.map(|window| window.size.width),
-        leading_hidden: rails.map(|rail| strip_width(rail) == 0.0),
+        leading_covered: rails.map(|rail| sidebar_width(rail) > 0.0),
         fill: if chrome.is_some() && !immersive {
             colors.well
         } else if empty_stage {
@@ -627,18 +596,9 @@ pub(crate) fn workbench_page(
     let columns = safe_area(
         row()
             .child(animated_column(
-                strip_view(nav),
-                f64::from(STRIP_WIDTH),
-                strip_width(rails[index]),
-                true,
-                &colors,
-                &orientation,
-            ))
-            .child(animated_column(
                 semantics(sidebar_column(model.as_ref(), &actions)).label(SIDEBAR_LABEL),
                 SIDEBAR_WIDTH,
                 sidebar_width(rails[index]),
-                false,
                 &colors,
                 &orientation,
             ))
@@ -651,22 +611,12 @@ pub(crate) fn workbench_page(
     .right(false);
     // The overlay's own copy of the rail, mounted only while the rail is out of the layout.
     let panel = if overlay_ok {
-        let rail_panel = row::<AppState>()
-            .child(rail_column(
-                strip_view(nav),
-                f64::from(STRIP_WIDTH),
-                true,
-                &colors,
-                &orientation,
-            ))
-            .child(rail_column(
-                semantics(sidebar_column(model.as_ref(), &actions)).label(SIDEBAR_LABEL),
-                SIDEBAR_WIDTH,
-                false,
-                &colors,
-                &orientation,
-            ))
-            .cross_axis(CrossAxisAlignment::Stretch);
+        let rail_panel = rail_column(
+            semantics(sidebar_column(model.as_ref(), &actions)).label(SIDEBAR_LABEL),
+            SIDEBAR_WIDTH,
+            &colors,
+            &orientation,
+        );
         // The rail's colour runs under the status bar; its content starts below it.
         let rail_panel =
             container(safe_area(rail_panel).bottom(false).right(false)).fill(colors.surface);
@@ -706,6 +656,7 @@ pub(crate) fn workbench_page(
         .child(component(StageHostSync {
             expanded: rails[index] == RailState::Expanded,
             ui,
+            runner,
         }))
 }
 
@@ -714,10 +665,13 @@ pub(crate) fn workbench_page(
 struct StageHostSync {
     expanded: bool,
     ui: WorkbenchUi,
+    runner: Rc<Runner>,
 }
 
 struct HostState {
     expanded: RwSignal<bool>,
+    /// The latest build's: its layout cells are the ones the columns write.
+    runner: Rc<RefCell<Rc<Runner>>>,
     _registered: StageHostGuard,
 }
 
@@ -732,14 +686,29 @@ impl Component for StageHostSync {
         let reveal = Rc::new(move || {
             spawn_local(async move { requests.set(requests.get_untracked() + 1) });
         });
-        let hide = Rc::new(move || spawn_local(async move { ui.hide_revealed() }));
+        let runner = Rc::new(RefCell::new(Rc::clone(&self.runner)));
+        let held = Rc::clone(&runner);
+        // A revealed sidebar is taken back; a docked one folds as the tab bar's button folds it.
+        let hide = Rc::new(move || {
+            let held = Rc::clone(&held);
+            spawn_local(async move {
+                if ui.rail_revealed.get_untracked() {
+                    ui.hide_revealed();
+                } else {
+                    let runner = Rc::clone(&held.borrow());
+                    runner.run(CommandId::ToggleNavigator);
+                }
+            });
+        });
         HostState {
             expanded,
+            runner,
             _registered: register_stage_host(expanded, reveal, hide),
         }
     }
 
     fn build(&self, state: &mut HostState) -> impl View<HostState> {
+        *state.runner.borrow_mut() = Rc::clone(&self.runner);
         let (signal, wanted) = (state.expanded, self.expanded);
         if signal.get_untracked() != wanted {
             spawn_local(async move {
@@ -818,8 +787,8 @@ struct StageView<V> {
     metrics: Option<WindowMetrics>,
     /// The window width `metrics` was derived from: they apply only while the window still has it.
     window_width: Option<f64>,
-    /// `[landscape, portrait]`: no strip column stands at the top-leading corner.
-    leading_hidden: [bool; 2],
+    /// `[landscape, portrait]`: the docked sidebar stands at the top-leading corner.
+    leading_covered: [bool; 2],
     /// Painted under the page and through the bottom and trailing insets, which the frame leaves
     /// to its columns.
     fill: Color,
@@ -831,7 +800,7 @@ struct StageWidget {
     /// The width the stage is heading for, which its content is laid out at all along.
     target_width: Option<f64>,
     window_width: Option<f64>,
-    leading_hidden: [bool; 2],
+    leading_covered: [bool; 2],
     fill: Color,
 }
 
@@ -852,7 +821,7 @@ impl<State: 'static, V: View<State>> View<State> for StageView<V> {
             owner,
             target_width: self.metrics.map(|metrics| metrics.size.width),
             window_width: self.window_width,
-            leading_hidden: self.leading_hidden,
+            leading_covered: self.leading_covered,
             fill: self.fill,
         }
     }
@@ -877,8 +846,8 @@ impl<State: 'static, V: View<State>> View<State> for StageView<V> {
             element.window_width = self.window_width;
             flags |= ChangeFlags::LAYOUT;
         }
-        if prev.leading_hidden != self.leading_hidden {
-            element.leading_hidden = self.leading_hidden;
+        if prev.leading_covered != self.leading_covered {
+            element.leading_covered = self.leading_covered;
             flags |= ChangeFlags::LAYOUT;
         }
         if prev.fill != self.fill {
@@ -907,7 +876,7 @@ impl Widget for StageWidget {
         let top = corner_clearance(
             corners.top_left.height,
             corners.top_right.height,
-            !self.leading_hidden[index],
+            self.leading_covered[index],
         );
         let finite = |max: f64, min: f64| if max.is_finite() { max } else { min };
         let width = finite(bc.max().width, bc.min().width);
@@ -967,13 +936,6 @@ fn stage_content_insets(insets: WindowInsets) -> WindowInsets {
 mod tests {
     use super::*;
     use crate::features::settings::domain::entities::RailState;
-
-    #[test]
-    fn the_strip_shows_unless_the_rail_is_hidden() {
-        assert_eq!(strip_width(RailState::Expanded), 56.0);
-        assert_eq!(strip_width(RailState::Strip), 56.0);
-        assert_eq!(strip_width(RailState::Hidden), 0.0);
-    }
 
     #[test]
     fn the_sidebar_column_shows_only_when_expanded() {

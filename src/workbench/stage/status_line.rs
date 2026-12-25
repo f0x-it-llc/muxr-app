@@ -1,9 +1,10 @@
 //! The 28 px status line: the mode, the server with its link dot, the path, and on the trailing
 //! side the shortcut hint, the grid size, the latency and the key-bar toggle.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use frust::authoring::{Color, Size};
+use frust::authoring::{Color, Rect, Size};
 use frust::{Get, View, icons};
 use frust_glyph::{BadgeVariant, glyph_status_bar, status_dot, status_segment, status_view};
 
@@ -14,15 +15,17 @@ use crate::features::terminal::domain::feed::LinkStatus;
 use crate::ui::topbar::icon_button;
 
 use super::super::commands::CommandId;
+use super::super::server_menu::{ServerMenuActions, open_server_menu};
 use super::super::state::STATUS_LINE_HEIGHT;
 use super::super::status::{DotTone, StatusLine};
-use super::super::strip::open_server_menu;
-use super::{StageEnv, mirrored_panes};
+use super::{AnchorProbe, StageEnv, mirrored_panes};
 
 pub const HINT: &str = "hold \u{2318} for shortcuts";
 pub const SHOW_KEYS_LABEL: &str = "Show key bar";
 pub const HIDE_KEYS_LABEL: &str = "Hide key bar";
 const KEYS_WIDTH: f64 = 40.0;
+/// What the menu aligns to: the latency segment, which sits just before the key-bar toggle.
+const LATENCY_ANCHOR_WIDTH: f64 = 48.0;
 /// A segment's minimum width that equals its natural one: it is dropped, never ellipsized.
 const RIGID: f64 = 1.0e6;
 /// What the path ellipsizes down to before anything else gives way.
@@ -103,14 +106,27 @@ pub fn status_line(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<App
     if !line.size.is_empty() {
         trailing.push(status_segment::<AppState>(line.size.clone()).min_width(RIGID));
     }
-    let nav = env.nav.clone();
+    // A segment's press carries no rect, so the bar's own is probed and the segment's derived.
+    let anchor = Rc::new(Cell::new(Rect::ZERO));
+    let (nav, bar) = (env.nav.clone(), Rc::clone(&anchor));
+    let menu = ServerMenuActions::on_stage(env.nav);
     trailing.push(
         status_segment::<AppState>(line.latency.clone())
             .min_width(RIGID)
-            .on_press(move |state: &mut AppState| open_server_menu(state, &nav)),
+            .on_press(move |state: &mut AppState| {
+                open_server_menu(state, &nav, latency_anchor(bar.get()), menu.clone());
+            }),
     );
     trailing.push(status_view(key_toggle(env, line.key_bar_on)));
-    glyph_status_bar(leading).trailing(trailing)
+    AnchorProbe {
+        child: glyph_status_bar(leading).trailing(trailing),
+        anchor,
+    }
+}
+
+fn latency_anchor(bar: Rect) -> Rect {
+    let right = bar.x1 - KEYS_WIDTH;
+    Rect::new(right - LATENCY_ANCHOR_WIDTH, bar.y0, right, bar.y1)
 }
 
 fn pane_count_text(count: usize) -> String {

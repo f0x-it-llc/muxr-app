@@ -27,7 +27,7 @@ use muxr::features::settings::domain::entities::WorkbenchPrefs;
 use muxr::features::settings::domain::entities::{Orientation, RailMemory, RailState};
 use muxr::routes::app_nav;
 use muxr::workbench::presentation::workbench_prefs_handle;
-use muxr::workbench::shell::{SIDEBAR_LABEL, STRIP_LABEL, WorkbenchUi};
+use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -47,6 +47,14 @@ const PARK_FRAME_CAP: usize = 600;
 
 const DISCONNECT_TITLE: &str = "Disconnect from server?";
 const SWITCHER_FAB_LABEL: &str = "Servers";
+/// Nodes of the column the frame no longer has.
+const GONE: [&str; 5] = [
+    "Servers and modes",
+    "Add server",
+    "Sessions",
+    "Map",
+    "Monitor",
+];
 
 fn mock_target() -> ConnectTarget {
     ConnectTarget {
@@ -209,8 +217,8 @@ impl Harness {
             .map(|bounds| bounds.y0)
     }
 
-    fn columns(&self) -> (Option<NodeId>, Option<NodeId>) {
-        (self.node_id(STRIP_LABEL), self.node_id(SIDEBAR_LABEL))
+    fn column(&self) -> Option<NodeId> {
+        self.node_id(SIDEBAR_LABEL)
     }
 
     /// One frame on the animation clock.
@@ -226,24 +234,17 @@ impl Harness {
         )
     }
 
-    /// The extents of the strip and sidebar columns, read off their painted fills.
-    fn widths(&mut self) -> (f64, f64) {
+    /// The width of the sidebar column, read off its painted fill.
+    fn width(&mut self) -> f64 {
         let scene = self.timed_frame();
         let surface = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline()).surface;
-        let column = |x: f64| {
-            scene
-                .fills
-                .iter()
-                .find(|(origin, size, color)| {
-                    *color == surface
-                        && (origin.x - x).abs() < 0.5
-                        && origin.y < 50.0
-                        && size.height > 400.0
-                })
-                .map_or(0.0, |(_, size, _)| size.width)
-        };
-        let strip = column(0.0);
-        (strip, column(strip))
+        scene
+            .fills
+            .iter()
+            .find(|(origin, size, color)| {
+                *color == surface && origin.x.abs() < 0.5 && origin.y < 50.0 && size.height > 400.0
+            })
+            .map_or(0.0, |(_, size, _)| size.width)
     }
 
     fn event(&mut self, phase: PointerPhase, at: Point) {
@@ -310,19 +311,10 @@ impl Harness {
 }
 
 fn assert_workbench(h: &Harness) {
-    assert!(h.has_label(STRIP_LABEL), "the strip: {:?}", h.labels());
     assert!(h.has_label(SIDEBAR_LABEL), "the sidebar: {:?}", h.labels());
-    assert_frameless(h);
-}
-
-/// The frame outside session mode: the strip alone, no sidebar column.
-fn assert_strip_alone(h: &Harness) {
-    assert!(h.has_label(STRIP_LABEL), "the strip: {:?}", h.labels());
-    assert!(
-        !h.has_label(SIDEBAR_LABEL),
-        "no sidebar column outside a session: {:?}",
-        h.labels()
-    );
+    for gone in GONE {
+        assert!(!h.has_label(gone), "{gone}: {:?}", h.labels());
+    }
     assert_frameless(h);
 }
 
@@ -346,7 +338,7 @@ fn assert_shell_tree(h: &Harness) {
         h.labels()
     );
     assert!(
-        !h.has_label(STRIP_LABEL) && !h.has_label(SIDEBAR_LABEL),
+        !h.has_label(SIDEBAR_LABEL),
         "no workbench column: {:?}",
         h.labels()
     );
@@ -357,7 +349,7 @@ fn a_landscape_tablet_with_the_preference_mounts_both_columns_and_no_bar_or_fab(
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
-    assert_strip_alone(&h);
+    assert_workbench(&h);
 
     h.attach_terminal();
     assert_workbench(&h);
@@ -385,32 +377,30 @@ fn a_portrait_tablet_with_the_preference_drops_the_bar_and_fab_and_lays_out_no_c
     let h = Harness::on_sessions(PORTRAIT, true);
     assert_frameless(&h);
     assert_eq!(
-        h.columns(),
-        (None, None),
+        h.column(),
+        None,
         "the Collapsed band has no rail column: {:?}",
         h.labels()
     );
 }
 
 #[test]
-fn navigating_the_stage_keeps_both_columns_and_never_touches_the_outer_navigator() {
+fn navigating_the_stage_keeps_the_sidebar_and_never_touches_the_outer_navigator() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
-    let strip = h.columns().0;
-    assert!(strip.is_some(), "{:?}", h.labels());
+    let sidebar = h.column();
+    assert!(sidebar.is_some(), "{:?}", h.labels());
     let generation = h.outer_generation();
     let depth = h.state.nav.controller().depth();
 
     for location in ["/terminal?session=s-1", "/monitor", "/settings"] {
         h.push(location);
-        let columns = h.columns();
-        assert_eq!(columns.0, strip, "{location}: the same strip stays mounted");
-        if location.starts_with("/terminal") {
-            assert!(columns.1.is_some(), "{location}: {:?}", h.labels());
-        } else {
-            assert_eq!(columns.1, None, "{location}: the strip alone");
-        }
+        assert_eq!(
+            h.column(),
+            sidebar,
+            "{location}: the same sidebar stays mounted"
+        );
         assert_frameless(&h);
         assert_eq!(
             h.outer_generation(),
@@ -422,7 +412,25 @@ fn navigating_the_stage_keeps_both_columns_and_never_touches_the_outer_navigator
 }
 
 #[test]
-fn the_strip_starts_below_the_top_leading_window_control() {
+fn a_strip_or_hidden_rail_lays_out_the_stage_alone_with_the_drawer_available() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    for rail in [RailState::Strip, RailState::Hidden] {
+        rails(rail, rail);
+        h.park();
+        assert_eq!(h.column(), None, "{rail:?}: {:?}", h.labels());
+        assert!(h.stage_spans_window(), "{rail:?}");
+        WorkbenchUi::ensure().open_overlay();
+        assert!(h.overlay_open(), "{rail:?}");
+        assert_workbench(&h);
+        WorkbenchUi::ensure().close_overlay();
+        assert!(!h.overlay_open());
+    }
+}
+
+#[test]
+fn the_sidebar_starts_below_the_top_leading_window_control() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
@@ -438,8 +446,7 @@ fn the_strip_starts_below_the_top_leading_window_control() {
     );
     h.park();
 
-    assert_eq!(h.top_of(STRIP_LABEL), Some(control.height));
-    assert_eq!(h.top_of(SIDEBAR_LABEL), Some(0.0));
+    assert_eq!(h.top_of(SIDEBAR_LABEL), Some(control.height));
 }
 
 #[test]
@@ -448,7 +455,7 @@ fn a_full_band_portrait_window_follows_the_portrait_rail() {
     let _ambient = setup();
     let mut h = Harness::on_sessions(LARGE_PORTRAIT, true);
     assert_frameless(&h);
-    assert_eq!(h.columns(), (None, None), "portrait starts hidden");
+    assert_eq!(h.column(), None, "portrait starts hidden");
 
     workbench_prefs_handle().publish(WorkbenchPrefs {
         enabled: true,
@@ -456,8 +463,11 @@ fn a_full_band_portrait_window_follows_the_portrait_rail() {
         ..WorkbenchPrefs::default()
     });
     h.park();
-    assert!(h.has_label(STRIP_LABEL), "{:?}", h.labels());
     assert!(!h.has_label(SIDEBAR_LABEL), "{:?}", h.labels());
+
+    rails(RailState::Strip, RailState::Expanded);
+    h.park();
+    assert_workbench(&h);
 }
 
 #[test]
@@ -490,7 +500,7 @@ fn shrinking_to_a_phone_swaps_back_to_the_shell_tree_within_three_frames() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
-    assert_strip_alone(&h);
+    assert_workbench(&h);
 
     h.resize(PHONE);
     for _ in 0..3 {
@@ -508,7 +518,7 @@ fn switching_the_preference_on_swaps_the_frame_in_place() {
 
     set_workbench(true);
     h.park();
-    assert_strip_alone(&h);
+    assert_workbench(&h);
 }
 
 #[test]
@@ -540,36 +550,36 @@ fn rails(landscape: RailState, portrait: RailState) {
 }
 
 #[test]
-fn the_columns_glide_to_their_widths_and_a_reduced_motion_theme_snaps() {
+fn the_sidebar_glides_to_its_width_and_a_reduced_motion_theme_snaps() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
     for _ in 0..90 {
         h.timed_frame();
     }
-    assert_eq!(
-        h.widths(),
-        (56.0, 0.0),
-        "the remembered Expanded rail shows the strip alone on the map"
-    );
+    assert_eq!(h.width(), 248.0, "docked on the map too");
 
     h.attach_terminal();
     for _ in 0..90 {
         h.timed_frame();
     }
-    assert_eq!(h.widths(), (56.0, 248.0));
+    assert_eq!(h.width(), 248.0);
 
     rails(RailState::Strip, RailState::Hidden);
     let mut seen = Vec::new();
     for _ in 0..90 {
-        seen.push(h.widths().1);
+        seen.push(h.width());
     }
     assert!(
         seen.iter().any(|w| *w > 0.0 && *w < 248.0),
         "the sidebar column passed through widths in between: {seen:?}"
     );
-    assert_eq!(h.widths(), (56.0, 0.0), "and landed");
+    assert_eq!(h.width(), 0.0, "and landed");
 
+    rails(RailState::Expanded, RailState::Hidden);
+    for _ in 0..90 {
+        h.timed_frame();
+    }
     let mut reduced = frust_glyph::baseline();
     reduced.motion.reduce_motion = true;
     h.root.set_theme(Box::new(reduced));
@@ -577,7 +587,7 @@ fn the_columns_glide_to_their_widths_and_a_reduced_motion_theme_snaps() {
     rails(RailState::Hidden, RailState::Hidden);
     h.timed_frame();
     h.timed_frame();
-    assert_eq!(h.widths(), (0.0, 0.0), "reduce_motion snaps");
+    assert_eq!(h.width(), 0.0, "reduce_motion snaps");
 }
 
 #[test]
@@ -607,23 +617,23 @@ fn rotation_restores_the_remembered_state_of_each_orientation() {
     let mut h = Harness::on_sessions(LANDSCAPE, true);
     rails(RailState::Strip, RailState::Expanded);
     h.attach_terminal();
-    assert!(h.has_label(STRIP_LABEL) && !h.has_label(SIDEBAR_LABEL));
+    assert!(!h.has_label(SIDEBAR_LABEL));
 
     h.resize(LARGE_PORTRAIT);
     h.park();
-    assert!(h.has_label(STRIP_LABEL) && h.has_label(SIDEBAR_LABEL));
+    assert!(h.has_label(SIDEBAR_LABEL));
 
     h.resize(LANDSCAPE);
     h.park();
-    assert!(h.has_label(STRIP_LABEL) && !h.has_label(SIDEBAR_LABEL));
+    assert!(!h.has_label(SIDEBAR_LABEL));
 
     h.resize(LARGE_PORTRAIT);
     h.park();
     h.push("/sessions");
     h.park();
     assert!(
-        h.has_label(STRIP_LABEL) && !h.has_label(SIDEBAR_LABEL),
-        "the remembered Expanded portrait rail shows the strip alone on the map: {:?}",
+        h.has_label(SIDEBAR_LABEL),
+        "the map keeps the remembered Expanded portrait rail: {:?}",
         h.labels()
     );
 }
@@ -635,7 +645,7 @@ fn the_peek_follows_the_finger_overlays_the_stage_and_settles_on_release() {
     let mut h = Harness::on_sessions(LANDSCAPE, true);
     rails(RailState::Hidden, RailState::Hidden);
     h.park();
-    assert_eq!(h.columns(), (None, None));
+    assert_eq!(h.column(), None);
     let ui = WorkbenchUi::ensure();
 
     h.event(PointerPhase::Down, Point::new(4.0, 400.0));
@@ -644,7 +654,7 @@ fn the_peek_follows_the_finger_overlays_the_stage_and_settles_on_release() {
     h.park();
     let progress = ui.overlay_progress.get_untracked().expect("a drag");
     assert!(
-        (progress - 136.0 / 304.0).abs() < 0.02,
+        (progress - 136.0 / 248.0).abs() < 0.02,
         "the peek is where the finger is: {progress}"
     );
     assert!(h.has_label(SIDEBAR_LABEL), "{:?}", h.labels());
@@ -652,7 +662,7 @@ fn the_peek_follows_the_finger_overlays_the_stage_and_settles_on_release() {
     h.event(PointerPhase::Up, Point::new(300.0, 400.0));
     assert!(h.overlay_open(), "past halfway settles open");
     assert_eq!(ui.overlay_progress.get_untracked(), None);
-    assert!(h.has_label(SIDEBAR_LABEL) && h.has_label(STRIP_LABEL));
+    assert!(h.has_label(SIDEBAR_LABEL));
     assert!(
         h.stage_spans_window(),
         "the stage keeps the whole window: the peek overlays it"
@@ -680,7 +690,7 @@ fn the_drawer_closes_on_the_scrim_on_a_swipe_back_and_on_back() {
 
     ui.open_overlay();
     assert!(h.overlay_open());
-    assert!(h.has_label(SIDEBAR_LABEL) && h.has_label(STRIP_LABEL));
+    assert!(h.has_label(SIDEBAR_LABEL));
     assert!(
         h.has_label("mock.example, connected. Switch server") && h.has_label("Settings"),
         "the drawer is the sidebar: {:?}",
@@ -703,10 +713,10 @@ fn the_drawer_closes_on_the_scrim_on_a_swipe_back_and_on_back() {
 
     ui.open_overlay();
     assert!(h.overlay_open());
-    h.event(PointerPhase::Down, Point::new(300.0, 600.0));
-    h.event(PointerPhase::Move, Point::new(250.0, 600.0));
-    h.event(PointerPhase::Move, Point::new(60.0, 600.0));
-    h.event(PointerPhase::Up, Point::new(60.0, 600.0));
+    h.event(PointerPhase::Down, Point::new(230.0, 600.0));
+    h.event(PointerPhase::Move, Point::new(180.0, 600.0));
+    h.event(PointerPhase::Move, Point::new(10.0, 600.0));
+    h.event(PointerPhase::Up, Point::new(10.0, 600.0));
     assert!(!h.overlay_open(), "a swipe back");
 }
 
@@ -724,10 +734,8 @@ fn the_drawer_starts_below_the_status_bar_and_fills_the_band_above() {
     h.park();
     assert!(h.overlay_open());
 
-    for label in [STRIP_LABEL, SIDEBAR_LABEL] {
-        let top = h.top_of(label).expect(label);
-        assert!(top >= status_bar, "{label} starts at {top}");
-    }
+    let top = h.top_of(SIDEBAR_LABEL).expect("the drawer");
+    assert!(top >= status_bar, "the drawer starts at {top}");
     let surface = muxr::ui::palette::Palette::from_theme(&frust_glyph::baseline()).surface;
     let scene = h.settle();
     assert!(
@@ -735,7 +743,7 @@ fn the_drawer_starts_below_the_status_bar_and_fills_the_band_above() {
             *color == surface
                 && origin.x.abs() < 0.5
                 && origin.y.abs() < 0.5
-                && (size.width - 304.0).abs() < 0.5
+                && (size.width - 248.0).abs() < 0.5
                 && size.height >= status_bar
         }),
         "the rail colour fills the band under the status bar"
@@ -933,7 +941,7 @@ fn the_edge_peek_opens_while_immersive_and_carries_exit_immersive() {
     immersive_peek(&mut h);
     assert!(WorkbenchUi::ensure().overlay_open.get_untracked());
     assert!(h.has_label(EXIT_IMMERSIVE), "{:?}", h.labels());
-    assert!(h.has_label(STRIP_LABEL) && h.has_label(SIDEBAR_LABEL));
+    assert!(h.has_label(SIDEBAR_LABEL));
 }
 
 #[test]
@@ -998,7 +1006,7 @@ fn the_map_lands_without_the_lists_loading_rain_over_it() {
     let _rain = RainOn::new();
     let before = rain_overlay_builds_for_tests();
     let mut h = Harness::on_sessions(LANDSCAPE, true);
-    assert_strip_alone(&h);
+    assert_workbench(&h);
     assert_eq!(
         rain_overlay_builds_for_tests(),
         before,
@@ -1010,7 +1018,7 @@ fn the_map_lands_without_the_lists_loading_rain_over_it() {
     let before = rain_overlay_builds_for_tests();
     h2.resize(LANDSCAPE);
     h2.park();
-    assert_strip_alone(&h2);
+    assert_workbench(&h2);
     assert_eq!(
         rain_overlay_builds_for_tests(),
         before,

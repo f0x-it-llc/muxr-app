@@ -1,5 +1,5 @@
 //! The new-session dialog's multiplexer choice and the view-only attach, through the whole app at
-//! tablet size over the mocks: the map header, server menu and sidebar offer the choice, and
+//! tablet size over the mocks: the map header and sidebar offer the choice, and
 //! `attach view only` reaches the terminal as a watcher.
 
 use std::sync::OnceLock;
@@ -31,15 +31,13 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, SETTLE_MS, char_key, frame_at_sized, metrics_at, ms, node_center_by_role,
-    node_centers_by_label, node_labels, node_values, reprovide_metrics, reveal_navigator, serial,
-    set_workbench, setup, tap,
+    node_centers_by_label, node_labels, node_values, reprovide_metrics, serial, set_workbench,
+    setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
 const DEADLINE: Duration = Duration::from_secs(5);
 const MAP_NEW: &str = "new session";
-const MENU_NEW: &str = "New session\u{2026}";
-const SERVER_MENU: &str = "mock.example, connected. Switch server";
 const PICK_SUBMIT: &str = "Create & attach";
 const SIDEBAR_NEW: &str = "New session";
 const BAR_ACTIONS: &str = "Session and pane actions";
@@ -125,7 +123,6 @@ impl Harness {
         });
         h.push("/sessions");
         h.pump_for(Duration::from_millis(300));
-        h.reveal_navigator();
         h
     }
 
@@ -151,15 +148,6 @@ impl Harness {
             self.frame_now();
         }
         self.frame_now();
-    }
-
-    /// The map shows the strip alone: the sidebar comes out on the reveal request.
-    fn reveal_navigator(&mut self) {
-        reveal_navigator();
-        self.pump_until("the sidebar revealed", |_| {
-            WorkbenchUi::ensure().rail_revealed.get_untracked()
-        });
-        self.settle();
     }
 
     fn push(&mut self, location: &str) {
@@ -309,12 +297,6 @@ fn open_from_map(h: &mut Harness) {
     h.tap_label(MAP_NEW);
 }
 
-fn open_from_server_menu(h: &mut Harness) {
-    h.tap_label(SERVER_MENU);
-    h.wait_for(MENU_NEW);
-    h.tap_label(MENU_NEW);
-}
-
 fn assert_choice_offers_creatable(h: &Harness) {
     assert_eq!(
         h.counts(),
@@ -333,17 +315,6 @@ fn the_map_header_opens_the_dialog_with_a_choice_that_leaves_out_herdr() {
     assert!(h.shown(MAP_NEW), "{:?}", node_labels(&h.root));
 
     h.open_pick(open_from_map);
-    assert_choice_offers_creatable(&h);
-}
-
-#[test]
-fn the_server_menu_opens_the_same_dialog() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::new(TABLET);
-    h.serve_all_backends();
-
-    h.open_pick(open_from_server_menu);
     assert_choice_offers_creatable(&h);
 }
 
@@ -396,9 +367,6 @@ fn read_only_shows_neither_entry() {
 
     assert!(!h.shown(MAP_NEW));
     assert!(!h.shown(SIDEBAR_NEW));
-    h.tap_label(SERVER_MENU);
-    h.wait_for("Lock keyring");
-    assert!(!h.shown(MENU_NEW));
 }
 
 #[test]
