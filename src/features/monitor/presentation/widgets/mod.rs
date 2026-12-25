@@ -66,7 +66,7 @@ pub use states::{
     placeholder, unsupported_body, unsupported_state, unverified_state,
 };
 pub use workbench_stage::{
-    BACK_BUTTON, HEADER_HEIGHT, HIDE_SIDEBAR, HeaderTaps, PAUSE_BUTTON, RESUME_BUTTON,
-    SHOW_SIDEBAR, STAGE_CPU_TITLE, STAGE_RANGE_LABELS, STAGE_RANGES, STAGE_TITLE, StageBody,
-    StageHeader, TASKS_KEY, link_label, stage_body, stage_cpu_meta, stage_header, tasks_line,
+    BACK_BUTTON, ControlTaps, PAUSE_BUTTON, RESUME_BUTTON, STAGE_CPU_TITLE, STAGE_RANGE_LABELS,
+    STAGE_RANGES, StageBody, StageControls, StageStatus, TASKS_KEY, link_label, stage_body,
+    stage_controls, stage_cpu_meta, stage_status, tasks_line,
 };

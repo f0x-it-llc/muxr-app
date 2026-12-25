@@ -53,5 +53,4 @@ pub(super) use tokens::{
     TOKENS_PAD_X, copy_token_name, open_create_token_dialog, secret_reveal_sheet, token_menu,
     tokens_card, tokens_detail, tokens_phone_page,
 };
-pub use two_pane::{BACK_ROW_HEIGHT, HEADER_HEIGHT};
 pub(super) use two_pane::{Pane, Section, header_row, two_pane};

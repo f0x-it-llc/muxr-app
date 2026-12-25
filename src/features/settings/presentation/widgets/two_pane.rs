@@ -19,12 +19,10 @@ use crate::ui::spacing;
 
 use super::rows::{DETAIL_HEADER_TOP, HAIRLINE, ROW_GAP, ROW_PAD_X, page_tone, rounded_fill};
 
-/// The detail header, which is the stage's top bar while a settings route shows.
-pub const HEADER_HEIGHT: f64 = 56.0;
+const HEADER_HEIGHT: f64 = 56.0;
 /// The scaffold's own back row, above the header in the one-pane detail.
-pub const BACK_ROW_HEIGHT: f64 = 44.0;
+const BACK_ROW_HEIGHT: f64 = 44.0;
 const LIST_WIDTH: f64 = 240.0;
-const LIST_TITLE_SIZE: f32 = 15.0;
 const LIST_PAD_X: f64 = spacing::MD;
 const LIST_PAD_Y: f64 = spacing::MD;
 const LIST_ROW_GAP: f64 = 2.0;
@@ -34,7 +32,6 @@ const BACK_LABEL: &str = "\u{2039} Back";
 const TITLE_SIZE: f32 = 20.0;
 const SUBTITLE_SIZE: f32 = 11.5;
 const FOOT_BUTTON_HEIGHT: f64 = 40.0;
-const LIST_TITLE: &str = "settings";
 const APP_GROUP: &str = "app";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,14 +177,10 @@ pub(in super::super) fn two_pane<S: 'static>(
         }
     });
     let list = section_list::<S>(&sections, shown, &on_select);
-    let list_column = column::<S>()
-        .cross_axis(CrossAxisAlignment::Stretch)
-        .child(list_header::<S>(colors))
-        .flex(1, list);
     let body = if pane.full {
         any(row::<S>()
             .cross_axis(CrossAxisAlignment::Stretch)
-            .child(SizedBox::<S>(Some(LIST_WIDTH), None).child(list_column))
+            .child(SizedBox::<S>(Some(LIST_WIDTH), None).child(list))
             .child(rounded_fill(
                 SizedBox::<S>(Some(HAIRLINE), None),
                 colors.hairline,
@@ -207,7 +200,7 @@ pub(in super::super) fn two_pane<S: 'static>(
             .child(header)
             .flex(1, detail))
     } else {
-        any(list_column)
+        list
     };
     let foot = foot.filter(|_| footed).map(list_foot);
     page_tone(stack().child(body).children(foot), colors)
@@ -255,20 +248,7 @@ fn back_row<S: 'static>(back: impl Fn() + 'static, colors: &Palette) -> AnyView<
     )))
 }
 
-/// `settings`, over the section list.
-fn list_header<S: 'static>(colors: &Palette) -> AnyView<S> {
-    let theme = active_theme();
-    let title = text(LIST_TITLE).style(
-        inked(&theme.type_scale.title_large_emphasized, colors.fg).with_size(LIST_TITLE_SIZE),
-    );
-    any(SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(Align(
-        Alignment::new(-1.0, 0.0),
-        Padding(EdgeInsets::symmetric(ROW_PAD_X, 0.0), title),
-    )))
-}
-
-/// The detail header: the title and its subtitle on one baseline, inside the detail inset. It is
-/// [`HEADER_HEIGHT`] tall, which the workbench reserves for its cards.
+/// The detail header: the title and its subtitle on one baseline, inside the detail inset.
 pub(in super::super) fn header_row<S: 'static>(
     title: &str,
     subtitle: &str,

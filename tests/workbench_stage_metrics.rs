@@ -744,7 +744,7 @@ fn a_narrow_stage_still_hosts_the_monitor_stage_page() {
     let h = narrow_stage_at("/monitor");
     assert!(
         h.shown("60s") && h.shown("5m") && h.shown("pause"),
-        "the stage header, not the phone overview: {:?}",
+        "the page bar's controls, not the phone overview: {:?}",
         h.labels()
     );
     assert_eq!(
@@ -786,12 +786,12 @@ fn a_pages_area_is_the_stage_less_the_44_pt_page_bar() {
     grant_pro(&mut h);
     give_host_vitals();
     // The vertical centre of what tops each page once it starts at y = 44: the first region's
-    // title (14 pt tall, under the canvas margin and its own padding), and each in-page header
-    // (52 and 56 pt tall).
+    // title (14 pt tall, under the canvas margin and its own padding), the monitor's status row
+    // (32 pt tall) and the settings section list's first caption.
     let tops = [
         ("/sessions", "mock.example \u{b7} live", 44.0 + 48.0 + 7.0),
-        ("/monitor", "pause", 44.0 + 26.0),
-        ("/settings/app", "settings", 44.0 + 28.0),
+        ("/monitor", "live \u{b7}", 44.0 + 16.0),
+        ("/settings/app", "app", 44.0 + 10.0 + 18.0),
     ];
     for (route, mark, expected) in tops {
         app_nav().switch_leaf(route);
@@ -812,6 +812,12 @@ fn a_pages_area_is_the_stage_less_the_44_pt_page_bar() {
         };
         let toggle = bounds("Hide sidebar");
         assert_eq!((toggle.y0, toggle.y1), (0.0, 44.0), "{route}: the bar");
+        for gone in ["monitor", "settings"] {
+            let read = nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(gone) || node.value() == Some(gone));
+            assert!(!read, "{route}: no {gone:?} header");
+        }
         let top = bounds(mark);
         let centre = (top.y0 + top.y1) / 2.0;
         assert!(

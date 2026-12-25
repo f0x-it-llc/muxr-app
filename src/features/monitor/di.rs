@@ -15,7 +15,9 @@ use crate::features::monitor::presentation::controllers::{
     MonitorController, MonitorEnv, ProcessesController, Scheduler, default_process_query,
 };
 pub use crate::features::monitor::presentation::format::{LoadTone, load_tone, whole_percent};
-pub use crate::features::monitor::presentation::widgets::HEADER_HEIGHT as STAGE_HEADER_HEIGHT;
+pub use crate::features::monitor::presentation::pages::{
+    monitor_bar_controls, monitor_bar_summary,
+};
 use crate::features::monitor::presentation::widgets::OVERVIEW_ROWS;
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;

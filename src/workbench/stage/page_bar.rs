@@ -1,5 +1,5 @@
 //! The 44 px bar over a page on the stage (Overview, Monitor, Settings): the sidebar toggle, Back
-//! to the terminal, the page's title and, on Overview, its summary and controls.
+//! to the terminal, the page's title and, on Overview and Monitor, its summary and controls.
 
 use std::rc::Rc;
 
@@ -11,6 +11,7 @@ use frust::{
 
 use crate::AppState;
 use crate::connection::host_of;
+use crate::features::monitor::di::{monitor_bar_controls, monitor_bar_summary};
 use crate::features::servers::di::expect_servers_controller;
 use crate::routes::{SETTINGS_ROUTE, TOKENS_ROUTE};
 use crate::ui::palette::{active_theme, inked};
@@ -52,6 +53,13 @@ pub fn page_bar(env: &StageEnv<'_>, page: StageMode) -> AnyView<AppState> {
         StageMode::Map if env.mapped => {
             let (summary, controls) = page_controls(&env.source.sessions());
             (Some(summary), Some(controls))
+        }
+        StageMode::Monitor => {
+            let server = server_name(env).unwrap_or_default();
+            (
+                Some(monitor_bar_summary(&server)),
+                monitor_bar_controls::<AppState>(),
+            )
         }
         _ => (None, None),
     };
