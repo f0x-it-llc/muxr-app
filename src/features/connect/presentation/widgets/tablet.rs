@@ -1,17 +1,13 @@
-//! The Tablet arrangement. The QR action always sits beside the CTA; the info mark mounts
-//! only on the collapsed band, since the full band carries its paragraph inline.
+//! The Tablet arrangement. The footer offers the orientation dialog only on the collapsed band,
+//! since the full band carries its paragraph inline.
 
 use frust::{
     AnyView, CrossAxisAlignment, EdgeInsets, Padding, SizedBox, Stack, Theme, View, WindowMetrics,
     any, colored_box, container, row, safe_area, scroll_view, use_context,
 };
 
-use super::cta::Prominence;
-use super::getting_started::info_affordance;
 use super::layout::{clamp, gapped};
-use super::qr_affordance::splash_qr_button;
 use super::{Live, tablet_form_pieces, tablet_panel_pieces};
-use crate::AppState;
 use crate::features::connect::domain::entities::SavedServer;
 use crate::ui::backdrop::page_backdrop;
 use crate::ui::paint::HAIRLINE;
@@ -29,38 +25,35 @@ enum Column {
 
 /// Stagger order: the splash drops them in this order and [`tablet_splash_layout`]
 /// un-interleaves by the same table. Each column's entries keep its own top-to-bottom order,
-/// which makes the two functions inverses; the ninth piece reuses the last slot.
-const FULL_STAGGER: [Column; 9] = [
+/// which makes the two functions inverses; the pieces past the delay table reuse its last slot.
+const FULL_STAGGER: [Column; 12] = [
     Column::Panel, // brand row
     Column::Form,  // heading
     Column::Panel, // headline
-    Column::Form,  // server URL
+    Column::Form,  // QR button
     Column::Panel, // getting-started card
+    Column::Form,  // server URL
     Column::Form,  // login token
-    Column::Form,  // remember row
-    Column::Form,  // action row
+    Column::Form,  // remember
+    Column::Form,  // certificate row
+    Column::Form,  // primary button
+    Column::Form,  // footer
     Column::Panel, // saved list
 ];
 
-pub fn tablet_screen<S: 'static, Q: View<S>>(
+pub fn tablet_screen<S: 'static>(
     theme: &Theme,
     live: &Live,
     saved: &[SavedServer],
     full: bool,
-    qr: Q,
-    overlays: &frust::NavigatorController<AppState>,
-) -> impl View<S> + use<S, Q> {
+) -> impl View<S> + use<S> {
     let folded = (!full).then_some(saved);
-    let form = tablet_form_pieces(theme, Some(live), Prominence::for_saved(saved), folded, qr);
+    let form = tablet_form_pieces(theme, Some(live), folded);
     let panel = full.then(|| tablet_panel_pieces(theme, Some(live), saved));
-    let mut layers = vec![
+    Stack(vec![
         any(page_backdrop::<S>()),
         any(tablet_layout(theme, panel, form)),
-    ];
-    if !full {
-        layers.push(any(info_affordance(overlays)));
-    }
-    Stack(layers)
+    ])
 }
 
 pub fn tablet_splash_pieces<S: 'static>(
@@ -68,13 +61,11 @@ pub fn tablet_splash_pieces<S: 'static>(
     saved: &[SavedServer],
     full: bool,
 ) -> Vec<AnyView<S>> {
-    let qr = splash_qr_button();
     if !full {
-        return tablet_form_pieces(theme, None, Prominence::for_saved(saved), Some(saved), qr);
+        return tablet_form_pieces(theme, None, Some(saved));
     }
     let mut panel = tablet_panel_pieces(theme, None, saved).into_iter();
-    let mut form =
-        tablet_form_pieces(theme, None, Prominence::for_saved(saved), None, qr).into_iter();
+    let mut form = tablet_form_pieces(theme, None, None).into_iter();
     let pieces: Vec<AnyView<S>> = FULL_STAGGER
         .iter()
         .map(|column| match column {
@@ -150,6 +141,7 @@ fn tablet_layout<S: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AppState;
     use crate::ui::splash::spec;
 
     fn column_count(column: Column) -> usize {
@@ -165,14 +157,7 @@ mod tests {
         );
         assert_eq!(
             column_count(Column::Form),
-            tablet_form_pieces::<AppState>(
-                &theme,
-                None,
-                Prominence::Primary,
-                None,
-                splash_qr_button()
-            )
-            .len()
+            tablet_form_pieces::<AppState>(&theme, None, None).len()
         );
         assert_eq!(
             tablet_splash_pieces::<AppState>(&theme, &[], true).len(),
@@ -183,14 +168,7 @@ mod tests {
     #[test]
     fn the_collapsed_band_assembles_the_form_with_the_list_folded_under_it() {
         let theme = frust_glyph::baseline();
-        let form = tablet_form_pieces::<AppState>(
-            &theme,
-            None,
-            Prominence::Primary,
-            None,
-            splash_qr_button(),
-        )
-        .len();
+        let form = tablet_form_pieces::<AppState>(&theme, None, None).len();
         assert_eq!(
             tablet_splash_pieces::<AppState>(&theme, &[], false).len(),
             form + 1,
@@ -199,21 +177,8 @@ mod tests {
     }
 
     #[test]
-    fn the_action_row_takes_the_last_stagger_slot_and_the_list_shares_it() {
-        let last_form = FULL_STAGGER
-            .iter()
-            .rposition(|c| *c == Column::Form)
-            .expect("the form has pieces");
-        assert_eq!(
-            last_form,
-            spec::PIECE_DELAYS_MS.len() - 1,
-            "the CTA lands in the final slot, like the phone's"
-        );
-        assert_eq!(
-            FULL_STAGGER.len(),
-            spec::PIECE_DELAYS_MS.len() + 1,
-            "one piece past the table reuses its last slot"
-        );
+    fn the_saved_list_closes_the_stagger_past_the_delay_table() {
+        assert!(FULL_STAGGER.len() > spec::PIECE_DELAYS_MS.len());
         assert_eq!(FULL_STAGGER[FULL_STAGGER.len() - 1], Column::Panel);
     }
 }

@@ -14,18 +14,19 @@ use frust::{
 };
 
 use super::controller::{ConnectController, ConnectMode, unlock_screen_at_launch};
+use super::widgets::connecting::connecting_screen;
 use super::widgets::credential_dialogs::{
     confirm_credential_reset, credential_offer_prompt, handle_saved_row_delete,
 };
-use super::widgets::cta::{Prominence, connect_button};
+use super::widgets::cta::connect_button;
 use super::widgets::fields::{server_url_field, token_field};
-use super::widgets::getting_started::{app_settings_affordance, info_affordance};
+use super::widgets::getting_started::open_getting_started;
 use super::widgets::layout::clamped_layout;
 pub use super::widgets::layout::connect_layout;
 use super::widgets::pro_gate::{gated_keyring_unlock, gated_saved_row_tap, server_limit_prompt};
-use super::widgets::qr_affordance::{qr_button, qr_scan_action, splash_qr_button};
+use super::widgets::qr_affordance::{qr_block, qr_scan_action};
 use super::widgets::tablet::{tablet_screen, tablet_splash_layout, tablet_splash_pieces};
-use super::widgets::trust::remember_row;
+use super::widgets::trust::{certificate_row, open_certificate_sheet, remember_row};
 use super::widgets::unlock::{
     UnlockActions, UnlockGate, UnlockStatus, unlock_layout, unlock_pieces, unlock_screen,
 };
@@ -46,7 +47,7 @@ use crate::features::pro::presentation::controller::ProController;
 use crate::features::pro::presentation::{UpgradeContext, show_upgrade_sheet};
 use crate::features::settings::di::expect_auth_tokens_repository;
 use crate::responsive::Responsive;
-use crate::routes::{ADD_SERVER_LOCATION, Nav, app_nav};
+use crate::routes::{ADD_SERVER_LOCATION, APP_SETTINGS_ROUTE, Nav, app_nav};
 use crate::ui::backdrop::page_backdrop;
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
@@ -98,13 +99,7 @@ pub fn splash_assembly<S: 'static>(
         let full = rule.is_full();
         let assemble_theme = theme.clone();
         return (
-            workbench_pieces(
-                theme,
-                &Wiring::default(),
-                saved,
-                ConnectMode::Home,
-                splash_qr_button(),
-            ),
+            workbench_pieces(theme, &Wiring::default(), saved, ConnectMode::Home),
             Box::new(move |pieces| workbench_layout(&assemble_theme, full, pieces)),
         );
     }
@@ -116,7 +111,7 @@ pub fn splash_assembly<S: 'static>(
             Box::new(move |pieces| tablet_splash_layout(&assemble_theme, full, pieces)),
         );
     }
-    (connect_pieces(theme, saved), Box::new(connect_layout::<S>))
+    (connect_pieces(theme), Box::new(connect_layout::<S>))
 }
 
 struct ConnectScreen {
@@ -324,6 +319,19 @@ impl Component for ConnectScreen {
                 &state.qr_permission_pending,
                 &state.pro,
             ),
+            on_certificate: {
+                let controller = Arc::clone(&state.controller);
+                let overlays = state.overlays.clone();
+                Rc::new(move || open_certificate_sheet(&overlays, &controller))
+            },
+            on_getting_started: {
+                let overlays = state.overlays.clone();
+                Rc::new(move || open_getting_started(&overlays))
+            },
+            on_app_settings: {
+                let nav = state.app_nav.clone();
+                Rc::new(move || nav.push(APP_SETTINGS_ROUTE))
+            },
         };
 
         // Ahead of the list read: it re-reads a list that moved behind this page.
@@ -331,11 +339,21 @@ impl Component for ConnectScreen {
         // The one tracked read of the list, so the splash can hand the builder its own snapshot.
         let saved = state.controller.saved.get();
         let workbench = workbench_connect_on(rule.is_tablet());
-        if mode == ConnectMode::Home
+        // Asked every build, so the gate's answer tracks the controller under the connecting screen.
+        let unlock = mode == ConnectMode::Home
             && state
                 .unlock_gate
-                .shows(&state.controller, &saved, connected)
-        {
+                .shows(&state.controller, &saved, connected);
+        if let Some(view) = state.controller.connecting_view() {
+            let controller = Arc::clone(&state.controller);
+            return Either::Left(connecting_screen(
+                &theme,
+                &view,
+                rule.wide_clamp || rule.is_tablet(),
+                Rc::new(move || controller.cancel()),
+            ));
+        }
+        if unlock {
             let status = UnlockStatus {
                 state: dock,
                 canceled: state.controller.unlock_canceled(),
@@ -350,74 +368,55 @@ impl Component for ConnectScreen {
                 on_token: state.unlock_gate.dismiss_action(),
                 on_reset: Rc::clone(&live.on_reset_credentials),
             };
-            return EitherOf4::D(unlock_screen(
+            return Either::Right(EitherOf4::D(unlock_screen(
                 &theme,
                 &saved,
                 rule.is_tablet(),
                 rule.wide_clamp,
                 &status,
                 &actions,
-            ));
+            )));
         }
         if mode == ConnectMode::Add && !workbench {
             let content = clamped_layout(
                 add_server_pieces(&theme, &live),
                 rule.wide_clamp || rule.is_tablet(),
             );
-            return EitherOf4::A(
+            return Either::Right(EitherOf4::A(
                 stack()
                     .child(page_backdrop::<ConnectState>())
                     .child(scroll_view(content)),
-            );
+            ));
         }
         if rule.is_tablet() {
-            let qr = qr_button(
-                &state.overlays,
-                &state.controller,
-                &state.qr_permission_pending,
-                &state.pro,
-            );
             if workbench {
                 let wiring = Wiring {
                     live: Some(&live),
                     nav: Some(&state.app_nav),
                     overlays: Some(&state.overlays),
                 };
-                return EitherOf4::B(Either::Left(workbench_screen(
+                return Either::Right(EitherOf4::B(Either::Left(workbench_screen(
                     &theme,
                     &wiring,
                     &saved,
                     mode,
                     rule.is_full(),
-                    qr,
-                )));
+                ))));
             }
-            // Collapsed, the tablet screen mounts the info mark itself, so the gear steps beside it.
-            return EitherOf4::B(Either::Right(
-                stack()
-                    .child(tablet_screen(
-                        &theme,
-                        &live,
-                        &saved,
-                        rule.is_full(),
-                        qr,
-                        &state.overlays,
-                    ))
-                    .child(app_settings_affordance(&state.app_nav, !rule.is_full())),
-            ));
+            return Either::Right(EitherOf4::B(Either::Right(tablet_screen(
+                &theme,
+                &live,
+                &saved,
+                rule.is_full(),
+            ))));
         }
-        let content = clamped_layout(
-            connect_pieces_with(&theme, Some(&live), &saved),
-            rule.wide_clamp,
-        );
+        let content = clamped_layout(connect_pieces_with(&theme, Some(&live)), rule.wide_clamp);
 
-        EitherOf4::C(
+        Either::Right(EitherOf4::C(
             stack()
                 .child(page_backdrop::<ConnectState>())
-                .child(scroll_view(content))
-                .child(info_affordance(&state.overlays))
-                .child(app_settings_affordance(&state.app_nav, true)),
-        )
+                .child(scroll_view(content)),
+        ))
     }
 }
 
@@ -427,15 +426,12 @@ fn add_server_pieces(theme: &Theme, live: &Live) -> Vec<AnyView<ConnectState>> /
     vec![
         any(add_server_bar(theme, &colors)),
         any(add_server_heading(theme, &colors)),
+        any(qr_block(theme, &colors, Some(live))),
         any(server_url_field(theme, &colors, Some(live))),
         any(token_field(theme, &colors, Some(live))),
-        any(remember_row(theme, &colors, Some(live))),
-        any(connect_button(
-            theme,
-            &colors,
-            Some(live),
-            Prominence::Primary,
-        )),
+        any(remember_row(&colors, Some(live))),
+        any(certificate_row(&colors, Some(live))),
+        any(connect_button(theme, &colors, Some(live))),
     ]
 }
 

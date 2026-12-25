@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use clean_signals::{ControllerCore, Failure, RunOptions};
-use frust::{Get, GetUntracked, RwSignal, Set, With, spawn_local};
+use frust::{Get, GetUntracked, RwSignal, Set, With, WithUntracked, spawn_local};
 use frust_secure_storage::{CanAuthenticate, SecureStorage};
 use zeroize::Zeroizing;
 
@@ -157,6 +157,36 @@ const TOKEN_NAME_PREFIX: &str = "muxr-mobile";
 
 const TOKEN_LABEL_MAX: usize = 24;
 
+/// The screen's own dial. It speaks for the connection only while `generation` is the newest.
+#[derive(Clone)]
+struct Attempt {
+    generation: u64,
+    host: String,
+    endpoint: String,
+    verifies: bool,
+    /// The saved row an unlock or row tap dialed with its stored token.
+    recovered: Option<SavedServer>,
+}
+
+/// What the connecting screen shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connecting {
+    pub host: String,
+    /// Whether the trust mode checks a certificate at all.
+    pub verifies: bool,
+    /// `None` once every step is done.
+    pub step: Option<ConnectStep>,
+    pub cancellable: bool,
+}
+
+/// Where the screen's last attempt stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectFailure {
+    pub step: ConnectStep,
+    pub host: String,
+    pub endpoint: String,
+}
+
 pub struct ConnectController {
     core: ControllerCore<AppFailure>,
     repository: SavedServers,
@@ -188,6 +218,7 @@ pub struct ConnectController {
     unlock_canceled: RwSignal<bool>,
     pub resolving_offer: RwSignal<bool>,
     pub dock_failure: RwSignal<Option<DockFailure>>,
+    attempt: RwSignal<Option<Attempt>>,
 }
 
 impl ConnectController {
@@ -234,6 +265,7 @@ impl ConnectController {
             unlock_canceled: RwSignal::new(false),
             resolving_offer: RwSignal::new(false),
             dock_failure: RwSignal::new(None),
+            attempt: RwSignal::new(None),
         };
         controller.refresh_saved_if_moved();
         controller.reload_saved();
@@ -279,11 +311,98 @@ impl ConnectController {
         }
     }
 
-    fn dial(&self, target: ConnectTarget, on_done: impl FnOnce(Result<(), AppFailure>) + 'static) {
-        match self.mode {
-            ConnectMode::Home => self.connection.connect_with(target, on_done),
-            ConnectMode::Add => self.connection.switch_to(target, on_done),
+    /// A failure that names a step is shown inline, so only one without a step is toasted.
+    fn dial(
+        &self,
+        target: ConnectTarget,
+        recovered: Option<SavedServer>,
+        on_done: impl FnOnce(Result<(), AppFailure>) + 'static,
+    ) {
+        if self.connection.connecting.get_untracked() {
+            return;
         }
+        if self.mode == ConnectMode::Home && self.connection.connected.get_untracked() {
+            log::warn!("connect ignored: already connected");
+            return;
+        }
+        let mut attempt = Attempt {
+            generation: 0,
+            host: target.host.clone(),
+            endpoint: target_endpoint(&target),
+            verifies: target.trust_mode != TrustMode::NoVerification,
+            recovered,
+        };
+        let connection = Arc::clone(&self.connection);
+        self.connection.switch_to_quiet(target, move |outcome| {
+            if let Err(failure) = &outcome
+                && connection
+                    .failed_step
+                    .try_get_untracked()
+                    .flatten()
+                    .is_none()
+            {
+                app_toasts().raise(failure);
+            }
+            on_done(outcome);
+        });
+        attempt.generation = self.connection.dial_generation();
+        self.attempt.set(Some(attempt));
+    }
+
+    fn current_attempt(&self) -> Option<Attempt> {
+        self.attempt
+            .get()
+            .filter(|attempt| attempt.generation == self.connection.dial_generation())
+    }
+
+    /// `Some` from the dial until the connection it opened goes away, or it fails.
+    pub fn connecting_view(&self) -> Option<Connecting> {
+        let connecting = self.connection.connecting.get();
+        let connected = self.connection.connected.get();
+        let step = self.connection.connect_step.get();
+        let attempt = self.current_attempt()?;
+        (connecting || connected).then_some(Connecting {
+            host: attempt.host,
+            verifies: attempt.verifies,
+            step,
+            cancellable: connecting,
+        })
+    }
+
+    pub fn failure(&self) -> Option<ConnectFailure> {
+        let connecting = self.connection.connecting.get();
+        let step = self.connection.failed_step.get();
+        let attempt = self.current_attempt()?;
+        let step = step.filter(|_| !connecting)?;
+        Some(ConnectFailure {
+            step,
+            host: attempt.host,
+            endpoint: attempt.endpoint,
+        })
+    }
+
+    pub fn cancel(&self) {
+        let recovered = self.current_attempt().and_then(|attempt| attempt.recovered);
+        self.connection.disconnect();
+        if let Some(server) = recovered {
+            self.prefill(&server);
+        }
+    }
+
+    /// The saved row whose failed dial "Try again" repeats: only while the form still says what
+    /// that dial left in it.
+    fn retryable_saved(&self) -> Option<SavedServer> {
+        let failed = self.connection.failed_step.get_untracked().is_some();
+        let attempt = self
+            .attempt
+            .get_untracked()
+            .filter(|attempt| failed && attempt.generation == self.connection.dial_generation())?;
+        let server = attempt.recovered?;
+        let untouched = self.token.get_untracked().is_empty()
+            && self.url.get_untracked() == server.endpoint()
+            && self.trust_mode.get_untracked() == server.trust_mode
+            && self.pending_pairing.with_untracked(Option::is_none);
+        untouched.then_some(server)
     }
 
     /// Held weakly: the connection handle outlives every screen.
@@ -513,7 +632,7 @@ impl ConnectController {
         let scanned = payload.token.clone();
         let label = target.label.clone();
         let endpoint = upsert.endpoint();
-        self.dial(target, move |outcome| {
+        self.dial(target, None, move |outcome| {
             if outcome.is_ok() {
                 upsert.run();
                 token.set(Zeroizing::new(String::new()));
@@ -573,6 +692,14 @@ impl ConnectController {
         if self.busy_untracked() {
             return;
         }
+        if let Some(server) = self.retryable_saved()
+            && let Some(token) = self.keyring.token_for(&server.endpoint())
+        {
+            if !self.blocked(&server.endpoint(), ConnectRetry::Manual, &gate_prompt) {
+                self.connect_recovered(&server, token, nav);
+            }
+            return;
+        }
         match self.validated_target() {
             Ok(target) => {
                 if self.blocked(
@@ -589,7 +716,7 @@ impl ConnectController {
                 let resolving = self.resolving_offer;
                 let replacing = self.stores_credential_for(&target.host, target.port);
                 let upsert = self.login_upsert(&target);
-                self.dial(target, move |outcome| {
+                self.dial(target, None, move |outcome| {
                     if outcome.is_err() {
                         return;
                     }
@@ -828,10 +955,15 @@ impl ConnectController {
         let target = saved_target(server, token);
         let upsert = self.login_upsert(&target);
         let landing = self.landing(nav);
-        self.dial(target, move |outcome| {
+        let failed = server.clone();
+        let (url, trust_mode) = (self.url, self.trust_mode);
+        self.dial(target, Some(server.clone()), move |outcome| {
             if outcome.is_ok() {
                 upsert.run();
                 landing.land();
+            } else {
+                url.set(failed.endpoint());
+                trust_mode.set(failed.trust_mode);
             }
         });
     }

@@ -239,7 +239,6 @@ pub(super) struct PressTarget<S: 'static, V> {
     child: V,
     role: Role,
     label: String,
-    selected: Option<bool>,
     radius: f64,
     wash: Color,
     on_press: Option<PressHandler<S>>,
@@ -256,7 +255,6 @@ pub(super) fn press_target<S: 'static, V: View<S>>(
         child,
         role: Role::Button,
         label,
-        selected: None,
         radius,
         wash,
         on_press,
@@ -269,18 +267,12 @@ impl<S: 'static, V> PressTarget<S, V> {
         self.role = role;
         self
     }
-
-    pub(super) fn selected(mut self, selected: bool) -> Self {
-        self.selected = Some(selected);
-        self
-    }
 }
 
 pub(super) struct PressTargetWidget {
     child: ChildPod,
     role: Role,
     label: String,
-    selected: Option<bool>,
     radius: f64,
     wash: Color,
     pressed: bool,
@@ -296,7 +288,6 @@ impl<S: 'static, V: View<S>> View<S> for PressTarget<S, V> {
             child: build_child(&self.child, ctx),
             role: self.role,
             label: self.label.clone(),
-            selected: self.selected,
             radius: self.radius,
             wash: self.wash,
             pressed: false,
@@ -319,14 +310,13 @@ impl<S: 'static, V: View<S>> View<S> for PressTarget<S, V> {
         }
         let mut flags = rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
         let enabled_changed = prev.on_press.is_some() != self.on_press.is_some();
-        let semantics_changed = prev.role != self.role || prev.selected != self.selected;
+        let semantics_changed = prev.role != self.role;
         if prev.label != self.label
             || prev.wash != self.wash
             || enabled_changed
             || semantics_changed
         {
             element.role = self.role;
-            element.selected = self.selected;
             element.label = self.label.clone();
             element.wash = self.wash;
             element.radius = self.radius;
@@ -398,9 +388,6 @@ impl Widget for PressTargetWidget {
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         ctx.push_node(self.role, |node| {
             node.set_label(self.label.as_str());
-            if let Some(selected) = self.selected {
-                node.set_selected(selected);
-            }
             if self.on_press.is_some() {
                 node.add_action(Action::Click);
             } else if !matches!(self.role, Role::Label | Role::ListItem) {

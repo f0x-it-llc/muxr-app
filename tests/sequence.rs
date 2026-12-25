@@ -17,9 +17,9 @@ use peniko::Color;
 
 use muxr::connection::expect_connection_controller;
 use muxr::features::connect::di::expect_saved_servers;
-use muxr::features::connect::domain::entities::SavedServer;
 use muxr::features::connect::presentation::controller::set_biometrics_available_for_tests;
 use muxr::features::connect::presentation::pages::{connect_layout, connect_page, splash_assembly};
+use muxr::features::connect::presentation::widgets::badge::SUBTITLE;
 use muxr::features::connect::presentation::widgets::connect_pieces;
 use muxr::features::connect::presentation::widgets::getting_started::GETTING_STARTED_BODY;
 use muxr::features::connect::presentation::widgets::saved::splash_saved_servers;
@@ -43,9 +43,8 @@ const FRAME_NS: u64 = 16_666_667;
 /// One 120Hz frame — the cadence the clock-driven timeline must land identically on.
 const FRAME_NS_120: u64 = 8_333_333;
 const REDUCED_HOLD_MS: f64 = 200.0;
-const HEADING_DELAY_MS: f64 = 260.0;
+const HEADING_DELAY_MS: f64 = 0.0;
 const RESTING_SHADOWS: usize = 0;
-const SEEDED_ROWS: usize = 3;
 const RAIN_FREE_CEILING: usize = 44;
 const BURST_COUNT: usize = 14;
 const FULL_TABLET: Size = Size::new(1024.0, 720.0);
@@ -249,17 +248,15 @@ fn decoded_icon() -> IconArt {
 fn mount_sequence_on(
     clock: &[u64],
     reduce_motion: bool,
-    saved: Option<Vec<SavedServer>>,
 ) -> (Vec<(Recorder, bool)>, RwSignal<bool>) {
     let mut state = MuxrApp.init();
-    let saved = saved.unwrap_or_else(splash_saved_servers);
     let art = decoded_icon();
     let done = RwSignal::new(false);
     let mut logic = move |_: &mut AppState| -> AnyView<AppState> {
         AnyView::new(splash_sequence(
             art.clone(),
             7,
-            connect_pieces(&frust_glyph::baseline(), &saved),
+            connect_pieces(&frust_glyph::baseline()),
             connect_layout,
             done,
         ))
@@ -272,13 +269,12 @@ fn mount_sequence_at(
     cadence_ns: u64,
     reduce_motion: bool,
     frames: usize,
-    saved: Option<Vec<SavedServer>>,
 ) -> (Vec<(Recorder, bool)>, RwSignal<bool>) {
-    mount_sequence_on(&steady_clock(cadence_ns, frames), reduce_motion, saved)
+    mount_sequence_on(&steady_clock(cadence_ns, frames), reduce_motion)
 }
 
 fn mount_sequence(reduce_motion: bool, frames: usize) -> (Vec<(Recorder, bool)>, RwSignal<bool>) {
-    mount_sequence_at(FRAME_NS, reduce_motion, frames, None)
+    mount_sequence_at(FRAME_NS, reduce_motion, frames)
 }
 
 #[test]
@@ -298,19 +294,16 @@ fn the_sequence_walks_icon_then_burst_and_assembly_off_one_clock() {
     );
 
     let burst_beat = &frames[frame_at(dissolve_cue_ms() + 100.0)].0;
+    let subtitle = glyph_ids(SUBTITLE, &frust_glyph::baseline().type_scale.body_small);
     assert_eq!(
         (burst_glyphs(burst_beat), burst_beat.glyph_ids.len()),
-        (BURST_COUNT, BURST_COUNT),
-        "the dissolve must paint {BURST_COUNT} burst particles and no other text: {} of {} \
-         glyphs came from the particle alphabet",
+        (BURST_COUNT, BURST_COUNT + heading.len() + subtitle.len()),
+        "the dissolve must paint {BURST_COUNT} burst particles and no text but the heading \
+         piece, which leads the stagger: {} of {} glyphs came from the particle alphabet",
         burst_glyphs(burst_beat),
         burst_beat.glyph_ids.len()
     );
-    assert_eq!(
-        occurrences(&burst_beat.glyph_ids, &heading),
-        0,
-        "the heading has not reached its stagger yet"
-    );
+    assert_eq!(occurrences(&burst_beat.glyph_ids, &heading), 1);
 
     for (index, (scene, _)) in frames.iter().enumerate() {
         assert!(
@@ -322,17 +315,17 @@ fn the_sequence_walks_icon_then_burst_and_assembly_off_one_clock() {
         );
     }
 
-    let before_heading = &frames[frame_at(assembly_start_ms() + HEADING_DELAY_MS - 60.0)].0;
+    let before_heading = &frames[frame_at(assembly_start_ms() - 60.0)].0;
     assert_eq!(
         occurrences(&before_heading.glyph_ids, &heading),
         0,
-        "the heading waits for its own 260ms stagger"
+        "the heading waits for the assembly's cue"
     );
     let after_heading = &frames[frame_at(assembly_start_ms() + HEADING_DELAY_MS + 60.0)].0;
     assert_eq!(
         occurrences(&after_heading.glyph_ids, &heading),
         1,
-        "and then drops in"
+        "and drops in first"
     );
     assert!(
         after_heading.shadows > 0,
@@ -422,25 +415,20 @@ fn a_tablet_window_assembles_the_tablet_screen_rather_than_the_phone_column() {
 }
 
 #[test]
-fn a_store_with_no_saved_servers_assembles_no_saved_card_at_all() {
+fn the_phone_assembly_paints_no_saved_rows_whatever_the_store_holds() {
     let _g = serial();
     let _ambient = setup();
-
     let end = frame_at(sequence_end_ms() + 200.0);
-    let (empty, _) = mount_sequence_at(FRAME_NS, false, end, Some(Vec::new()));
-    let (last, _) = empty.last().expect("frames were painted");
+    let (frames, _) = mount_sequence_at(FRAME_NS, false, end);
+    assert!(
+        !splash_saved_servers().is_empty(),
+        "the store is seeded, so an assembled row would show"
+    );
+    let (last, _) = frames.last().expect("frames were painted");
     assert_eq!(
         saved_rows_painted(last),
         0,
-        "no saved servers must assemble no saved rows"
-    );
-
-    let (seeded, _) = mount_sequence_at(FRAME_NS, false, end, None);
-    let (last_seeded, _) = seeded.last().expect("frames were painted");
-    assert_eq!(
-        saved_rows_painted(last_seeded),
-        SEEDED_ROWS,
-        "the seeded store's rows still assemble, one per rig"
+        "the saved list belongs to the unlock screen and the server sheet"
     );
 }
 
@@ -473,7 +461,7 @@ fn a_frame_gap_straddling_the_gate_delays_the_unmount_rather_than_cutting_it_sho
         assembly_start_ms(),
         frame_at(sequence_end_ms() + gap_ms + 200.0),
     );
-    let (frames, done) = mount_sequence_on(&clock, false, None);
+    let (frames, done) = mount_sequence_on(&clock, false);
     let at = |frame: usize| clock[frame] as f64 / 1_000_000.0;
     assert!(done.get(), "the janked run still cues its own unmount");
 
@@ -528,7 +516,6 @@ fn observed_beats(cadence_ns: u64) -> Beats {
         cadence_ns,
         false,
         frame_at_cadence(sequence_end_ms() + 200.0, cadence_ns),
-        None,
     );
 
     let dissolve_cue = first_frame(&frames, "the dissolve cue", |(scene, _)| {
@@ -960,10 +947,25 @@ fn the_splash_lands_on_the_form_when_there_is_nothing_to_unlock() {
     let mut state = MuxrApp.init();
     set_biometrics_available_for_tests(Some(true));
 
-    let [splash, route] = handoff_boxes(&mut state, HANDOFF_SIZES[0].0);
-    for name in ["Connect to server", "\u{2192} connect", "SERVER URL"] {
-        assert_lands(&splash, &route, name);
+    for (size, workbench) in HANDOFF_SIZES {
+        support::set_workbench(workbench);
+        let [splash, route] = handoff_boxes(&mut state, size);
+        let connect = if workbench {
+            "Connect \u{2192}"
+        } else {
+            "\u{2192} connect"
+        };
+        for name in [
+            "Connect to server",
+            "Pair by QR code",
+            "or type it in",
+            "SERVER URL",
+            "Certificate: Public domain (CA)",
+            connect,
+        ] {
+            assert_lands(&splash, &route, name);
+        }
+        assert!(!splash.iter().any(|(name, _)| name == "Welcome back"));
     }
-    assert!(!splash.iter().any(|(name, _)| name == "Welcome back"));
     set_biometrics_available_for_tests(Some(false));
 }

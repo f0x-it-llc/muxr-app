@@ -1,4 +1,4 @@
-//! Piece 8, `.saved`: the saved-server list closed by the unlock dock. A row tap does
+//! The tablet and workbench saved-server lists, each closed by the unlock dock. A row tap does
 //! nothing unless the device has no biometric gate; then each row keeps its own tap-to-unlock.
 
 use std::rc::Rc;
@@ -16,7 +16,7 @@ use super::super::controller::DockState;
 use super::keyring_dock::{DockActions, DockLook, keyring_dock, mono, press_target, reset_link};
 use super::pairing::READ_ONLY_CHIP;
 use super::pro_gate::row_is_locked;
-use super::{Live, backed, block_column, centered_row, h_gap, v_gap};
+use super::{Live, block_column, centered_row, h_gap, v_gap};
 use crate::connection::TrustMode;
 use crate::features::connect::di::{expect_keyring, saved_servers};
 use crate::features::connect::domain::entities::{SavedServer, epoch_millis};
@@ -25,7 +25,6 @@ use crate::ui::palette::{Palette, inked};
 use crate::ui::spacing;
 use crate::ui::topbar::icon_button;
 
-const SAVED_ROW_PAD_Y: f64 = 11.0;
 const RULE_HEIGHT: f64 = 1.0;
 const DELETE_TARGET: f64 = 44.0;
 /// Smaller than the icon's 24px design box: quiet chrome, not a second action button.
@@ -33,31 +32,7 @@ const DELETE_MARK: f64 = 18.0;
 
 pub const NO_SAVED_SERVERS: &str = "no saved servers";
 pub const PRO_TAG: &str = "pro";
-const LOCK_MARK: f64 = 12.0;
 const AVATAR: f64 = 26.0;
-
-pub fn saved_address<S: 'static>(
-    theme: &Theme,
-    colors: &Palette,
-    servers: &[SavedServer],
-    live: Option<&Live>,
-) -> impl View<S> + use<S> {
-    // One clock read for the whole list — every row's recency measured against it.
-    let now = epoch_millis();
-    let mut children = vec![
-        any(saved_header::<S>(theme, colors)),
-        any(v_gap::<S>(spacing::MICRO)),
-    ];
-    for (index, server) in servers.iter().enumerate() {
-        children.push(any(saved_row(
-            theme, colors, server, servers, index, now, live,
-        )));
-    }
-    if !servers.is_empty() {
-        children.push(any(dock(theme, colors, servers, live, DockLook::Phone)));
-    }
-    backed(block_column::<S, _>(children), colors)
-}
 
 fn dock<S: 'static>(
     theme: &Theme,
@@ -114,52 +89,6 @@ fn tappable<S: 'static, V: View<S>>(
             Either::Right(GestureDetector(body).on_tap(move |_state: &mut S| on_tap(index)))
         }
     }
-}
-
-/// The delete target sits beside the row's tap recognizer, not inside it: that recognizer
-/// captures on `Down` and would fire on its own `Up` regardless.
-fn saved_row<S: 'static>(
-    theme: &Theme,
-    colors: &Palette,
-    server: &SavedServer,
-    servers: &[SavedServer],
-    index: usize,
-    now_ms: i64,
-    live: Option<&Live>,
-) -> impl View<S> + use<S> {
-    let meta = format!(
-        "{} · {}",
-        trust_meta_label(server.trust_mode),
-        server.last_used_label(now_ms),
-    );
-    let mut items = vec![
-        inflexible(icon(icons::LOCK).size(LOCK_MARK).color(colors.fg_dim)),
-        inflexible(h_gap::<S>(spacing::MD)),
-        flexible(
-            1,
-            block_column::<S, _>((
-                text(server.endpoint()).style(inked(&theme.type_scale.body_small, colors.fg)),
-                v_gap::<S>(spacing::MICRO),
-                text(meta).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
-            )),
-        ),
-    ];
-    items.extend(chips::<S>(server, locked(server, servers, live)));
-    let body = Padding(
-        EdgeInsets::symmetric(0.0, SAVED_ROW_PAD_Y),
-        centered_row::<S>(items),
-    );
-    centered_row::<S>(vec![
-        flexible(1, tappable(body, live, index)),
-        inflexible(h_gap::<S>(spacing::MD)),
-        inflexible(delete_affordance(
-            colors,
-            server,
-            index,
-            live,
-            DeleteSize::LIST,
-        )),
-    ])
 }
 
 /// The splash has no entitlement to judge by, so it paints none.
