@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use frust::authoring::text::TextOverflow;
 use frust::{
-    AnyView, Axis, Color, CrossAxisAlignment, EdgeInsets, FlexView, GestureDetector, Padding,
-    SizedBox, View, any, column, container, divider, flexible, inflexible, row, scroll_view,
-    semantics, text, text_input,
+    AnyView, Axis, ButtonStyle, Color, CrossAxisAlignment, EdgeInsets, FlexView, GestureDetector,
+    Padding, SizedBox, View, any, button, column, container, divider, flexible, inflexible, row,
+    scroll_view, semantics, text, text_input,
 };
 use frust_charts::Tone;
 use frust_glyph::{
@@ -27,7 +27,7 @@ use super::process_row::{
     CPU_COLUMN, CPU_HEADING, MEM_COLUMN, MEM_HEADING, PROCESS_HEADING, cpu_cell, heading,
     memory_cell, name_cell, process_memory, right,
 };
-use super::process_sheet::{Face, SIGNALS, face_button, signal_button};
+use super::process_sheet::{SIGNALS, signal_button};
 use super::processes::{
     DESCENDING, FILTER_PLACEHOLDER, NO_MATCHES, ProcessList, ProcessTaps, listed_rows, row_label,
     sort_marker,
@@ -261,22 +261,14 @@ fn action_bar<S: 'static>(
         .gap(spacing::MICRO)
         .cross_axis(CrossAxisAlignment::Stretch);
     let (on_details, opened) = (Rc::clone(&taps.on_details), process.clone());
-    let details = face_button::<S>(
-        DETAILS,
-        Face {
-            ink: colors.fg,
-            disabled: false,
-            height: None,
-        },
-        move |_: &mut S| on_details(&opened),
-        colors,
-    );
-    let mut bar = row().flex(1, names).child(details);
+    let mut bar = row()
+        .flex(1, names)
+        .child(button(DETAILS, move |_: &mut S| on_details(&opened)).style(ButtonStyle::Secondary));
     if !data.read_only {
         let (on_signal, target) = (Rc::clone(&taps.on_signal), process.clone());
         let send: Rc<dyn Fn(ProcessSignal)> = Rc::new(move |signal| on_signal(signal, &target));
         for signal in SIGNALS {
-            bar = bar.child(signal_button(signal, data.busy, None, &send, colors));
+            bar = bar.child(signal_button(signal, data.busy, &send));
         }
     }
     container(Padding(

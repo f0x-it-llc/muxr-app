@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use frust::authoring::text::TextOverflow;
 use frust::{
-    Align, Alignment, AnyView, Color, ConstrainedBox, CrossAxisAlignment, EdgeInsets,
-    GestureDetector, Padding, SizedBox, View, any, column, container, icon, icons, row, semantics,
-    text,
+    Alignment, AnyView, ButtonStyle, ButtonView, Color, ConstrainedBox, CrossAxisAlignment,
+    EdgeInsets, GestureDetector, Padding, SizedBox, View, any, button, column, container, icon,
+    icons, row, semantics, text,
 };
 use frust_charts::{PlotStyle, Series, SeriesStyle, Tone, YDomain, time_series};
 use frust_glyph::{BadgeVariant, badge};
@@ -48,9 +48,6 @@ const NAME_WIDTH: f64 = 220.0;
 const KEY_WIDTH: f64 = 86.0;
 const BUTTON_HEIGHT: f64 = 48.0;
 const LIST_HEIGHT: f64 = 44.0;
-const BUTTON_RADIUS: f64 = 9.0;
-const BUTTON_PAD_X: f64 = spacing::MD;
-const BUTTON_PAD_Y: f64 = 7.0;
 const LINK_CHEVRON: f64 = 14.0;
 const SEPARATOR: &str = " \u{b7} ";
 
@@ -341,78 +338,36 @@ fn cpu_chart<S: 'static>(data: &ProcessSheet<'_>, colors: &Palette) -> impl View
         .cross_axis(CrossAxisAlignment::Stretch)
 }
 
-/// How a [`face_button`] is drawn.
-pub(super) struct Face {
-    pub ink: Color,
-    pub disabled: bool,
-    /// The height of a button that fills its flex share; `None` hugs the label.
-    pub height: Option<f64>,
-}
-
-/// A secondary button drawn here because `frust::button` paints its label in the system family and
-/// takes no label style or ink.
-pub(super) fn face_button<S: 'static>(
-    label: &str,
-    face: Face,
-    on_tap: impl Fn(&mut S) + 'static,
-    colors: &Palette,
-) -> AnyView<S> {
-    let ink = if face.disabled {
-        colors.fg_faintest
-    } else {
-        face.ink
-    };
-    let words = text(label.to_string()).style(inked(&active_theme().type_scale.label_large, ink));
-    let content: AnyView<S> = match face.height {
-        Some(_) => any(Align(Alignment::CENTER, words)),
-        None => any(Padding(
-            EdgeInsets::symmetric(BUTTON_PAD_X, BUTTON_PAD_Y),
-            words,
-        )),
-    };
-    let boxed = container(content)
-        .fill(colors.raised)
-        .border(colors.outline, HAIRLINE)
-        .radius(BUTTON_RADIUS);
-    let disabled = face.disabled;
-    let target = GestureDetector(SizedBox::<S>(None, face.height).child(boxed)).on_tap(
-        move |state: &mut S| {
-            if !disabled {
-                on_tap(state);
-            }
-        },
-    );
-    any(semantics(target)
-        .label(label.to_string())
-        .button()
-        .merged(true)
-        .disabled(disabled))
-}
-
-/// One signal's button, `Kill` in the error colour; `height` as in [`Face::height`].
+/// One signal's button, `Kill` in the danger look.
 pub(super) fn signal_button<S: 'static>(
     signal: ProcessSignal,
     disabled: bool,
-    height: Option<f64>,
     on_signal: &Rc<dyn Fn(ProcessSignal)>,
-    colors: &Palette,
-) -> AnyView<S> {
+) -> ButtonView<S> {
     let on_signal = Rc::clone(on_signal);
-    let ink = if signal == ProcessSignal::Kill {
-        colors.error
+    let style = if signal == ProcessSignal::Kill {
+        ButtonStyle::Danger
     } else {
-        colors.fg
+        ButtonStyle::Secondary
     };
-    face_button(
-        signal_label(signal),
-        Face {
-            ink,
-            disabled,
-            height,
-        },
-        move |_: &mut S| on_signal(signal),
-        colors,
-    )
+    button(signal_label(signal), move |_: &mut S| {
+        if !disabled {
+            on_signal(signal);
+        }
+    })
+    .style(style)
+    .disabled(disabled)
+}
+
+/// A signal's button filling its share of the row at `height`.
+fn tall_signal_button<S: 'static>(
+    signal: ProcessSignal,
+    disabled: bool,
+    height: f64,
+    on_signal: &Rc<dyn Fn(ProcessSignal)>,
+) -> impl View<S> + use<S> {
+    SizedBox::<S>(None, Some(height))
+        .child(signal_button(signal, disabled, on_signal).label_alignment(Alignment::CENTER))
 }
 
 /// What the signal controls show.
@@ -434,15 +389,8 @@ pub(super) fn signal_controls<S: 'static>(
     if data.read_only {
         return any(small::<S>(READ_ONLY_NOTE, colors.cyan));
     }
-    let [term, kill] = SIGNALS.map(|signal| {
-        signal_button::<S>(
-            signal,
-            data.disabled,
-            Some(BUTTON_HEIGHT),
-            on_signal,
-            colors,
-        )
-    });
+    let [term, kill] = SIGNALS
+        .map(|signal| tall_signal_button::<S>(signal, data.disabled, BUTTON_HEIGHT, on_signal));
     let pair = row()
         .flex(1, term)
         .flex(1, kill)
@@ -454,8 +402,7 @@ pub(super) fn signal_controls<S: 'static>(
         .cross_axis(CrossAxisAlignment::Stretch);
     if data.others {
         for signal in other_signals(data.extended) {
-            let button =
-                signal_button::<S>(signal, data.disabled, Some(LIST_HEIGHT), on_signal, colors);
+            let button = tall_signal_button::<S>(signal, data.disabled, LIST_HEIGHT, on_signal);
             block = block.child(row().flex(1, button));
         }
     } else {

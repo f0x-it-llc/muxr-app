@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use frust::authoring::text::TextOverflow;
 use frust::{
-    Align, Alignment, Axis, CrossAxisAlignment, EdgeInsets, FlexView, Padding, SizedBox, View, any,
-    flexible, inflexible, row, text,
+    Align, Alignment, Axis, ButtonStyle, CrossAxisAlignment, EdgeInsets, FlexView, Padding,
+    SizedBox, View, any, button, flexible, inflexible, row, text,
 };
 use frust_glyph::{glyph_search_field, segmented_control};
 
@@ -20,7 +20,6 @@ use crate::ui::spacing;
 
 use super::card::{CardHead, monitor_card};
 use super::overview::{PROCESSES_TITLE, processes_meta};
-use super::process_sheet::{Face, face_button};
 use super::process_table::{StageTable, StageTableTaps, stage_table};
 use super::processes::FILTER_PLACEHOLDER;
 
@@ -96,14 +95,12 @@ pub fn stage_status<S: 'static>(
         .gap(spacing::LG)
         .cross_axis(CrossAxisAlignment::Center);
     if let Some(title) = data.back {
-        let back = face_button::<S>(
-            BACK_BUTTON,
-            small_face(colors),
-            move |_: &mut S| on_back(),
-            colors,
-        );
         line = line
-            .child(back)
+            .child(
+                button(BACK_BUTTON, move |_: &mut S| on_back())
+                    .style(ButtonStyle::Secondary)
+                    .small(),
+            )
             .child(text(title).style(inked(&theme.type_scale.label_large, colors.amber)));
     }
     let identity = data.host.map(format::host_identity).unwrap_or_default();
@@ -141,14 +138,6 @@ pub fn stage_status<S: 'static>(
     ))
 }
 
-fn small_face(colors: &Palette) -> Face {
-    Face {
-        ink: colors.fg,
-        disabled: false,
-        height: None,
-    }
-}
-
 /// The range choice and Pause / Resume.
 pub fn stage_controls<S: 'static>(
     data: &StageControls,
@@ -170,18 +159,15 @@ pub fn stage_controls<S: 'static>(
     } else {
         PAUSE_BUTTON
     };
-    let colors = Palette::from_theme(&active_theme());
-    let pause = face_button::<S>(
-        toggle,
-        small_face(&colors),
-        move |_: &mut S| on_pause(),
-        &colors,
-    );
     row()
         .gap(spacing::MD)
         .cross_axis(CrossAxisAlignment::Center)
         .child(ranges)
-        .child(pause)
+        .child(
+            button(toggle, move |_: &mut S| on_pause())
+                .style(ButtonStyle::Secondary)
+                .small(),
+        )
 }
 
 /// The process table with its filter, filling the stage under the status row.
