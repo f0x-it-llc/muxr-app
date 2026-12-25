@@ -34,6 +34,8 @@ pub const PROCESSES_TITLE: &str = "processes";
 pub const TOP_PROCESSES_TITLE: &str = "PROCESSES \u{b7} TOP BY CPU";
 pub const CPU_CARD_LABEL: &str = "open cpu";
 pub const CPU_CHART_LABEL: &str = "cpu";
+pub const MEMORY_CARD_LABEL: &str = "open memory";
+pub const DISKS_CARD_LABEL: &str = "open disks";
 pub const MEMORY_METER_LABEL: &str = "memory";
 pub const NETWORK_CHART_LABEL: &str = "network";
 /// The rows the phone lists.
@@ -78,6 +80,8 @@ pub struct Overview<'a> {
 
 pub struct OverviewTaps {
     pub on_cpu: Rc<dyn Fn()>,
+    pub on_memory: Rc<dyn Fn()>,
+    pub on_disks: Rc<dyn Fn()>,
     pub on_processes: Rc<dyn Fn()>,
     pub on_open: Rc<dyn Fn(&ProcessRow)>,
 }
@@ -114,8 +118,16 @@ fn tiles<S: 'static>(
         CPU_CARD_LABEL,
         Rc::clone(&taps.on_cpu),
     ));
-    let memory = any(memory_tile::<S>(data, colors));
-    let disk = any(disk_tile::<S>(data, colors));
+    let memory = any(tappable_card(
+        memory_tile::<S>(data, colors),
+        MEMORY_CARD_LABEL,
+        Rc::clone(&taps.on_memory),
+    ));
+    let disk = any(tappable_card(
+        disk_tile::<S>(data, colors),
+        DISKS_CARD_LABEL,
+        Rc::clone(&taps.on_disks),
+    ));
     let network = any(network_tile::<S>(data, colors));
     let line = |tiles: Vec<AnyView<S>>| {
         let mut line = row().gap(TILE_GAP).cross_axis(CrossAxisAlignment::Start);
@@ -253,7 +265,7 @@ fn memory_tile<S: 'static>(data: &Overview<'_>, colors: &Palette) -> impl View<S
     );
     tile(
         MEMORY_TITLE,
-        false,
+        true,
         memory.map_or_else(|| NO_READING.to_string(), |m| format::bytes(m.used)),
         ink(percent, colors.fg, colors),
         sub,
@@ -284,7 +296,7 @@ fn disk_tile<S: 'static>(data: &Overview<'_>, colors: &Palette) -> impl View<S> 
     );
     tile(
         DISKS_TITLE,
-        false,
+        true,
         value,
         ink(percent, colors.fg, colors),
         sub,
