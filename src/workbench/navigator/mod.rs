@@ -1,5 +1,4 @@
-//! The frame-scoped sessions data: `source` feeds the sidebar and the stage, `model` is its
-//! framework-free summary.
+//! The frame-scoped sessions data: `source` holds the shared poller and the attached view that
+//! feed the sidebar and the stage.
 
-pub mod model;
 pub mod source;

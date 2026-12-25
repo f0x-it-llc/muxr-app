@@ -15,7 +15,7 @@ use frust::{
 use frust_glyph::{glyph_dialog, section_header, show_glyph_dialog, tag};
 
 use crate::AppState;
-use crate::connection::ConnectionController;
+use crate::connection::{ConnectionController, TrustMode};
 use crate::features::attention::di::{AttentionController, expect_attention_controller};
 use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::monitor::di::{
@@ -40,7 +40,6 @@ use crate::ui::recency;
 use crate::ui::spacing;
 
 use super::mode::{StageMode, go};
-use super::navigator::model::posture_text;
 use super::shell::resumable_terminal;
 
 pub const ADD_SERVER_LABEL: &str = "Add server";
@@ -539,6 +538,14 @@ fn peek_dialog(
         )
 }
 
+fn posture_text(mode: TrustMode) -> &'static str {
+    match mode {
+        TrustMode::System => "tls",
+        TrustMode::Pinned => "pinned",
+        TrustMode::NoVerification => "insecure",
+    }
+}
+
 fn summary_text(summary: &VitalsSummary) -> String {
     let mut text = format!(
         "cpu {}% \u{b7} mem {}%",
@@ -573,7 +580,6 @@ fn note_text(note: String, colors: &Palette) -> impl View<AppState> + use<> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connection::TrustMode;
 
     fn face(kind: FaceKind) -> ServerFace {
         ServerFace {
@@ -583,6 +589,13 @@ mod tests {
             read_only: false,
             kind,
         }
+    }
+
+    #[test]
+    fn the_posture_reads_how_the_server_is_trusted() {
+        assert_eq!(posture_text(TrustMode::System), "tls");
+        assert_eq!(posture_text(TrustMode::Pinned), "pinned");
+        assert_eq!(posture_text(TrustMode::NoVerification), "insecure");
     }
 
     #[test]
