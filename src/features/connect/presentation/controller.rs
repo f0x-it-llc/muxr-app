@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use clean_signals::{ControllerCore, Failure, RunOptions};
 use frust::{Get, GetUntracked, RwSignal, Set, With, spawn_local};
@@ -12,7 +12,7 @@ use crate::connection::{
     ConnectStep, ConnectTarget, ConnectionController, CredentialSaver, TrustMode,
 };
 use crate::failure::AppFailure;
-use crate::features::connect::di::{Credentials, KeyringHandle, SavedServers};
+use crate::features::connect::di::{Credentials, KeyringHandle, SavedServers, expect_keyring};
 use crate::features::connect::domain::entities::{
     CredentialStatus, PairingPayload, PairingTrust, SavedServer, StoreRequest, UnlockRequest,
     UnlockedCredential, UnlockedKeyring, epoch_millis,
@@ -79,6 +79,27 @@ fn probe_biometrics() -> bool {
         SecureStorage::can_authenticate(),
         CanAuthenticate::Available
     )
+}
+
+/// Whether the cold start paints the unlock screen: the route's own rule, before any controller
+/// exists. The probe is read once, since the splash asks on every frame.
+pub(crate) fn unlock_screen_at_launch(saved: &[SavedServer]) -> bool {
+    static PROBE: OnceLock<bool> = OnceLock::new();
+    saved.iter().any(|row| row.has_credential)
+        && !expect_keyring().is_unlocked()
+        && BIOMETRICS_FOR_TESTS
+            .with(Cell::get)
+            .unwrap_or_else(|| *PROBE.get_or_init(probe_biometrics))
+}
+
+/// What the unlock prompt and the unlock screen's button are named.
+pub(crate) fn unlock_title(saved: &[SavedServer]) -> String {
+    let credentialed: Vec<SavedServer> = saved
+        .iter()
+        .filter(|row| row.has_credential)
+        .cloned()
+        .collect();
+    unlock_reason(&credentialed)
 }
 
 pub struct ServerLimitBlock {
@@ -163,6 +184,8 @@ pub struct ConnectController {
     pub url_error: RwSignal<Option<String>>,
     pub pending_pairing: RwSignal<Option<PairingPayload>>,
     pub unlocking: RwSignal<bool>,
+    /// The last unlock prompt was dismissed. Display only: a cancel raises no [`DockFailure`].
+    unlock_canceled: RwSignal<bool>,
     pub resolving_offer: RwSignal<bool>,
     pub dock_failure: RwSignal<Option<DockFailure>>,
 }
@@ -208,6 +231,7 @@ impl ConnectController {
             url_error: RwSignal::new(None),
             pending_pairing: RwSignal::new(None),
             unlocking: RwSignal::new(false),
+            unlock_canceled: RwSignal::new(false),
             resolving_offer: RwSignal::new(false),
             dock_failure: RwSignal::new(None),
         };
@@ -821,6 +845,14 @@ impl ConnectController {
         self.biometrics_available
     }
 
+    pub(crate) fn keyring_unlocked(&self) -> bool {
+        self.keyring.unlocked.get()
+    }
+
+    pub(crate) fn unlock_canceled(&self) -> bool {
+        self.unlock_canceled.get()
+    }
+
     pub fn dock_state(&self) -> DockState {
         self.refresh_saved_if_moved();
         if !self.biometrics_available {
@@ -853,6 +885,7 @@ impl ConnectController {
             return;
         }
         self.dock_failure.set(None);
+        self.unlock_canceled.set(false);
         self.unlocking.set(true);
         let controller = Arc::clone(self);
         let nav = nav.clone();
@@ -866,9 +899,12 @@ impl ConnectController {
     async fn unlock_all_then_connect(self: &Arc<Self>, target: SavedServer, nav: Nav) {
         let unreadable = match self.keyring_unlock.unlock().await {
             KeyringUnlockOutcome::Unlocked { unreadable } => unreadable,
-            KeyringUnlockOutcome::Refused(CredentialStatus::Canceled)
-            | KeyringUnlockOutcome::Busy
-            | KeyringUnlockOutcome::Superseded => {
+            KeyringUnlockOutcome::Refused(CredentialStatus::Canceled) => {
+                self.unlock_canceled.set(true);
+                self.unlocking.set(false);
+                return;
+            }
+            KeyringUnlockOutcome::Busy | KeyringUnlockOutcome::Superseded => {
                 self.unlocking.set(false);
                 return;
             }
