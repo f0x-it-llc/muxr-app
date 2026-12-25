@@ -19,7 +19,7 @@ use kurbo::{BezPath, Point, Rect, Shape, Size};
 
 use muxr::agents::AgentStatus;
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
-use muxr::features::attention::di::expect_attention_controller;
+use muxr::features::attention::di::{expect_attention_controller, set_reply_arm_window_for_tests};
 use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_HERDR_ID;
 use muxr::features::sessions::di::expect_mock_sessions_repository;
 use muxr::features::sessions::domain::entities::SessionAgent;
@@ -481,6 +481,8 @@ fn row_keys<State: 'static>(root: &RenderRoot<State, AnyView<State>>) -> Vec<Str
         })
         .collect();
     keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The workbench's side bar has a button level with the row.
+    keys.retain(|(_, label)| label != "Settings");
     keys.into_iter().map(|(_, label)| label).collect()
 }
 
@@ -689,6 +691,7 @@ impl App {
             let _ = MuxrApp.build(&mut throwaway);
         });
         refuse_pane_writes_for_tests(false);
+        set_reply_arm_window_for_tests(0);
         clear_pane_text_for_tests();
         reprovide_metrics(metrics_at(size.width, size.height));
         let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
@@ -764,6 +767,8 @@ impl App {
                 &mut self.tcx,
                 1,
             );
+            // The pump lays out at the default surface, which cuts the row short.
+            self.frame();
         }
     }
 
@@ -812,23 +817,123 @@ fn writes() -> Vec<String> {
 const ANSWERS: [&str; 4] = ["Send 1", "Send 2", "Send 3", "Send esc"];
 const TABLET: Size = Size::new(1194.0, 834.0);
 
+/// The main row's keys while the agent in front waits, without the pinned hide key.
+const ASKING_KEYS: [&str; 12] = [
+    "Escape",
+    "Control",
+    "Alt",
+    "Tab",
+    NUB,
+    "Control C, stop",
+    "Paste",
+    "More keys",
+    "Send 1",
+    "Send 2",
+    "Send 3",
+    "Send esc",
+];
+/// The keys nothing about a waiting agent may move.
+const STILL_KEYS: [&str; 6] = ["Escape", "Control", "Alt", "Tab", NUB, "Control C, stop"];
+
 #[test]
-fn a_waiting_agent_leads_the_row_with_its_replies_until_it_stops_waiting() {
+fn a_waiting_agent_ends_the_row_with_its_replies_until_it_stops_waiting() {
     let _serial = serial();
     let _owner = setup();
     let mut app = App::attached(TABLET);
-    assert!(!app.shown("Send 1"));
+    assert_eq!(row_keys(&app.root), MAIN_KEYS);
 
     inject(vec![blocked(9)]);
     app.pump_until("the answer keys", |app| app.shown("Send 1"));
-    let keys = row_keys(&app.root);
-    let first = keys.iter().position(|key| key == "Send 1").expect("shown");
-    let lead: Vec<&str> = keys[first..].iter().map(String::as_str).take(5).collect();
-    assert_eq!(lead, [&ANSWERS[..], &["Escape"]].concat());
+    assert_eq!(row_keys(&app.root), ASKING_KEYS);
+    let more = key_bounds(&app.root, "More keys");
+    let word = app
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.value() == Some("answer"))
+        .and_then(|(_, node)| node.bounds())
+        .expect("the answer label");
+    assert!(word.x0 > more.x1 && word.x1 < key_bounds(&app.root, "Send 1").x0);
+
     inject(Vec::new());
     app.pump_until("the keys gone", |app| !app.shown("Send 1"));
-    assert!(app.shown("Escape"));
+    assert_eq!(row_keys(&app.root), MAIN_KEYS);
     assert!(writes().is_empty());
+}
+
+#[test]
+fn the_keys_ahead_of_the_replies_stay_put_as_they_come_and_go() {
+    let _serial = serial();
+    let _owner = setup();
+    for size in [TABLET, SMALLEST] {
+        let mut app = App::attached(size);
+        let places = |app: &App| STILL_KEYS.map(|key| key_bounds(&app.root, key));
+        let before = places(&app);
+
+        inject(vec![blocked(9)]);
+        app.pump_until("the answer keys", |app| app.shown("Send 1"));
+        app.settle();
+        assert_eq!(places(&app), before, "waiting at {}", size.width);
+
+        inject(Vec::new());
+        app.pump_until("the keys gone", |app| !app.shown("Send 1"));
+        app.settle();
+        assert_eq!(places(&app), before, "after at {}", size.width);
+    }
+}
+
+#[test]
+fn a_press_begun_as_the_reply_keys_appear_approves_nothing() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut app = App::attached(TABLET);
+    set_reply_arm_window_for_tests(60_000);
+    inject(vec![blocked(9)]);
+    app.pump_until("the answer keys", |app| app.shown("Send 2"));
+    let at = key_bounds(&app.root, "Send 2").center();
+
+    use_recording_feedback_for_tests();
+    app.tap_label("Send 2");
+    // A press that began too early stays dead however late it lifts.
+    app.root
+        .event(&mut app.state, &pointer(PointerPhase::Down, at));
+    set_reply_arm_window_for_tests(0);
+    app.root
+        .event(&mut app.state, &pointer(PointerPhase::Up, at));
+    app.settle();
+    assert_eq!(recorded_feedback_for_tests(), []);
+    assert!(writes().is_empty(), "{:?}", writes());
+    assert!(app.shown("Send 2"));
+
+    app.tap_label("Send 2");
+    app.pump_until("the write", |_| !writes().is_empty());
+    app.pump_until("the keys gone", |app| !app.shown("Send 2"));
+    assert_eq!(writes(), ["write_to_pane:herdr:herdr:40:false:32"]);
+    assert_eq!(
+        recorded_feedback_for_tests(),
+        [frust::HapticFeedback::Light]
+    );
+}
+
+#[test]
+fn a_press_held_from_before_the_reply_keys_appeared_approves_nothing() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut app = App::attached(SMALLEST);
+    // Paste's widget takes the first reply key's number when the replies crowd it out.
+    let at = key_bounds(&app.root, "Paste").center();
+    app.root
+        .event(&mut app.state, &pointer(PointerPhase::Down, at));
+    inject(vec![blocked(9)]);
+    app.pump_until("the answer keys", |app| app.shown("Send 1"));
+    // Lifted over the reply key's new place.
+    let moved = key_bounds(&app.root, "Send 1").center();
+    app.root
+        .event(&mut app.state, &pointer(PointerPhase::Up, moved));
+    app.settle();
+    assert!(writes().is_empty(), "{:?}", writes());
+    assert!(app.shown("Send 1"));
 }
 
 #[test]
@@ -881,7 +986,7 @@ fn paste_moves_to_the_second_page_when_the_answer_keys_crowd_it_out() {
     assert!(!app.shown("Paste"), "{:?}", row_keys(&app.root));
     app.tap_label("More keys");
     assert!(app.shown("Paste"));
-    assert!(!app.shown("Send 1"), "the answers lead the main row only");
+    assert!(!app.shown("Send 1"), "the answers end the main row only");
 }
 
 #[test]
@@ -917,5 +1022,31 @@ fn an_answer_that_takes_its_key_away_leaves_the_keyboard_up() {
     app.tap_label("Tab");
     inject(vec![blocked(11)]);
     app.pump_until("the keys back", |app| app.shown("Send 1"));
-    assert!(asks(&app), "a row that grew ahead of the pressed key");
+    assert!(asks(&app), "a row that grew behind the pressed key");
+
+    app.tap_label("Send esc");
+    app.pump_until("the keys gone", |app| !app.shown("Send esc"));
+    app.settle();
+    assert!(asks(&app), "the last reply key left");
+}
+
+#[test]
+fn paste_leaving_the_main_row_leaves_the_keyboard_up() {
+    let _serial = serial();
+    let _owner = setup();
+    provide_context(ime_bottom_inset(KEYBOARD));
+    let mut app = App::attached(SMALLEST);
+    let asks = |app: &App| {
+        app.root
+            .ime_state()
+            .is_some_and(|ime| ime.active && !ime.suppress_soft_keyboard)
+    };
+    app.tap_label("Paste");
+    assert!(asks(&app), "the key holds the keyboard");
+
+    inject(vec![blocked(9)]);
+    app.pump_until("the answer keys", |app| app.shown("Send 1"));
+    app.settle();
+    assert!(!app.shown("Paste"));
+    assert!(asks(&app), "the pressed key left for the second page");
 }

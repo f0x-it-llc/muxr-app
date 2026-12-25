@@ -4,9 +4,14 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use frust::authoring::Toggled;
 use frust::authoring::text::{FontWeight, TextStyle};
+use frust::authoring::{
+    BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
+    PaintCtx, PaintScene, Point, PointerPhase, SemanticsCtx, Size, Toggled, Widget, build_child,
+    rebuild_child, route_event_single, teardown_child,
+};
 use frust::{
     Align, Alignment, AnyView, Axis, Color, CrossAxisAlignment, EdgeInsets, Either, FlexView,
     GestureDetector, Get, GetUntracked, IconSource, Padding, RwSignal, ScrollAxis, Set, SizedBox,
@@ -14,7 +19,9 @@ use frust::{
     inflexible, item_strip, semantics, text, use_context,
 };
 
-use crate::features::attention::di::{AttentionController, QuickReply, WaitingAgent};
+use crate::features::attention::di::{
+    AttentionController, QuickReply, WaitingAgent, reply_arm_window_ms,
+};
 use crate::ui::feedback;
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme};
@@ -40,6 +47,8 @@ const SEPARATOR_HEIGHT: f64 = 28.0;
 const SEPARATOR_MARGIN: f64 = 4.0;
 const HIDE_ICON: f64 = 18.0;
 const ANSWER_LABEL: &str = "answer";
+/// The main page's numbered caps, the empty ones included; see [`keyed`].
+const MAIN_CAPS: usize = 10;
 const ANSWER_SIZE: f32 = 11.0;
 const ANSWER_FILL_ALPHA: f32 = 0.12;
 const ANSWER_BORDER_ALPHA: f32 = 0.5;
@@ -52,6 +61,7 @@ const PASTE_KEY: &str = "Paste";
 const NUB_ID: usize = usize::MAX;
 const SEPARATOR_ID: usize = usize::MAX - 1;
 const TURN_ID: usize = usize::MAX - 2;
+const LABEL_ID: usize = usize::MAX - 3;
 /// The band without the keyboard's inset under it.
 pub const BAR_HEIGHT: f64 = NUB_SLOT + 2.0 * BAND_PAD_Y;
 
@@ -85,7 +95,7 @@ pub struct BarSpec {
     pub lap: f64,
 }
 
-/// The agent waiting in the pane on screen, whose replies lead the main page.
+/// The agent waiting in the pane on screen, whose replies end the main page.
 pub struct Answers {
     pub attention: Arc<AttentionController>,
     pub agent: WaitingAgent,
@@ -182,6 +192,106 @@ impl Cap {
     }
 }
 
+/// What a cap's place in the row holds.
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    Key,
+    /// A reply key, deaf to a press that began before it was armed.
+    Answer,
+    /// Nothing to see or press; it keeps a number, and any focus, for the cap that left it.
+    Empty,
+}
+
+/// Every cap's wrapper, one widget type, so a number can pass between a key and a reply key.
+struct CapView<State: 'static> {
+    slot: Slot,
+    key: AnyView<State>,
+}
+
+struct CapWidget {
+    slot: Slot,
+    key: ChildPod,
+    /// When this widget became a reply key.
+    since: Option<Instant>,
+    /// The `since` the press under way found armed.
+    armed_press: Option<Instant>,
+}
+
+impl<State: 'static> View<State> for CapView<State> {
+    type Element = CapWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> CapWidget {
+        CapWidget {
+            slot: self.slot,
+            key: build_child(&self.key, ctx),
+            since: (self.slot == Slot::Answer).then(Instant::now),
+            armed_press: None,
+        }
+    }
+
+    fn rebuild(&self, prev: &Self, element: &mut CapWidget, ctx: &mut BuildCtx<'_>) -> ChangeFlags {
+        let mut flags = rebuild_child(&prev.key, &self.key, &mut element.key, ctx);
+        if element.slot != self.slot {
+            element.slot = self.slot;
+            element.since = (self.slot == Slot::Answer).then(Instant::now);
+            flags |= ChangeFlags::PAINT;
+        }
+        flags
+    }
+
+    fn teardown(&self, element: &mut CapWidget, ctx: &mut BuildCtx<'_>) {
+        teardown_child(&self.key, &mut element.key, ctx);
+    }
+}
+
+impl CapWidget {
+    fn armed(&self) -> Option<Instant> {
+        let window = Duration::from_millis(reply_arm_window_ms());
+        self.since.filter(|since| since.elapsed() >= window)
+    }
+
+    /// Whether the press under way may count. A reply key takes only one that began once it was
+    /// armed, so not one that began on the key this widget was before.
+    fn counts(&self) -> bool {
+        self.since.is_none() || self.armed_press == self.since
+    }
+}
+
+impl Widget for CapWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let size = self.key.layout_child(ctx, bc);
+        self.key.set_origin(Point::ZERO);
+        size
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        if self.slot != Slot::Empty {
+            self.key.paint_child(ctx, scene);
+        }
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if let InputEvent::Pointer(pointer) = event {
+            match pointer.phase {
+                PointerPhase::Down => self.armed_press = self.armed(),
+                PointerPhase::Up if !self.counts() => {
+                    let mut cancel = *pointer;
+                    cancel.phase = PointerPhase::Cancel;
+                    return route_event_single(&mut self.key, ctx, &InputEvent::Pointer(cancel));
+                }
+                _ => {}
+            }
+        }
+        route_event_single(&mut self.key, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        if self.slot != Slot::Empty {
+            self.key.semantics_child(ctx);
+        }
+    }
+}
+
 /// One entry of the row.
 struct Item<State: 'static> {
     /// The strip key of an entry that is not a cap; see [`keyed`].
@@ -251,7 +361,8 @@ impl Kit<'_> {
     fn key<State: 'static>(&self, cap: Cap, tap: Press) -> Item<State> {
         let face = self.face(&cap);
         let toggled = cap.latch.then(|| cap.look.toggled());
-        let mut item = self.cap_item(cap.name, cap.width(), toggled, face, tap);
+        let slot = if cap.answer { Slot::Answer } else { Slot::Key };
+        let mut item = self.cap_item(cap.name, cap.width(), slot, toggled, face, tap);
         item.width = cap.widest();
         item
     }
@@ -260,6 +371,7 @@ impl Kit<'_> {
         &self,
         name: &'static str,
         width: f64,
+        slot: Slot,
         toggled: Option<Toggled>,
         face: AnyView<State>,
         tap: Press,
@@ -279,8 +391,18 @@ impl Kit<'_> {
             fixed: None,
             name,
             width,
-            view: any(SizedBox::<State>(Some(width), Some(CAP_HEIGHT)).child(key)),
+            view: any(
+                SizedBox::<State>(Some(width), Some(CAP_HEIGHT)).child(CapView {
+                    slot,
+                    key: any(key),
+                }),
+            ),
         }
+    }
+
+    fn empty<State: 'static>(&self) -> Item<State> {
+        let face = any(SizedBox::<State>(Some(0.0), Some(0.0)));
+        self.cap_item("", 0.0, Slot::Empty, None, face, Rc::new(|| {}))
     }
 
     /// The keys between the two pages. Both share one item, so the pressed key stays focused.
@@ -300,7 +422,7 @@ impl Kit<'_> {
             .fill(self.colors.raised)
             .border(self.colors.outline, HAIRLINE)
             .radius(CAP_RADIUS);
-            self.cap_item(BACK_KEY, CAP_MIN_WIDTH, None, any(face), tap)
+            self.cap_item(BACK_KEY, CAP_MIN_WIDTH, Slot::Key, None, any(face), tap)
         } else {
             self.key(Cap::new(MORE_KEY, "more"), tap)
         };
@@ -322,36 +444,25 @@ impl Kit<'_> {
         }
     }
 
-    /// The `answer` label ahead of the strip, with the width it takes. Without it an empty slot of
-    /// the same widgets: a slot that changed its type would drop the focus of the strip after it.
-    fn answer_label<State: 'static>(&self, shown: bool) -> (f64, AnyView<State>) {
+    fn answer_label<State: 'static>(&self) -> Item<State> {
         let style = self.style(ANSWER_SIZE, FontWeight::REGULAR, self.colors.warning);
-        let (word, width, gap) = if shown {
-            let width = ANSWER_LABEL.chars().count() as f64 * 0.6 * f64::from(ANSWER_SIZE);
-            (ANSWER_LABEL, width, KEY_GAP)
-        } else {
-            ("", 0.0, 0.0)
-        };
-        let label = SizedBox::<State>(Some(width), None).child(text(word).style(style));
-        let spaced = Padding(
-            EdgeInsets {
-                left: 0.0,
-                top: 0.0,
-                right: gap,
-                bottom: 0.0,
-            },
-            label,
-        );
-        (width + gap, any(spaced))
+        let width = ANSWER_LABEL.chars().count() as f64 * 0.6 * f64::from(ANSWER_SIZE);
+        let word = Align(Alignment::CENTER, text(ANSWER_LABEL).style(style));
+        Item {
+            fixed: Some(LABEL_ID),
+            name: "",
+            width,
+            view: any(SizedBox::<State>(Some(width), Some(CAP_HEIGHT)).child(word)),
+        }
     }
 
-    /// The reply keys and a separator; nothing for an agent that takes none.
+    /// A separator, the label and the reply keys; nothing for an agent that takes none.
     fn answer_keys<State: 'static>(&self, answers: Answers) -> Vec<Item<State>> {
         let replies = answers.agent.answers();
         if replies.is_empty() {
             return Vec::new();
         }
-        let mut items = Vec::with_capacity(replies.len() + 1);
+        let mut items = vec![self.separator(), self.answer_label()];
         for reply in replies {
             let (attention, agent) = (Arc::clone(&answers.attention), answers.agent.clone());
             let tap: Press = Rc::new(move || {
@@ -361,7 +472,6 @@ impl Kit<'_> {
             let cap = Cap::new(reply_name(reply), reply.label).answer();
             items.push(self.key(cap, tap));
         }
-        items.push(self.separator());
         items
     }
 
@@ -429,7 +539,7 @@ pub type ExitPress<State> = Rc<dyn Fn(&mut State)>;
 
 /// Reads `seam.revision`, `fn_row` and `more` tracked. Hidden, it keeps only the keyboard's inset
 /// so the grid stays above the keyboard; a read-only seam never shows it. `more` picks the second
-/// page, `answers` leads the main one and `exit` is the immersive page's way out, pinned at the
+/// page, `answers` ends the main one and `exit` is the immersive page's way out, pinned at the
 /// trailing end. A main page too wide for the window moves paste to the second.
 pub fn workbench_key_bar<State: 'static>(
     spec: BarSpec,
@@ -464,15 +574,8 @@ pub fn workbench_key_bar<State: 'static>(
         .filter(|shown| *shown)
         .count() as f64
         * (KEY_GAP + CAP_MIN_WIDTH);
-    let answered = answers
-        .as_ref()
-        .is_some_and(|answers| !answers.agent.answers().is_empty());
-    // In the line on both pages, so the strip after it is never remounted.
-    let (label_width, _) = kit.answer_label::<State>(answered);
-    let (_, label) = kit.answer_label::<State>(answered && !second);
     let mut main = main_page(&kit, rail, more, answers);
-    let needed = label_width
-        + main.iter().map(|item| item.width).sum::<f64>()
+    let needed = main.iter().map(|item| item.width).sum::<f64>()
         + KEY_GAP * (main.len() - 1) as f64
         + trailing
         + 2.0 * BAND_PAD_X;
@@ -484,14 +587,16 @@ pub fn workbench_key_bar<State: 'static>(
     let items = if second {
         second_page(&kit, fn_row, fn_open, more, paste_moves)
     } else {
+        // The nub and the turn key are not numbered.
+        let caps = main.iter().filter(|item| item.fixed.is_none()).count();
+        main.extend((caps..MAIN_CAPS).map(|_| kit.empty()));
         main
     };
 
     let strip = item_strip(keyed(items))
         .axis(ScrollAxis::Horizontal)
-        .gap(KEY_GAP)
         .hug_cross(true);
-    let mut line = vec![inflexible(label), flexible(1, strip)];
+    let mut line = vec![flexible(1, strip)];
     if let Some(exit) = exit {
         line.push(inflexible(SizedBox::<State>(Some(KEY_GAP), None)));
         line.push(inflexible(kit.icon_key(
@@ -518,8 +623,7 @@ fn main_page<State: 'static>(
     answers: Option<Answers>,
 ) -> Vec<Item<State>> {
     let latch = kit.seam.latch();
-    let mut items = answers.map_or_else(Vec::new, |answers| kit.answer_keys(answers));
-    items.push(kit.key(Cap::new("Escape", "esc"), kit.bar_key(BarKey::Esc)));
+    let mut items = vec![kit.key(Cap::new("Escape", "esc"), kit.bar_key(BarKey::Esc))];
     items.push(kit.key(
         Cap::new("Control", "ctrl").latched(Look::of(latch.ctrl)),
         kit.latch(Modifier::Ctrl),
@@ -538,6 +642,7 @@ fn main_page<State: 'static>(
     items.push(kit.key(Cap::new("Control C, stop", "^C"), kit.chord('c')));
     items.push(kit.key(Cap::new(PASTE_KEY, "paste"), kit.paste()));
     items.push(kit.turn(more));
+    items.extend(answers.into_iter().flat_map(|a| kit.answer_keys(a)));
     items
 }
 
@@ -583,15 +688,27 @@ fn second_page<State: 'static>(
 }
 
 /// Numbers the caps in row order, so a cap's widget passes to whichever cap takes its number. The
-/// pressed key holds the focus the keyboard stands on, and an answered key leaves the row.
+/// pressed key holds the focus the keyboard stands on, and an answered key leaves the row. The gap
+/// rides each shown item, so an empty one takes no width.
 fn keyed<State: 'static>(items: Vec<Item<State>>) -> impl Iterator<Item = (usize, AnyView<State>)> {
     let mut caps = 0;
-    items.into_iter().map(move |item| {
+    items.into_iter().enumerate().map(move |(index, item)| {
         let key = item.fixed.unwrap_or_else(|| {
             caps += 1;
             caps
         });
-        (key, item.view)
+        let left = if index > 0 && item.width > 0.0 {
+            KEY_GAP
+        } else {
+            0.0
+        };
+        let gap = EdgeInsets {
+            left,
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        };
+        (key, any(Padding(gap, item.view)))
     })
 }
 
