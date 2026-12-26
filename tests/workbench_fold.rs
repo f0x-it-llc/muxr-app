@@ -1383,8 +1383,8 @@ fn a_new_connection_after_a_disconnect_lands_on_sessions_whatever_the_class() {
 const LARGE_PORTRAIT: Size = Size::new(1024.0, 1366.0);
 /// Tablet-class and under the 840 band: the sidebar is a drawer.
 const NARROW: Size = Size::new(700.0, 900.0);
-const EMPTY_TITLE: &str = "No tab open";
-const EMPTY_LINE: &str = "Select a tab to open it.";
+const EMPTY_TITLE: &str = "Pick a session";
+const EMPTY_LINE: &str = "Choose one on the left, or start a new one.";
 const PANES_BUTTON: &str = "Panes & tabs";
 const SAVED: (&str, u16) = ("bravo.example", 50051);
 
@@ -1438,12 +1438,8 @@ fn assert_empty_stage(h: &Harness, context: &str) {
     assert!(!h.reads(PANES_BUTTON), "{context}");
     assert!(!h.has_grid(), "{context}: no grid");
     assert!(debug_live_probe().is_none(), "{context}: no stream");
-    for bar in [
-        "Escape",
-        "More keys",
-        "Hide key bar",
-        "Go to session, tab or pane",
-    ] {
+    assert!(h.shown("Go to session, tab or pane"), "{context}: the bar");
+    for bar in ["Escape", "More keys", "Hide key bar"] {
         assert!(!h.reads(bar), "{context}: no {bar}");
     }
     assert_eq!(
