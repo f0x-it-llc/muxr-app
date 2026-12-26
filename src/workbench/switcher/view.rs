@@ -158,8 +158,15 @@ impl Component for PaletteSync {
         SwitcherUi::ensure();
         let open = self.ui.palette_open.get();
         let (ui, runner) = (self.ui, Rc::clone(&self.runner));
-        // A task: the push must not run inside a build.
-        spawn_local(async move { sync(ui, &runner, open) });
+        let owner = Owner::current();
+        // A task: the push must not run inside a build. It runs under this build's owner, since
+        // the palette's first build reads context and a task has no owner of its own.
+        spawn_local(async move {
+            match owner {
+                Some(owner) => owner.with(|| sync(ui, &runner, open)),
+                None => sync(ui, &runner, open),
+            }
+        });
         SizedBox::<PaletteGuard>(Some(0.0), Some(0.0))
     }
 }
