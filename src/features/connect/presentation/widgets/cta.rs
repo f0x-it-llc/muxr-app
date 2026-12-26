@@ -8,7 +8,7 @@ use super::super::controller::ConnectFailure;
 use super::keyring_dock::TRY_AGAIN_LABEL;
 use super::pairing::{pairing_banner, pairing_chrome};
 use super::{Live, block_column, v_gap};
-use crate::connection::ConnectStep;
+use crate::connection::{ConnectStep, FailureKind};
 use crate::ui::notice::{NoticeSpec, NoticeTone, notice};
 use crate::ui::palette::Palette;
 use crate::ui::spacing;
@@ -89,17 +89,28 @@ pub(super) fn connect_block<S: 'static>(
 }
 
 fn failure_spec<S>(failure: ConnectFailure) -> Option<NoticeSpec<S>> {
-    let (title, detail) = match failure.step {
-        ConnectStep::Reaching => (
+    let (title, detail) = match (failure.step, failure.kind) {
+        (ConnectStep::Reaching, _) if !failure.verifies => (
             format!("Couldn't reach {}", failure.endpoint),
             "Check the address, and that this device can see the server.",
         ),
-        ConnectStep::Verifying => (
+        (ConnectStep::Reaching, _) => (
+            format!("Couldn't connect to {}", failure.endpoint),
+            "Check the address, and that this device can see the server. If both are right, \
+             the certificate may not have been accepted: see Certificate below.",
+        ),
+        (ConnectStep::Verifying, _) => (
             format!("Couldn't verify {}", failure.host),
             "The certificate was not accepted.",
         ),
-        ConnectStep::SigningIn => ("Sign-in was refused".to_string(), "Check the token."),
-        ConnectStep::Loading => return None,
+        (ConnectStep::SigningIn, FailureKind::Auth) => {
+            ("Sign-in was refused".to_string(), "Check the token.")
+        }
+        (ConnectStep::SigningIn, _) => (
+            format!("Couldn't sign in to {}", failure.host),
+            "The connection dropped or the server did not answer. Try again.",
+        ),
+        (ConnectStep::Loading, _) => return None,
     };
     Some(NoticeSpec::new(NoticeTone::Danger, title).detail(detail))
 }

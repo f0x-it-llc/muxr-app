@@ -23,8 +23,8 @@ use peniko::Color;
 
 use muxr::connection::{
     ConnectStep, ConnectTarget, ConnectionController, TrustMode, expect_connection_controller,
-    fail_next_mock_dials_for_tests, hold_next_mock_reconnect_for_tests,
-    step_next_mock_dial_for_tests,
+    fail_next_mock_dials_for_tests, hold_next_mock_dials_for_tests,
+    hold_next_mock_reconnect_for_tests, step_next_mock_dial_for_tests,
 };
 use muxr::failure::AppFailure;
 use muxr::features::connect::data::repositories::MockCredentialService;
@@ -6804,7 +6804,7 @@ fn a_reconnect_reports_its_steps() {
             let _ = rebuilding.reconnect().await;
             finished.set(true);
         });
-        pump_to_step(&connection, ConnectStep::Verifying);
+        pump_to_step(&connection, ConnectStep::Reaching);
         held.release(succeed);
         pump_connection("the reconnect to end", || done.get());
 
@@ -7069,7 +7069,14 @@ fn the_certificate_sheet_explains_each_mode_and_shows_a_pin_it_will_not_take() {
     assert!(harness.trust_selected(PINNED_TRUST));
 }
 
+const COULD_NOT_CONNECT: &str = "Couldn't connect to fresh.example:50051";
 const COULD_NOT_REACH: &str = "Couldn't reach fresh.example:50051";
+const COULD_NOT_VERIFY: &str = "Couldn't verify fresh.example";
+const COULD_NOT_SIGN_IN: &str = "Couldn't sign in to fresh.example";
+const SIGN_IN_REFUSED: &str = "Sign-in was refused";
+const CHECK_ADDRESS: &str = "Check the address, and that this device can see the server.";
+const CHECK_ADDRESS_OR_CERTIFICATE: &str = "Check the address, and that this device can see the \
+     server. If both are right, the certificate may not have been accepted: see Certificate below.";
 const CANCEL: &str = "Cancel";
 
 fn step_reads(harness: &mut Harness, rows: &[&str]) {
@@ -7172,17 +7179,9 @@ fn each_failed_step_returns_to_the_form_with_its_own_notice_and_try_again() {
     let _g = serial();
     let _ambient = setup();
     for (advances, title, detail) in [
-        (
-            0,
-            COULD_NOT_REACH,
-            "Check the address, and that this device can see the server.",
-        ),
-        (
-            1,
-            "Couldn't verify fresh.example",
-            "The certificate was not accepted.",
-        ),
-        (2, "Sign-in was refused", "Check the token."),
+        (0, COULD_NOT_CONNECT, CHECK_ADDRESS_OR_CERTIFICATE),
+        (1, COULD_NOT_VERIFY, "The certificate was not accepted."),
+        (2, SIGN_IN_REFUSED, "Check the token."),
     ] {
         let mut harness = sized(PHONE, Harness::mount);
         let dial = step_next_mock_dial_for_tests();
@@ -7203,6 +7202,92 @@ fn each_failed_step_returns_to_the_form_with_its_own_notice_and_try_again() {
         harness.tap_node("Try again", button_labelled(TRY_AGAIN));
         harness.pump_until("the retry", |_| connected());
     }
+}
+
+#[test]
+fn a_dropped_sign_in_is_not_reported_as_a_refused_token() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(PHONE, Harness::mount);
+    let dial = step_next_mock_dial_for_tests();
+    dial_from_the_form(&mut harness);
+    dial.advance();
+    dial.advance();
+    drop(dial);
+    harness.pump_until(COULD_NOT_SIGN_IN, |harness| {
+        shows_text(harness, COULD_NOT_SIGN_IN)
+    });
+
+    assert!(shows_text(
+        &harness,
+        "The connection dropped or the server did not answer. Try again."
+    ));
+    assert!(!shows_text(&harness, SIGN_IN_REFUSED));
+    assert_eq!(count(&harness, button_labelled(TRY_AGAIN)), 1);
+}
+
+#[test]
+fn a_failed_no_verification_dial_says_nothing_of_the_certificate() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(PHONE, Harness::mount);
+    harness.choose_trust(INSECURE_TRUST);
+    fail_next_mock_dials_for_tests(1);
+
+    dial_from_the_form(&mut harness);
+    harness.pump_until(COULD_NOT_REACH, |harness| {
+        shows_text(harness, COULD_NOT_REACH)
+    });
+
+    assert!(shows_text(&harness, CHECK_ADDRESS));
+    assert!(!shows_text(&harness, COULD_NOT_CONNECT));
+}
+
+#[test]
+fn a_pinned_server_with_no_pin_could_not_be_verified() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(TALL_TABLET, || {
+        mount_limited(
+            Tier::Pro,
+            vec![SavedServer {
+                trust_mode: TrustMode::Pinned,
+                fingerprint: None,
+                ..limit_row(UNKNOWN_URL, "Unpinned", false)
+            }],
+        )
+    });
+    harness.tap_node("the unpinned row", saved_row_at(UNKNOWN_URL));
+    app_toasts().clear();
+
+    harness.tap_node("the connect CTA", connect_cta);
+    harness.pump_until(COULD_NOT_VERIFY, |harness| {
+        shows_text(harness, COULD_NOT_VERIFY)
+    });
+
+    assert!(shows_text(&harness, "The certificate was not accepted."));
+    assert!(!connected());
+    assert!(app_toasts().pending().is_empty(), "inline only");
+}
+
+#[test]
+fn a_pending_verifying_dial_has_not_reached_the_server_yet() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(PHONE, Harness::mount);
+    let _held = hold_next_mock_dials_for_tests(1);
+
+    dial_from_the_form(&mut harness);
+
+    step_reads(
+        &mut harness,
+        &[
+            "Reached the server: in progress",
+            "Certificate verified: waiting",
+            "Signing in: waiting",
+            "Loading sessions: waiting",
+        ],
+    );
 }
 
 #[test]
@@ -7243,7 +7328,7 @@ fn try_again_after_a_failed_unlock_connect_dials_the_saved_server_without_a_prom
     fail_next_mock_dials_for_tests(1);
 
     harness.tap_node("the unlock button", button_labelled(UNLOCK_TWO));
-    let title = "Couldn't reach dock-a.example:50051";
+    let title = "Couldn't connect to dock-a.example:50051";
     harness.pump_until(title, |harness| shows_text(harness, title));
     assert_eq!(
         harness.field_values().first().map(String::as_str),
