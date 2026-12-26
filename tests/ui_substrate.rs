@@ -16,6 +16,8 @@ use peniko::{Brush, Color};
 use muxr::agents::AgentSummary;
 use muxr::failure::AppFailure;
 use muxr::ui::agent_marks::{count_pills, kind_tile, kind_tiles};
+use muxr::ui::backend_header::backend_header;
+use muxr::ui::backend_mark::MarkKind;
 use muxr::ui::dialogs::{confirm_dialog, name_input_dialog};
 use muxr::ui::feedback;
 use muxr::ui::list_row::list_row;
@@ -1301,4 +1303,42 @@ fn each_effect_is_recorded_once_with_both_switches_on() {
         [HapticFeedback::Warning]
     );
     assert_eq!(recorded_after(feedback::bell), [HapticFeedback::Warning]);
+}
+
+#[test]
+fn a_backend_header_is_one_named_heading_of_the_requested_height() {
+    let _g = serial();
+    let _owner = setup();
+    let height = 40.0;
+    for (kind, name) in [
+        (MarkKind::Zellij, "ZELLIJ"),
+        (MarkKind::Herdr, "HERDR"),
+        (MarkKind::Tmux, "TMUX"),
+        (MarkKind::Rex, "REX"),
+    ] {
+        let mut root = RenderRoot::new();
+        let mut logic = |_: &mut ()| {
+            let colors = Palette::from_theme(&active_theme());
+            column()
+                .child(backend_header::<()>(kind, height, PANEL_PADDING, &colors))
+                .child(text("after"))
+        };
+        frame(&mut root, &mut logic, &mut (), &mut TextContext::new());
+
+        assert_eq!(node_labels(&root), vec![name.to_string()]);
+        assert_eq!(node_values(&root), vec!["after".to_string()]);
+        let heading = node_by_label(&root, name).expect("the header's name");
+        assert_eq!(heading.role(), Role::Heading);
+        assert!(!node_roles(&root).contains(&Role::Image));
+        let after = root
+            .semantics()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.value() == Some("after"))
+            .and_then(|(_, node)| node.bounds())
+            .expect("the line under the header");
+        assert!((after.y0 - height).abs() < EPSILON, "{name}: {after:?}");
+        let middle = node_center_by_label(&root, name).expect("bounds");
+        assert!((middle.y - height / 2.0).abs() < 1.0, "{name}: {middle:?}");
+    }
 }
