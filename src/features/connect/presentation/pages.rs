@@ -376,7 +376,6 @@ impl Component for ConnectScreen {
         if rule.is_tablet() {
             let wiring = Wiring {
                 live: Some(&live),
-                nav: Some(&state.app_nav),
                 overlays: Some(&state.overlays),
             };
             return Either::Right(EitherOf4::B(tablet_screen(
