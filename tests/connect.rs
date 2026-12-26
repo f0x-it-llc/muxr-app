@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use frust::authoring::WindowInsets;
 use frust::authoring::text::{FamilyName, FontFamily, GenericSlot, TextStyle};
-use frust::authoring::{CornerInset, CornerInsets, WindowInsets};
 use frust::{
     Align, Alignment, AnyView, Component, GetUntracked, NavigatorController, Set, SizedBox, Stack,
     WindowMetrics, any, navigator, provide_context,
@@ -60,9 +60,6 @@ use muxr::features::connect::presentation::widgets::pairing::{
 };
 use muxr::features::connect::presentation::widgets::qr_sheet::{NO_CAMERA, qr_sheet_body};
 use muxr::features::connect::presentation::widgets::saved::{NO_SAVED_SERVERS, PRO_TAG};
-use muxr::features::connect::presentation::widgets::tablet::{
-    tablet_splash_layout, tablet_splash_pieces,
-};
 use muxr::features::connect::presentation::widgets::trust::trust_option_line;
 use muxr::features::connect::presentation::widgets::unlock::{
     ADD_A_SERVER_LABEL, TOKEN_INSTEAD_LABEL, TOKEN_LABEL, UNLOCK_HEADLINE,
@@ -699,15 +696,13 @@ fn narrow_metrics_leave_the_splash_assembly_full_bleed_too() {
     );
 }
 
-fn tablet_splash_bounds(size: Size, full: bool, saved: &[SavedServer]) -> (Rect, Rect) {
+fn tablet_splash_bounds(size: Size, saved: &[SavedServer]) -> (Rect, Rect) {
+    provide_context(support::metrics_at(size.width, size.height));
     let theme = frust_glyph::baseline();
     let saved = saved.to_vec();
     let mut logic = move |_state: &mut ()| {
-        any(Stack(vec![tablet_splash_layout(
-            &theme,
-            full,
-            tablet_splash_pieces::<()>(&theme, &saved, full),
-        )]))
+        let (pieces, layout) = splash_assembly::<()>(&theme, &saved);
+        any(Stack(vec![layout(pieces)]))
     };
     let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
     let mut state = ();
@@ -744,8 +739,8 @@ fn the_splash_assembly_follows_the_windows_size_class() {
     let (tablet, _) = splash_assembly::<()>(&theme, &[]);
     assert_eq!(
         tablet.len(),
-        12,
-        "the Full band's interleaved panel and form"
+        5,
+        "strip, headline, saved list, guide row and card"
     );
     provide_context(compact_wide());
     let (phone, _) = splash_assembly::<()>(&theme, &[]);
@@ -765,7 +760,7 @@ fn the_full_tablet_splash_assembles_the_two_column_screen_in_place() {
     let live_header = harness.bounds("the saved header", saved_header);
     let saved = expect_saved_servers().list().expect("the mock lists");
 
-    let (cta, header) = tablet_splash_bounds(FULL_TABLET, true, &saved);
+    let (cta, header) = tablet_splash_bounds(FULL_TABLET, &saved);
     assert!(
         same_box(cta, live_cta),
         "the splash's CTA lands on the live screen's box: {cta:?} vs {live_cta:?}"
@@ -781,7 +776,7 @@ fn the_full_tablet_splash_assembles_the_two_column_screen_in_place() {
 }
 
 #[test]
-fn the_collapsed_tablet_splash_folds_the_list_under_the_button_row_like_the_screen() {
+fn the_collapsed_tablet_splash_stacks_the_list_over_the_card_like_the_screen() {
     let _g = serial();
     let _ambient = setup();
     let harness = sized(COLLAPSED_TABLET, Harness::mount);
@@ -789,7 +784,7 @@ fn the_collapsed_tablet_splash_folds_the_list_under_the_button_row_like_the_scre
     let live_header = harness.bounds("the saved header", saved_header);
     let saved = expect_saved_servers().list().expect("the mock lists");
 
-    let (cta, header) = tablet_splash_bounds(COLLAPSED_TABLET, false, &saved);
+    let (cta, header) = tablet_splash_bounds(COLLAPSED_TABLET, &saved);
     assert!(
         same_box(cta, live_cta),
         "the splash's CTA lands on the live screen's box: {cta:?} vs {live_cta:?}"
@@ -799,8 +794,8 @@ fn the_collapsed_tablet_splash_folds_the_list_under_the_button_row_like_the_scre
         "…and its saved header too: {header:?} vs {live_header:?}"
     );
     assert!(
-        cta.y1 <= header.y0,
-        "the collapsed band's folded order, button row over the list: {cta:?} vs {header:?}"
+        header.y1 <= cta.y0,
+        "the collapsed band's folded order, list over the card: {header:?} vs {cta:?}"
     );
 }
 
@@ -987,27 +982,6 @@ fn the_app_settings_gear_pushes_the_app_settings_route() {
         Some(APP_SETTINGS_ROUTE),
         "the gear opens app settings with nothing connected"
     );
-}
-
-#[test]
-fn both_tablet_bands_carry_app_settings_at_the_foot_of_the_form() {
-    let _g = serial();
-    let _ambient = setup();
-    for size in [FULL_TABLET, COLLAPSED_TABLET] {
-        let mut harness = sized(size, Harness::mount);
-        assert_eq!(count(&harness, gear_button), 1, "{size:?}: one");
-        let settings = harness.bounds("the app-settings button", gear_button);
-        let cta = harness.bounds("the connect CTA", connect_cta);
-        assert!(settings.y0 >= cta.y1, "{size:?}: {settings:?} vs {cta:?}");
-
-        harness.tap_node("the app-settings button", gear_button);
-        harness.settle();
-        assert_eq!(
-            top_path(&harness).as_deref(),
-            Some(APP_SETTINGS_ROUTE),
-            "{size:?}"
-        );
-    }
 }
 
 #[test]
@@ -3854,9 +3828,21 @@ const PHONE: Size = Size::new(390.0, 844.0);
 const TALL_TABLET: Size = Size::new(720.0, 1400.0);
 
 /// The tablet saved row for `endpoint`, by its meta line.
+/// The phone row prints its endpoint in the meta line; the tablet row is named for its server.
 fn saved_row_at(endpoint: &str) -> impl Fn(&Node) -> bool {
     let meta = format!("{endpoint} · ");
-    move |node| node.value().is_some_and(|value| value.starts_with(&meta))
+    let label = expect_saved_servers()
+        .list()
+        .expect("the mock store never fails")
+        .into_iter()
+        .find(|server| server.endpoint() == endpoint)
+        .map(|server| server.label);
+    move |node| {
+        node.value().is_some_and(|value| value.starts_with(&meta))
+            || (matches!(node.role(), Role::Button | Role::ListItem)
+                && label.is_some()
+                && node.label() == label.as_deref())
+    }
 }
 const SAVED_HEADER: &str = "SAVED SERVERS";
 const PINNED_LABEL: &str = "herdr staging";
@@ -3865,8 +3851,10 @@ fn qr_action(node: &Node) -> bool {
     node.role() == Role::Button && node.label() == Some(QR_LABEL)
 }
 
+/// The phone form and the tablet card name their connect button differently.
 fn connect_cta(node: &Node) -> bool {
-    node.role() == Role::Button && node.label() == Some(CONNECT_LABEL)
+    node.role() == Role::Button
+        && matches!(node.label(), Some(CONNECT_LABEL) | Some(WB_CONNECT_LABEL))
 }
 
 fn saved_header(node: &Node) -> bool {
@@ -3900,59 +3888,6 @@ fn assert_qr_above_the_fields(harness: &Harness) {
     assert!(qr.height() >= MIN_TAP_TARGET, "{qr:?}");
 }
 
-fn corner_metrics(size: Size, corner: CornerInsets) -> WindowMetrics {
-    WindowMetrics::new(
-        size,
-        1.0,
-        WindowInsets::default().with_corner_insets(corner),
-    )
-}
-
-const TOP_RIGHT_CORNER: CornerInsets = CornerInsets {
-    top_right: CornerInset::new(100.0, 40.0),
-    ..CornerInsets::ZERO
-};
-
-#[test]
-fn a_full_tablet_mounts_no_info_button_even_with_a_corner() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut harness = mount_with_metrics(Some(corner_metrics(FULL_TABLET, TOP_RIGHT_CORNER)));
-    harness.surface = FULL_TABLET;
-    harness.settle();
-
-    assert_eq!(
-        count(&harness, info_button),
-        0,
-        "the panel carries the copy"
-    );
-}
-
-#[test]
-fn a_top_left_corner_pushes_the_full_panels_brand_tile_clear_of_it() {
-    let _g = serial();
-    let _ambient = setup();
-    let corner = CornerInsets {
-        top_left: CornerInset::new(66.0, 43.0),
-        ..CornerInsets::ZERO
-    };
-    let mut harness = mount_with_metrics(Some(corner_metrics(FULL_TABLET, corner)));
-    harness.surface = FULL_TABLET;
-    let scene = harness.settle();
-
-    let tile = scene
-        .rounded_fills
-        .iter()
-        .find(|(_, size, _, _)| {
-            (size.width - 60.0).abs() < EPSILON && (size.height - 60.0).abs() < EPSILON
-        })
-        .map(|(origin, size, _, _)| (*origin, *size))
-        .expect("the panel's 60x60 brand tile is painted");
-    let (origin, _) = tile;
-    let overlaps = origin.x < 66.0 && origin.y < 43.0;
-    assert!(!overlaps, "the tile clears the window control: {tile:?}");
-}
-
 #[test]
 fn a_credential_less_row_past_the_free_tier_is_tagged_refills_on_tap_and_gates_at_connect() {
     let _g = serial();
@@ -3964,9 +3899,7 @@ fn a_credential_less_row_past_the_free_tier_is_tagged_refills_on_tap_and_gates_a
     let mut harness = sized(FULL_TABLET, || mount_limited(Tier::Free, rows));
     assert_eq!(pro_tags(&harness), 2, "both rows are past the free tier");
 
-    harness.tap_node("the credential-less row", |node| {
-        node.role() == Role::Label && node.value() == Some(LIMIT_A_LABEL)
-    });
+    harness.tap_node("the credential-less row", saved_row_at(LIMIT_A));
     harness.flush();
     assert!(
         !shows_text(&harness, UPGRADE_TITLE),
@@ -3984,60 +3917,6 @@ fn a_credential_less_row_past_the_free_tier_is_tagged_refills_on_tap_and_gates_a
         shows_text(&harness, UPGRADE_TITLE),
         "the paywall fires at Connect: {:?}",
         node_labels(&harness.root)
-    );
-}
-
-#[test]
-fn a_full_tablet_puts_orientation_and_saved_servers_beside_the_form() {
-    let _g = serial();
-    let _ambient = setup();
-    let harness = sized(FULL_TABLET, Harness::mount);
-
-    assert!(
-        harness.shows_value(GETTING_STARTED_BODY),
-        "the orientation paragraph is inline: {:?}",
-        node_labels(&harness.root)
-    );
-    assert_eq!(
-        count(&harness, |node| node.label() == Some(INFO_LABEL)),
-        0,
-        "…so the corner affordance that raised it is not mounted"
-    );
-    assert_eq!(count(&harness, saved_header), 1, "one saved-servers header");
-    assert_qr_above_the_fields(&harness);
-
-    let header = harness.bounds("the saved header", saved_header);
-    let cta = harness.bounds("the connect CTA", connect_cta);
-    assert!(
-        header.x1 <= cta.x0,
-        "the saved list sits in the left panel, beside the form: {header:?} vs {cta:?}"
-    );
-}
-
-#[test]
-fn a_collapsed_tablet_folds_the_saved_list_under_the_button_row() {
-    let _g = serial();
-    let _ambient = setup();
-    let harness = sized(COLLAPSED_TABLET, Harness::mount);
-
-    assert!(
-        !harness.shows_value(GETTING_STARTED_BODY),
-        "no left panel, so no paragraph until asked"
-    );
-    assert_eq!(
-        count(&harness, |node| node.label() == Some(INFO_LABEL)),
-        1,
-        "the footer keeps the orientation reachable"
-    );
-    assert_eq!(count(&harness, saved_header), 1, "one saved-servers header");
-    assert_qr_above_the_fields(&harness);
-
-    let cta = harness.bounds("the connect CTA", connect_cta);
-    let header = harness.bounds("the saved header", saved_header);
-    let row = harness.bounds("the pinned row", |node| node.value() == Some(PINNED_LABEL));
-    assert!(
-        cta.y1 <= header.y0 && header.y1 <= row.y0,
-        "the form, then the saved header and rows: {cta:?} / {header:?} / {row:?}"
     );
 }
 
@@ -4077,7 +3956,7 @@ fn a_phone_keeps_the_footer_affordances_and_no_saved_list() {
 
 fn pro_tags(harness: &Harness) -> usize {
     count(harness, |node| {
-        node.role() == Role::Status && node.label() == Some(PRO_TAG)
+        matches!(node.role(), Role::Status | Role::Label) && node.label() == Some(PRO_TAG)
     })
 }
 
@@ -4141,21 +4020,17 @@ fn a_tablet_saved_row_leads_with_its_label_and_refills_the_form_like_the_phone_r
     let _ambient = setup();
     let mut harness = sized(FULL_TABLET, Harness::mount);
 
-    let meta_prefix = format!("{PINNED_ENDPOINT} · pinned TLS · ");
     assert!(
-        harness
-            .root
-            .semantics()
-            .nodes
-            .iter()
-            .any(|(_, node)| node.value().is_some_and(|v| v.starts_with(&meta_prefix))),
-        "the meta line leads with host:port: {:?}",
+        harness.shows_value(PINNED_LABEL),
+        "the row leads with its label"
+    );
+    assert!(
+        harness.shows_value("pinned TLS"),
+        "the row names its posture: {:?}",
         node_labels(&harness.root)
     );
 
-    harness.tap_node("the pinned row", |node| {
-        node.role() == Role::Label && node.value() == Some(PINNED_LABEL)
-    });
+    harness.tap_node("the pinned row", saved_row_at(PINNED_ENDPOINT));
     assert_eq!(
         harness.field_values().first().map(String::as_str),
         Some(PINNED_ENDPOINT),
@@ -4210,31 +4085,6 @@ fn a_tablet_credential_row_unlocks_and_lands_on_sessions() {
 
     assert_eq!(credentials.prompts().len(), 1, "exactly one prompt");
     assert!(harness.nav.depth() > before, "…and landed on /sessions");
-}
-
-#[test]
-fn the_tablet_guide_button_hands_the_docs_url_to_the_link_opener() {
-    let _g = serial();
-    let _ambient = setup();
-    let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&opened);
-    set_link_opener_for_tests(move |url| {
-        sink.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(url.to_string());
-    });
-    let mut harness = sized(FULL_TABLET, Harness::mount);
-    let before = harness.nav.depth();
-
-    harness.tap_node("the inline guide button", |node| {
-        node.role() == Role::Button && node.label() == Some(OPEN_GUIDE_LABEL)
-    });
-
-    assert_eq!(
-        *opened.lock().unwrap_or_else(|e| e.into_inner()),
-        vec![DOCS_URL.to_string()]
-    );
-    assert_eq!(harness.nav.depth(), before, "no dialog in between");
 }
 
 #[test]
@@ -5975,7 +5825,6 @@ fn wb_rows(credential: bool) -> Vec<SavedServer> {
 fn wb_mount(size: Size, tier: Tier, rows: Vec<SavedServer>, seed: impl FnOnce()) -> Harness {
     sized(size, move || {
         Harness::mount_tiered(tier, move || {
-            support::set_workbench(true);
             only_saved(rows);
             seed();
         })
@@ -6107,7 +5956,6 @@ fn wb_mount_inset(size: Size, right: f64) -> Harness {
     let metrics = WindowMetrics::new(size, 1.0, insets);
     let mut harness = support::mount_with_metrics(Some(metrics), || {
         Harness::mount_tiered(Tier::Pro, || {
-            support::set_workbench(true);
             only_saved(wb_rows(false));
         })
     });
@@ -6182,19 +6030,6 @@ fn a_full_window_too_narrow_for_the_card_stacks_the_columns() {
         headline.y1 <= saved.y0 && saved.y1 <= guide.y0 && guide.y1 <= card.y0,
         "headline, saved, guide, card top to bottom: {headline:?} {saved:?} {guide:?} {card:?}"
     );
-}
-
-#[test]
-fn the_workbench_off_keeps_the_existing_tablet_arrangement() {
-    let _g = serial();
-    let _ambient = setup();
-    let harness = sized(WB_LANDSCAPE, || {
-        Harness::mount_tiered(Tier::Pro, || support::set_workbench(false))
-    });
-
-    assert!(!wb_has_label(&harness, WB_ADD_LABEL), "no strip");
-    assert_eq!(count(&harness, gear_button), 1, "the gear stays");
-    assert!(harness.shows_value(SAVED_HEADER));
 }
 
 #[test]
@@ -6414,7 +6249,6 @@ fn the_add_mode_uses_the_same_arrangement_and_shows_the_live_tile() {
     for (size, _full) in WB_BANDS {
         let harness = sized(size, || {
             Harness::mount_add_page(Tier::Pro, || {
-                support::set_workbench(true);
                 let mut rows = wb_rows(false);
                 rows.push(SavedServer {
                     host: "mock.example".to_string(),
@@ -6835,15 +6669,14 @@ fn a_locked_keyring_shows_the_unlock_screen_on_every_size_and_no_form() {
     let _g = serial();
     let _ambient = setup();
     let _bio = Biometrics::available();
-    for (size, workbench, tablet) in [
-        (Size::new(390.0, 844.0), false, false),
-        (FULL_TABLET, false, true),
-        (COLLAPSED_TABLET, false, true),
-        (WB_LANDSCAPE, true, true),
+    for (size, tablet) in [
+        (Size::new(390.0, 844.0), false),
+        (FULL_TABLET, true),
+        (COLLAPSED_TABLET, true),
+        (WB_LANDSCAPE, true),
     ] {
         let harness = sized(size, || {
             Harness::mount_tiered(Tier::Pro, || {
-                support::set_workbench(workbench);
                 only_saved(many_rows(7));
             })
         });
@@ -6993,7 +6826,6 @@ fn assert_form_order(harness: &Harness, size: Size) {
         harness.bounds("remember", |node| node.role() == Role::CheckBox),
         harness.bounds("the certificate row", by_label(&harness.certificate_row())),
         harness.bounds("the CTA", connect_cta),
-        harness.bounds("getting started or settings", gear_button),
     ];
     for pair in parts.windows(2) {
         assert!(
@@ -7007,6 +6839,15 @@ fn assert_form_order(harness: &Harness, size: Size) {
         scan.x0 >= token.x1 && scan.y0 < token.y1 && scan.y1 > token.y0,
         "{size:?}: the scan button sits beside the token field: {scan:?} vs {token:?}"
     );
+    // The tablet keeps Settings in its strip; only the phone form ends on it.
+    if size == PHONE {
+        let cta = parts[parts.len() - 1];
+        let foot = harness.bounds("getting started or settings", gear_button);
+        assert!(
+            cta.y1 <= foot.y0 + EPSILON,
+            "{size:?}: out of order: {cta:?} then {foot:?}"
+        );
+    }
 }
 
 #[test]

@@ -41,7 +41,7 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, SETTLE_MS, frame_at_sized, metrics_at, ms, node_center_by_label, node_labels,
-    pointer, reprovide_metrics, serial, set_workbench, setup,
+    pointer, reprovide_metrics, serial, setup,
 };
 
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -96,7 +96,6 @@ impl Harness {
             clock: 16.0,
         };
         reprovide_metrics(metrics_at(size.width, size.height));
-        set_workbench(true);
         h.frame();
         expect_connection_controller().connect(mock_target());
         h.pump_until("the connection", |_| {
@@ -228,7 +227,6 @@ impl Harness {
 
 fn rails(landscape: RailState, portrait: RailState) {
     workbench_prefs_handle().publish(WorkbenchPrefs {
-        enabled: true,
         rail: RailMemory::new(landscape, portrait),
         ..WorkbenchPrefs::default()
     });

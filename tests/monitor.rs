@@ -42,12 +42,6 @@ use muxr::features::monitor::presentation::widgets::{
     STAGE_NETWORK_TITLE,
 };
 use muxr::features::monitor::presentation::widgets::{
-    ASCENDING, DESCENDING, EXITED, EXTENDED_SIGNAL_SET, NO_MATCHES, OTHER_SIGNAL_SET,
-    OTHER_SIGNALS, OTHER_SIGNALS_BASIC, PROCESS_CHART_LABEL, PROCESS_CHART_TITLE, READ_ONLY_NOTE,
-    SIGNALS, SORTS, confirm_body, confirm_title, row_label, sent_toast, signal_label,
-    sort_button_label, sort_label,
-};
-use muxr::features::monitor::presentation::widgets::{
     COMMAND_HIDDEN, PANEL_CLOSE, PANEL_LABEL, PAUSE_BUTTON, RESUME_BUTTON,
 };
 use muxr::features::monitor::presentation::widgets::{
@@ -59,12 +53,16 @@ use muxr::features::monitor::presentation::widgets::{
     UNVERIFIED_TITLE, USAGE_CHART_LABEL, USAGE_TITLE, dimmed, overview, unsupported_body,
 };
 use muxr::features::monitor::presentation::widgets::{
-    CPU_HEADING, DETAILS, MEM_HEADING, PID_HEADING, PROCESS_HEADING, SELECTED, USER_HEADING,
-    action_meta,
+    CPU_HEADING, DETAILS, MEM_HEADING, PID_HEADING, PROCESS_HEADING, USER_HEADING,
 };
 use muxr::features::monitor::presentation::widgets::{
     DISKS_CARD_LABEL, DISKS_NOTE, MEMORY_BAR_LABEL, MEMORY_CARD_LABEL, MEMORY_CHART_LABEL, NO_SWAP,
     STAGE_DISKS_TITLE, STAGE_MEMORY_TITLE, disk_bar_label,
+};
+use muxr::features::monitor::presentation::widgets::{
+    EXITED, EXTENDED_SIGNAL_SET, NO_MATCHES, OTHER_SIGNAL_SET, OTHER_SIGNALS, OTHER_SIGNALS_BASIC,
+    PROCESS_CHART_LABEL, PROCESS_CHART_TITLE, READ_ONLY_NOTE, SIGNALS, SORTS, confirm_body,
+    confirm_title, row_label, sent_toast, signal_label, sort_button_label, sort_label,
 };
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
@@ -85,7 +83,6 @@ use muxr::workbench::stage::tab_bar::{
 use muxr::{AppState, MuxrApp};
 
 mod support;
-use support::set_workbench;
 use support::{
     char_key, metrics_at, node_by_label, node_center_by_label, node_center_by_role,
     node_centers_by_label, node_centers_by_value, node_labels, node_roles, node_values, serial,
@@ -94,7 +91,6 @@ use support::{
 
 const HOST: &str = "mock.example";
 const OTHER_HOST: &str = "other.example";
-const BRAND: &str = "muxr";
 const BACK: &str = "Back";
 const MENU_BUTTON: &str = "Monitor menu";
 const SEEDED_IDENTITY: &str = "Arch Linux rolling \u{b7} x86_64 \u{b7} up ";
@@ -112,7 +108,6 @@ enum Layout {
     Compact,
     Tablet,
     TallCompact,
-    TabletPortrait,
     /// A tablet window whose stage, beside the open rail, is still on the Full band.
     WorkbenchFull,
     /// A tablet window narrow enough that the stage is on the Collapsed band.
@@ -144,7 +139,6 @@ impl Layout {
             Layout::Compact => Size::new(390.0, 844.0),
             Layout::Tablet => Size::new(1024.0, 768.0),
             Layout::TallCompact => Size::new(390.0, 1_600.0),
-            Layout::TabletPortrait => Size::new(768.0, 1_024.0),
             Layout::WorkbenchFull => Size::new(1_194.0, 834.0),
             Layout::WorkbenchNarrow => Size::new(700.0, 900.0),
             Layout::WorkbenchDuo => Size::new(867.0, 669.0),
@@ -270,12 +264,74 @@ impl Harness {
         }
     }
 
-    /// Told by Sessions' own bar: the phone's server button, the tablet's brand.
+    /// The phone's own bar names the server; the tablet frame has no bar, so its route tells.
     fn on_sessions(&self) -> bool {
         if self.size.width < 600.0 {
             self.shows(&server_title(HOST))
         } else {
-            self.shows(BRAND)
+            app_nav().on_sessions()
+        }
+    }
+
+    fn phone(&self) -> bool {
+        self.size.width < 600.0
+    }
+
+    /// The phone bar prints the host alone; the stage's page bar runs the uptime on after it.
+    fn names_host(&self, host: &str) -> bool {
+        let with_uptime = format!("{host} \u{b7} up ");
+        self.shows(host) || (!self.phone() && self.shows_prefix(&with_uptime))
+    }
+
+    /// The monitor's own header: the phone bar's back arrow, or the stage's page bar.
+    fn on_monitor(&self) -> bool {
+        self.shows(if self.phone() { BACK } else { MONITOR_TITLE })
+    }
+
+    /// The overview's own control: the phone's menu, or the stage's pause.
+    fn has_overview_control(&self) -> bool {
+        self.shows(if self.phone() {
+            MENU_BUTTON
+        } else {
+            PAUSE_BUTTON
+        })
+    }
+
+    /// The host's identity line, which the phone runs on into the uptime.
+    fn shows_identity(&self) -> bool {
+        if self.phone() {
+            self.shows_prefix(SEEDED_IDENTITY)
+        } else {
+            self.shows(SEEDED_STAGE_IDENTITY)
+        }
+    }
+
+    /// A detail page's title, which the stage files under the monitor's.
+    fn page_title(&self, name: &str) -> String {
+        if self.phone() {
+            name.to_string()
+        } else {
+            format!("monitor \u{b7} {name}")
+        }
+    }
+
+    /// The stage's range control shares its labels with the page bar, so its own tab is tapped.
+    fn tap_range(&mut self, label: &str) {
+        if self.phone() {
+            self.tap(label);
+        } else {
+            self.tap_tab(label);
+        }
+    }
+
+    /// Leaves the monitor: the phone's back arrow, or the frame's switch to the sessions map.
+    fn leave(&mut self) {
+        if self.phone() {
+            self.tap(BACK);
+        } else {
+            muxr::routes::open_map();
+            self.settle();
+            self.pump();
         }
     }
 
@@ -335,17 +391,13 @@ fn a_pro_mount_shows_the_hosts_strip_and_the_live_interval(layout: Layout) {
     h.push(MONITOR_ROUTE);
     h.until("the live strip", |h| h.shows(LIVE_3S));
 
+    assert!(h.shows_identity(), "{layout:?}: {:?}", h.texts());
     assert!(
-        h.shows_prefix(SEEDED_IDENTITY),
-        "{layout:?}: {:?}",
-        h.texts()
+        h.names_host(HOST),
+        "{layout:?}: the header names the connected host"
     );
-    assert!(
-        h.shows(HOST),
-        "{layout:?}: the bar names the connected host"
-    );
-    assert!(h.shows(BACK), "{layout:?}");
-    assert!(h.shows(MENU_BUTTON), "{layout:?}");
+    assert!(h.on_monitor(), "{layout:?}");
+    assert!(h.has_overview_control(), "{layout:?}");
 }
 
 both_layouts!(a_pro_mount_shows_the_hosts_strip_and_the_live_interval);
@@ -372,7 +424,7 @@ fn a_free_mount_lands_on_sessions_with_the_upgrade_sheet_and_opens_no_stream(lay
         h.texts()
     );
     assert!(!h.shows(LIVE_3S), "{layout:?}");
-    assert!(!h.shows(BACK), "{layout:?}");
+    assert!(!h.on_monitor(), "{layout:?}");
     assert!(
         expect_mock_monitor_repository().vitals_opens().is_empty(),
         "{layout:?}: no stream was opened"
@@ -448,13 +500,14 @@ fn a_dropped_stream_reads_stale_and_returns_to_live(layout: Layout) {
     expect_mock_monitor_repository().set_dropped(true);
     h.until("the stale strip", |h| h.shows_prefix(RECONNECTING));
 
-    assert!(h.shows("stale"), "{layout:?}: {:?}", h.texts());
+    let stale = if h.phone() { "stale" } else { RECONNECT_TITLE };
+    assert!(h.shows(stale), "{layout:?}: {:?}", h.texts());
     assert!(!h.shows(LIVE_3S), "{layout:?}");
 
     expect_mock_monitor_repository().set_dropped(false);
     h.until("live again", |h| h.shows(LIVE_3S));
 
-    assert!(!h.shows("stale"), "{layout:?}");
+    assert!(!h.shows(stale), "{layout:?}");
 }
 
 both_layouts!(a_dropped_stream_reads_stale_and_returns_to_live);
@@ -504,7 +557,14 @@ fn the_menu_reopens_the_stream_at_the_chosen_interval_and_pauses_it(layout: Layo
     assert_eq!(mock.open_watches(), 2, "{layout:?}");
 }
 
-both_layouts!(the_menu_reopens_the_stream_at_the_chosen_interval_and_pauses_it);
+mod the_menu_reopens_the_stream_at_the_chosen_interval_and_pauses_it {
+    #[test]
+    fn compact() {
+        super::the_menu_reopens_the_stream_at_the_chosen_interval_and_pauses_it(
+            super::Layout::Compact,
+        );
+    }
+}
 
 fn the_sub_views_mount_with_their_titles_and_back_returns_to_the_overview(layout: Layout) {
     let _g = serial();
@@ -525,20 +585,24 @@ fn the_sub_views_mount_with_their_titles_and_back_returns_to_the_overview(layout
         h.push(location);
         h.until("the sub-view strip", |h| h.shows(LIVE_3S));
 
-        assert!(h.shows(title), "{layout:?}: {location}: {:?}", h.texts());
+        assert!(
+            h.shows(&h.page_title(title)),
+            "{layout:?}: {location}: {:?}",
+            h.texts()
+        );
         assert!(
             !h.shows(MENU_BUTTON),
             "{layout:?}: only the overview has the menu"
         );
 
-        h.tap(BACK);
+        h.back_to_the_overview();
 
         assert!(
-            h.shows(HOST),
+            h.names_host(HOST),
             "{layout:?}: back on the overview: {:?}",
             h.texts()
         );
-        assert!(h.shows(MENU_BUTTON), "{layout:?}");
+        assert!(h.has_overview_control(), "{layout:?}");
     }
     assert_eq!(MONITOR_CPU_ROUTE, "/monitor/cpu");
     assert_eq!(MONITOR_PROCESSES_ROUTE, "/monitor/processes");
@@ -551,7 +615,7 @@ fn a_server_switch_shows_the_new_host_and_never_the_old_one(layout: Layout) {
     let _ambient = setup();
     let mut h = Harness::pro(layout);
     h.push(MONITOR_ROUTE);
-    h.until("the live strip", |h| h.shows_prefix(SEEDED_IDENTITY));
+    h.until("the live strip", Harness::shows_identity);
     expect_mock_monitor_repository().set_host(HostInfo {
         os_name: "Debian".to_string(),
         os_version: "13".to_string(),
@@ -564,8 +628,8 @@ fn a_server_switch_shows_the_new_host_and_never_the_old_one(layout: Layout) {
     give_host_vitals();
     h.until("the new host", |h| h.shows("Debian 13 \u{b7} aarch64"));
 
-    assert!(h.shows(OTHER_HOST), "{layout:?}: {:?}", h.texts());
-    assert!(!h.shows(HOST), "{layout:?}");
+    assert!(h.names_host(OTHER_HOST), "{layout:?}: {:?}", h.texts());
+    assert!(!h.names_host(HOST), "{layout:?}");
     assert!(!h.shows_prefix("Arch Linux"), "{layout:?}");
 }
 
@@ -624,7 +688,10 @@ fn an_offline_cached_switch_titles_the_bar_with_the_cached_host(layout: Layout) 
     let mut h = Harness::pro(layout);
     h.push(MONITOR_ROUTE);
     h.until("the live strip", |h| h.shows(LIVE_3S));
-    assert!(h.shows(HOST), "{layout:?}: the bar names the live host");
+    assert!(
+        h.names_host(HOST),
+        "{layout:?}: the bar names the live host"
+    );
 
     expect_servers_controller()
         .seed
@@ -642,11 +709,11 @@ fn an_offline_cached_switch_titles_the_bar_with_the_cached_host(layout: Layout) 
     h.until("the offline state", |h| h.shows(OFFLINE_TITLE));
 
     assert!(
-        h.shows(CACHED_HOST),
+        h.names_host(CACHED_HOST) || h.shows(&format!("{CACHED_HOST}, offline. Switch server")),
         "{layout:?}: the bar names the cached server: {:?}",
         h.texts()
     );
-    assert!(!h.shows(HOST), "{layout:?}");
+    assert!(!h.names_host(HOST), "{layout:?}");
 }
 
 both_layouts!(an_offline_cached_switch_titles_the_bar_with_the_cached_host);
@@ -661,8 +728,8 @@ fn unlocking_from_the_redirected_sheet_lands_on_the_monitor(layout: Layout) {
     h.tap(SEEDED_UPGRADE);
     h.until("the monitor after the purchase", |h| h.shows(LIVE_3S));
 
-    assert!(h.shows(BACK), "{layout:?}: {:?}", h.texts());
-    assert!(h.shows(HOST), "{layout:?}");
+    assert!(h.on_monitor(), "{layout:?}: {:?}", h.texts());
+    assert!(h.names_host(HOST), "{layout:?}");
     assert!(!h.shows(SHEET_TITLE), "{layout:?}: the sheet is gone");
 }
 
@@ -681,7 +748,7 @@ fn an_unresolved_entitlement_waits_and_a_pro_answer_never_bounces(layout: Layout
     h.push(MONITOR_ROUTE);
 
     assert!(!h.shows(SHEET_TITLE), "{layout:?}: no bounce while unknown");
-    assert!(h.shows(BACK), "{layout:?}: still on the monitor route");
+    assert!(h.on_monitor(), "{layout:?}: still on the monitor route");
     assert!(
         h.shows(DECIDING_TITLE),
         "{layout:?}: the wait is a loading state, not a blank box: {:?}",
@@ -696,7 +763,7 @@ fn an_unresolved_entitlement_waits_and_a_pro_answer_never_bounces(layout: Layout
 
     assert!(!h.shows(SHEET_TITLE), "{layout:?}");
     assert!(!h.shows(DECIDING_TITLE), "{layout:?}");
-    assert!(h.shows(HOST), "{layout:?}");
+    assert!(h.names_host(HOST), "{layout:?}");
 }
 
 both_layouts!(an_unresolved_entitlement_waits_and_a_pro_answer_never_bounces);
@@ -736,7 +803,7 @@ fn wait_out_an_unreachable_store(h: &mut Harness, layout: Layout) {
         asked + 1,
         "{layout:?}: the mount asked the store once"
     );
-    assert!(h.shows(BACK), "{layout:?}: still on the monitor route");
+    assert!(h.on_monitor(), "{layout:?}: still on the monitor route");
     assert!(!h.shows(SHEET_TITLE), "{layout:?}: {:?}", h.texts());
     assert_eq!(full_opens(), 0, "{layout:?}");
 }
@@ -757,7 +824,7 @@ fn a_store_that_never_answers_offers_a_retry_that_lets_a_paying_user_in(layout: 
 
     assert!(!h.shows(SHEET_TITLE), "{layout:?}: {:?}", h.texts());
     assert!(!h.shows(UNVERIFIED_TITLE), "{layout:?}");
-    assert!(h.shows(HOST), "{layout:?}");
+    assert!(h.names_host(HOST), "{layout:?}");
 }
 
 both_layouts!(a_store_that_never_answers_offers_a_retry_that_lets_a_paying_user_in);
@@ -776,7 +843,7 @@ fn a_retry_that_answers_free_redirects_once(layout: Layout) {
     h.tap("Not now");
 
     assert!(h.on_sessions(), "{layout:?}: Sessions is underneath");
-    assert!(!h.shows(BACK), "{layout:?}");
+    assert!(!h.on_monitor(), "{layout:?}");
     assert!(!h.shows(SHEET_TITLE), "{layout:?}");
     assert_eq!(full_opens(), 0, "{layout:?}");
 }
@@ -803,7 +870,7 @@ fn a_revocation_while_mounted_redirects_to_sessions(layout: Layout) {
         h.texts()
     );
     assert!(!h.shows(LIVE_3S), "{layout:?}");
-    assert!(!h.shows(BACK), "{layout:?}");
+    assert!(!h.on_monitor(), "{layout:?}");
 }
 
 both_layouts!(a_revocation_while_mounted_redirects_to_sessions);
@@ -819,7 +886,7 @@ fn leaving_while_deciding_never_redirects_later(layout: Layout) {
     h.push(MONITOR_ROUTE);
     assert!(h.shows(DECIDING_TITLE), "{layout:?}: {:?}", h.texts());
 
-    h.tap(BACK);
+    h.leave();
     let after = Instant::now() + DECIDING_LIMIT + Duration::from_millis(500);
     while Instant::now() < after {
         h.pump();
@@ -884,17 +951,8 @@ fn a_critical_summary_names_the_disk_then_the_memory_then_the_cpu(layout: Layout
         });
         h.settle();
         let shown: Vec<_> = titles.into_iter().filter(|t| h.shows(t)).collect();
-        let row = format!("cpu {cpu:.0} percent, memory {memory} percent, disk {disk} percent");
-        match layout {
-            Layout::Compact => {
-                assert_eq!(shown, Vec::from_iter(wanted), "{:?}", h.texts());
-                assert!(!h.shows("Server vitals"), "{:?}", h.texts());
-            }
-            _ => {
-                assert!(shown.is_empty(), "{shown:?}");
-                assert!(h.shows("Server vitals") && h.shows(&row), "{:?}", h.texts());
-            }
-        }
+        assert_eq!(shown, Vec::from_iter(wanted), "{layout:?}: {:?}", h.texts());
+        assert!(!h.shows("Server vitals"), "{:?}", h.texts());
     }
 }
 
@@ -1041,7 +1099,13 @@ impl Harness {
 
     fn back_to_the_overview(&mut self) {
         self.tap(BACK);
-        self.until("the overview", |h| h.shows(HOST) && h.shows(MENU_BUTTON));
+        self.until("the overview", |h| {
+            if h.phone() {
+                h.shows(HOST) && h.shows(MENU_BUTTON)
+            } else {
+                h.shows(TOP_PROCESSES_TITLE)
+            }
+        });
     }
 }
 
@@ -1093,8 +1157,8 @@ fn tiles_show_the_stated_numbers(layout: Layout) {
     let at = |title: &str| h.center_of(&title.to_uppercase()).y;
     assert_eq!(at(CPU_TITLE), at(MEMORY_TITLE), "{layout:?}");
     assert_eq!(at(DISKS_TITLE), at(NETWORK_TITLE), "{layout:?}");
-    let one_row = matches!(layout, Layout::Tablet);
-    assert_eq!(at(CPU_TITLE) == at(DISKS_TITLE), one_row, "{layout:?}");
+    // The stage beside the sidebar is narrow here, so neither size gets all four in one row.
+    assert_ne!(at(CPU_TITLE), at(DISKS_TITLE), "{layout:?}");
 }
 
 both_layouts!(tiles_show_the_stated_numbers);
@@ -1233,7 +1297,7 @@ fn the_memory_page_shows_the_samples_numbers_and_the_largest_process(layout: Lay
     h.until("the largest process", |h| h.shows(LARGEST_CARGO));
 
     for text in [
-        "memory",
+        &h.page_title("memory"),
         "9.8",
         "61%",
         "used 9.8 GB",
@@ -1291,7 +1355,7 @@ fn the_memory_range_chips_change_the_history_and_leaving_restores_the_minute(lay
     let _ambient = setup();
     let mut h = Harness::detail(layout, MEMORY_CARD_LABEL, "GB used");
 
-    h.tap("5m");
+    h.tap_range("5m");
     h.until("the 5m range", |h| h.shows("LAST 5M"));
     assert_eq!(history_calls(HistoryRange::FiveMinutes), 1);
     assert!(h.labelled(MEMORY_CHART_LABEL), "{layout:?}");
@@ -1309,7 +1373,7 @@ fn the_disks_page_lists_the_volumes_fullest_first_and_the_rates(layout: Layout) 
     let mut h = Harness::detail(layout, DISKS_CARD_LABEL, DISKS_NOTE);
 
     for text in [
-        "disks",
+        &h.page_title("disks"),
         "1.7 of 2.0 TB",
         "118 of 256 GB",
         "87%",
@@ -1355,7 +1419,7 @@ fn the_network_page_shows_the_primary_interfaces_rates_and_totals(layout: Layout
     let mut h = Harness::detail(layout, NETWORK_CARD_LABEL, SINCE_BOOT_ROW);
 
     for text in [
-        "network",
+        &h.page_title("network"),
         "down",
         "4.2",
         "MB/s",
@@ -1430,7 +1494,7 @@ fn the_network_range_chips_change_the_history_and_leaving_restores_the_minute(la
     let _ambient = setup();
     let mut h = Harness::detail(layout, NETWORK_CARD_LABEL, SINCE_BOOT_ROW);
 
-    h.tap("5m");
+    h.tap_range("5m");
     h.until("the 5m range", |h| h.shows("LAST 5M"));
     assert_eq!(history_calls(HistoryRange::FiveMinutes), 1);
     assert!(h.labelled(NETWORK_HISTORY_LABEL), "{layout:?}");
@@ -2577,231 +2641,13 @@ fn a_server_switch_under_an_open_sheet_never_signals_the_new_server() {
     assert!(mock.signals().is_empty());
 }
 
-const SEEDED_BRAND: &str = "AMD Ryzen 7 7840U";
-
 impl Harness {
-    fn dashboard() -> Self {
-        app_toasts().clear();
-        let mut h = Harness::pro(Layout::Tablet);
-        h.push(MONITOR_PROCESSES_ROUTE);
-        h.until("the process table", |h| {
-            h.shows(LIVE_3S) && h.shows(PID_HEADING)
-        });
-        h.show_table(process_table());
-        h
-    }
-
     fn resize(&mut self, layout: Layout) {
         self.size = layout.size();
         support::reprovide_metrics(metrics_at(self.size.width, self.size.height));
         self.settle();
         self.pump();
     }
-
-    fn select(&mut self, name: &str) {
-        self.tap(&label_of(name));
-        self.until("the action bar", |h| h.shows(DETAILS));
-    }
-}
-
-#[test]
-fn a_full_band_tablet_shows_the_tiles_over_the_top_processes() {
-    let _g = serial();
-    let _ambient = setup();
-    let h = Harness::overview_with(Layout::Tablet, overview_sample(8));
-    let mock = expect_mock_monitor_repository();
-
-    for heading in [PROCESS_HEADING, USER_HEADING, CPU_HEADING, MEM_HEADING] {
-        assert!(h.shows(heading), "{heading}: {:?}", h.texts());
-    }
-    assert!(!h.shows(PID_HEADING), "the table is its own page");
-    assert!(
-        h.texts()
-            .iter()
-            .any(|t| t.starts_with(SEEDED_IDENTITY) && t.ends_with(SEEDED_BRAND)),
-        "the strip names the processor: {:?}",
-        h.texts()
-    );
-
-    assert_eq!(full_opens(), 1, "one vitals stream");
-    let lists = mock.process_opens();
-    assert_eq!(lists.len(), 1, "one process stream: {lists:?}");
-    assert_eq!(lists[0].limit, TABLET_ROWS);
-    assert_eq!(mock.open_watches(), 2);
-}
-
-#[test]
-fn a_collapsed_tablet_keeps_the_phone_stack() {
-    let _g = serial();
-    let _ambient = setup();
-    let h = Harness::overview_with(Layout::TabletPortrait, overview_sample(8));
-
-    assert!(h.shows(ALL_214), "{:?}", h.texts());
-    assert!(h.shows(CPU_CARD_LABEL));
-    assert!(!h.shows(USER_HEADING));
-    let at = |title: &str| h.center_of(&title.to_uppercase()).y;
-    assert!(at(DISKS_TITLE) > at(CPU_TITLE));
-    let lists = expect_mock_monitor_repository().process_opens();
-    assert_eq!(lists.len(), 1, "{lists:?}");
-}
-
-#[test]
-fn a_header_tap_sorts_by_its_column_and_a_second_tap_reverses_it() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::dashboard();
-    let mock = expect_mock_monitor_repository();
-    let before = mock.process_opens().len();
-
-    h.tap(MEM_HEADING);
-    let chosen = last_open();
-    assert_eq!(mock.process_opens().len(), before + 1);
-    assert_eq!((chosen.sort, chosen.reverse), (ProcessSort::Memory, false));
-    let descending = format!("{MEM_HEADING} {DESCENDING}");
-    assert!(h.shows(&descending), "{:?}", h.texts());
-    assert!(h.shows(CPU_HEADING), "the old column loses its marker");
-
-    h.tap(&descending);
-    let flipped = last_open();
-    assert_eq!(mock.process_opens().len(), before + 2);
-    assert_eq!((flipped.sort, flipped.reverse), (ProcessSort::Memory, true));
-    assert!(h.shows(&format!("{MEM_HEADING} {ASCENDING}")));
-
-    h.tap(PID_HEADING);
-    assert_eq!(
-        (last_open().sort, last_open().reverse),
-        (ProcessSort::Pid, false)
-    );
-    assert!(h.shows(&format!("{PID_HEADING} {ASCENDING}")));
-    let sorted = mock.process_opens().len();
-    h.tap_text(USER_HEADING);
-    assert_eq!(
-        mock.process_opens().len(),
-        sorted,
-        "the user column sorts nothing"
-    );
-}
-
-#[test]
-fn a_selected_row_raises_the_action_bar_and_kill_signals_it_once() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::dashboard();
-    let mock = expect_mock_monitor_repository();
-    set_server_version(SERVER_VERSION);
-
-    h.select("cargo");
-
-    assert_eq!(last_open().pinned, Some((CARGO_PID, CARGO_START)));
-    assert!(h.shows(&action_meta(&cargo_row(), 0)), "{:?}", h.texts());
-    assert!(h.shows(SELECTED), "the row reads as selected");
-    for control in [DETAILS, "Terminate", "Kill"] {
-        assert!(h.shows(control), "{control}: {:?}", h.texts());
-    }
-
-    let title = confirm_title(ProcessSignal::Kill, "cargo");
-    h.tap("Kill");
-    h.until("the confirmation", |h| h.shows(&title));
-    let body = h
-        .texts()
-        .into_iter()
-        .find(|t| t.starts_with("SIGKILL"))
-        .unwrap_or_else(|| panic!("no body: {:?}", h.texts()));
-    for part in ["48213", HOST, SERVER_VERSION] {
-        assert!(body.contains(part), "{part}: {body}");
-    }
-    h.confirm("Kill");
-    let toast = sent_toast(ProcessSignal::Kill, "cargo");
-    h.until("the sent toast", |h| h.toasted(&toast));
-
-    assert_eq!(
-        mock.signals(),
-        [(CARGO_PID, CARGO_START, ProcessSignal::Kill)]
-    );
-}
-
-#[test]
-fn tapping_the_selected_row_again_clears_the_selection() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::dashboard();
-    let zellij = process_table().rows[0].clone();
-    let threadless = row_label(&zellij);
-
-    h.select("zellij");
-    let meta = action_meta(&zellij, 0);
-    assert!(!meta.contains("threads"), "{meta}");
-    assert!(h.shows(&meta), "{meta}: {:?}", h.texts());
-
-    h.tap(&threadless);
-    h.until("the bar gone", |h| !h.shows(DETAILS));
-    assert_eq!(last_open().pinned, None);
-    assert!(!h.shows(SELECTED));
-}
-
-#[test]
-fn a_read_only_dashboard_offers_only_details() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::dashboard();
-    expect_connection_controller().is_read_only.set(true);
-
-    h.select("cargo");
-
-    assert!(!h.shows("Terminate"), "{:?}", h.texts());
-    assert!(!h.shows("Kill"));
-    h.tap(DETAILS);
-    h.until("the process sheet", |h| h.shows(READ_ONLY_NOTE));
-    assert!(expect_mock_monitor_repository().signals().is_empty());
-}
-
-#[test]
-fn a_resize_across_the_band_keeps_the_stream_and_the_selection() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::dashboard();
-    let mock = expect_mock_monitor_repository();
-    let screens = full_opens();
-    h.select("cargo");
-
-    h.resize(Layout::TabletPortrait);
-    h.until("the phone list", |h| h.shows(ACTIVE_SORT));
-    assert!(!h.shows(PID_HEADING), "{:?}", h.texts());
-    assert_eq!(full_opens(), screens, "the vitals stream stayed open");
-    assert_eq!(mock.open_watches(), 2, "the vitals and the process list");
-
-    h.resize(Layout::Tablet);
-    h.until("the table", |h| h.shows(PID_HEADING));
-    assert_eq!(full_opens(), screens, "still the same vitals stream");
-    assert_eq!(mock.open_watches(), 2, "the vitals and the process list");
-    h.until("the kept selection", |h| h.shows(DETAILS));
-    assert!(h.shows(&action_meta(&cargo_row(), 0)));
-    assert_eq!(last_open().pinned, Some((CARGO_PID, CARGO_START)));
-}
-
-#[test]
-fn a_full_band_sub_route_shows_its_own_page_on_the_same_vitals_stream() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::overview_with(Layout::Tablet, overview_sample(8));
-    let mock = expect_mock_monitor_repository();
-    let screens = full_opens();
-
-    h.tap(CPU_CARD_LABEL);
-    h.until("the cpu route", |h| h.shows(&USAGE_TITLE.to_uppercase()));
-    assert!(!h.shows(TOP_PROCESSES_TITLE), "{:?}", h.texts());
-    assert_eq!(full_opens(), screens);
-    assert_eq!(mock.open_watches(), 1, "no list on the cpu view");
-    h.back_to_the_overview();
-
-    h.tap(ALL_214);
-    h.until("the process table", |h| h.shows(PID_HEADING));
-    assert!(!h.shows(&MEMORY_TITLE.to_uppercase()), "{:?}", h.texts());
-    assert_eq!(full_opens(), screens);
-    h.until("the table's list", |_| {
-        expect_mock_monitor_repository().open_watches() == 2
-    });
-    assert_eq!(last_open().limit, PROCESS_LIMIT);
 }
 
 #[test]
@@ -2899,7 +2745,7 @@ fn leaving_every_monitor_route_closes_every_monitor_stream(layout: Layout) {
     }
     let (screens, lists) = (full_opens(), mock.process_opens().len());
 
-    h.tap(BACK);
+    h.leave();
     h.until("sessions", Harness::on_sessions);
     h.until("only the sessions streams", |_| {
         expect_mock_monitor_repository().open_watches() == sessions
@@ -2936,11 +2782,10 @@ fn stage_row_label(row: &ProcessRow) -> String {
 }
 
 impl Harness {
-    /// The workbench on, a Pro mount on the monitor route, the page bar and a live stream showing.
+    /// A Pro mount on the monitor route, the page bar and a live stream showing.
     fn stage(layout: Layout) -> Self {
         app_toasts().clear();
         let mut h = Harness::mount(layout);
-        set_workbench(true);
         h.settle();
         expect_connection_controller().connect(target(HOST));
         give_host_vitals();

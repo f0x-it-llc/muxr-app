@@ -1,13 +1,13 @@
-//! The tablet workbench frame, mounted through the whole app: behind the preference on a tablet
-//! window the shell swaps its bar, FAB and switcher stage for the frame; everywhere else the tree
-//! is the one the shell always built.
+//! The tablet workbench frame, mounted through the whole app: on a tablet window the shell builds
+//! the frame in place of its bar, FAB and switcher stage; a phone window keeps the shell's own
+//! tree.
 
 use std::any::Any;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use frust::{AnyView, Component, GetUntracked, Update};
+use frust::{AnyView, Component, GetUntracked, Update, provide_context};
 use frust_core::accesskit::{NodeId, Role};
 use frust_core::{
     CornerInset, CornerInsets, PointerPhase, RenderRoot, WindowEdgeInsets, WindowInsets,
@@ -19,10 +19,13 @@ use muxr::features::terminal::di::{TerminalCommand, run_terminal_command};
 use muxr::features::terminal::presentation::pages::debug_page_metrics;
 use std::time::{Duration, Instant};
 
+use frust_shared_preferences::SharedPreferences;
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::features::sessions::presentation::pages::{
     rain_overlay_builds_for_tests, set_loading_rain_for_tests,
 };
+use muxr::features::settings::data::repositories::PrefsRepository;
+use muxr::features::settings::di::SharedPreferencesRepository;
 use muxr::features::settings::domain::entities::WorkbenchPrefs;
 use muxr::features::settings::domain::entities::{RailMemory, RailState};
 use muxr::routes::app_nav;
@@ -33,8 +36,8 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, frame_at_sized, frame_sized, metrics_at, ms, node_centers_by_label, node_labels,
-    node_roles, node_values, pointer, pump_frames, reprovide_metrics, serial, set_workbench,
-    settle_sized, setup, tap,
+    node_roles, node_values, pointer, pump_frames, reprovide_metrics, serial, settle_sized, setup,
+    tap,
 };
 
 const LANDSCAPE: Size = Size::new(1194.0, 834.0);
@@ -90,7 +93,12 @@ struct Harness {
 }
 
 impl Harness {
-    fn on_sessions(size: Size, workbench: bool) -> Self {
+    fn on_sessions(size: Size) -> Self {
+        Harness::on_sessions_seeded(size, || {})
+    }
+
+    /// `seed` runs over the installed mocks, before the first frame.
+    fn on_sessions_seeded(size: Size, seed: impl FnOnce()) -> Self {
         spend_cold_start();
         reprovide_metrics(metrics_at(size.width, size.height));
         let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
@@ -105,7 +113,7 @@ impl Harness {
             size,
         };
         reprovide_metrics(metrics_at(size.width, size.height));
-        set_workbench(workbench);
+        seed();
         harness.frame();
         expect_connection_controller().connect(mock_target());
         harness.push("/sessions");
@@ -303,11 +311,6 @@ impl Harness {
     fn outer_generation(&self) -> u64 {
         self.state.nav.controller().route_generation()
     }
-
-    /// Labels and roles in pass order: what assistive technology reads of the tree.
-    fn tree(&self) -> (Vec<String>, Vec<Role>) {
-        (self.labels(), node_roles(&self.root))
-    }
 }
 
 fn assert_workbench(h: &Harness) {
@@ -348,7 +351,7 @@ fn assert_shell_tree(h: &Harness) {
 fn a_landscape_tablet_with_the_preference_mounts_both_columns_and_no_bar_or_fab() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     assert_workbench(&h);
 
     h.attach_terminal();
@@ -374,7 +377,7 @@ fn a_landscape_tablet_with_the_preference_mounts_both_columns_and_no_bar_or_fab(
 fn a_portrait_tablet_with_the_preference_drops_the_bar_and_fab_and_lays_out_no_column() {
     let _g = serial();
     let _ambient = setup();
-    let h = Harness::on_sessions(PORTRAIT, true);
+    let h = Harness::on_sessions(PORTRAIT);
     assert_frameless(&h);
     assert_eq!(
         h.column(),
@@ -388,7 +391,7 @@ fn a_portrait_tablet_with_the_preference_drops_the_bar_and_fab_and_lays_out_no_c
 fn navigating_the_stage_keeps_the_sidebar_and_never_touches_the_outer_navigator() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     let sidebar = h.column();
     assert!(sidebar.is_some(), "{:?}", h.labels());
     let generation = h.outer_generation();
@@ -415,7 +418,7 @@ fn navigating_the_stage_keeps_the_sidebar_and_never_touches_the_outer_navigator(
 fn a_hidden_rail_lays_out_the_stage_alone_with_the_drawer_available() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     rails(RailState::Hidden, RailState::Hidden);
     h.park();
     assert_eq!(h.column(), None, "{:?}", h.labels());
@@ -431,7 +434,7 @@ fn a_hidden_rail_lays_out_the_stage_alone_with_the_drawer_available() {
 fn the_sidebar_starts_below_the_top_leading_window_control() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     h.attach_terminal();
     let control = CornerInset::new(72.0, 30.0);
     h.root.set_insets(
@@ -451,7 +454,7 @@ fn the_sidebar_starts_below_the_top_leading_window_control() {
 fn a_full_band_portrait_window_starts_with_the_stage_alone_and_a_drawer_over_it() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LARGE_PORTRAIT, true);
+    let mut h = Harness::on_sessions(LARGE_PORTRAIT);
     assert_frameless(&h);
     assert_eq!(h.column(), None, "portrait starts hidden");
 
@@ -472,35 +475,34 @@ fn a_full_band_portrait_window_starts_with_the_stage_alone_and_a_drawer_over_it(
 }
 
 #[test]
-fn a_landscape_tablet_without_the_preference_keeps_the_bar_and_the_fab() {
+fn a_tablet_whose_store_holds_the_old_switch_off_still_gets_the_frame() {
     let _g = serial();
     let _ambient = setup();
-    let h = Harness::on_sessions(LANDSCAPE, false);
-    assert_shell_tree(&h);
+    let store = SharedPreferences::in_memory();
+    store
+        .set_bool("pref_workbench_enabled", false)
+        .expect("in-memory write");
+    let repository = Arc::new(PrefsRepository::over_store_for_tests(store.clone()));
+    let h = Harness::on_sessions_seeded(LANDSCAPE, move || {
+        provide_context(repository as SharedPreferencesRepository);
+    });
+    assert_workbench(&h);
+    assert_eq!(store.get_bool("pref_workbench_enabled"), Some(false));
 }
 
 #[test]
-fn a_phone_window_ignores_the_preference() {
+fn a_phone_window_keeps_the_shell_tree() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(PHONE, true);
+    let h = Harness::on_sessions(PHONE);
     assert_shell_tree(&h);
-    let with_preference = h.tree();
-
-    set_workbench(false);
-    h.park();
-    assert_eq!(
-        h.tree(),
-        with_preference,
-        "the phone tree is the same with the preference on or off"
-    );
 }
 
 #[test]
 fn shrinking_to_a_phone_swaps_back_to_the_shell_tree_within_three_frames() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     assert_workbench(&h);
 
     h.resize(PHONE);
@@ -511,22 +513,10 @@ fn shrinking_to_a_phone_swaps_back_to_the_shell_tree_within_three_frames() {
 }
 
 #[test]
-fn switching_the_preference_on_swaps_the_frame_in_place() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, false);
-    assert_shell_tree(&h);
-
-    set_workbench(true);
-    h.park();
-    assert_workbench(&h);
-}
-
-#[test]
 fn back_on_sessions_still_asks_to_disconnect() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     let depth = h.state.nav.controller().depth();
 
     frust::push_back_press();
@@ -544,7 +534,6 @@ fn back_on_sessions_still_asks_to_disconnect() {
 
 fn rails(landscape: RailState, portrait: RailState) {
     workbench_prefs_handle().publish(WorkbenchPrefs {
-        enabled: true,
         rail: RailMemory::new(landscape, portrait),
         ..WorkbenchPrefs::default()
     });
@@ -554,7 +543,7 @@ fn rails(landscape: RailState, portrait: RailState) {
 fn the_sidebar_glides_to_its_width_and_a_reduced_motion_theme_snaps() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     for _ in 0..90 {
         h.timed_frame();
     }
@@ -595,7 +584,7 @@ fn the_sidebar_glides_to_its_width_and_a_reduced_motion_theme_snaps() {
 fn the_tab_bar_button_works_the_drawer_in_portrait_and_writes_nothing() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LARGE_PORTRAIT, true);
+    let mut h = Harness::on_sessions(LARGE_PORTRAIT);
     h.attach_terminal();
     // The terminal route's own change closes any drawer; let that land before the press.
     h.pump_for(Duration::from_millis(400));
@@ -611,7 +600,7 @@ fn the_tab_bar_button_works_the_drawer_in_portrait_and_writes_nothing() {
 fn rotation_docks_the_sidebar_in_landscape_only() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     h.attach_terminal();
     assert!(h.has_label(SIDEBAR_LABEL));
 
@@ -635,7 +624,7 @@ fn rotation_docks_the_sidebar_in_landscape_only() {
 fn the_peek_follows_the_finger_overlays_the_stage_and_settles_on_release() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     rails(RailState::Hidden, RailState::Hidden);
     h.park();
     assert_eq!(h.column(), None);
@@ -677,7 +666,7 @@ fn the_peek_follows_the_finger_overlays_the_stage_and_settles_on_release() {
 fn the_drawer_closes_on_the_scrim_on_a_swipe_back_and_on_back() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(PORTRAIT, true);
+    let mut h = Harness::on_sessions(PORTRAIT);
     let ui = WorkbenchUi::ensure();
     assert!(!h.has_label(SIDEBAR_LABEL));
 
@@ -717,7 +706,7 @@ fn the_drawer_closes_on_the_scrim_on_a_swipe_back_and_on_back() {
 fn the_drawer_starts_below_the_status_bar_and_fills_the_band_above() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(PORTRAIT, true);
+    let mut h = Harness::on_sessions(PORTRAIT);
     let status_bar = 24.0;
     h.root.set_insets(WindowInsets::new(
         WindowEdgeInsets::new(0.0, status_bar, 0.0, 0.0),
@@ -748,7 +737,7 @@ fn a_reveal_request_opens_the_drawer_without_writing_the_remembered_state() {
     let _g = serial();
     let _ambient = setup();
     let ui = WorkbenchUi::ensure();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     rails(RailState::Hidden, RailState::Hidden);
     h.park();
     assert!(!h.has_label(SIDEBAR_LABEL));
@@ -762,7 +751,7 @@ fn a_reveal_request_opens_the_drawer_without_writing_the_remembered_state() {
 
     ui.close_overlay();
     h.park();
-    let mut h = Harness::on_sessions(PORTRAIT, true);
+    let mut h = Harness::on_sessions(PORTRAIT);
     assert!(!h.has_label(SIDEBAR_LABEL));
     let remembered = workbench_prefs_handle().get_untracked();
     WorkbenchUi::ensure()
@@ -864,7 +853,7 @@ fn the_reference_scan_reads_the_enclosing_fn_and_skips_imports_and_comments() {
 fn a_navigation_from_the_open_drawer_closes_it() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(PORTRAIT, true);
+    let mut h = Harness::on_sessions(PORTRAIT);
     let ui = WorkbenchUi::ensure();
     let stack = app_nav().inner_stack_for_tests();
 
@@ -885,7 +874,7 @@ fn a_navigation_from_the_open_drawer_closes_it() {
 fn a_leading_edge_drag_on_the_stage_does_not_pop_a_pushed_route() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     rails(RailState::Hidden, RailState::Hidden);
     h.park();
     h.push("/monitor");
@@ -930,7 +919,7 @@ fn handle_hint_painted(scene: &RecScene) -> bool {
 fn the_edge_peek_opens_while_immersive_and_carries_exit_immersive() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     rails(RailState::Hidden, RailState::Hidden);
     h.attach_terminal();
     assert!(!h.has_label(EXIT_IMMERSIVE), "not immersive: no exit row");
@@ -944,7 +933,7 @@ fn the_edge_peek_opens_while_immersive_and_carries_exit_immersive() {
 fn pressing_exit_immersive_leaves_immersive_and_closes_the_peek() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     rails(RailState::Hidden, RailState::Hidden);
     h.attach_terminal();
     immersive_peek(&mut h);
@@ -964,7 +953,7 @@ fn immersive_shows_where_to_swipe_on_either_band() {
     let _g = serial();
     let _ambient = setup();
     for size in [LANDSCAPE, PORTRAIT] {
-        let mut h = Harness::on_sessions(size, true);
+        let mut h = Harness::on_sessions(size);
         rails(RailState::Hidden, RailState::Hidden);
         h.attach_terminal();
         run_terminal_command(TerminalCommand::ToggleImmersive);
@@ -1001,7 +990,7 @@ fn the_map_lands_without_the_lists_loading_rain_over_it() {
     let _ambient = setup();
     let _rain = RainOn::new();
     let before = rain_overlay_builds_for_tests();
-    let mut h = Harness::on_sessions(LANDSCAPE, true);
+    let mut h = Harness::on_sessions(LANDSCAPE);
     assert_workbench(&h);
     assert_eq!(
         rain_overlay_builds_for_tests(),
@@ -1009,7 +998,7 @@ fn the_map_lands_without_the_lists_loading_rain_over_it() {
         "a connect lands on the map, not on the list's rain"
     );
 
-    let mut h2 = Harness::on_sessions(PHONE, true);
+    let mut h2 = Harness::on_sessions(PHONE);
     assert_shell_tree(&h2);
     let before = rain_overlay_builds_for_tests();
     h2.resize(LANDSCAPE);

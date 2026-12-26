@@ -33,8 +33,7 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, SETTLE_MS, char_key, frame_at_sized, metrics_at, ms, node_center_by_role,
-    node_centers_by_label, node_labels, node_values, reprovide_metrics, serial, set_workbench,
-    setup, tap,
+    node_centers_by_label, node_labels, node_values, reprovide_metrics, serial, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
@@ -93,7 +92,6 @@ impl Harness {
             clock: 16.0,
         };
         reprovide_metrics(metrics_at(size.width, size.height));
-        set_workbench(true);
         h.frame();
         let saved = expect_saved_servers();
         for seeded in saved.list().expect("mock store") {

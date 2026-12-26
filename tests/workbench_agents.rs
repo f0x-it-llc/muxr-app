@@ -26,7 +26,7 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, frame_sized, metrics_at, node_center_by_label, node_labels, node_values, pump_frames,
-    reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
+    reprovide_metrics, serial, settle_sized, setup, tap,
 };
 
 type Logic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
@@ -79,7 +79,6 @@ impl Harness {
             state,
             tcx: TextContext::new(),
         };
-        set_workbench(true);
         h.frame();
         expect_connection_controller().connect(mock_target());
         app_nav().push(&format!("/terminal?session={session}"));
@@ -156,7 +155,6 @@ impl Harness {
     /// Folds the sidebar, opens the pill and goes from its working row to every agent.
     fn open_all_agents(&mut self) {
         workbench_prefs_handle().publish(WorkbenchPrefs {
-            enabled: true,
             rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
             ..WorkbenchPrefs::default()
         });
