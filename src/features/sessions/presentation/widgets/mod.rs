@@ -1,10 +1,8 @@
 //! The `/sessions` screen's widget clusters, page-coupled by design: each reads the page's state
 //! type or calls its `pages::*` action shims.
-//! Amber is brand/CTA and the Tablet selection wash, never a health signal: liveness is `success`.
+//! Amber is brand/CTA, never a health signal: liveness is `success`.
 
 mod agents_dialog;
-mod backend_group;
-mod detail;
 mod goto;
 mod home_list;
 mod info_sheet;
@@ -13,49 +11,38 @@ mod manage_sheet;
 mod needs_you_host;
 mod new_session_dialog;
 mod notice_slot;
+#[expect(dead_code, reason = "the free tappable map has no caller left")]
 mod pane_map;
 mod server_sheet;
 mod server_strip;
-mod session_row;
 mod snapshot;
-mod switcher_fab;
-mod vitals_strip;
 
 use frust::authoring::text::{FontWeight, TextOverflow};
 use frust::{
-    Axis, CrossAxisAlignment, FlexChild, FlexView, SizedBox, View, column, container, inflexible,
-    text,
+    Axis, CrossAxisAlignment, FlexChild, FlexView, SizedBox, View, WindowMetrics, column,
+    container, inflexible, text, use_context,
 };
 
+use crate::responsive::Responsive;
 use crate::ui::palette::{Palette, inked};
 use crate::ui::spacing;
 
 use super::pages::SessionsState;
 
+pub(crate) use crate::connection::host_of;
 pub(crate) use server_sheet::{dialing_host, server_title};
-pub(crate) use server_strip::host_of;
 pub(crate) use snapshot::{built as snapshots_built, sessions_snapshot};
-pub(crate) use switcher_fab::{shell_responsive, shell_window_metrics, switcher_fab};
-pub use vitals_strip::{
-    DISMISS_LABEL, LiveVitals, STALE_SUFFIX, TEASER_TEXT, TEASER_VALUE, VITALS_LABEL,
-    live_vitals_strip, vitals_teaser,
-};
 
 pub(in crate::features::sessions::presentation) use crate::ui::palette::active_theme;
 pub(in crate::features::sessions::presentation) use agents_dialog::{
     open_agents_dialog, open_agents_list, open_all_agents,
 };
-pub(in crate::features::sessions::presentation) use backend_group::available_backends;
-pub(in crate::features::sessions::presentation) use detail::detail_pane;
 pub(in crate::features::sessions::presentation) use goto::{GotoSwitch, open_goto};
 pub(in crate::features::sessions::presentation) use home_list::{
     HomeList, NeedsYou, home_band, home_column, home_pieces,
 };
 pub(in crate::features::sessions::presentation) use info_sheet::{
     mutable, open_info_sheet, open_phone_info_sheet,
-};
-pub(in crate::features::sessions::presentation) use list::{
-    header_band, master_detail, tablet_list, tablet_list_pieces,
 };
 pub(in crate::features::sessions::presentation) use manage_sheet::{Access, open_manage_sheet};
 pub(in crate::features::sessions::presentation) use needs_you_host::open_needs_you_sheet;
@@ -67,7 +54,17 @@ pub(in crate::features::sessions::presentation) use notice_slot::{home_notice, n
 pub(in crate::features::sessions::presentation) use server_sheet::{
     ServerSheetEnv, open_server_sheet,
 };
-pub(in crate::features::sessions::presentation) use server_strip::{DOT, server_strip};
+pub(in crate::features::sessions::presentation) use server_strip::DOT;
+
+/// The window's responsive rule, read where context reads are sanctioned: a presentation file.
+pub fn shell_responsive() -> Responsive {
+    Responsive::of(shell_window_metrics())
+}
+
+/// The window's metrics as the shell page sees them, for the frame that derives the stage's own.
+pub fn shell_window_metrics() -> Option<WindowMetrics> {
+    use_context::<WindowMetrics>()
+}
 
 const SHEET_TITLE_SIZE: f32 = 17.0;
 const SHEET_SUB_SIZE: f32 = 11.5;

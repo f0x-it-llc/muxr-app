@@ -8,8 +8,8 @@ use crate::features::attention::di::{WaitingAgent, WaitingElsewhere};
 use crate::features::monitor::di::{LoadTone, VitalsSummary, load_tone, whole_percent};
 use crate::features::servers::di::{ReconnectBanner, update_notice_text};
 use crate::features::sessions::domain::entities::{Session, SessionBackend};
-use crate::features::sessions::domain::groups::group_by_backend;
 use crate::features::sessions::domain::home::{HomeStatus, build_home};
+use crate::features::sessions::domain::{can_create, served_backends};
 
 pub const SAVED_TAG: &str = "saved";
 
@@ -151,10 +151,10 @@ impl SidebarModel {
         } else {
             LinkState::Offline
         };
-        let can_create = !inputs.read_only
-            && group_by_backend(inputs.sessions, inputs.backends)
-                .iter()
-                .any(|group| group.can_create());
+        let creatable = !inputs.read_only
+            && served_backends(inputs.sessions, inputs.backends)
+                .into_iter()
+                .any(can_create);
         SidebarModel {
             server: ServerRow {
                 label: inputs.label.to_string(),
@@ -165,7 +165,7 @@ impl SidebarModel {
             needs_you: inputs.needs_you,
             elsewhere: inputs.elsewhere,
             loaded: inputs.loaded,
-            can_create,
+            can_create: creatable,
         }
     }
 }

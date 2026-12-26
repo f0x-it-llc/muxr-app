@@ -26,7 +26,6 @@ use crate::features::servers::presentation::widgets::{bar::servers_bar, faces, l
 use crate::features::sessions::di::request_goto;
 use crate::features::sessions::presentation::widgets::{
     dialing_host, server_title, sessions_snapshot, shell_responsive, shell_window_metrics,
-    switcher_fab,
 };
 use crate::features::settings::presentation::token_pages::open_new_token;
 use crate::features::terminal::di::announce_arrangement_swap;
@@ -49,8 +48,6 @@ const SETTINGS_LABEL: &str = "Settings";
 const GOTO_LABEL: &str = "Go to";
 /// The design's value.
 const TABLET_CARD_SCALE: f64 = 0.58;
-/// The scaffold's default (16 px) is the Compact parity.
-const TABLET_FAB_MARGIN: f64 = 24.0;
 const TERMINAL_MENU_LABEL: &str = "Terminal menu";
 const NEW_TOKEN_LABEL: &str = "New token";
 const MONITOR_MENU_LABEL: &str = "Monitor menu";
@@ -104,17 +101,12 @@ pub(crate) fn shell_page(
     if let Some(route) = nav.landing_route() {
         pages = pages.root_route(route);
     }
-    let mut scaffold = frust::scaffold(nav.route_observer().observe(pages)).app_bar_opt(bar);
+    let scaffold = frust::scaffold(nav.route_observer().observe(pages)).app_bar_opt(bar);
     if !rule.is_tablet() {
         leave_stage(&switcher);
         return any(scaffold);
     }
-    if nav.on_sessions() {
-        scaffold = scaffold
-            .fab(switcher_fab(&switcher))
-            .fab_margin(TABLET_FAB_MARGIN);
-    }
-    any(switcher_host(&switcher, overlays, &nav, rule, scaffold))
+    any(switcher_host(&switcher, overlays, &nav, scaffold))
 }
 
 /// A phone has no stage: one a fold left open closes as a dismissal does, and its close tail runs
@@ -151,7 +143,6 @@ fn switcher_host(
     switcher: &Arc<ServersSwitcherController>,
     overlays: &NavigatorController<AppState>,
     nav: &Nav,
-    rule: Responsive,
     page: impl View<AppState>,
 ) -> impl View<AppState> {
     let theme = active_theme();
@@ -172,7 +163,7 @@ fn switcher_host(
             .iter()
             .filter(|face| face.kind != FaceKind::Live)
             .map(|face| {
-                peer_card(peer_face(&theme, &colors, face, now_ms, rule))
+                peer_card(peer_face(&theme, &colors, face, now_ms))
                     .label(label_row(&theme, &colors, face))
             })
             .collect()
@@ -233,13 +224,12 @@ fn peer_face(
     colors: &Palette,
     face: &ServerFace,
     now_ms: i64,
-    rule: Responsive,
 ) -> AnyView<AppState> // erasure: the snapshot and the servers faces are different view types
 {
     match &face.kind {
         FaceKind::Cached {
             page: Some(page), ..
-        } => any(sessions_snapshot::<AppState>(page, rule)),
+        } => any(sessions_snapshot::<AppState>(page)),
         _ => faces::server_face(theme, colors, face, now_ms),
     }
 }

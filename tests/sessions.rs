@@ -58,9 +58,8 @@ use muxr::features::sessions::presentation::controllers::{
     ConnectionTrouble, POLL_PERIOD_SECS, SessionsController,
 };
 use muxr::features::sessions::presentation::pages::{
-    DISMISS_LABEL, TEASER_TEXT, TEASER_VALUE, VITALS_LABEL, deferred_rain_arms_for_tests,
-    rain_overlay_builds_for_tests, resolve_poll_interval, sessions_page,
-    set_loading_rain_for_tests, trouble_reconnects_for_tests,
+    deferred_rain_arms_for_tests, rain_overlay_builds_for_tests, resolve_poll_interval,
+    sessions_page, set_loading_rain_for_tests, trouble_reconnects_for_tests,
 };
 use muxr::features::settings::data::repositories::MockPreferencesRepository;
 use muxr::features::settings::di::SharedPreferencesRepository;
@@ -3642,6 +3641,12 @@ fn a_disconnected_screen_polls_nothing_and_toasts_nothing() {
     assert_eq!(repo.list_calls(), after_first, "no poll RPC while offline");
     assert!(toasts.pending_untracked().is_empty());
 }
+
+/// What a vitals row and its teaser would print.
+const VITALS_LABEL: &str = "Server vitals";
+const TEASER_TEXT: &str = "server vitals";
+const TEASER_VALUE: &str = "pro feature";
+const DISMISS_LABEL: &str = "Dismiss";
 
 #[derive(Clone, Copy, Debug)]
 enum VitalsLayout {

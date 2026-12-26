@@ -6,7 +6,6 @@ use frust::{
 };
 use frust_glyph::{BadgeVariant, badge};
 
-pub(crate) use crate::connection::host_of;
 use crate::connection::{ServerBackend, ServerInfo, TrustMode};
 use crate::ui::backend_mark::MarkKind;
 use crate::ui::backend_pill::{backend_pill_any, backend_pill_strip};
@@ -133,6 +132,7 @@ fn insecure_chip(mode: TrustMode) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connection::host_of;
     use crate::connection::{BackendVersion, ServerBackend};
 
     fn info(mode: TrustMode, backends: Vec<BackendVersion>) -> ServerInfo {

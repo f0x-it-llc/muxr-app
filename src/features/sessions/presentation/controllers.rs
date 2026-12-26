@@ -114,7 +114,7 @@ pub struct SessionsController {
     pub loaded: RwSignal<bool>,
     /// Signals when the first `refresh()` has settled, success or failure; releases the loading-rain overlay.
     pub first_load_settled: RwSignal<bool>,
-    /// The Tablet detail's selection, keyed by [`Session::id`]; cleared by a load whose set lacks that id.
+    /// The selected session, keyed by [`Session::id`]; cleared by a load whose set lacks that id.
     pub selected: RwSignal<Option<String>>,
     pub agents: RwSignal<Vec<SessionAgent>>,
     /// The session [`Self::agents`] belongs to, written with it; `None` while the list is empty.

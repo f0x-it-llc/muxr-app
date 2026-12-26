@@ -1,6 +1,6 @@
-//! The Tablet Sessions screen as a picture: [`sessions_snapshot`] re-renders a server's last
-//! [`PageSnapshot`] with the live page's widgets inside [`Inert`], which forwards no events. Needs
-//! no state value, controller, poll or rain; assumes the loaded phase and a heartbeat at rest.
+//! A server's last [`PageSnapshot`] as a picture: [`sessions_snapshot`] draws its bar and server
+//! strip inside [`Inert`], which forwards no events. Needs no state value, controller or poll;
+//! assumes a heartbeat at rest.
 
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,25 +9,18 @@ use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
     PaintCtx, PaintScene, SemanticsCtx, Size, Widget, build_child, rebuild_child, teardown_child,
 };
-use frust::{
-    Axis, CrossAxisAlignment, FlexView, View, flexible, icons, inflexible, scroll_view, use_context,
-};
+use frust::{Axis, CrossAxisAlignment, FlexView, SizedBox, View, flexible, icons, inflexible};
 use frust_glyph::{TitleDirection, TitlePosition, app_bar};
 
 use crate::connection::ServerInfo;
 use crate::features::servers::domain::entities::PageSnapshot;
-use crate::features::sessions::di::SharedGroupCollapseRepository;
-use crate::features::sessions::domain::entities::SessionBackend;
-use crate::responsive::Responsive;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::topbar::{bar_icon, brand_leading};
 
 use super::super::heartbeat::HeartbeatVisual;
 use super::super::pages::SessionsState;
-use super::{
-    LoadPhase, available_backends, detail_pane, host_of, master_detail, page_tone, server_strip,
-    tablet_list, tablet_list_pieces,
-};
+use super::server_strip::server_strip;
+use super::{host_of, page_tone};
 
 const FALLBACK_TITLE: &str = "muxrd";
 const SETTINGS_LABEL: &str = "Settings";
@@ -39,7 +32,7 @@ pub(crate) fn built() -> usize {
     BUILT.load(Ordering::Relaxed)
 }
 
-pub fn sessions_snapshot<S: 'static>(page: &PageSnapshot, rule: Responsive) -> impl View<S> {
+pub fn sessions_snapshot<S: 'static>(page: &PageSnapshot) -> impl View<S> {
     BUILT.fetch_add(1, Ordering::Relaxed);
     let theme = active_theme();
     let colors = Palette::from_theme(&theme);
@@ -58,8 +51,7 @@ pub fn sessions_snapshot<S: 'static>(page: &PageSnapshot, rule: Responsive) -> i
             SETTINGS_LABEL,
             |_: &mut SessionsState| {},
         )]);
-    let collapsed = collapsed_for(page.info.as_ref());
-    let body = body(page, rule, &collapsed, &colors);
+    let body = body(page, &colors);
     let screen = FlexView::new(Axis::Vertical, vec![inflexible(bar), flexible(1, body)])
         .cross_axis(CrossAxisAlignment::Stretch);
     Inert {
@@ -68,49 +60,21 @@ pub fn sessions_snapshot<S: 'static>(page: &PageSnapshot, rule: Responsive) -> i
     }
 }
 
-/// The groups that server's live page collapses; none where no store is provided.
-fn collapsed_for(info: Option<&ServerInfo>) -> Vec<SessionBackend> {
-    let repository = use_context::<SharedGroupCollapseRepository>();
-    match (repository, info) {
-        (Some(repository), Some(info)) => repository.load(&info.endpoint),
-        _ => Vec::new(),
-    }
-}
-
-fn body<'a>(
-    page: &'a PageSnapshot,
-    rule: Responsive,
-    collapsed: &[SessionBackend],
-    colors: &'a Palette,
-) -> impl View<SessionsState> + use<'a> {
-    let available = available_backends(page.info.as_ref());
+fn body<'a>(page: &'a PageSnapshot, colors: &'a Palette) -> impl View<SessionsState> + use<'a> {
     let strip = server_strip(
         page.info.as_ref(),
         at_rest(page.info.as_ref()),
         page.read_only,
         colors,
     );
-    let full = rule.is_full();
-    let pieces = tablet_list_pieces(
-        &page.sessions,
-        &available,
-        LoadPhase::Loaded,
-        page.read_only,
-        collapsed,
-        None,
+    let rows = vec![
+        inflexible(strip),
+        flexible(1, SizedBox::<SessionsState>(None, None)),
+    ];
+    page_tone(
+        FlexView::new(Axis::Vertical, rows).cross_axis(CrossAxisAlignment::Stretch),
         colors,
-    );
-    let list = scroll_view(tablet_list(pieces));
-    let detail = detail_pane(
-        &page.sessions,
-        (None, &[]),
-        (None, None),
-        LoadPhase::Loaded,
-        page.read_only,
-        full,
-        colors,
-    );
-    page_tone(master_detail(strip, list, detail, full, colors), colors)
+    )
 }
 
 fn at_rest(info: Option<&ServerInfo>) -> HeartbeatVisual {
@@ -179,10 +143,7 @@ mod tests {
         LayoutSummary, Session, SessionBackend, SessionStatus, ThirdMetric,
     };
     use frust::AnyView;
-    use frust_core::{
-        InputEvent, PointerButton, PointerEvent, PointerPhase, RenderRoot, WindowInsets,
-        WindowMetrics,
-    };
+    use frust_core::{InputEvent, PointerButton, PointerEvent, PointerPhase, RenderRoot};
     use kurbo::{Point, Size};
 
     fn session(name: &str) -> Session {
@@ -214,17 +175,9 @@ mod tests {
         }
     }
 
-    fn rule_at(width: f64, height: f64) -> Responsive {
-        Responsive::of(Some(WindowMetrics::new(
-            Size::new(width, height),
-            1.0,
-            WindowInsets::default(),
-        )))
-    }
-
-    fn mounted(page: &PageSnapshot, rule: Responsive, size: Size) -> RenderRoot<(), AnyView<()>> {
+    fn mounted(page: &PageSnapshot, size: Size) -> RenderRoot<(), AnyView<()>> {
         let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
-        let mut logic = |_: &mut ()| AnyView::new(sessions_snapshot::<()>(page, rule));
+        let mut logic = |_: &mut ()| AnyView::new(sessions_snapshot::<()>(page));
         root.rebuild(&mut logic, &mut ());
         let mut tcx = frust_text::TextContext::new();
         let tcx_any: &mut dyn std::any::Any = &mut tcx;
@@ -241,14 +194,10 @@ mod tests {
     }
 
     #[test]
-    fn a_tablet_snapshot_prints_the_grouped_master_column_beside_the_unselected_detail() {
-        let root = mounted(
-            &page(&["alpha"]),
-            rule_at(1024.0, 720.0),
-            Size::new(1024.0, 720.0),
-        );
+    fn the_snapshot_prints_the_bar_over_the_server_strip() {
+        let root = mounted(&page(&["alpha"]), Size::new(1024.0, 720.0));
         let values = values(&root);
-        for wanted in ["alpha", "zellij", "MULTIPLEXERS", "1 session"] {
+        for wanted in ["muxr", "not connected"] {
             assert!(values.iter().any(|v| v == wanted), "{wanted}: {values:?}");
         }
     }
@@ -256,7 +205,7 @@ mod tests {
     #[test]
     fn a_tap_on_the_snapshot_is_ignored_wherever_it_lands() {
         let size = Size::new(1024.0, 720.0);
-        let mut root = mounted(&page(&["alpha"]), rule_at(1024.0, 720.0), size);
+        let mut root = mounted(&page(&["alpha"]), size);
         let mut tap = |x: f64, y: f64| {
             let mut redraw = false;
             for phase in [PointerPhase::Down, PointerPhase::Up] {
