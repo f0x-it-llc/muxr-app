@@ -1,6 +1,5 @@
-//! The Connect form's eight staggered pieces. Under `None` for [`Live`]
-//! (the splash) a piece paints the same pixels with no callbacks; splash fields are
-//! `read_only`, never `enabled(false)`, so they keep the focus gate without the dimming.
+//! The Connect form's eight staggered pieces. Under `None` for [`Live`] (the splash) they paint
+//! with no callbacks; splash fields are `read_only`, not `enabled(false)`, so they never dim.
 
 pub mod badge;
 pub mod connecting;
@@ -16,7 +15,6 @@ pub mod pro_gate;
 pub mod qr_affordance;
 pub mod qr_sheet;
 pub mod saved;
-pub mod tablet;
 pub mod trust;
 pub mod unlock;
 pub mod workbench;
@@ -27,13 +25,11 @@ use std::sync::Arc;
 
 use frust::{
     AnyView, Axis, CrossAxisAlignment, FlexView, SizedBox, Theme, View, ViewSeq, any, column,
-    container, inflexible,
+    container,
 };
 
 use super::controller::ConnectController;
-use crate::features::connect::domain::entities::SavedServer;
 use crate::ui::palette::Palette;
-use crate::ui::spacing;
 
 /// Actions are `Rc<dyn Fn(..)>`: they navigate or raise an overlay, so cannot live on the
 /// `Send + Sync` controller.
@@ -85,9 +81,8 @@ fn backed<S: 'static, V: View<S>>(child: V, colors: &Palette) -> impl View<S> + 
     container(child).fill(colors.page)
 }
 
-/// Heading, QR, address, token, remember, certificate, primary button, footer: the order the
-/// phone and tablet forms share. `with_help` is off where the orientation is already on screen.
-fn form_pieces<S: 'static>(theme: &Theme, live: Option<&Live>, with_help: bool) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
+/// Heading, QR, address, token, remember, certificate, primary button, footer.
+pub fn connect_pieces_with<S: 'static>(theme: &Theme, live: Option<&Live>) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
 {
     let colors = Palette::from_theme(theme);
     vec![
@@ -98,49 +93,15 @@ fn form_pieces<S: 'static>(theme: &Theme, live: Option<&Live>, with_help: bool) 
         any(trust::remember_row(&colors, live)),
         any(trust::certificate_row(&colors, live)),
         any(cta::connect_button(theme, &colors, live)),
-        any(getting_started::footer(live, with_help)),
+        any(getting_started::footer(live, true)),
     ]
 }
 
-pub fn connect_pieces_with<S: 'static>(theme: &Theme, live: Option<&Live>) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
-{
-    form_pieces(theme, live, true)
-}
-
-pub fn tablet_panel_pieces<S: 'static>(
-    theme: &Theme,
-    live: Option<&Live>,
-    saved: &[SavedServer],
-) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
-{
-    let colors = Palette::from_theme(theme);
-    vec![
-        any(centered_row::<S>(vec![
-            inflexible(mark::connect_mark(theme, &colors)),
-            inflexible(badge::server_badge(theme, &colors)),
-        ])
-        .gap(spacing::LG)),
-        any(getting_started::tablet_headline(theme, &colors)),
-        any(getting_started::getting_started_card(theme, &colors)),
-        any(saved::tablet_saved_list(theme, &colors, saved, live)),
-    ]
-}
-
-/// The collapsed band folds the saved list under the form; the full band's panel carries it,
-/// and the orientation the footer would otherwise offer.
-pub fn tablet_form_pieces<S: 'static>(
-    theme: &Theme,
-    live: Option<&Live>,
-    folded: Option<&[SavedServer]>,
-) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
-{
-    let colors = Palette::from_theme(theme);
-    let mut pieces = form_pieces(theme, live, folded.is_some());
-    if let Some(saved) = folded {
-        pieces.push(any(saved::tablet_saved_list(theme, &colors, saved, live)));
-    }
-    pieces
-}
+// Nothing draws these two since the two-panel tablet connect went.
+const _: () = {
+    let _ = getting_started::tablet_headline::<()>;
+    let _ = getting_started::getting_started_card::<()>;
+};
 
 pub fn connect_pieces<S: 'static>(theme: &Theme) -> Vec<AnyView<S>> {
     connect_pieces_with(theme, None)

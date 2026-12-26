@@ -25,7 +25,6 @@ use super::widgets::layout::clamped_layout;
 pub use super::widgets::layout::connect_layout;
 use super::widgets::pro_gate::{gated_keyring_unlock, gated_saved_row_tap, server_limit_prompt};
 use super::widgets::qr_affordance::{qr_block, qr_scan_action};
-use super::widgets::tablet::{tablet_screen, tablet_splash_layout, tablet_splash_pieces};
 use super::widgets::trust::{certificate_row, open_certificate_sheet, remember_row};
 use super::widgets::unlock::{
     UnlockActions, UnlockGate, UnlockStatus, unlock_layout, unlock_pieces, unlock_screen,
@@ -99,14 +98,6 @@ pub fn splash_assembly<S: 'static>(
         return (
             workbench_pieces(theme, &Wiring::default(), saved, ConnectMode::Home),
             Box::new(move |pieces| workbench_layout(&assemble_theme, full, pieces)),
-        );
-    }
-    if rule.is_tablet() {
-        let full = rule.is_full();
-        let assemble_theme = theme.clone();
-        return (
-            tablet_splash_pieces(theme, saved, full),
-            Box::new(move |pieces| tablet_splash_layout(&assemble_theme, full, pieces)),
         );
     }
     (connect_pieces(theme), Box::new(connect_layout::<S>))
@@ -336,7 +327,6 @@ impl Component for ConnectScreen {
         let dock = state.controller.dock_state();
         // The one tracked read of the list, so the splash can hand the builder its own snapshot.
         let saved = state.controller.saved.get();
-        let workbench = rule.is_tablet();
         // Asked every build, so the gate's answer tracks the controller under the connecting screen.
         let unlock = mode == ConnectMode::Home
             && state
@@ -375,11 +365,8 @@ impl Component for ConnectScreen {
                 &actions,
             )));
         }
-        if mode == ConnectMode::Add && !workbench {
-            let content = clamped_layout(
-                add_server_pieces(&theme, &live),
-                rule.wide_clamp || rule.is_tablet(),
-            );
+        if mode == ConnectMode::Add && !rule.is_tablet() {
+            let content = clamped_layout(add_server_pieces(&theme, &live), rule.wide_clamp);
             return Either::Right(EitherOf4::A(
                 stack()
                     .child(page_backdrop::<ConnectState>())
@@ -387,26 +374,18 @@ impl Component for ConnectScreen {
             ));
         }
         if rule.is_tablet() {
-            if workbench {
-                let wiring = Wiring {
-                    live: Some(&live),
-                    nav: Some(&state.app_nav),
-                    overlays: Some(&state.overlays),
-                };
-                return Either::Right(EitherOf4::B(Either::Left(workbench_screen(
-                    &theme,
-                    &wiring,
-                    &saved,
-                    mode,
-                    rule.is_full(),
-                ))));
-            }
-            return Either::Right(EitherOf4::B(Either::Right(tablet_screen(
+            let wiring = Wiring {
+                live: Some(&live),
+                nav: Some(&state.app_nav),
+                overlays: Some(&state.overlays),
+            };
+            return Either::Right(EitherOf4::B(workbench_screen(
                 &theme,
-                &live,
+                &wiring,
                 &saved,
+                mode,
                 rule.is_full(),
-            ))));
+            )));
         }
         let content = clamped_layout(connect_pieces_with(&theme, Some(&live)), rule.wide_clamp);
 

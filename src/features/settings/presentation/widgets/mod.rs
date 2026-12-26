@@ -24,7 +24,7 @@ pub(super) use appearance_detail::{
     ThemesDetail, appearance_rows, brightness_key, counterpart, grid_columns, preview_block,
     spacing_rows, terminal_rows, themes_rows,
 };
-pub(super) use cards::{ServerCards, section_card, server_tablet_scroller};
+pub(super) use cards::section_card;
 pub(super) use font_picker::{
     FONT_META_BUILT_IN, FONT_META_DOWNLOADED, FontPicker, FontRow, font_picker_sheet,
 };
@@ -59,9 +59,14 @@ pub use tokens::{
 };
 pub(super) use tokens::{
     TOKENS_PAD_X, copy_token_name, note_token_window, open_create_token_dialog,
-    secret_reveal_sheet, token_menu, tokens_card, tokens_detail, tokens_phone_page,
+    secret_reveal_sheet, token_menu, tokens_detail, tokens_phone_page,
 };
 pub(in crate::features::settings) use two_pane::Section;
 pub(super) use two_pane::{MULTIPLEXERS_KEY, Pane, back_row, header_row, two_pane};
 pub use update_sheet::{CLOSE_LABEL, HOW_TO_UPDATE_LABEL};
 pub(super) use update_sheet::{UpdateFacts, show_update_sheet};
+
+// Nothing draws this card since the tablet card grid went.
+const _: () = {
+    let _ = tokens::tokens_card;
+};
