@@ -128,6 +128,16 @@ pub fn tab_bar(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppStat
         .child(SizedBox::<AppState>(Some(spacing::SM), None))
 }
 
+/// The bar with no session attached: only what works without one.
+pub fn empty_tab_bar(env: &StageEnv<'_>) -> impl View<AppState> + use<> {
+    row::<AppState>()
+        .cross_axis(CrossAxisAlignment::Center)
+        .child(sidebar_toggle(env))
+        .flex(1, SizedBox::<AppState>(Some(0.0), Some(0.0)))
+        .child(search_button(env))
+        .child(SizedBox::<AppState>(Some(spacing::SM), None))
+}
+
 pub(super) fn sidebar_toggle(env: &StageEnv<'_>) -> impl View<AppState> + use<> {
     let label = if env.rail == RailState::Hidden {
         SHOW_SIDEBAR_LABEL

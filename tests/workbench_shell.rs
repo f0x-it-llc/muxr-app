@@ -3,6 +3,7 @@
 //! tree.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -15,8 +16,10 @@ use frust_core::{
 use frust_reactive::{ReactiveRuntime, TrackedScope};
 use frust_text::TextContext;
 use kurbo::{Point, Size};
+use muxr::features::sessions::di::{expect_mock_sessions_repository, note_session_opened};
+use muxr::features::sessions::domain::entities::SessionStatus;
 use muxr::features::terminal::di::{TerminalCommand, run_terminal_command};
-use muxr::features::terminal::presentation::pages::debug_page_metrics;
+use muxr::features::terminal::presentation::pages::{debug_controller, debug_page_metrics};
 use std::time::{Duration, Instant};
 
 use frust_shared_preferences::SharedPreferences;
@@ -31,6 +34,7 @@ use muxr::features::settings::domain::entities::{RailMemory, RailState};
 use muxr::routes::app_nav;
 use muxr::workbench::presentation::workbench_prefs_handle;
 use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
+use muxr::workbench::stage::last_session;
 use muxr::{AppState, MuxrApp};
 
 mod support;
@@ -1010,4 +1014,146 @@ fn the_map_lands_without_the_lists_loading_rain_over_it() {
         "growing into the workbench shows the map at once"
     );
     h.park();
+}
+
+const GO_TO: &str = "Go to session, tab or pane";
+
+impl Harness {
+    /// Connected on a landscape tablet with nothing attached, after `opened` were opened in order.
+    /// The seeded `jumping-peach` is only saved.
+    fn on_empty_stage(opened: &[&str]) -> Self {
+        let mut h = Harness::on_sessions(LANDSCAPE);
+        let endpoint = expect_connection_controller()
+            .server_info
+            .get_untracked()
+            .expect("connected")
+            .endpoint;
+        for id in opened {
+            note_session_opened(&endpoint, id);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app_nav().push("/terminal");
+        h.settle();
+        h.pump_until("the stage's body", |h| {
+            h.reads("Welcome back") || h.reads("Pick a session")
+        });
+        h.pump_for(Duration::from_millis(300));
+        h
+    }
+
+    fn reads(&self, wanted: &str) -> bool {
+        self.root
+            .semantics()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some(wanted) || node.value() == Some(wanted))
+    }
+
+    /// The stage's top bar, left to right.
+    fn top_buttons(&mut self) -> Vec<String> {
+        let stage_x = self.width();
+        let mut found: Vec<(f64, String)> = self
+            .root
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Button)
+            .filter_map(|(_, node)| {
+                let b = node.bounds()?;
+                (b.x0 >= stage_x - 0.5 && b.y1 <= 44.5)
+                    .then(|| (b.x0, node.label().unwrap_or_default().to_string()))
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.into_iter().map(|(_, label)| label).collect()
+    }
+}
+
+#[test]
+fn the_empty_stage_offers_to_resume_the_session_opened_last() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_empty_stage(&["zellij:dev", "herdr:herdr", "zellij:jumping-peach"]);
+    assert_eq!(h.top_buttons(), ["Hide sidebar", GO_TO]);
+    for line in [
+        "Welcome back",
+        "You were in herdr just now.",
+        "or pick a session on the left",
+    ] {
+        assert!(h.reads(line), "{line}: {:?}", h.labels());
+    }
+    assert!(!h.reads("No tab open"));
+    assert!(!h.has_label("Resume dev"));
+
+    h.tap_label("Resume herdr");
+    h.pump_until("the attach", |_| {
+        debug_controller()
+            .is_some_and(|controller| controller.session_id().as_deref() == Some("herdr:herdr"))
+    });
+    assert!(!h.reads("Welcome back"), "{:?}", h.labels());
+}
+
+#[test]
+fn an_empty_stage_with_no_history_asks_for_a_pick() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_empty_stage(&[]);
+    assert!(h.reads("Pick a session"), "{:?}", h.labels());
+    assert!(h.reads("Choose one on the left, or start a new one."));
+    assert!(!h.reads("Welcome back"));
+    assert!(
+        !h.labels().iter().any(|label| label.starts_with("Resume")),
+        "{:?}",
+        h.labels()
+    );
+    assert_eq!(h.top_buttons(), ["Hide sidebar", GO_TO]);
+}
+
+#[test]
+fn the_empty_stages_bar_folds_the_sidebar_and_opens_go_to() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::on_empty_stage(&[]);
+    assert!(h.width() > 0.0);
+
+    h.tap_label("Hide sidebar");
+    assert_eq!(h.width(), 0.0, "folded");
+    assert_eq!(h.top_buttons(), ["Show sidebar", GO_TO]);
+    h.tap_label("Show sidebar");
+    assert!(h.width() > 0.0, "and back");
+
+    h.tap_label(GO_TO);
+    assert!(WorkbenchUi::ensure().palette_open.get_untracked());
+}
+
+#[test]
+fn the_newest_running_session_is_the_one_to_resume() {
+    let _g = serial();
+    let _ambient = setup();
+    let _h = Harness::on_sessions(LANDSCAPE);
+    let sessions = expect_mock_sessions_repository().snapshot();
+    let saved = sessions
+        .iter()
+        .find(|session| session.status != SessionStatus::Running)
+        .expect("the seed keeps a saved session");
+    let recency = |entries: &[(&str, u64)]| {
+        entries
+            .iter()
+            .map(|&(id, at)| (id.to_string(), at))
+            .collect::<HashMap<_, _>>()
+    };
+    let picked = |entries: &[(&str, u64)]| {
+        last_session(&sessions, &recency(entries)).map(|target| target.id)
+    };
+    assert_eq!(picked(&[]), None);
+    assert_eq!(picked(&[("zellij:gone", 9)]), None);
+    assert_eq!(picked(&[(saved.id.as_str(), 9)]), None);
+    assert_eq!(
+        picked(&[
+            ("zellij:dev", 1),
+            ("herdr:herdr", 2),
+            (saved.id.as_str(), 9)
+        ]),
+        Some("herdr:herdr".to_string())
+    );
 }

@@ -23,6 +23,7 @@ use crate::connection::connected_endpoint;
 use crate::features::attention::di::{
     CardActions, WaitingAgent, expect_attention_controller, needs_you_body,
 };
+use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::monitor::di::{
     StageHostGuard, close_docked_process, close_process_sheet, dock_picked as dock_monitor_pick,
     register_stage_host, request_process_sheet_reopen, stage_host, take_process_sheet_reopen,
@@ -54,7 +55,9 @@ use super::session_info::{InfoAnchor, InfoEnv, InfoRequest, SessionInfoSync, ses
 use super::shortcuts::{ShortcutsSync, shortcuts_host};
 use super::sidebar::model::SidebarModel;
 use super::sidebar::view::{SidebarActions, live_actions, live_model, sidebar, sidebar_pending};
-use super::stage::{OpenAnchored, StageEnv, bars, server_label, session_chrome};
+use super::stage::{
+    OpenAnchored, StageEnv, bars, empty_bar, empty_body, last_session, server_label, session_chrome,
+};
 use super::state::{
     SIDEBAR_WIDTH, corner_clearance, docks, effective_rail, empty_stage_rail, sidebar_width,
     stage_insets, stage_metrics, without_bars,
@@ -525,6 +528,22 @@ fn sidebar_column(
     }
 }
 
+/// The empty stage's body over the page; nothing elsewhere, and nothing until the list is in.
+fn welcome(
+    source: &NavigatorSource,
+    empty_stage: bool,
+    colors: &Palette,
+    actions: &SidebarActions<AppState>,
+) -> AnyView<AppState> {
+    let sessions = source.sessions().controller;
+    if !(empty_stage && sessions.loaded.get()) {
+        return any(SizedBox::<AppState>(Some(0.0), Some(0.0)));
+    }
+    let target = last_session(&sessions.sessions.get(), &sessions.recency.get());
+    let now_ms = u64::try_from(epoch_millis()).unwrap_or(0);
+    empty_body(colors, target, now_ms, Rc::clone(&actions.attach))
+}
+
 /// No app bar: the frame replaces it.
 pub(crate) fn workbench_page(
     inner: &NavigatorController<AppState>,
@@ -595,7 +614,9 @@ pub(crate) fn workbench_page(
     }
     let tabbed = !focused && chrome.as_ref().is_some_and(|chrome| !chrome.immersive);
     let paged = mode.filter(|mode| *mode != StageMode::Session && !focused);
-    let bars_shown = tabbed || paged.is_some();
+    // No session attached: the reduced bar and the next step stand in the terminal's place.
+    let bare = empty_stage && !focused;
+    let bars_shown = tabbed || paged.is_some() || bare;
     let metrics = window.map(|window| {
         let stage = stage_metrics(window, rails[index]);
         if bars_shown {
@@ -650,11 +671,18 @@ pub(crate) fn workbench_page(
         open_needs_you: needs_you_popover(nav, inner, &source, &server),
         mapped: metrics.is_some_and(|metrics| Responsive::of(Some(metrics)).is_tablet()),
     };
-    let bars = bars(&env, paged, chrome.as_ref().filter(|_| !focused));
+    let bars = if bare {
+        empty_bar(&env)
+    } else {
+        bars(&env, paged, chrome.as_ref().filter(|_| !focused))
+    };
+    let actions = live_actions(nav, inner, &source);
+    let welcome = welcome(&source, empty_stage, &colors, &actions);
+    // Stacked in every state: a changed tree shape would remount the navigator.
     let page = column::<AppState>()
         .cross_axis(CrossAxisAlignment::Stretch)
         .child(bars)
-        .flex(1, scaffold);
+        .flex(1, stack().child(scaffold).child(welcome));
     let info = InfoEnv {
         ui,
         source: Rc::clone(&source),
@@ -678,7 +706,6 @@ pub(crate) fn workbench_page(
         },
     };
     let model = live_model(&source);
-    let actions = live_actions(nav, inner, &source);
     let columns = safe_area(
         row()
             .child(animated_column(

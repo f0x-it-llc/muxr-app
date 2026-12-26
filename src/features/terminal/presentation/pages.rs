@@ -56,8 +56,7 @@ use super::widgets::attention_host;
 use super::widgets::card::{CardInk, card_body, pane_lines};
 use super::widgets::hint::long_press_hint;
 use super::widgets::link_strip::{
-    empty_stage_body, no_pane_body, phone_link_band, phone_read_only_band, read_only_band,
-    workbench_link_band,
+    no_pane_body, phone_link_band, phone_read_only_band, read_only_band, workbench_link_band,
 };
 use super::widgets::new_tab_dialog::new_tab_dialog;
 use super::widgets::pane_marks_view::{MarksInk, MarksSpec, PaneMarksView, now_unix_s};
@@ -891,7 +890,11 @@ impl Component for TerminalScreen {
                     EitherOf3::A(surface)
                 }
             }
-            None if empty_stage => EitherOf3::C(Either::Right(empty_stage_body())),
+            // The workbench frame draws the empty stage's body over this page.
+            None if empty_stage => EitherOf3::C(Either::Right(SizedBox::<TerminalState>(
+                Some(0.0),
+                Some(0.0),
+            ))),
             None => EitherOf3::B(card_body(lines, epoch, &ink)),
         };
 
