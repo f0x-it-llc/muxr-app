@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use frust::authoring::text::TextOverflow;
 use frust::{
-    AnyView, Axis, ButtonStyle, Color, CrossAxisAlignment, EdgeInsets, FlexView, GestureDetector,
-    Padding, SizedBox, View, any, button, column, container, divider, flexible, inflexible, row,
-    scroll_view, semantics, text, text_input,
+    Align, Alignment, AnyView, Axis, ButtonStyle, Color, CrossAxisAlignment, EdgeInsets, FlexView,
+    GestureDetector, Padding, SizedBox, View, any, button, column, container, divider, flexible,
+    inflexible, row, scroll_view, semantics, text, text_input,
 };
 use frust_charts::Tone;
 use frust_glyph::{
@@ -19,10 +19,11 @@ use crate::features::monitor::domain::entities::{ProcessRow, ProcessSignal, Proc
 use crate::features::monitor::presentation::format::{self, NO_READING};
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme, inked};
+use crate::ui::skeleton::skeleton_rows;
 use crate::ui::spacing;
 
 use super::card::{CardHead, monitor_card};
-use super::overview::PROCESSES_TITLE;
+use super::overview::{PROCESSES_TITLE, TABLET_ROWS};
 use super::process_row::{
     CPU_COLUMN, CPU_HEADING, MEM_COLUMN, MEM_HEADING, PROCESS_HEADING, cpu_cell, heading,
     memory_cell, name_cell, process_memory, right,
@@ -46,6 +47,7 @@ const ROW_PAD_Y: f64 = spacing::MD;
 const MARK: f64 = 2.0;
 const BAR_PAD_X: f64 = spacing::LG;
 const BAR_PAD_Y: f64 = spacing::MD;
+const TOP_CENTER: Alignment = Alignment { x: 0.0, y: -1.0 };
 const SEPARATOR: &str = " \u{b7} ";
 
 /// `selected` is the pinned `(pid, start)`; the bar shows while that row is listed.
@@ -376,6 +378,18 @@ pub fn stage_rows(data: &StageTable<'_>) -> Vec<ProcessRow> {
     }
 }
 
+/// The body of a table with no rows. No snapshot is no reading yet, as the caller withholds an
+/// unfiltered empty one; one that is there was filtered down to nothing.
+fn stage_empty<S: 'static>(has_snapshot: bool) -> AnyView<S> {
+    if has_snapshot {
+        return any(text(NO_MATCHES));
+    }
+    any(Align(
+        TOP_CENTER,
+        SizedBox::<S>(Some(f64::INFINITY), None).child(skeleton_rows::<S>(TABLET_ROWS as usize)),
+    ))
+}
+
 /// A `glyph_table` over the rows: the header sorts, a row press opens its process.
 pub fn stage_table<S: 'static>(data: &StageTable<'_>, taps: &StageTableTaps) -> GlyphTableView<S> {
     let rows = Rc::new(stage_rows(data));
@@ -434,7 +448,7 @@ pub fn stage_table<S: 'static>(data: &StageTable<'_>, taps: &StageTableTaps) -> 
         let row = &keyed[index];
         u64::from(row.pid) << 32 ^ row.start_unix_s as u64
     })
-    .empty(text(NO_MATCHES))
+    .empty(stage_empty::<S>(data.snapshot.is_some()))
 }
 
 #[cfg(test)]
