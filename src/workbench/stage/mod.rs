@@ -12,8 +12,8 @@ use frust::authoring::Rect;
 use frust::authoring::text::{FontWeight, LineHeight};
 use frust::{
     Align, Alignment, AnyView, CrossAxisAlignment, EdgeInsets, Get, GetUntracked,
-    MainAxisAlignment, NavigatorController, Padding, SizedBox, View, any, button, column,
-    container, text,
+    MainAxisAlignment, NavigatorController, Padding, SizedBox, View, any, button, colored_box,
+    column, container, stack, text,
 };
 
 use crate::AppState;
@@ -24,6 +24,7 @@ use crate::features::settings::domain::entities::{RailState, WorkbenchPrefs};
 use crate::features::terminal::di::{TerminalChrome, terminal_chrome};
 use crate::routes::Nav;
 pub(super) use crate::ui::anchor::AnchorProbe;
+use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, active_theme, inked};
 
 use super::commands::Runner;
@@ -89,19 +90,26 @@ fn none() -> AnyView<AppState> {
     any(SizedBox::<AppState>(Some(0.0), Some(0.0)))
 }
 
-fn banded(
-    height: f64,
-    fill: frust::authoring::Color,
-    content: impl View<AppState>,
-) -> AnyView<AppState> {
-    any(SizedBox::<AppState>(None, Some(height)).child(container(content).fill(fill).expand()))
+/// A bar over the stage, its bottom rule drawn over the last pixel so the page keeps its size.
+fn banded(height: f64, colors: &Palette, content: impl View<AppState>) -> AnyView<AppState> {
+    let rule = SizedBox::<AppState>(None, Some(HAIRLINE))
+        .child(colored_box::<AppState>().fill(colors.hairline));
+    let under = column::<AppState>()
+        .flex(1, SizedBox::<AppState>(Some(0.0), None))
+        .child(rule)
+        .cross_axis(CrossAxisAlignment::Stretch);
+    any(SizedBox::<AppState>(None, Some(height)).child(
+        stack()
+            .child(container(content).fill(colors.bar).expand())
+            .child(under),
+    ))
 }
 
 /// The bar over the stage with no session attached: the sidebar toggle and Go to.
 pub fn empty_bar(env: &StageEnv<'_>) -> AnyView<AppState> {
     banded(
         f64::from(TAB_BAR_HEIGHT),
-        env.colors.bar,
+        env.colors,
         tab_bar::empty_tab_bar(env),
     )
 }
@@ -211,7 +219,7 @@ pub fn bars(
     if let Some(page) = page {
         return banded(
             f64::from(TAB_BAR_HEIGHT),
-            env.colors.bar,
+            env.colors,
             page_bar::page_bar(env, page),
         );
     }
@@ -220,7 +228,7 @@ pub fn bars(
     };
     banded(
         f64::from(TAB_BAR_HEIGHT),
-        env.colors.bar,
+        env.colors,
         tab_bar::tab_bar(env, chrome),
     )
 }

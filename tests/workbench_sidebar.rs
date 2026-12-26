@@ -11,9 +11,12 @@ use frust::{
     AnyView, Component, GetUntracked, Set, SizedBox, Update, any, provide_context, row, spawn_local,
 };
 use frust_core::accesskit::Role;
+use frust_core::{FrameTime, PaintScene};
 use frust_core::{PointerButton, RenderRoot};
+use frust_scene::GlyphRun;
 use frust_text::TextContext;
 use kurbo::{Point, Size};
+use peniko::{Brush, Color};
 
 use muxr::agents::AgentSummary;
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
@@ -45,6 +48,7 @@ use muxr::features::terminal::presentation::pages::{
     debug_controller, mounted_controllers_for_tests,
 };
 use muxr::routes::app_nav;
+use muxr::ui::palette::Palette;
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::session_info::InfoAnchor;
 use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
@@ -345,6 +349,62 @@ fn rows_sit_under_their_multiplexer_and_the_attached_one_is_selected() {
         h.top("Settings") > WINDOW_SIZE.height - 70.0,
         "the foot sits at the bottom"
     );
+}
+
+/// Each glyph run a paint drew: its window y, its ink and its font size.
+#[derive(Default)]
+struct Inks(Vec<(f64, Color, f32)>);
+
+impl PaintScene for Inks {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+    fn fill_rounded_rect(&mut self, _origin: Point, _size: Size, _radius: f64, _color: Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn draw_glyph_run(&mut self, run: GlyphRun) {
+        if let Brush::Solid(ink) = run.brush {
+            let y = run.transform.translation().y
+                + run.glyphs.first().map_or(0.0, |glyph| f64::from(glyph.y));
+            self.0.push((y, ink, run.font_size));
+        }
+    }
+    fn stroke_path(&mut self, _o: Point, _p: &kurbo::BezPath, _w: f64, _b: &Brush) {}
+}
+
+impl Mounted {
+    /// The inks and sizes of the text inside the row labelled `label`.
+    fn inks(&mut self, label: &str) -> Vec<(Color, f32)> {
+        let bounds = node_by_label(&self.root, label)
+            .and_then(|node| node.bounds())
+            .unwrap_or_else(|| panic!("no {label:?} in {:?}", node_labels(&self.root)));
+        let mut scene = Inks::default();
+        self.root.paint(&mut scene, FrameTime::ZERO);
+        scene
+            .0
+            .into_iter()
+            .filter(|(y, _, _)| (bounds.y0..bounds.y1).contains(y))
+            .map(|(_, ink, size)| (ink, size))
+            .collect()
+    }
+}
+
+#[test]
+fn only_the_selected_row_reads_in_the_full_foreground() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = mounted(Scene::default());
+    let colors = Palette::from_theme(&frust_glyph::baseline());
+    let title = |runs: &[(Color, f32)]| {
+        runs.iter()
+            .find(|(_, size)| *size == 13.0)
+            .map(|(ink, _)| *ink)
+            .unwrap_or_else(|| panic!("no title in {runs:?}"))
+    };
+
+    assert_eq!(title(&h.inks("dev")), colors.on_selected, "selected");
+    assert_eq!(title(&h.inks("work")), colors.fg_muted, "live, unselected");
+    assert_eq!(title(&h.inks("peach")), colors.fg_dim, "saved");
+    assert_ne!(colors.fg_muted, colors.on_selected);
+    let agents = h.inks("agents");
+    assert!(agents.contains(&(colors.cyan, 11.0)), "{agents:?}");
 }
 
 fn listed(sessions: Vec<Session>) -> Mounted {
@@ -1354,6 +1414,38 @@ fn a_community_theme_sidebar_rows_paint_no_fill_at_rest() {
 }
 
 const SETTINGS_ROW: &str = "Settings";
+
+#[test]
+fn the_sidebar_and_the_bar_are_ruled_with_the_hairline() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(LANDSCAPE);
+    let hairline = Palette::from_theme(&frust_glyph::baseline()).hairline;
+    let scene = h.settle();
+    let drawn: Vec<(Point, Size)> = scene
+        .fills
+        .iter()
+        .map(|&(o, s, color)| (o, s, color))
+        .chain(
+            scene
+                .rounded_fills
+                .iter()
+                .map(|&(o, s, _, color)| (o, s, color)),
+        )
+        .filter(|(_, _, color)| *color == hairline)
+        .map(|(o, s, _)| (o, s))
+        .collect();
+    let ruled = |fits: &dyn Fn(Point, Size) -> bool| drawn.iter().any(|&(o, s)| fits(o, s));
+    assert!(
+        ruled(&|o, s| (o.x, s.width) == (247.0, 1.0) && s.height > LANDSCAPE.height / 2.0),
+        "the sidebar's right rule: {drawn:?}"
+    );
+    assert!(
+        ruled(&|o, s| (o.x, o.y, s.height) == (248.0, 43.0, 1.0)
+            && s.width == LANDSCAPE.width - 248.0),
+        "the bar's bottom rule: {drawn:?}"
+    );
+}
 
 impl App {
     fn grant_pro(&mut self) {
