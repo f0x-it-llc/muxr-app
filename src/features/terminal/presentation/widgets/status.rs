@@ -1,5 +1,4 @@
-//! `.term-statusrow`: the pane title and chrome-band buttons, the Tablet kebab's menu and the
-//! phone bar's title.
+//! `.term-statusrow`: the pane title and chrome-band buttons, and the phone bar's title.
 
 use std::rc::Rc;
 
@@ -9,7 +8,7 @@ use frust::{
     Padding, SizedBox, View, WindowMetrics, container, flexible, icons, inflexible, row, semantics,
     stack, text,
 };
-use frust_glyph::{MenuEntry, breadcrumb, crumb, menu_item, menu_item_danger, menu_separator};
+use frust_glyph::{breadcrumb, crumb};
 
 use crate::features::terminal::domain::entities::TabEntry;
 use crate::ui::paint::RADIUS_FULL;
@@ -131,61 +130,6 @@ pub(crate) fn phone_title_row<State: 'static, F: Fn(&mut State) + 'static>(
         .cross_axis(CrossAxisAlignment::Center)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TerminalMenuChoice {
-    Rename,
-    Immersive,
-    KeyBar,
-    Detach,
-}
-
-/// `None` marks the separator, which still occupies an index. Glyph's menu has no checked-item
-/// variant, so "Show key bar" carries a leading check only while it is on.
-fn terminal_menu_table(
-    fullscreen: bool,
-    key_bar_visible: bool,
-) -> Vec<(Option<TerminalMenuChoice>, MenuEntry)> {
-    let immersive = if fullscreen {
-        icons::FULLSCREEN_EXIT
-    } else {
-        icons::FULLSCREEN_EXPAND
-    };
-    let mut key_bar = menu_item("Show key bar");
-    if key_bar_visible {
-        key_bar = key_bar.icon(icons::CHECK);
-    }
-    vec![
-        (
-            Some(TerminalMenuChoice::Rename),
-            menu_item("Rename session").icon(icons::EDIT),
-        ),
-        (
-            Some(TerminalMenuChoice::Immersive),
-            menu_item("Immersive mode").icon(immersive),
-        ),
-        (Some(TerminalMenuChoice::KeyBar), key_bar),
-        (None, menu_separator()),
-        (
-            Some(TerminalMenuChoice::Detach),
-            menu_item_danger("Detach session").icon(icons::LOGOUT),
-        ),
-    ]
-}
-
-pub(crate) fn terminal_menu(fullscreen: bool, key_bar_visible: bool) -> Vec<MenuEntry> {
-    terminal_menu_table(fullscreen, key_bar_visible)
-        .into_iter()
-        .map(|(_, entry)| entry)
-        .collect()
-}
-
-/// Decodes through the builder's own table; its flags change only icons, so any pair decodes alike.
-pub(crate) fn terminal_menu_choice(index: usize) -> Option<TerminalMenuChoice> {
-    terminal_menu_table(false, false)
-        .get(index)
-        .and_then(|(choice, _)| *choice)
-}
-
 /// One struct to stay under clippy's `too_many_arguments` threshold.
 pub(crate) struct StatusOptions {
     pub(crate) fullscreen: bool,
@@ -280,35 +224,6 @@ mod tests {
                 "{label:?} is a name, not a mark"
             );
         }
-    }
-
-    #[test]
-    fn the_terminal_menu_composes_the_checked_item_from_a_leading_icon() {
-        let labels: Vec<_> = terminal_menu(false, true)
-            .iter()
-            .map(|entry| match entry {
-                MenuEntry::Item(item) => Some((item.label.clone(), item.icon.is_some())),
-                MenuEntry::Separator | MenuEntry::Header(_) => None,
-            })
-            .collect();
-        assert_eq!(
-            labels[0].as_ref().map(|l| l.0.as_str()),
-            Some("Rename session")
-        );
-        assert_eq!(
-            labels[1].as_ref().map(|l| l.0.as_str()),
-            Some("Immersive mode")
-        );
-        assert_eq!(labels[2], Some(("Show key bar".to_string(), true)));
-        assert_eq!(labels[3], None);
-        assert_eq!(
-            labels[4].as_ref().map(|l| l.0.as_str()),
-            Some("Detach session")
-        );
-        let off = terminal_menu(false, false);
-        assert!(matches!(&off[2], MenuEntry::Item(item) if item.icon.is_none()));
-        assert_eq!(terminal_menu_choice(3), None);
-        assert_eq!(terminal_menu_choice(4), Some(TerminalMenuChoice::Detach));
     }
 
     #[test]

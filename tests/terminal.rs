@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use frust::{
-    AnyView, Component, GetUntracked, NavigatorController, PopResult, Set, SizedBox, Stack, Theme,
+    AnyView, Component, GetUntracked, NavigatorController, Set, SizedBox, Stack, Theme,
     WindowMetrics, any, navigator, provide_context,
 };
 use frust_core::{FrameTime, NamedKey, PointerPhase, RenderRoot};
@@ -747,7 +747,7 @@ fn the_terminal_menu_opens_nothing_on_a_phone() {
     assert_eq!(
         route_meta("/terminal").and_then(|meta| meta.action),
         Some(BarAction::TerminalMenu),
-        "the Tablet shell's bar is what mounts the menu button"
+        "the route still asks for the menu the shell never draws"
     );
 
     open_terminal_menu(&mut h.state);
@@ -840,13 +840,13 @@ fn a_scrim_dismissal_inside_the_close_beat_leaves_the_route_alone() {
 }
 
 #[test]
-fn the_tablet_menus_rename_round_trips_into_the_sessions_repository() {
+fn the_tablet_rename_command_round_trips_into_the_sessions_repository() {
     let _g = serial();
     let _ambient = setup();
     let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
     let before = h.frame();
-    h.choose_terminal_menu(MENU_RENAME);
+    h.command(TerminalCommand::RenameSession);
     let after = h.settle();
     assert_eq!(h.depth(), REST_DEPTH + 1, "the rename dialog is up");
 
@@ -894,7 +894,7 @@ fn a_read_only_credential_refuses_the_rename_dialog_and_says_why() {
     app_toasts().clear();
     make_read_only(&mut h);
 
-    h.choose_terminal_menu(MENU_RENAME);
+    h.command(TerminalCommand::RenameSession);
     h.flush();
 
     assert_eq!(
@@ -907,7 +907,7 @@ fn a_read_only_credential_refuses_the_rename_dialog_and_says_why() {
             .pending_untracked()
             .iter()
             .any(|message| message == READ_ONLY_TOAST),
-        "the entry stays on screen and says why: {:?}",
+        "the refusal says why: {:?}",
         app_toasts().pending_untracked()
     );
 }
@@ -936,7 +936,7 @@ fn the_screen_reads_the_attached_session_off_the_route_it_was_pushed_with() {
 
     // The rename dialog seeds the current name, which the screen only knows from `?session=`.
     let before = h.frame();
-    h.choose_terminal_menu(MENU_RENAME);
+    h.command(TerminalCommand::RenameSession);
     let after = h.settle();
     assert_eq!(
         h.depth(),
@@ -1027,74 +1027,46 @@ fn expanded(
     )
 }
 
-/// The kebab menu: Rename, Immersive, Show key bar, a separator, Detach.
-const MENU_RENAME: usize = 0;
-const MENU_IMMERSIVE: usize = 1;
-const MENU_KEY_BAR: usize = 2;
-const MENU_DETACH: usize = 4;
-
 impl Harness {
-    fn choose_terminal_menu(&mut self, index: usize) {
-        open_terminal_menu(&mut self.state);
-        self.settle();
-        assert_eq!(self.depth(), REST_DEPTH + 1, "the Glyph menu is up");
-        self.nav.pop_with_result(PopResult::of(index));
+    fn command(&mut self, command: TerminalCommand) {
+        assert!(run_terminal_command(command), "a terminal is mounted");
         self.flush();
         self.settle();
     }
 }
 
 #[test]
-fn the_tablet_kebab_opens_a_glyph_menu_and_no_sheet() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
-
-    open_terminal_menu(&mut h.state);
-    h.settle();
-    assert_eq!(h.depth(), REST_DEPTH + 1, "one page: the menu");
-    assert!(!h.labelled(MORE_ROW), "not the session sheet");
-    h.nav.pop_with_result(PopResult::of(MENU_IMMERSIVE));
-    h.flush();
-    h.settle();
-    assert!(
-        app_nav().bar().fullscreen,
-        "…and it was the terminal's menu"
-    );
-}
-
-#[test]
-fn the_tablet_menu_toggles_the_key_bar_signal() {
+fn the_tablet_command_toggles_the_key_bar_signal() {
     let _g = serial();
     let _ambient = setup();
     let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     let controller = debug_controller().expect("mounted");
     assert!(controller.key_bar_visible.get_untracked(), "on by default");
 
-    h.choose_terminal_menu(MENU_KEY_BAR);
+    h.command(TerminalCommand::ToggleKeyBar);
     assert!(!controller.key_bar_visible.get_untracked());
-    h.choose_terminal_menu(MENU_KEY_BAR);
+    h.command(TerminalCommand::ToggleKeyBar);
     assert!(controller.key_bar_visible.get_untracked());
 }
 
 #[test]
-fn the_tablet_menu_toggles_immersive_mode() {
+fn the_tablet_command_toggles_immersive_mode() {
     let _g = serial();
     let _ambient = setup();
     let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
-    h.choose_terminal_menu(MENU_IMMERSIVE);
+    h.command(TerminalCommand::ToggleImmersive);
     assert!(app_nav().bar().fullscreen);
 }
 
 #[test]
-fn the_tablet_menus_detach_pops_and_toasts() {
+fn the_tablet_detach_command_pops_and_toasts() {
     let _g = serial();
     let _ambient = setup();
     let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     app_toasts().clear();
 
-    h.choose_terminal_menu(MENU_DETACH);
+    h.command(TerminalCommand::Detach);
     let deadline = Instant::now() + PUMP_DEADLINE;
     while app_toasts().pending_untracked().is_empty() {
         assert!(
@@ -1341,38 +1313,6 @@ fn a_sheet_over_the_terminal_hides_the_chord_chips_until_it_closes() {
         "the chips are back and ctrl is still a one-shot"
     );
     assert!(chord_chips(&back) > 0);
-}
-
-#[test]
-fn every_kebab_index_decodes_to_the_entry_its_table_declares() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
-    let controller = debug_controller().expect("mounted");
-
-    open_terminal_menu(&mut h.state);
-    h.settle();
-    let labels = node_labels(&h.root);
-    for entry in [
-        "Rename session",
-        "Immersive mode",
-        "Show key bar",
-        "Detach session",
-    ] {
-        assert!(labels.iter().any(|l| l == entry), "{entry}: {labels:?}");
-    }
-    h.nav.pop_with_result(PopResult::of(3_usize));
-    h.flush();
-    h.settle();
-    assert_eq!(h.depth(), REST_DEPTH, "the separator picks nothing");
-    assert!(controller.key_bar_visible.get_untracked());
-    assert!(!app_nav().bar().fullscreen);
-
-    h.choose_terminal_menu(5);
-    assert_eq!(h.depth(), REST_DEPTH, "past the table picks nothing");
-
-    h.choose_terminal_menu(0);
-    assert_eq!(h.depth(), REST_DEPTH + 1, "entry 0 is the rename dialog");
 }
 
 /// The mock's agent store outlives every mount, so it is cleared on drop, pass or panic.

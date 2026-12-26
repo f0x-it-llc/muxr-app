@@ -23,7 +23,6 @@ use muxr::ui::notice::{NoticeSpec, NoticeTone, notice, pick_notice};
 use muxr::ui::palette::{Palette, active_theme};
 use muxr::ui::popover::show_popover;
 use muxr::ui::sheet::{SCRIM_ALPHA, SheetHandle, show_sheet};
-use muxr::ui::side_sheet::show_side_sheet;
 use muxr::ui::skeleton::skeleton_rows;
 use muxr::ui::toasts::{app_toasts, toast_layer};
 use muxr::{AppState, MuxrApp};
@@ -630,133 +629,13 @@ fn reduce_motion_collapses_the_sheet_to_the_frameworks_linear_staging() {
     );
 }
 
-fn open_side_sheet(h: &mut Harness) -> RecScene {
-    show_side_sheet(
-        &h.controller,
-        "panes & tabs",
-        |_sheet| {
-            any(button("Split pane right", |state: &mut State| {
-                state.confirmed += 1
-            }))
-        },
-        |_sheet| any(text("hold a row to rename")),
-        || {},
-    );
-    h.settle()
-}
-
-fn open_side_sheet_with_handle(h: &mut Harness) -> (SheetHandle, Rc<Cell<usize>>) {
-    let captured: Rc<RefCell<Option<SheetHandle>>> = Rc::new(RefCell::new(None));
-    let sink = Rc::clone(&captured);
-    let dismissed = Rc::new(Cell::new(0usize));
-    let counted = Rc::clone(&dismissed);
-    show_side_sheet(
-        &h.controller,
-        "panes & tabs",
-        move |sheet| {
-            *sink.borrow_mut() = Some(sheet.clone());
-            any(text("panes & tabs"))
-        },
-        |_sheet| any(text("hold a row to rename")),
-        move || counted.set(counted.get() + 1),
-    );
+/// A page under the sheet, so a close that pops twice has something to take.
+fn open_sheet_over_a_page(h: &mut Harness) -> SheetHandle {
+    h.controller.push(|| any(text("under the sheet")));
     h.settle();
-    let handle = captured
-        .borrow()
-        .clone()
-        .expect("the body builder ran, so it was handed a handle");
-    (handle, dismissed)
-}
-
-#[test]
-fn side_sheet_opens_renders_its_body_and_dismisses_on_a_scrim_tap() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount();
-
-    let scene = open_side_sheet(&mut h);
-    assert_eq!(h.depth(), 2, "the side sheet is pushed as its own page");
-
-    let body = largest(&scene.rounded).expect("the body's button painted a filled box");
-    h.tap(center(body));
-    h.flush();
-    assert_eq!(h.state.confirmed, 1, "the body is live");
-    assert_eq!(h.depth(), 2, "pressing the body doesn't close the sheet");
-
-    h.tap(SCRIM_POINT);
-    h.flush();
-    assert_eq!(h.depth(), 1, "a scrim tap dismisses the side sheet too");
-}
-
-#[test]
-fn a_dismissal_fires_on_dismiss_exactly_once() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount();
-
-    let (_sheet, dismissed) = open_side_sheet_with_handle(&mut h);
-    assert_eq!(dismissed.get(), 0, "nothing has dismissed it yet");
-
-    h.tap(SCRIM_POINT);
-    h.flush();
-    assert_eq!(h.depth(), 1, "the scrim closed it");
-    assert_eq!(dismissed.get(), 1, "on_dismiss ran exactly once");
-
-    h.settle();
-    assert_eq!(dismissed.get(), 1);
-}
-
-#[test]
-fn a_duplicate_close_pops_the_side_sheet_once_and_leaves_the_page_under_it_alone() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount();
-
-    h.controller.push(|| any(text("under the side sheet")));
-    h.settle();
-    assert_eq!(h.depth(), 2);
-
-    let (sheet, dismissed) = open_side_sheet_with_handle(&mut h);
-    assert_eq!(h.depth(), 3, "the side sheet is pushed over it");
-
-    // A pop lands a rebuild after it is enqueued, so a second closer can fire for one whole frame.
-    assert!(sheet.close(), "the first close is the one that closes it");
-    assert!(!sheet.close(), "…and the second is a no-op");
-    h.flush();
-
-    assert_eq!(
-        h.depth(),
-        2,
-        "exactly one page popped — the side sheet's own"
-    );
-    assert_eq!(dismissed.get(), 1, "on_dismiss still ran exactly once");
-}
-
-#[test]
-fn a_close_after_the_side_sheet_is_already_gone_pops_nothing() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount();
-
-    h.controller.push(|| any(text("under the side sheet")));
-    h.settle();
-    let (sheet, dismissed) = open_side_sheet_with_handle(&mut h);
+    let sheet = open_sheet_with_handle(h);
     assert_eq!(h.depth(), 3);
-
-    // A staged exit never reaches the app's handle; the completion latch stops a close in flight from landing on the page underneath.
-    h.tap(SCRIM_POINT);
-    h.flush();
-    assert_eq!(h.depth(), 2, "the scrim tap took the side sheet");
-    assert_eq!(dismissed.get(), 1);
-
-    assert!(!sheet.close(), "the handle was latched when the page went");
-    h.flush();
-    assert_eq!(h.depth(), 2, "…so nothing else popped");
-    assert_eq!(
-        dismissed.get(),
-        1,
-        "…and on_dismiss never fires a second time"
-    );
+    sheet
 }
 
 #[test]
@@ -765,8 +644,7 @@ fn a_later_close_after_call_re_times_the_pending_close_rather_than_stacking_a_se
     let _ambient = setup();
     let mut h = Harness::mount();
 
-    let (sheet, dismissed) = open_side_sheet_with_handle(&mut h);
-    assert_eq!(h.depth(), 2);
+    let sheet = open_sheet_over_a_page(&mut h);
 
     let first = sheet.clone();
     spawn_local(async move {
@@ -784,8 +662,11 @@ fn a_later_close_after_call_re_times_the_pending_close_rather_than_stacking_a_se
     }
     h.flush();
 
-    assert_eq!(dismissed.get(), 1, "exactly one close landed");
-    assert_eq!(h.depth(), 1, "…and it popped the side sheet");
+    assert_eq!(
+        h.depth(),
+        2,
+        "exactly one close landed, and it popped the sheet"
+    );
 }
 
 /// Rides out real async timers at the zero paint clock, then lets the staged exit finish.
@@ -798,13 +679,12 @@ fn ride_out(h: &mut Harness, wait: Duration) {
 }
 
 #[test]
-fn a_dialog_is_refused_while_the_side_sheet_counts_down_to_its_close() {
+fn a_dialog_is_refused_while_the_sheet_counts_down_to_its_close() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::mount();
 
-    let (sheet, dismissed) = open_side_sheet_with_handle(&mut h);
-    assert_eq!(h.depth(), 2);
+    let sheet = open_sheet_over_a_page(&mut h);
     assert!(sheet.admit_overlay(), "a resting sheet takes a dialog");
     let stamp = sheet.overlay_stamp();
 
@@ -822,27 +702,28 @@ fn a_dialog_is_refused_while_the_side_sheet_counts_down_to_its_close() {
     );
 
     ride_out(&mut h, Duration::from_millis(200));
-    assert_eq!(dismissed.get(), 1, "the close landed");
-    assert_eq!(h.depth(), 1, "…and it was the side sheet that went");
+    assert_eq!(
+        h.depth(),
+        2,
+        "the close landed, and it was the sheet that went"
+    );
     assert!(!sheet.admit_overlay(), "a closed sheet takes no dialog");
 }
 
 #[test]
-fn a_commit_that_lands_under_a_dialog_leaves_the_side_sheet_and_the_dialog_alone() {
+fn a_commit_that_lands_under_a_dialog_leaves_the_sheet_and_the_dialog_alone() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::mount();
 
-    let (sheet, dismissed) = open_side_sheet_with_handle(&mut h);
-    assert_eq!(h.depth(), 2);
+    let sheet = open_sheet_over_a_page(&mut h);
 
     // The commit's tap takes its stamp; the dialog goes up while the commit is still in flight.
     let stamp = sheet.overlay_stamp();
     assert!(sheet.admit_overlay());
-    h.controller
-        .push(|| any(text("a dialog over the side sheet")));
+    h.controller.push(|| any(text("a dialog over the sheet")));
     h.settle();
-    assert_eq!(h.depth(), 3);
+    assert_eq!(h.depth(), 4);
 
     let landing = sheet.clone();
     spawn_local(async move {
@@ -850,12 +731,7 @@ fn a_commit_that_lands_under_a_dialog_leaves_the_side_sheet_and_the_dialog_alone
     });
     ride_out(&mut h, Duration::from_millis(200));
 
-    assert_eq!(h.depth(), 3, "nothing popped: the dialog is still up");
-    assert_eq!(
-        dismissed.get(),
-        0,
-        "…and the side sheet under it never closed"
-    );
+    assert_eq!(h.depth(), 4, "nothing popped: the dialog is still up");
     assert!(
         sheet.admit_overlay(),
         "a skipped close leaves the sheet resting, not half closed"
@@ -864,12 +740,12 @@ fn a_commit_that_lands_under_a_dialog_leaves_the_side_sheet_and_the_dialog_alone
 }
 
 #[test]
-fn a_superseded_close_beat_does_not_reopen_the_side_sheet_to_dialogs() {
+fn a_superseded_close_beat_does_not_reopen_the_sheet_to_dialogs() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::mount();
 
-    let (sheet, dismissed) = open_side_sheet_with_handle(&mut h);
+    let sheet = open_sheet_over_a_page(&mut h);
     let stamp = sheet.overlay_stamp();
     let first = sheet.clone();
     spawn_local(async move {
@@ -882,15 +758,14 @@ fn a_superseded_close_beat_does_not_reopen_the_side_sheet_to_dialogs() {
 
     // The first beat has ended without closing; the second still owns the countdown.
     ride_out(&mut h, Duration::from_millis(120));
-    assert_eq!(dismissed.get(), 0, "the re-timed close has not landed yet");
+    assert_eq!(h.depth(), 3, "the re-timed close has not landed yet");
     assert!(
         !sheet.admit_overlay(),
         "the ended beat must not disarm the one that replaced it"
     );
 
     ride_out(&mut h, Duration::from_millis(500));
-    assert_eq!(dismissed.get(), 1, "exactly one close landed");
-    assert_eq!(h.depth(), 1);
+    assert_eq!(h.depth(), 2, "exactly one close landed");
 }
 
 const INTERNAL_DETAIL: &str = "tls handshake to 10.0.0.4:50051 timed out";
