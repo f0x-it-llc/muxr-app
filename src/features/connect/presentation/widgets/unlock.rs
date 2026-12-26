@@ -17,7 +17,7 @@ use super::super::controller::{
 };
 use super::keyring_dock::{RESET_LABEL, TRY_AGAIN_LABEL, UNLOCKING_LABEL, mono};
 use super::layout::{CONNECT_CLAMP_WIDTH, gapped};
-use super::mark::workbench_mark;
+use super::mark::tablet_mark;
 use super::{block_column, centered_row, v_gap};
 use crate::features::connect::domain::entities::SavedServer;
 use crate::ui::backdrop::page_backdrop;
@@ -171,7 +171,7 @@ pub fn unlock_pieces<S: 'static>(
         _ => summary(saved, tablet),
     };
     let headline = mono(theme, HEADLINE_TEXT, colors.fg).with_weight(FontWeight::BOLD);
-    let mark = workbench_mark::<S>(&colors, MARK_CELL, MARK_GAP, MARK_RADIUS);
+    let mark = tablet_mark::<S>(&colors, MARK_CELL, MARK_GAP, MARK_RADIUS);
     let mut pieces: Vec<AnyView<S>> = vec![
         any(centered_row::<S>(vec![inflexible(mark)]).main_axis(MainAxisAlignment::Center)),
         any(text(UNLOCK_HEADLINE)

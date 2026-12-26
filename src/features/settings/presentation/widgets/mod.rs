@@ -65,8 +65,3 @@ pub(in crate::features::settings) use two_pane::Section;
 pub(super) use two_pane::{MULTIPLEXERS_KEY, Pane, back_row, header_row, two_pane};
 pub use update_sheet::{CLOSE_LABEL, HOW_TO_UPDATE_LABEL};
 pub(super) use update_sheet::{UpdateFacts, show_update_sheet};
-
-// Nothing draws this card since the tablet card grid went.
-const _: () = {
-    let _ = tokens::tokens_card;
-};

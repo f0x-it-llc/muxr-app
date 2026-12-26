@@ -1,5 +1,5 @@
-//! The getting-started orientation: the form's footer buttons, the tablet card, the workbench
-//! row and the dialog they raise.
+//! The getting-started orientation: the form's footer buttons, the tablet row and the dialog they
+//! raise.
 
 use std::rc::Rc;
 
@@ -7,16 +7,16 @@ use frust::authoring::DashPattern;
 use frust::authoring::text::FontWeight;
 use frust::{
     Align, Alignment, BorderStyle, ButtonStyle, MainAxisAlignment, PopResult, SizedBox, Theme,
-    View, button, colored_box, column, flexible, inflexible, rich_text, span, stack, text,
+    View, button, colored_box, column, flexible, inflexible, stack, text,
 };
-use frust_glyph::{glyph_card, glyph_dialog, show_glyph_dialog};
+use frust_glyph::{glyph_dialog, show_glyph_dialog};
 
 use super::keyring_dock::{mono, press_target};
-use super::{Live, block_column, centered_row, h_gap};
+use super::{Live, centered_row, h_gap};
 use crate::AppState;
 use crate::links::open_external;
 use crate::ui::paint::{DASH_OFF, DASH_ON, HAIRLINE};
-use crate::ui::palette::{Palette, inked};
+use crate::ui::palette::Palette;
 use crate::ui::spacing;
 
 /// Also what `tests/connect.rs` addresses the button by.
@@ -38,7 +38,7 @@ const LINK_HEIGHT: f64 = 44.0;
 
 /// The form's foot: text buttons to the orientation dialog and the app settings. The splash
 /// passes no actions and they only paint.
-pub(super) fn footer<S: 'static>(live: Option<&Live>, with_help: bool) -> impl View<S> + use<S> {
+pub(super) fn footer<S: 'static>(live: Option<&Live>) -> impl View<S> + use<S> {
     let link = |label: &'static str, press: Option<Rc<dyn Fn()>>| {
         Align(
             Alignment::CENTER,
@@ -53,52 +53,12 @@ pub(super) fn footer<S: 'static>(live: Option<&Live>, with_help: bool) -> impl V
             ),
         )
     };
-    let mut items = Vec::new();
-    if with_help {
-        let press = live.map(|live| Rc::clone(&live.on_getting_started));
-        items.push(flexible(1, link(INFO_LABEL, press)));
-    }
-    let press = live.map(|live| Rc::clone(&live.on_app_settings));
-    items.push(flexible(1, link(APP_SETTINGS_LABEL, press)));
-    centered_row::<S>(items)
-}
-
-/// One wrapping rich text, so the backend names break at word boundaries inside the column.
-pub(crate) fn tablet_headline<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S> {
-    let style = &theme.type_scale.headline_small;
-    let run = |copy: &str, ink| {
-        span(copy)
-            .family(style.family.clone())
-            .weight(style.weight)
-            .size(style.size)
-            .color(ink)
-    };
-    block_column::<S, _>((
-        text("attach to a").style(inked(style, colors.fg)),
-        rich_text([
-            run("herdr", colors.amber),
-            run(",", colors.fg),
-            run(" tmux", colors.amber),
-            run(",", colors.fg),
-            run(" rex", colors.amber),
-            run(" or", colors.fg),
-            run(" zellij", colors.amber),
-            run(" session", colors.fg),
-        ]),
-    ))
-}
-
-pub(crate) fn getting_started_card<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S> {
-    glyph_card::<S>()
-        .desc(
-            text(GETTING_STARTED_BODY).style(inked(&theme.type_scale.body_small, colors.fg_muted)),
-        )
-        .footer(Align(
-            Alignment::TOP_LEFT,
-            button(OPEN_GUIDE_LABEL, |_state: &mut S| open_external(DOCS_URL))
-                .style(ButtonStyle::Secondary)
-                .small(),
-        ))
+    let help = live.map(|live| Rc::clone(&live.on_getting_started));
+    let settings = live.map(|live| Rc::clone(&live.on_app_settings));
+    centered_row::<S>(vec![
+        flexible(1, link(INFO_LABEL, help)),
+        flexible(1, link(APP_SETTINGS_LABEL, settings)),
+    ])
 }
 
 pub const GETTING_STARTED_HINT: &str = "pair a server in three steps";
@@ -110,7 +70,7 @@ const CUE_MARK_TEXT: f32 = 13.0;
 const SUB_TEXT: f32 = 11.0;
 const CUE_TEXT: f32 = 12.0;
 
-/// The workbench's inline entry to the orientation dialog, reachable on both width bands; the splash passes no overlays and the row only paints.
+/// The tablet's inline entry to the orientation dialog, reachable on both width bands; the splash passes no overlays and the row only paints.
 pub(crate) fn getting_started_row<S: 'static>(
     theme: &Theme,
     colors: &Palette,

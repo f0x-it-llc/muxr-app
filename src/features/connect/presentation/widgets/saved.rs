@@ -12,7 +12,7 @@ use frust::{
 use frust_glyph::{BadgeVariant, badge};
 
 use super::super::controller::DockState;
-use super::keyring_dock::{DockActions, DockLook, keyring_dock, mono, press_target, reset_link};
+use super::keyring_dock::{DockActions, keyring_dock, mono, press_target, reset_link};
 use super::pairing::READ_ONLY_CHIP;
 use super::pro_gate::row_is_locked;
 use super::{Live, block_column, centered_row, h_gap};
@@ -40,14 +40,7 @@ fn dock<S: 'static>(
         on_unlock: Rc::clone(&live.on_unlock),
         on_reset: Rc::clone(&live.on_reset_credentials),
     });
-    keyring_dock(
-        theme,
-        colors,
-        servers,
-        &state,
-        actions.as_ref(),
-        DockLook::Workbench,
-    )
+    keyring_dock(theme, colors, servers, &state, actions.as_ref())
 }
 
 fn trust_meta_label(mode: TrustMode) -> &'static str {

@@ -30,8 +30,7 @@ pub use disks_detail::{
     disk_bar_label, disks_detail,
 };
 pub use host_strip::{
-    HostStrip, branded_identity, cpu_identity, cpu_reading, frequency_label, host_strip,
-    uptime_label,
+    HostStrip, cpu_identity, cpu_reading, frequency_label, host_strip, uptime_label,
 };
 pub use memory_detail::{
     LARGEST_ROW, MEMORY_BAR_LABEL, MEMORY_CHART_LABEL, MEMORY_FACTS_TITLE, MemoryDetail,
@@ -63,9 +62,8 @@ pub use process_sheet::{
     process_sheet, sent_toast, signal_label, signal_name, state_badge,
 };
 pub use process_table::{
-    DETAILS, PID_HEADING, ProcessTable, SELECTED, StageTable, StageTableTaps, TableTaps,
-    USER_HEADING, action_meta, column_server_sort, process_table, sort_column, sort_direction,
-    sorted_by_user, stage_rows, stage_table,
+    DETAILS, PID_HEADING, StageTable, StageTableTaps, USER_HEADING, column_server_sort,
+    sort_column, sort_direction, sorted_by_user, stage_rows, stage_table,
 };
 pub use processes::{
     ASCENDING, DESCENDING, FILTER_PLACEHOLDER, ListTaps, NO_MATCHES, ProcessList, ProcessTaps,

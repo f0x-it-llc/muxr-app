@@ -93,15 +93,9 @@ pub fn connect_pieces_with<S: 'static>(theme: &Theme, live: Option<&Live>) -> Ve
         any(trust::remember_row(&colors, live)),
         any(trust::certificate_row(&colors, live)),
         any(cta::connect_button(theme, &colors, live)),
-        any(getting_started::footer(live, true)),
+        any(getting_started::footer(live)),
     ]
 }
-
-// Nothing draws these two since the two-panel tablet connect went.
-const _: () = {
-    let _ = getting_started::tablet_headline::<()>;
-    let _ = getting_started::getting_started_card::<()>;
-};
 
 pub fn connect_pieces<S: 'static>(theme: &Theme) -> Vec<AnyView<S>> {
     connect_pieces_with(theme, None)

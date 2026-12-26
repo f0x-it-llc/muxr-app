@@ -19,7 +19,7 @@ use super::cta::connect_block;
 use super::getting_started::getting_started_row;
 use super::keyring_dock::mono;
 use super::layout::{clamp, gapped};
-use super::mark::workbench_mark;
+use super::mark::tablet_mark;
 use super::qr_affordance::qr_block;
 use super::saved::tablet_saved_card;
 use super::tablet_form::{remember_check, token_group, url_group};
@@ -270,7 +270,7 @@ fn connect_strip<S: 'static>(
 fn strip_mark<S: 'static>(colors: &Palette) -> impl View<S> + use<S> {
     SizedBox::<S>(Some(f64::from(STRIP_WIDTH)), Some(STRIP_MARK_SLOT)).child(Align(
         Alignment::CENTER,
-        SizedBox::<S>(Some(STRIP_MARK), Some(STRIP_MARK)).child(workbench_mark::<S>(
+        SizedBox::<S>(Some(STRIP_MARK), Some(STRIP_MARK)).child(tablet_mark::<S>(
             colors,
             (STRIP_MARK - STRIP_MARK_GAP) / 2.0,
             STRIP_MARK_GAP,
@@ -302,7 +302,7 @@ fn headline_block<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S> +
     };
     let body =
         mono(theme, BODY_TEXT, colors.fg_muted).with_line_height(LineHeight::Absolute(BODY_LINE));
-    let mark = centered_row::<S>(vec![inflexible(workbench_mark::<S>(
+    let mark = centered_row::<S>(vec![inflexible(tablet_mark::<S>(
         colors,
         MARK_CELL,
         MARK_GAP,
