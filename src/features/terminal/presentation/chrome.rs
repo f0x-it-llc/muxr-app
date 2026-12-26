@@ -441,10 +441,6 @@ fn floating_button<State: 'static>(
         .child(target.child(Align(Alignment::CENTER, button)))
 }
 
-/// `--radius-xl` (22px), the terminal card's corner.
-#[cfg(test)]
-pub(super) const CARD_RADIUS: f64 = 22.0;
-
 /// `.term-line` stagger step (`setTimeout(.., i*140 + 60)`).
 pub(super) const REVEAL_STEP_MS: f64 = 140.0;
 pub(super) const REVEAL_LEAD_MS: f64 = 60.0;
@@ -769,7 +765,7 @@ mod tests {
     fn a_full_radius_collapses_to_a_pill_rather_than_overshooting() {
         let pill = Size::new(60.0, 18.0);
         assert_eq!(effective_radius(RADIUS_FULL, pill), 9.0);
-        assert_eq!(effective_radius(CARD_RADIUS, Size::new(340.0, 600.0)), 22.0);
+        assert_eq!(effective_radius(22.0, Size::new(340.0, 600.0)), 22.0);
     }
 
     #[test]

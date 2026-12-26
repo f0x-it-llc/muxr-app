@@ -1,6 +1,6 @@
 //! The terminal card's ink ([`CardInk`]), the phone's pane titles and the `.term-body`
 //! transcript. Canonical `GlyphInk` terminal tokens win over the mock's `--term-*` hex; the
-//! border and expand wash have no token and stay local constants.
+//! border has no token and stays a local constant.
 
 use frust::authoring::Color;
 use frust::authoring::text::{FontWeight, TextOverflow};
@@ -29,8 +29,6 @@ pub(crate) const BODY_LINE_HEIGHT: f32 = 2.0;
 /// `--term-border: rgba(255,238,210,0.07)`; no `GlyphInk` token carries a hairline.
 const TERMINAL_BORDER_RGB: (u8, u8, u8) = (0xff, 0xee, 0xd2);
 const TERMINAL_BORDER_ALPHA: f32 = 0.07;
-/// `.expand-btn{background:rgba(255,238,210,0.06)}`.
-const EXPAND_FILL_ALPHA: f32 = 0.06;
 
 #[derive(Clone, Copy)]
 pub(crate) struct CardInk {
@@ -40,7 +38,6 @@ pub(crate) struct CardInk {
     pub(crate) out: Color,
     pub(crate) comment: Color,
     pub(crate) card_border: Color,
-    pub(crate) expand_fill: Color,
 }
 
 impl CardInk {
@@ -64,7 +61,6 @@ impl CardInk {
             out: ink.terminal_out,
             comment: ink.terminal_comment,
             card_border: hairline.with_alpha(TERMINAL_BORDER_ALPHA),
-            expand_fill: hairline.with_alpha(EXPAND_FILL_ALPHA),
         }
     }
 }
@@ -164,7 +160,6 @@ pub(crate) fn card_body<State: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::chrome::CARD_RADIUS;
     use super::*;
 
     #[test]
@@ -191,7 +186,6 @@ mod tests {
         let (r, g, b) = TERMINAL_BORDER_RGB;
         assert_eq!((r, g, b), (0xff, 0xee, 0xd2));
         assert_eq!(colors.card_border.components[3], TERMINAL_BORDER_ALPHA);
-        assert_eq!(colors.expand_fill.components[3], EXPAND_FILL_ALPHA);
     }
 
     #[test]
@@ -204,15 +198,10 @@ mod tests {
             colors.card_border,
             ink.terminal_fg.with_alpha(TERMINAL_BORDER_ALPHA)
         );
-        assert_eq!(
-            colors.expand_fill,
-            ink.terminal_fg.with_alpha(EXPAND_FILL_ALPHA)
-        );
     }
 
     #[test]
     fn the_transcribed_body_geometry_is_the_mocks() {
         assert_eq!((BODY_PAD_X, BODY_PAD_Y), (20.0, 18.0));
-        assert_eq!(CARD_RADIUS, 22.0);
     }
 }
