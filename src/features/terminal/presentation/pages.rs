@@ -43,7 +43,7 @@ use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::SheetHandle;
 use crate::ui::toasts::app_toasts;
 
-use super::chrome::{WRAP_PAD, dimmed, immersive_controls};
+use super::chrome::{dimmed, immersive_controls};
 use super::controller::{LiveSession, TerminalController, pinch_opens_map, tab_shows_fullscreen};
 use super::keyrail::{KeyRail, key_rail, locked_key_rail};
 use super::mirrors::{HandOver, PaneMirrorSnapshot, PaneMirrors};
@@ -56,8 +56,8 @@ use super::widgets::attention_host;
 use super::widgets::card::{CardInk, card_body, pane_lines};
 use super::widgets::hint::long_press_hint;
 use super::widgets::link_strip::{
-    empty_stage_body, link_strip, no_pane_body, phone_link_band, phone_read_only_band,
-    read_only_band, workbench_link_band,
+    empty_stage_body, no_pane_body, phone_link_band, phone_read_only_band, read_only_band,
+    workbench_link_band,
 };
 use super::widgets::new_tab_dialog::new_tab_dialog;
 use super::widgets::pane_marks_view::{MarksInk, MarksSpec, PaneMarksView, now_unix_s};
@@ -66,8 +66,7 @@ use super::widgets::pane_menu::{
     pane_menu_choice, show_pane_grid,
 };
 use super::widgets::session_sheet::{close_dialogs_off_compact, show_session_sheet};
-use super::widgets::status::{PhoneTitle, StatusOptions, status_row};
-use super::widgets::util::v_gap;
+use super::widgets::status::PhoneTitle;
 use super::workbench_keybar::{Answers, BarSpec, ExitPress, workbench_key_bar};
 
 /// `setTimeout(closeSheet, 260)` in the mock: the selection visibly moves before the sheet closes.
@@ -96,11 +95,6 @@ pub(super) fn workbench_grid_insets(inset: PaneGap) -> EdgeInsets {
         bottom: STAGE_PAD_BOTTOM_PX + inset.bottom,
     }
 }
-
-/// A gutter the stage animates to zero with `WRAP_PAD`, not a wider `WRAP_PAD`.
-const WIDE_WRAP_PAD_PX: f64 = 22.0;
-
-const _: () = assert!(WIDE_WRAP_PAD_PX > WRAP_PAD);
 
 /// A `Component` under [`AppState`], so its `init` runs under a real reactive `Owner`.
 pub fn terminal_page(overlays: NavigatorController<AppState>) -> impl View<AppState> {
@@ -447,9 +441,6 @@ pub fn open_rename_space_dialog(id: &str, label: &str) -> bool {
     actions.open_rename_space_dialog(id, label);
     true
 }
-
-/// The shell draws an app bar only for a phone, whose terminal has no menu in it.
-pub fn open_terminal_menu(_state: &mut AppState) {}
 
 /// What the phone's bar names; `None` without a mounted terminal. Tracked.
 pub(crate) fn phone_title() -> Option<PhoneTitle> {
@@ -804,13 +795,12 @@ impl Component for TerminalScreen {
         // stage can be narrow enough to read as a phone.
         let on_stage = OnWorkbenchStage::of(use_context());
         let tablet = on_stage || responsive.is_tablet();
-        let workbench = tablet;
         let empty_stage = on_stage && controller.session_id().is_none();
         state.actions.tablet.set(tablet);
         close_dialogs_off_compact(&state.actions, tablet);
         close_grid_off_compact(&state.actions.overlays, state.actions.owner(), tablet);
         // With the attach's pane nowhere in the layout, the single grid stays.
-        let mirrors = (workbench && !pane_gone && state.live.is_some())
+        let mirrors = (tablet && !pane_gone && state.live.is_some())
             .then(|| controller.pane_mirrors.get())
             .filter(|snapshot| snapshot.panes.iter().any(|pane| pane.attached));
         let mirrored = mirrors.is_some();
@@ -824,17 +814,8 @@ impl Component for TerminalScreen {
         if let Some(metrics) = use_context::<WindowMetrics>() {
             state.actions.seen_metrics.set(Some(metrics));
         }
-        if controller.set_docked(tablet) {
-            let controller = Arc::clone(&controller);
-            spawn_local(async move {
-                if tablet {
-                    controller.settle_rest();
-                } else {
-                    controller.reset_browse();
-                }
-            });
-        }
-        let inset = if workbench {
+        controller.set_docked(tablet);
+        let inset = if tablet {
             PaneGap::of(controller.pane_inset_px.get())
         } else {
             PaneGap::NONE
@@ -873,18 +854,15 @@ impl Component for TerminalScreen {
                 if let Some(sink) = demo_copy_sink() {
                     chip = chip.copy_sink(sink);
                 }
-                // The workbench stage and the phone have the menu; a plain tablet keeps the chip.
-                session
-                    .selection
-                    .set_pane_menu((workbench || !tablet).then(|| {
-                        let actions = state.actions.clone();
-                        Rc::new(move |selection: &term::SelectionSeam, at: Point| {
-                            actions.open_pane_menu(at, selection);
-                        }) as term::PaneMenuSink
-                    }));
+                let actions = state.actions.clone();
+                session.selection.set_pane_menu(Some(Rc::new(
+                    move |selection: &term::SelectionSeam, at: Point| {
+                        actions.open_pane_menu(at, selection);
+                    },
+                ) as term::PaneMenuSink));
                 let surface =
                     term::terminal_surface_with_pinch(session.selection.clone(), grid, chip, pinch);
-                if workbench {
+                if tablet {
                     let tab = controller.effective_tab_entry();
                     let spec = MarksSpec {
                         tab_fullscreen: tab.as_ref().is_some_and(tab_shows_fullscreen),
@@ -917,7 +895,7 @@ impl Component for TerminalScreen {
             None => EitherOf3::B(card_body(lines, epoch, &ink)),
         };
 
-        let page: AnyView<TerminalState> = if workbench {
+        let page: AnyView<TerminalState> = if tablet {
             let schedule = controller.reconnect.get();
             let mut column_children = Vec::new();
             if read_only && !empty_stage {
@@ -940,7 +918,7 @@ impl Component for TerminalScreen {
                     .cross_axis(CrossAxisAlignment::Stretch),
             )
             .fill(colors.void))
-        } else if !tablet {
+        } else {
             // Tracked, so the card goes the moment the flag is set.
             let unseen = controller.long_press_hint_unseen();
             let attached = state.live.as_ref().is_some_and(|session| match link {
@@ -963,43 +941,11 @@ impl Component for TerminalScreen {
                 &colors,
                 &ink,
             ))
-        } else {
-            let crumbs = if tablet && responsive.is_full() {
-                controller.crumb_labels()
-            } else {
-                Vec::new()
-            };
-            let mut card_children = vec![inflexible(status_row(
-                &title,
-                &crumbs,
-                StatusOptions {
-                    fullscreen,
-                    read_only,
-                },
-                &colors,
-                &ink,
-                toggle_fullscreen,
-            ))];
-            if let Some(strip) = link_strip(link, &colors, &ink) {
-                card_children.push(inflexible(strip));
-            }
-            card_children.push(flexible(1, body));
-
-            // A Tablet window is always past the wide clamp.
-            let gutters = EdgeInsets::all(WIDE_WRAP_PAD_PX - WRAP_PAD);
-            let card = FlexView::new(Axis::Vertical, card_children)
-                .cross_axis(CrossAxisAlignment::Stretch);
-
-            let stage =
-                super::chrome::terminal_stage(card, fullscreen, gutters, ink.card, ink.card_border);
-
-            // Outside the stage, so the bar band never flashes the shell's clear colour.
-            any(container(stage).fill(colors.void))
         };
 
         match state.live.as_ref() {
             Some(session) => {
-                let bar = if workbench {
+                let bar = if tablet {
                     let home = use_context::<WindowInsets>()
                         .map(|insets| insets.view_padding.bottom)
                         .unwrap_or(0.0);
@@ -1179,9 +1125,9 @@ fn phone_page(
             inflexible(if read_only {
                 phone_read_only_band(colors)
             } else {
-                any(v_gap::<TerminalState>(0.0))
+                any(SizedBox::<TerminalState>(None, Some(0.0)))
             }),
-            inflexible(band.unwrap_or_else(|| any(v_gap::<TerminalState>(0.0)))),
+            inflexible(band.unwrap_or_else(|| any(SizedBox::<TerminalState>(None, Some(0.0))))),
             // Under the bands, so the floating controls never cover a band's button.
             flexible(
                 1,

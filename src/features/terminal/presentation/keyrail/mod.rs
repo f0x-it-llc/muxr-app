@@ -1,5 +1,6 @@
 //! The phone's key rail: esc / ctrl / alt / tab with swipe-up alternates, a slot for the arrow
-//! nub, the context and mux keys, and the rows floating over the terminal above them. Like the tablet bar, its slot is always mounted.
+//! nub, the context and mux keys, and the rows floating over the terminal above them. Its slot is
+//! always mounted.
 
 mod band;
 mod floats;

@@ -15,7 +15,7 @@ use crate::features::sessions::presentation::widgets::{
 use crate::features::settings::presentation::token_pages::open_new_token;
 use crate::features::terminal::di::announce_arrangement_swap;
 use crate::features::terminal::presentation::pages::{
-    open_session_sheet, open_terminal_menu, phone_needs_you_pill, phone_title,
+    open_session_sheet, phone_needs_you_pill, phone_title,
 };
 use crate::features::terminal::presentation::widgets::attention_host::PILL_ROOM;
 use crate::features::terminal::presentation::widgets::status::phone_title_row;
@@ -31,7 +31,6 @@ use crate::workbench::shell::{Arrangement, WorkbenchUi, workbench_page};
 
 const SETTINGS_LABEL: &str = "Settings";
 const GOTO_LABEL: &str = "Go to";
-const TERMINAL_MENU_LABEL: &str = "Terminal menu";
 const NEW_TOKEN_LABEL: &str = "New token";
 const MONITOR_MENU_LABEL: &str = "Monitor menu";
 
@@ -212,11 +211,6 @@ fn shell_bar(
                 move |_state: &mut AppState| nav.push(SETTINGS_ROUTE),
             )]
         }
-        Some(BarAction::TerminalMenu) => vec![bar_icon(
-            icons::MORE_VERT,
-            TERMINAL_MENU_LABEL,
-            open_terminal_menu,
-        )],
         Some(BarAction::MonitorMenu) => vec![bar_icon(
             icons::MORE_VERT,
             MONITOR_MENU_LABEL,
@@ -232,7 +226,8 @@ fn shell_bar(
             };
             vec![bar_icon(icons::ADD, NEW_TOKEN_LABEL, open_new_token).ink(ink)]
         }
-        None => Vec::new(),
+        // The terminal's bar returned above; no other shell draws one for it.
+        Some(BarAction::TerminalMenu) | None => Vec::new(),
     };
     Some(bar.actions(actions))
 }
