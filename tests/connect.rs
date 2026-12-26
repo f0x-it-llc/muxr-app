@@ -7076,7 +7076,7 @@ const COULD_NOT_SIGN_IN: &str = "Couldn't sign in to fresh.example";
 const SIGN_IN_REFUSED: &str = "Sign-in was refused";
 const CHECK_ADDRESS: &str = "Check the address, and that this device can see the server.";
 const CHECK_ADDRESS_OR_CERTIFICATE: &str = "Check the address, and that this device can see the \
-     server. If both are right, the certificate may not have been accepted: see Certificate below.";
+     server. If both are right, the certificate may not have been accepted: see Certificate above.";
 const CANCEL: &str = "Cancel";
 
 fn step_reads(harness: &mut Harness, rows: &[&str]) {

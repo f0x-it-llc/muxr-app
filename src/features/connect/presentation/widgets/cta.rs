@@ -97,7 +97,7 @@ fn failure_spec<S>(failure: ConnectFailure) -> Option<NoticeSpec<S>> {
         (ConnectStep::Reaching, _) => (
             format!("Couldn't connect to {}", failure.endpoint),
             "Check the address, and that this device can see the server. If both are right, \
-             the certificate may not have been accepted: see Certificate below.",
+             the certificate may not have been accepted: see Certificate above.",
         ),
         (ConnectStep::Verifying, _) => (
             format!("Couldn't verify {}", failure.host),
