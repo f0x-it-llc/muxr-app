@@ -2014,6 +2014,42 @@ fn the_bars_plus_mints_a_token_then_reveals_and_reloads() {
 }
 
 #[test]
+fn a_mint_that_lands_before_the_create_sheet_has_left_still_reveals_its_secret() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::tokens();
+    app_toasts().clear();
+
+    let form = open_create_dialog(&mut h);
+    h.tap(center(form.content_child()));
+    h.type_text("laptop");
+    h.frame();
+    h.press(NamedKey::Enter);
+
+    // Every frame until the flush is at time zero, so an exit animation cannot finish here.
+    let secret = format!("{MOCK_MINTED_SECRET_PREFIX}laptop");
+    h.pump_until_values("the secret", |values| values.contains(&secret));
+    assert_eq!(
+        h.depth(),
+        2,
+        "the create sheet is gone by the time the reveal is up"
+    );
+    h.flush();
+
+    assert_eq!(h.depth(), 2, "only the reveal is over the page");
+    let values = node_values(&h.root);
+    assert!(values.contains(&secret), "{values:?}");
+
+    dismiss_secret_reveal(&mut h);
+    filter_tokens(&mut h, "laptop");
+    assert_eq!(
+        filter_value(&h).as_deref(),
+        Some("laptop"),
+        "no stranded page swallows the page's input"
+    );
+}
+
+#[test]
 fn a_mint_that_lands_after_a_server_switch_reveals_no_secret() {
     let _g = serial();
     let _ambient = setup();
@@ -2514,6 +2550,12 @@ fn the_token_this_device_signed_in_with_is_pinned_first_and_marked() {
     assert!(
         h.center_of(SEEDED_TOKENS[1]).y < h.center_of(SEEDED_TOKENS[0]).y,
         "pinned above the server's first token"
+    );
+    let tag = bounds_by_label(&h.root, THIS_DEVICE_TAG);
+    let pinned = h.center_of(SEEDED_TOKENS[1]);
+    assert!(
+        tag.y0 < pinned.y && pinned.y < tag.y1,
+        "the tag sits on the pinned row's name line: {tag:?} vs {pinned:?}"
     );
     let values = node_values(&h.root);
     assert!(

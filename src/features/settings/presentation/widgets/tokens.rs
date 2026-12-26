@@ -764,13 +764,14 @@ fn show_token_dialog(overlays: &NavigatorController<AppState>, on_submit: Submit
 fn show_token_sheet(overlays: &NavigatorController<AppState>, on_submit: SubmitToken) {
     let name = RwSignal::new(String::new());
     let read_only = RwSignal::new(false);
-    // The sheet stays up through its exit, where a second Enter must not mint again.
+    // A second Enter can arrive before the pop is applied, and must not mint again.
     let sent = Rc::new(Cell::new(false));
+    let page_nav = overlays.clone();
     show_scroll_sheet(overlays, move |sheet: &SheetHandle| {
         let theme = active_theme();
         let colors = Palette::from_theme(&theme);
         let submit: Rc<dyn Fn(&mut AppState)> = {
-            let sheet = sheet.clone();
+            let nav = page_nav.clone();
             let sent = Rc::clone(&sent);
             let on_submit = Rc::clone(&on_submit);
             Rc::new(move |state: &mut AppState| {
@@ -779,7 +780,9 @@ fn show_token_sheet(overlays: &NavigatorController<AppState>, on_submit: SubmitT
                 if typed.is_empty() || sent.replace(true) {
                     return;
                 }
-                sheet.close();
+                // Popped at once, not closed: a fast mint would push the secret over a sheet
+                // still animating out.
+                nav.pop();
                 on_submit(state, typed.to_string(), read_only.get_untracked());
             })
         };
