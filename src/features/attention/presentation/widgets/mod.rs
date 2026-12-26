@@ -23,11 +23,15 @@ const SECTION_TRACKING: f32 = 1.2;
 const KEY_SIZE: f64 = 44.0;
 
 fn section_title<S: 'static>() -> impl View<S> {
+    weighted_section_title(FontWeight::MEDIUM)
+}
+
+fn weighted_section_title<S: 'static>(weight: FontWeight) -> impl View<S> {
     let theme = active_theme();
     let ink = Palette::from_theme(&theme).warning;
     text(SECTION_TITLE)
         .style(inked(&theme.type_scale.label_small, ink).with_size(SECTION_SIZE))
-        .weight(FontWeight::MEDIUM)
+        .weight(weight)
         .letter_spacing(SECTION_TRACKING)
         .heading(2)
 }
