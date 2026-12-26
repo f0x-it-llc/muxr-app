@@ -683,7 +683,7 @@ fn the_phone_bar_names_the_session_and_tab_and_its_title_opens_the_sheet() {
 
     let title = title_of("devbox");
     assert!(h.labelled(&title), "{:?}", node_labels(&h.root));
-    for gone in ["terminal", "Terminal menu"] {
+    for gone in ["Terminal", "Terminal menu"] {
         assert!(!h.labelled(gone), "{gone:?}");
     }
 
