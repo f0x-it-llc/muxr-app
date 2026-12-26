@@ -12,7 +12,7 @@ use frust::authoring::{
 };
 use frust::{
     Align, Alignment, ButtonStyle, EdgeInsets, IconSource, MainAxisAlignment, Padding, SizedBox,
-    Stack, Theme, button, container, flexible, icon, inflexible, text,
+    Stack, Theme, button, container, icon, inflexible, text,
 };
 use frust_glyph::progress;
 
@@ -22,7 +22,6 @@ use crate::features::connect::domain::entities::SavedServer;
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, inked};
 use crate::ui::spacing;
-use crate::ui::splash::spec::{DOCK_GAP, DOCK_HEIGHT};
 
 pub const UNLOCKING_LABEL: &str = "Unlocking…";
 pub const TRY_AGAIN_LABEL: &str = "Try again";
@@ -34,10 +33,8 @@ const BIOMETRIC_MARK: IconSource = IconSource {
     d: "M 12 2 A 10 10 0 1 1 12 22 A 10 10 0 1 1 12 2 Z M 12 4 A 8 8 0 1 0 12 20 A 8 8 0 1 0 12 4 Z M 12 8 A 4 4 0 1 1 12 16 A 4 4 0 1 1 12 8 Z",
     design: 24.0,
 };
-const MARK: f64 = 20.0;
 const BAND_FILL: f64 = 0.4;
 const BAND_HEIGHT: f64 = 3.0;
-const TRAILING_ALPHA: f32 = 0.7;
 
 const STAGE_HEIGHT: f64 = 46.0;
 const STAGE_RADIUS: f64 = 10.0;
@@ -45,13 +42,6 @@ const STAGE_MARK: f64 = 18.0;
 const STAGE_TEXT: f32 = 13.0;
 const LINK_HEIGHT: f64 = 32.0;
 const LINK_TEXT: f32 = 11.5;
-
-/// The phone and plain-tablet dock, or the workbench saved card's full-width button.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum DockLook {
-    Phone,
-    Workbench,
-}
 
 type PressHandler<S> = Rc<dyn Fn(&mut S)>;
 
@@ -75,9 +65,7 @@ pub fn keyring_dock<S: 'static>(
     saved: &[SavedServer],
     state: &DockState,
     actions: Option<&DockActions>,
-    look: DockLook,
 ) -> impl View<S> + use<S> {
-    let stage = look == DockLook::Workbench;
     let on_amber = theme.scheme().on_primary;
     let trailing = saved.first().map(|row| format!("→ {}", row.host));
     let unlock = actions.map(|actions| Rc::clone(&actions.on_unlock));
@@ -115,49 +103,23 @@ pub fn keyring_dock<S: 'static>(
             None,
         ),
     };
-    let items = if stage {
-        let line = match trailing {
-            Some(trailing) => format!("{title} {trailing}"),
-            None => title.clone(),
-        };
-        let style = mono(theme, STAGE_TEXT, ink).with_weight(FontWeight::BOLD);
-        vec![
-            inflexible(icon(BIOMETRIC_MARK).size(STAGE_MARK).color(ink)),
-            inflexible(h_gap::<S>(spacing::SM)),
-            inflexible(text(line).style(style)),
-        ]
-    } else {
-        let mut items = vec![
-            inflexible(icon(BIOMETRIC_MARK).size(MARK).color(ink)),
-            inflexible(h_gap::<S>(spacing::MD)),
-            flexible(
-                1,
-                text(title.clone()).style(inked(&theme.type_scale.title_small_emphasized, ink)),
-            ),
-        ];
-        if let Some(trailing) = trailing {
-            items.push(inflexible(text(trailing).style(inked(
-                &theme.type_scale.label_small,
-                ink.with_alpha(TRAILING_ALPHA),
-            ))));
-        }
-        items
+    let line = match trailing {
+        Some(trailing) => format!("{title} {trailing}"),
+        None => title.clone(),
     };
-    let radius = if stage {
-        STAGE_RADIUS
-    } else {
-        theme.shape.small
-    };
-    let mut row = centered_row::<S>(items);
-    if stage {
-        row = row.main_axis(MainAxisAlignment::Center);
-    }
+    let style = mono(theme, STAGE_TEXT, ink).with_weight(FontWeight::BOLD);
+    let row = centered_row::<S>(vec![
+        inflexible(icon(BIOMETRIC_MARK).size(STAGE_MARK).color(ink)),
+        inflexible(h_gap::<S>(spacing::SM)),
+        inflexible(text(line).style(style)),
+    ])
+    .main_axis(MainAxisAlignment::Center);
     let mut face = container(Align(
         Alignment::CENTER,
         Padding(EdgeInsets::symmetric(spacing::XL, 0.0), row),
     ))
     .fill(fill)
-    .radius(radius);
+    .radius(STAGE_RADIUS);
     if let Some(border) = border {
         face = face.border(border, HAIRLINE);
     }
@@ -165,16 +127,15 @@ pub fn keyring_dock<S: 'static>(
         Align(
             Alignment::BOTTOM_LEFT,
             Padding(
-                EdgeInsets::symmetric(radius, 0.0),
+                EdgeInsets::symmetric(STAGE_RADIUS, 0.0),
                 SizedBox::<S>(None, Some(BAND_HEIGHT)).child(progress(BAND_FILL)),
             ),
         )
     });
-    let height = if stage { STAGE_HEIGHT } else { DOCK_HEIGHT };
-    let target = SizedBox::<S>(None, Some(height)).child(press_target(
+    let target = SizedBox::<S>(None, Some(STAGE_HEIGHT)).child(press_target(
         Stack((face, band)),
         title,
-        radius,
+        STAGE_RADIUS,
         ink,
         on_press.map(|press| Rc::new(move |_state: &mut S| press()) as PressHandler<S>),
     ));
@@ -193,7 +154,6 @@ pub fn keyring_dock<S: 'static>(
                 .small()
         });
     block_column::<S, _>((
-        (!stage).then(|| v_gap::<S>(DOCK_GAP)),
         target,
         failure.map(|failure| {
             block_column::<S, _>((
@@ -409,10 +369,5 @@ mod tests {
     fn the_label_counts_rows_past_the_first() {
         assert_eq!(dock_label(1), "Unlock");
         assert_eq!(dock_label(3), "Unlock 3 servers");
-    }
-
-    #[test]
-    fn the_dock_clears_the_minimum_tap_target() {
-        const { assert!(DOCK_HEIGHT >= 48.0 && MARK < DOCK_HEIGHT) };
     }
 }

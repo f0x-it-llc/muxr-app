@@ -145,7 +145,7 @@ pub struct Actions {
     full: Rc<Cell<bool>>,
 }
 
-/// One build's view of the token list, shared by the tokens page and the Tablet card.
+/// One build's view of the token list, shared by the tokens page and the two-pane detail.
 pub(super) struct TokenFrame {
     pub(super) view: TokenListView,
     pub(super) loaded: bool,
@@ -183,7 +183,7 @@ impl Component for SettingsScreen {
             let rows = widgets::mux_rows(info.as_ref(), counts.as_ref(), &colors);
             let card = widgets::section_card(Some(MULTIPLEXERS_TITLE), rows, &colors);
             return Either::Right(widgets::page_tone(
-                Either::Right(widgets::phone_scroller(vec![card], responsive.wide_clamp)),
+                widgets::phone_scroller(vec![card], responsive.wide_clamp),
                 &colors,
             ));
         }
@@ -210,36 +210,6 @@ impl Component for SettingsScreen {
         let forget = saved_row.map(|_| widgets::forget_server_row(&colors));
         let tokens_row = widgets::tokens_row(&tokens.view, tokens.loaded, tokens.failed, &colors);
 
-        if responsive.is_tablet() {
-            let full = responsive.is_full();
-            let mut access: Vec<AnyView<SettingsState>> = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
-            if !full {
-                access.push(tokens_row);
-            }
-            access.extend(credential);
-            access.extend(widgets::app_settings_rows(&colors));
-            let mut this_server: Vec<AnyView<SettingsState>> = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
-            this_server.extend(forget);
-            this_server.push(any(widgets::disconnect_button()));
-            let read_only = state.actions.connection.is_read_only.get();
-            return Either::Right(widgets::page_tone(
-                Either::Left(widgets::server_tablet_scroller(
-                    widgets::ServerCards {
-                        identity: any(column()
-                            .cross_axis(CrossAxisAlignment::Stretch)
-                            .child(status)
-                            .child(facts)),
-                        access,
-                        this_server,
-                        tokens: full.then(|| widgets::tokens_card(&tokens, read_only, &colors)),
-                    },
-                    full,
-                    &colors,
-                )),
-                &colors,
-            ));
-        }
-
         let mut access = vec![tokens_row]; // erasure: keep accumulator into Vec<AnyView>
         access.extend(credential);
         let mut body = vec![any(status), facts]; // erasure: keep accumulator into Vec<AnyView>
@@ -251,7 +221,7 @@ impl Component for SettingsScreen {
         body.extend(widgets::app_settings_rows(&colors));
 
         Either::Right(widgets::page_tone(
-            Either::Right(widgets::phone_scroller(body, responsive.wide_clamp)),
+            widgets::phone_scroller(body, responsive.wide_clamp),
             &colors,
         ))
     }

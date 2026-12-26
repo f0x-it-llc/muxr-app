@@ -1,9 +1,9 @@
 //! One process line: name over `user · command`, cpu percent in the load tone and resident memory;
-//! plus the cells and column titles the process table shares.
+//! plus the column titles and widths the stage table shares.
 
 use frust::authoring::text::TextOverflow;
 use frust::{CrossAxisAlignment, MainAxisAlignment, SizedBox, View, column, row, text};
-use frust_charts::{Tone, meter};
+use frust_charts::Tone;
 
 use crate::features::monitor::domain::entities::ProcessRow;
 use crate::features::monitor::presentation::format::{self, NO_READING};
@@ -16,8 +16,6 @@ pub const MEM_HEADING: &str = "MEM";
 pub(super) const CPU_COLUMN: f64 = 64.0;
 pub(super) const MEM_COLUMN: f64 = 64.0;
 const LINE_CPU_COLUMN: f64 = 48.0;
-const HAIR_THICKNESS: f32 = 3.0;
-const HAIR_LENGTH: f32 = 38.0;
 const SEPARATOR: &str = " \u{b7} ";
 
 pub fn process_subtitle(row: &ProcessRow) -> String {
@@ -42,22 +40,6 @@ pub(super) fn right<S: 'static>(width: f64, child: impl View<S>) -> impl View<S>
     )
 }
 
-/// A column title: the sorted one in the accent, with `marker` after it when given.
-pub(super) fn heading<S: 'static>(
-    label: &str,
-    active: bool,
-    marker: Option<&str>,
-    colors: &Palette,
-) -> impl View<S> + use<S> {
-    let (shown, ink) = if active {
-        let shown = marker.map_or_else(|| label.to_string(), |m| format!("{label} {m}"));
-        (shown, colors.amber)
-    } else {
-        (label.to_string(), colors.fg_dim)
-    };
-    text(shown).style(inked(&active_theme().type_scale.label_small, ink))
-}
-
 /// The name over one dimmed line, both cut to one line.
 pub(super) fn name_cell<S: 'static>(
     name: &str,
@@ -80,30 +62,6 @@ pub(super) fn name_cell<S: 'static>(
         )
         .gap(spacing::MICRO)
         .cross_axis(CrossAxisAlignment::Stretch)
-}
-
-pub(super) fn cpu_cell<S: 'static>(
-    row_data: &ProcessRow,
-    tone: &Tone,
-    colors: &Palette,
-) -> impl View<S> + use<S> {
-    let cpu = row_data.cpu_percent;
-    let load = column()
-        .child(text(format!("{cpu:.1}")).style(inked(
-            &active_theme().type_scale.label_large,
-            tone.color_at(cpu),
-        )))
-        .child(
-            meter(cpu)
-                .thickness(HAIR_THICKNESS)
-                .length(HAIR_LENGTH)
-                .tone(tone.clone())
-                .track(colors.raised)
-                .semantics(format!("{} cpu", row_data.name)),
-        )
-        .gap(spacing::TIGHT)
-        .cross_axis(CrossAxisAlignment::Start);
-    right(CPU_COLUMN, load)
 }
 
 pub(super) fn memory_cell<S: 'static>(

@@ -4,7 +4,7 @@
 
 use std::any::Any;
 
-use frust::authoring::text::{TextContext, TextStyle};
+use frust::authoring::text::{FontWeight, TextContext, TextStyle};
 use frust::authoring::{Point, View, any};
 use frust::{
     AnyView, Component, Get, NavigatorController, RwSignal, SizedBox, Stack, Theme, navigator,
@@ -21,11 +21,8 @@ use muxr::features::connect::presentation::controller::set_biometrics_available_
 use muxr::features::connect::presentation::pages::{connect_layout, connect_page, splash_assembly};
 use muxr::features::connect::presentation::widgets::badge::SUBTITLE;
 use muxr::features::connect::presentation::widgets::connect_pieces;
-use muxr::features::connect::presentation::widgets::getting_started::GETTING_STARTED_BODY;
+use muxr::features::connect::presentation::widgets::getting_started::GETTING_STARTED_HINT;
 use muxr::features::connect::presentation::widgets::saved::splash_saved_servers;
-use muxr::features::connect::presentation::widgets::tablet::{
-    tablet_splash_layout, tablet_splash_pieces,
-};
 use muxr::routes::install_app_router;
 use muxr::ui::backdrop::page_backdrop;
 use muxr::ui::splash::icon_phase::{IconArt, splash_icon_art};
@@ -213,13 +210,6 @@ fn heading_ids() -> Vec<u32> {
     glyph_ids("Connect to server", &theme.type_scale.title_medium)
 }
 
-fn orientation_ids() -> Vec<u32> {
-    const OPENING: &str = "Muxr is the mobile client";
-    assert!(GETTING_STARTED_BODY.starts_with(OPENING));
-    let theme = frust_glyph::baseline();
-    glyph_ids(OPENING, &theme.type_scale.body_small)
-}
-
 fn burst_glyphs(scene: &Recorder) -> usize {
     let theme = frust_glyph::baseline();
     let style = TextStyle::default()
@@ -361,14 +351,8 @@ fn a_tablet_window_assembles_the_tablet_screen_rather_than_the_phone_column() {
     let done = RwSignal::new(false);
     let baseline = frust_glyph::baseline();
     let mut logic = move |_: &mut AppState| -> AnyView<AppState> {
-        let assemble_theme = baseline.clone();
-        AnyView::new(splash_sequence(
-            art.clone(),
-            7,
-            tablet_splash_pieces(&baseline, &saved, true),
-            move |pieces| tablet_splash_layout(&assemble_theme, true, pieces),
-            done,
-        ))
+        let (pieces, layout) = splash_assembly::<AppState>(&baseline, &saved);
+        AnyView::new(splash_sequence(art.clone(), 7, pieces, layout, done))
     };
     let metrics = support::metrics_at(FULL_TABLET.width, FULL_TABLET.height);
     let frames = support::mount_with_metrics(Some(metrics), || {
@@ -380,8 +364,9 @@ fn a_tablet_window_assembles_the_tablet_screen_rather_than_the_phone_column() {
             FULL_TABLET,
         )
     });
-    let orientation = orientation_ids();
-    let heading = heading_ids();
+    let face = frust_glyph::baseline().type_scale.label_small.clone();
+    let orientation = glyph_ids(GETTING_STARTED_HINT, &face);
+    let heading = glyph_ids("Connect to server", &face.with_weight(FontWeight::BOLD));
 
     assert_eq!(
         frames[frame_at(500.0)].0.glyph_runs,
@@ -392,19 +377,19 @@ fn a_tablet_window_assembles_the_tablet_screen_rather_than_the_phone_column() {
     assert_eq!(
         occurrences(&gate.glyph_ids, &orientation),
         0,
-        "the orientation card waits for its own stagger"
+        "the getting-started row waits for its own stagger"
     );
 
     let (last, needs_frame) = frames.last().expect("frames were painted");
     assert_eq!(
         occurrences(&last.glyph_ids, &orientation),
         1,
-        "the finished overlay is the Tablet screen: its panel's orientation card is painted"
+        "the finished overlay is the Tablet screen: its getting-started row is painted"
     );
     assert_eq!(
         occurrences(&last.glyph_ids, &heading),
         1,
-        "…beside the form's heading"
+        "…beside the connect card's title"
     );
     assert_eq!(last.images, 0, "the icon is long gone");
     assert!(

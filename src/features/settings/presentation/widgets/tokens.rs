@@ -1,6 +1,6 @@
-//! The token list — filter, scope segments, two-line rows with a ⋯ menu — shared by the tokens
-//! page and the Tablet card; the workbench detail lists them in a table. A minted token's secret is shown once, through [`secret_reveal_sheet`],
-//! and never persisted. A read-only session's guard toasts rather than mints or revokes.
+//! The token list (filter, scope segments, two-line rows with a ⋯ menu) for the tokens page; the
+//! tablet detail draws a table. A minted secret is shown once, via [`secret_reveal_sheet`], and
+//! never persisted. A read-only session's guard toasts rather than mints or revokes.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -9,9 +9,9 @@ use frust::authoring::text::TextOverflow;
 use frust::authoring::{Rect, Size};
 use frust::{
     Align, Alignment, AnyView, Axis, ButtonStyle, CrossAxisAlignment, EdgeInsets, Either, FlexView,
-    GestureDetector, Get, GetUntracked, NavigatorController, Padding, PopResult, RwSignal, Set,
-    SizedBox, View, any, button, column, container, divider, flexible, icons, inflexible,
-    safe_area, scroll_view, text, text_input,
+    Get, GetUntracked, NavigatorController, Padding, PopResult, RwSignal, Set, SizedBox, View, any,
+    button, column, container, divider, flexible, icons, inflexible, safe_area, scroll_view, text,
+    text_input,
 };
 use frust_glyph::{
     BadgeVariant, MenuEntry, TableAlign, TableWidth, badge, glyph_card, glyph_dialog, glyph_table,
@@ -34,7 +34,7 @@ use crate::ui::topbar::icon_button;
 use super::pickers::PICK_TITLE_GAP;
 use super::rows::{
     DETAIL_PAD_TOP, HAIRLINE, PANEL_RADIUS, RADIUS_FULL, ROW_LINE_GAP, ROW_PAD_X,
-    SCROLL_PAD_BOTTOM, SETTINGS_CLAMP_WIDTH, centered_row, group_label, stretch_column,
+    SCROLL_PAD_BOTTOM, SETTINGS_CLAMP_WIDTH, centered_row, stretch_column,
 };
 
 /// A row is 60px, its hairline included.
@@ -454,47 +454,6 @@ pub(in super::super) fn tokens_phone_page(
     } else {
         Either::Right(page)
     }
-}
-
-/// The Full-band card: `auth tokens · <n>` with `+ new token`, then the whole list, scrolling
-/// with the page.
-pub(in super::super) fn tokens_card(
-    frame: &TokenFrame,
-    read_only: bool,
-    colors: &Palette,
-) -> AnyView<SettingsState> {
-    note_token_window(true);
-    let theme = active_theme();
-    let title = if frame.loaded && !frame.failed {
-        format!("auth tokens \u{b7} {}", frame.view.total)
-    } else {
-        "auth tokens".to_string()
-    };
-    let ink = if read_only {
-        colors.fg_faintest
-    } else {
-        colors.amber
-    };
-    let new_token = GestureDetector(Padding(
-        EdgeInsets {
-            left: spacing::SM,
-            top: spacing::SM,
-            right: ROW_PAD_X,
-            bottom: spacing::SM,
-        },
-        text(NEW_TOKEN_ACTION).style(inked(&theme.type_scale.label_small, ink)),
-    ))
-    .on_tap(pages::open_create_token_dialog);
-    let header = centered_row(vec![
-        flexible(1, group_label(&title, colors)),
-        inflexible(new_token),
-    ]);
-    let mut list = token_list_header(frame);
-    list.extend(token_list_body(frame, colors));
-    any(glyph_card::<SettingsState>().title(header).desc(
-        FlexView::new(Axis::Vertical, list.into_iter().map(inflexible).collect())
-            .cross_axis(CrossAxisAlignment::Stretch),
-    ))
 }
 
 const COLUMN_NAME: &str = "name";

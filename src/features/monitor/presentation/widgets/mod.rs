@@ -1,6 +1,6 @@
 //! The monitor screens' widget clusters: the host strip, the full-page states, the overflow menu,
 //! the card chrome, the overview tiles, the cpu, memory, disks and network cards, the range chips, the process line, list,
-//! sheet, inspector and table, and the workbench stage's chrome.
+//! sheet, inspector and table, and the tablet stage's chrome.
 
 mod card;
 mod cpu_detail;
@@ -17,7 +17,7 @@ mod process_table;
 mod processes;
 mod range_chips;
 mod states;
-mod workbench_stage;
+mod tablet_stage;
 
 pub use card::{CardHead, key_value, legend_dot, monitor_card, reading, tappable_card};
 pub use cpu_detail::{
@@ -30,8 +30,7 @@ pub use disks_detail::{
     disk_bar_label, disks_detail,
 };
 pub use host_strip::{
-    HostStrip, branded_identity, cpu_identity, cpu_reading, frequency_label, host_strip,
-    uptime_label,
+    HostStrip, cpu_identity, cpu_reading, frequency_label, host_strip, uptime_label,
 };
 pub use memory_detail::{
     LARGEST_ROW, MEMORY_BAR_LABEL, MEMORY_CHART_LABEL, MEMORY_FACTS_TITLE, MemoryDetail,
@@ -63,9 +62,8 @@ pub use process_sheet::{
     process_sheet, sent_toast, signal_label, signal_name, state_badge,
 };
 pub use process_table::{
-    DETAILS, PID_HEADING, ProcessTable, SELECTED, StageTable, StageTableTaps, TableTaps,
-    USER_HEADING, action_meta, column_server_sort, process_table, sort_column, sort_direction,
-    sorted_by_user, stage_rows, stage_table,
+    DETAILS, PID_HEADING, StageTable, StageTableTaps, USER_HEADING, column_server_sort,
+    sort_column, sort_direction, sorted_by_user, stage_rows, stage_table,
 };
 pub use processes::{
     ASCENDING, DESCENDING, FILTER_PLACEHOLDER, ListTaps, NO_MATCHES, ProcessList, ProcessTaps,
@@ -78,7 +76,7 @@ pub use states::{
     UNVERIFIED_RETRY, UNVERIFIED_TITLE, deciding_state, dimmed, disabled_state, offline_state,
     placeholder, unsupported_body, unsupported_state, unverified_state,
 };
-pub use workbench_stage::{
+pub use tablet_stage::{
     BACK_BUTTON, ControlTaps, PAUSE_BUTTON, RESUME_BUTTON, STAGE_CPU_TITLE, STAGE_DISKS_TITLE,
     STAGE_MEMORY_TITLE, STAGE_NETWORK_TITLE, STAGE_PROCESSES_TITLE, STAGE_RANGE_LABELS,
     STAGE_RANGES, StageControls, StageStatus, link_label, stage_controls, stage_processes,
