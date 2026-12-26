@@ -9,7 +9,7 @@ use frust_secure_storage::{CanAuthenticate, SecureStorage};
 use zeroize::Zeroizing;
 
 use crate::connection::{
-    ConnectStep, ConnectTarget, ConnectionController, CredentialSaver, TrustMode,
+    ConnectStep, ConnectTarget, ConnectionController, CredentialSaver, FailureKind, TrustMode,
 };
 use crate::failure::AppFailure;
 use crate::features::connect::di::{Credentials, KeyringHandle, SavedServers, expect_keyring};
@@ -183,6 +183,9 @@ pub struct Connecting {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectFailure {
     pub step: ConnectStep,
+    pub kind: FailureKind,
+    /// Whether the trust mode checks a certificate at all.
+    pub verifies: bool,
     pub host: String,
     pub endpoint: String,
 }
@@ -311,7 +314,7 @@ impl ConnectController {
         }
     }
 
-    /// A failure that names a step is shown inline, so only one without a step is toasted.
+    /// Every failed dial names a step, so it is shown inline and never toasted.
     fn dial(
         &self,
         target: ConnectTarget,
@@ -332,19 +335,7 @@ impl ConnectController {
             verifies: target.trust_mode != TrustMode::NoVerification,
             recovered,
         };
-        let connection = Arc::clone(&self.connection);
-        self.connection.switch_to_quiet(target, move |outcome| {
-            if let Err(failure) = &outcome
-                && connection
-                    .failed_step
-                    .try_get_untracked()
-                    .flatten()
-                    .is_none()
-            {
-                app_toasts().raise(failure);
-            }
-            on_done(outcome);
-        });
+        self.connection.switch_to_quiet(target, on_done);
         attempt.generation = self.connection.dial_generation();
         self.attempt.set(Some(attempt));
     }
@@ -372,10 +363,13 @@ impl ConnectController {
     pub fn failure(&self) -> Option<ConnectFailure> {
         let connecting = self.connection.connecting.get();
         let step = self.connection.failed_step.get();
+        let kind = self.connection.failed_kind.get();
         let attempt = self.current_attempt()?;
         let step = step.filter(|_| !connecting)?;
         Some(ConnectFailure {
             step,
+            kind: kind?,
+            verifies: attempt.verifies,
             host: attempt.host,
             endpoint: attempt.endpoint,
         })
