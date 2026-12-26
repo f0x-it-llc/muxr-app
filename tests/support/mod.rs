@@ -367,8 +367,11 @@ pub fn home_rows<S: 'static, V: View<S>>(root: &RenderRoot<S, V>) -> Vec<(String
 
 fn is_home_row(node: &Node) -> bool {
     let sub = node.description().unwrap_or_default();
-    let backend = sub.split(" \u{b7} ").next().unwrap_or_default();
-    node.role() == Role::Button && ["zellij", "herdr", "tmux", "rex"].contains(&backend)
+    let first = sub.split(" \u{b7} ").next().unwrap_or_default();
+    let group_line = ["saved", "open on this device"].contains(&first)
+        || first.ends_with(" tab")
+        || first.ends_with(" tabs");
+    node.role() == Role::Button && group_line
 }
 
 /// The session names on screen: a phone row's label, or whatever a tablet row prints.

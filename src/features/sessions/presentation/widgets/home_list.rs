@@ -1,6 +1,6 @@
-//! The phone's home list: the agents that wait for the user, then one flat row per session.
-//! The page, its loading overlay and the route-transition snapshot all draw it through
-//! [`home_pieces`], [`home_column`] and [`home_band`].
+//! The phone's home list: the agents that wait for the user, then the sessions grouped under
+//! their multiplexer's header. The page, its loading overlay and the route-transition snapshot
+//! all draw it through [`home_pieces`], [`home_column`] and [`home_band`].
 
 use std::collections::HashMap;
 
@@ -15,8 +15,9 @@ use frust::{
 use crate::agents::{AgentStatus, AgentSummary};
 use crate::features::attention::di::{WaitingAgent, WaitingElsewhere, needs_you_rows};
 use crate::features::sessions::domain::entities::Session;
-use crate::features::sessions::domain::home::{HomeRow, HomeStatus, build_home};
+use crate::features::sessions::domain::home::{HomeRow, HomeStatus, build_home, build_home_groups};
 use crate::ui::agent_marks::{status_glyph, status_tone};
+use crate::ui::backend_header::backend_header;
 use crate::ui::feedback;
 use crate::ui::list_row::{ListRowView, list_row};
 use crate::ui::paint::RADIUS_FULL;
@@ -163,14 +164,17 @@ fn empty_section(list: &HomeList<'_>) -> impl View<SessionsState> + use<> {
 }
 
 fn sessions_section(list: &HomeList<'_>, colors: &Palette) -> impl View<SessionsState> + use<> {
-    let rows: Vec<_> = build_home(list.sessions, list.recency)
-        .into_iter()
-        .map(|row| home_row(row, colors))
-        .chain((list.creatable && !list.read_only).then(|| new_session_row(colors)))
-        .collect();
+    let mut children = Vec::new();
+    for group in build_home_groups(list.sessions, list.recency) {
+        let header = backend_header(group.backend.into(), HEADER_HEIGHT, spacing::MD, colors);
+        children.push(any(header)); // erasure: headers and rows share one Vec
+        children.extend(group.rows.into_iter().map(|row| any(home_row(row, colors))));
+    }
+    if list.creatable && !list.read_only {
+        children.push(any(new_session_row(colors)));
+    }
     column()
-        .child(section_header(colors))
-        .children(rows)
+        .children(children)
         .cross_axis(CrossAxisAlignment::Stretch)
 }
 
@@ -201,8 +205,7 @@ pub(super) fn session_sub_line(session: &Session) -> String {
 
 fn home_row(row: HomeRow, colors: &Palette) -> ListRowView<SessionsState> {
     let (tap_id, press_id) = (row.id.clone(), row.id.clone());
-    let view = list_row(row.name)
-        .sub(row_sub_line(&row.sub_line))
+    let mut view = list_row(row.name)
         .dim(row.status == HomeStatus::Saved)
         .height(ROW_HEIGHT)
         .title_size(TITLE_SIZE)
@@ -211,6 +214,10 @@ fn home_row(row: HomeRow, colors: &Palette) -> ListRowView<SessionsState> {
             pages::attach(state, &tap_id);
         })
         .on_long_press(move |state: &mut SessionsState| pages::open_manage_sheet(state, &press_id));
+    // Without a line the row holds its name alone, centred.
+    if !row.group_line.is_empty() {
+        view = view.sub(row_sub_line(&row.group_line));
+    }
     let working = row.agents.as_ref().map_or(0, shown_working);
     let mut marks = Vec::new();
     if working > 0 {
