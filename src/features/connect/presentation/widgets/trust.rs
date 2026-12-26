@@ -1,100 +1,115 @@
-//! Piece 5: `.remember-row` plus the `.radio-opt` trust selector under it.
+//! The remember checkbox, the certificate row and the sheet its "Change" opens.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
-use frust::authoring::Color;
-use frust::authoring::text::{FontWeight, TextStyle};
 use frust::{
-    AnyView, EdgeInsets, Either, GestureDetector, Get, Padding, Theme, View, any, colored_box,
-    flexible, inflexible, stack, text,
+    CrossAxisAlignment, EdgeInsets, GestureDetector, Get, NavigatorController, Padding, Theme,
+    View, any, checkbox, colored_box, column, flexible, inflexible, stack, text,
 };
-use frust_glyph::{BadgeVariant, badge, radio, toggle};
+use frust_glyph::{BadgeVariant, badge, glyph_list_row, radio};
 
-use super::pairing::pairing_chrome;
+use super::super::controller::ConnectController;
 use super::{Live, backed, block_column, centered_row, h_gap, v_gap};
+use crate::AppState;
 use crate::connection::TrustMode;
-use crate::ui::palette::{Palette, inked};
+use crate::ui::palette::{Palette, active_theme, inked};
+use crate::ui::sheet::{SheetHandle, show_scroll_sheet};
 use crate::ui::spacing;
 
 const RADIO_PAD_Y: f64 = 9.0;
-const RADIO_GAP: f64 = 9.0;
-/// `frust_glyph::radio`'s own `LABEL_SIZE`, not exported, transcribed so the splash's static
-/// row is exactly as tall as the live one.
-const RADIO_LABEL_SIZE: f32 = 13.0;
 const RADIO_RING: f64 = 16.0;
-const RADIO_RING_BORDER: f64 = 1.5;
-const RADIO_DOT_INSET: f64 = 3.0;
 
 /// A conservative floor, cosmetic only. The mock pins this row at ~34px, below the 44px
 /// platform floor the app's other full-bleed targets clear.
 const ROW_PRESS_FLOOR: f64 = 2.0 * RADIO_PAD_Y + RADIO_RING;
 
-/// Also the toggle's accessibility label, so the switch announces what the row is about.
 const REMEMBER_LABEL: &str = "Remember for 4 weeks";
+pub const CERTIFICATE_TITLE: &str = "Certificate";
+const CHANGE_LABEL: &str = "Change";
 
 const TRUST_OPTIONS: [TrustMode; 2] = [TrustMode::System, TrustMode::NoVerification];
 
-/// `pub`: `tests/connect.rs` asserts on this exact run.
-pub const PINNED_CAPTION: &str = "pinned certificate — from the saved server";
-
-pub const PAIRED_CAPTION: &str = "pinned certificate — from the scanned QR code";
-
-/// One piece because the stagger table has exactly eight slots.
-pub fn remember_row<S: 'static>(
-    theme: &Theme,
-    colors: &Palette,
-    live: Option<&Live>,
-) -> impl View<S> + use<S> {
+pub fn remember_row<S: 'static>(colors: &Palette, live: Option<&Live>) -> impl View<S> + use<S> {
     let remembered = live.is_none_or(|live| live.controller.remember.get());
     let controller = live.map(|live| Arc::clone(&live.controller));
-    // Controlled: the toggle never self-applies; the controller's flip is the source of truth.
-    let toggle_view = toggle::<S, _>(remembered, move |_state: &mut S, _requested: bool| {
-        if let Some(controller) = &controller {
-            controller.toggle_remember();
-        }
-    })
-    .label(REMEMBER_LABEL);
-    backed(
-        block_column::<S, _>((
-            centered_row::<S>(vec![
-                flexible(
-                    1,
-                    text(REMEMBER_LABEL)
-                        .style(inked(&theme.type_scale.body_small, colors.fg_muted)),
-                ),
-                inflexible(toggle_view),
-            ]),
-            v_gap::<S>(spacing::SHEET),
-            trust_selector::<S>(theme, colors, live),
-        )),
-        colors,
-    )
+    // Controlled: the box never self-applies; the controller's flip is the source of truth.
+    let check = checkbox::<S, _>(
+        remembered,
+        REMEMBER_LABEL,
+        move |_state: &mut S, _requested: bool| {
+            if let Some(controller) = &controller {
+                controller.toggle_remember();
+            }
+        },
+    );
+    backed(block_column::<S, _>((check,)), colors)
 }
 
-/// Only `System` and `NoVerification` are a manual choice: `Pinned` arrives with what pinned
-/// it. The splash hand-composes its ring and dot because `frust_glyph::radio` always wires a
-/// press and a `Role::RadioButton` node.
-fn trust_selector<S: 'static>(
-    theme: &Theme,
-    colors: &Palette,
-    live: Option<&Live>,
-) -> impl View<S> + use<S> {
+/// The current posture in one row; the choice lives in the sheet.
+pub fn certificate_row<S: 'static>(colors: &Palette, live: Option<&Live>) -> impl View<S> + use<S> {
     let selected = live.map_or(TrustMode::System, |live| live.controller.trust_mode.get());
-    let mut rows: Vec<AnyView<S>> = TRUST_OPTIONS // erasure: keep accumulator into Vec<AnyView>
-        .iter()
-        .map(|&mode| any(trust_row(theme, colors, mode, selected == mode, live)))
-        .collect();
-    if !TRUST_OPTIONS.contains(&selected) {
-        let caption = if pairing_chrome(live).is_some() {
-            PAIRED_CAPTION
-        } else {
-            PINNED_CAPTION
-        };
-        rows.push(any(
-            text(caption).style(inked(&theme.type_scale.label_small, colors.fg_dim))
-        ));
+    let mut row = glyph_list_row::<S>(certificate_label(selected))
+        .meta(CHANGE_LABEL)
+        .chevron(true)
+        .divider(false);
+    if let Some(live) = live {
+        let open = Rc::clone(&live.on_certificate);
+        row = row.on_press(move |_state: &mut S| open());
     }
-    block_column::<S, _>(rows)
+    backed(row, colors)
+}
+
+pub fn certificate_label(mode: TrustMode) -> String {
+    format!("{CERTIFICATE_TITLE}: {}", trust_option_label(mode))
+}
+
+pub(crate) fn open_certificate_sheet(
+    overlays: &NavigatorController<AppState>,
+    controller: &Arc<ConnectController>,
+) {
+    let controller = Arc::clone(controller);
+    show_scroll_sheet(overlays, move |sheet| {
+        certificate_body(sheet.clone(), &controller)
+    });
+}
+
+/// `Pinned` arrives with what pinned it, so it is listed only while it is the posture and takes
+/// no pick.
+fn certificate_body(
+    sheet: SheetHandle,
+    controller: &Arc<ConnectController>,
+) -> impl View<AppState> + use<> {
+    let theme = active_theme();
+    let colors = Palette::from_theme(&theme);
+    let selected = controller.trust_mode.get();
+    let mut rows = vec![any(
+        text(CERTIFICATE_TITLE).style(inked(&theme.type_scale.title_small, colors.fg))
+    )];
+    let pinned = (selected == TrustMode::Pinned).then_some(TrustMode::Pinned);
+    for mode in TRUST_OPTIONS.into_iter().chain(pinned) {
+        let pick: Rc<dyn Fn()> = if mode == TrustMode::Pinned {
+            Rc::new(|| {})
+        } else {
+            let controller = Arc::clone(controller);
+            let sheet = sheet.clone();
+            Rc::new(move || {
+                controller.select_trust_mode(mode);
+                sheet.close();
+            })
+        };
+        rows.push(any(v_gap::<AppState>(spacing::SM)));
+        rows.push(any(trust_row(
+            &theme,
+            &colors,
+            mode,
+            selected == mode,
+            pick,
+        )));
+    }
+    column()
+        .children(rows)
+        .cross_axis(CrossAxisAlignment::Stretch)
 }
 
 /// Kept total so a fourth posture cannot be added without naming it.
@@ -106,30 +121,26 @@ fn trust_option_label(mode: TrustMode) -> &'static str {
     }
 }
 
+pub fn trust_option_line(mode: TrustMode) -> &'static str {
+    match mode {
+        TrustMode::System => "For a real domain name. The server is verified.",
+        TrustMode::NoVerification => {
+            "For a bare IP or a self-signed certificate. The server is not verified."
+        }
+        TrustMode::Pinned => "Set by QR pairing. Only that exact server is accepted.",
+    }
+}
+
 fn trust_row<S: 'static>(
     theme: &Theme,
     colors: &Palette,
     mode: TrustMode,
     selected: bool,
-    live: Option<&Live>,
+    pick: Rc<dyn Fn()>,
 ) -> impl View<S> + use<S> {
-    let label = trust_option_label(mode);
-    let option = match live {
-        None => Either::Left(centered_row::<S>(vec![
-            inflexible(radio_dot::<S>(colors, selected)),
-            inflexible(h_gap::<S>(RADIO_GAP)),
-            inflexible(text(label).style(radio_label_style(theme, colors.fg))),
-        ])),
-        Some(live) => {
-            let controller = Arc::clone(&live.controller);
-            Either::Right(
-                radio::<S, _>(selected, move |_state: &mut S| {
-                    controller.select_trust_mode(mode)
-                })
-                .label(label),
-            )
-        }
-    };
+    let on_radio = Rc::clone(&pick);
+    let option =
+        radio::<S, _>(selected, move |_state: &mut S| on_radio()).label(trust_option_label(mode));
     let mut items = vec![flexible(1, option)];
     // `BadgeVariant::Warning` paints no border where the mock's chip asks for one.
     if mode == TrustMode::NoVerification {
@@ -140,15 +151,13 @@ fn trust_row<S: 'static>(
         EdgeInsets::symmetric(0.0, RADIO_PAD_Y),
         centered_row::<S>(items),
     );
-    match live {
-        None => Either::Left(content),
-        Some(live) => {
-            let controller = Arc::clone(&live.controller);
-            Either::Right(full_row_press(content, move |_state: &mut S| {
-                controller.select_trust_mode(mode)
-            }))
-        }
-    }
+    let on_row = Rc::clone(&pick);
+    let line =
+        text(trust_option_line(mode)).style(inked(&theme.type_scale.body_small, colors.fg_muted));
+    block_column::<S, _>((
+        full_row_press(content, move |_state: &mut S| on_row()),
+        GestureDetector(line).on_tap(move |_state: &mut S| pick()),
+    ))
 }
 
 /// Not a `GestureDetector` around `content`: it fires its own `on_tap` whatever the child
@@ -163,40 +172,10 @@ fn full_row_press<S: 'static>(
     stack().child(background).child(content)
 }
 
-fn radio_label_style(theme: &Theme, ink: Color) -> TextStyle {
-    TextStyle::new(RADIO_LABEL_SIZE, ink)
-        .with_family(theme.type_scale.body_large.family.clone())
-        .with_weight(FontWeight::REGULAR)
-}
-
-fn radio_dot<S: 'static>(colors: &Palette, selected: bool) -> impl View<S> + use<S> {
-    let ring_ink = if selected {
-        colors.amber
-    } else {
-        colors.outline
-    };
-    let ring = colored_box::<S>()
-        .size(RADIO_RING, RADIO_RING)
-        .radius(RADIO_RING / 2.0)
-        .border(ring_ink, RADIO_RING_BORDER);
-    if !selected {
-        return Either::Left(ring);
-    }
-    let dot = RADIO_RING - 2.0 * RADIO_DOT_INSET;
-    Either::Right(
-        stack().child(ring).child(Padding(
-            EdgeInsets::all(RADIO_DOT_INSET),
-            colored_box::<S>()
-                .size(dot, dot)
-                .radius(dot / 2.0)
-                .fill(colors.amber),
-        )),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frust::AnyView;
 
     const ALL_TRUST_MODES: [TrustMode; 3] = [
         TrustMode::System,
@@ -205,34 +184,24 @@ mod tests {
     ];
 
     #[test]
-    fn every_trust_mode_has_its_own_option_label() {
-        let mut options: Vec<&str> = ALL_TRUST_MODES
-            .iter()
-            .copied()
-            .map(trust_option_label)
-            .collect();
-        options.sort_unstable();
-        options.dedup();
-        assert_eq!(options.len(), ALL_TRUST_MODES.len());
+    fn every_trust_mode_has_its_own_option_label_and_line() {
+        for text_of in [trust_option_label, trust_option_line] {
+            let mut texts: Vec<&str> = ALL_TRUST_MODES.iter().copied().map(text_of).collect();
+            texts.sort_unstable();
+            texts.dedup();
+            assert_eq!(texts.len(), ALL_TRUST_MODES.len());
+        }
     }
 
     #[test]
-    fn the_selector_offers_the_two_manual_postures_and_never_pinned() {
-        assert_eq!(TRUST_OPTIONS.len(), 2, "the mock draws exactly two rows");
+    fn the_sheet_offers_the_two_manual_postures_and_never_pinned_as_a_choice() {
+        assert_eq!(TRUST_OPTIONS.len(), 2);
         assert!(
             !TRUST_OPTIONS.contains(&TrustMode::Pinned),
             "pinned is not a manual choice"
         );
         assert_eq!(trust_option_label(TRUST_OPTIONS[0]), "Public domain (CA)");
         assert_eq!(trust_option_label(TRUST_OPTIONS[1]), "Trust anyway");
-        assert!(!PINNED_CAPTION.is_empty());
-    }
-
-    #[test]
-    fn the_selected_radio_dot_stays_inside_its_ring() {
-        // A wider inset than the ring's own radius would be a negative-size layout panic.
-        const { assert!(2.0 * RADIO_DOT_INSET < RADIO_RING) };
-        const { assert!(RADIO_RING_BORDER < RADIO_RING / 2.0) };
     }
 
     mod full_row_press_mechanism {

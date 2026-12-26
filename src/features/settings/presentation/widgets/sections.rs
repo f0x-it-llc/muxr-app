@@ -1,19 +1,20 @@
 //! The workbench's settings details that are not a page of their own: the scrolling column every
-//! detail but the token table sits in, and the behaviour section's refresh choices and switches.
+//! detail but the token table sits in, and the behaviour section's refresh choices and switches,
+//! which the phone's sub page shows too.
 
 use frust::{
-    Align, Alignment, AnyView, Axis, CrossAxisAlignment, EdgeInsets, FlexView, Padding,
-    ScrollController, any, inflexible, scroll_view, text,
+    AnyView, Axis, CrossAxisAlignment, EdgeInsets, FlexView, Padding, ScrollController, any,
+    inflexible, scroll_view, semantics,
 };
 use frust_glyph::segmented_control;
 
 use crate::features::settings::domain::entities::PollPrefs;
 use crate::features::settings::presentation::app_pages::AppSettingsState;
-use crate::ui::palette::{Palette, active_theme, inked};
+use crate::ui::palette::Palette;
 
 use super::misc::{bell_notifications_row, touch_feedback_row};
 use super::rows::{
-    DETAIL_PAD_TOP, DETAIL_PAD_X, ROW_PAD_X, ROW_PAD_Y, SCROLL_PAD_BOTTOM, group_label,
+    DETAIL_PAD_TOP, DETAIL_PAD_X, MARK_REFRESH, ROW_PAD_X, SCROLL_PAD_BOTTOM, control_row,
 };
 
 const REFRESH_LABEL: &str = "layout refresh";
@@ -48,7 +49,6 @@ pub(in super::super) fn behaviour_rows(
     extra: Vec<AnyView<AppSettingsState>>,
     colors: &Palette,
 ) -> Vec<AnyView<AppSettingsState>> {
-    let theme = active_theme();
     let labels = PollPrefs::REFRESH_CHOICES_SECS
         .iter()
         .map(|secs| format!("{secs}s"))
@@ -57,25 +57,19 @@ pub(in super::super) fn behaviour_rows(
         .iter()
         .position(|secs| *secs == poll.layout_refresh_secs)
         .unwrap_or(0);
-    let refresh = Padding(
-        EdgeInsets::symmetric(ROW_PAD_X, ROW_PAD_Y),
-        Align(
-            Alignment::new(-1.0, 0.0),
-            segmented_control(
-                labels,
-                selected,
-                |state: &mut AppSettingsState, index: usize| state.actions.set_refresh(index),
-            ),
-        ),
+    let refresh = segmented_control(
+        labels,
+        selected,
+        |state: &mut AppSettingsState, index: usize| state.actions.set_refresh(index),
     );
     let mut rows = vec![
-        any(group_label(REFRESH_LABEL, colors)),
-        any(refresh),
-        any(Padding(
-            EdgeInsets::symmetric(ROW_PAD_X, 0.0),
-            text(REFRESH_CAPTION).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
-        )),
-        any(group_label("bell", colors)),
+        control_row(
+            MARK_REFRESH,
+            REFRESH_LABEL,
+            Some(REFRESH_CAPTION),
+            any(semantics(refresh).label(REFRESH_LABEL)),
+            colors,
+        ),
         bell_notifications_row(
             poll.bell_notifications,
             colors,

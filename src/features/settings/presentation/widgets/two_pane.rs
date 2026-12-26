@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use frust::{
     Align, Alignment, AnyView, CrossAxisAlignment, EdgeInsets, Padding, SizedBox, View, any,
-    column, row, scroll_view, stack, text,
+    column, row, scroll_view, shortcuts, stack, text,
 };
 use frust_glyph::section_header;
 
@@ -33,10 +33,14 @@ const TITLE_SIZE: f32 = 20.0;
 const SUBTITLE_SIZE: f32 = 11.5;
 const FOOT_BUTTON_HEIGHT: f64 = 40.0;
 const APP_GROUP: &str = "app";
+/// `/settings`' sub page under the connection section.
+pub(in crate::features::settings) const MULTIPLEXERS_KEY: &str = "multiplexers";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in super::super) enum Section {
+pub(in crate::features::settings) enum Section {
     Terminal,
+    Appearance,
+    Spacing,
     Behaviour,
     Pro,
     SavedServers,
@@ -47,8 +51,23 @@ pub(in super::super) enum Section {
 }
 
 impl Section {
-    const APP: [Section; 5] = [
+    /// Every section, in the order the lists show them.
+    pub(in crate::features::settings) const ALL: [Section; 10] = [
         Section::Terminal,
+        Section::Appearance,
+        Section::Spacing,
+        Section::Behaviour,
+        Section::Pro,
+        Section::SavedServers,
+        Section::About,
+        Section::Connection,
+        Section::Tokens,
+        Section::Lock,
+    ];
+    const APP: [Section; 7] = [
+        Section::Terminal,
+        Section::Appearance,
+        Section::Spacing,
         Section::Behaviour,
         Section::Pro,
         Section::SavedServers,
@@ -56,9 +75,11 @@ impl Section {
     ];
     const SERVER: [Section; 3] = [Section::Connection, Section::Tokens, Section::Lock];
 
-    pub(in super::super) fn title(self) -> &'static str {
+    pub(in crate::features::settings) fn title(self) -> &'static str {
         match self {
-            Section::Terminal => "terminal & appearance",
+            Section::Terminal => "terminal",
+            Section::Appearance => "appearance",
+            Section::Spacing => "size and spacing",
             Section::Behaviour => "behaviour",
             Section::Pro => "muxr pro",
             Section::SavedServers => "saved servers",
@@ -71,7 +92,9 @@ impl Section {
 
     pub(in super::super) fn subtitle(self) -> &'static str {
         match self {
-            Section::Terminal => "changes apply to the app and the attached terminal at once",
+            Section::Terminal => "font and cursor in the attached terminal",
+            Section::Appearance => "the app's theme, dark or light",
+            Section::Spacing => "space between and inside panes",
             Section::Behaviour => "how often the layout refreshes, and bell alerts",
             Section::Pro => "your plan and purchases on this device",
             Section::SavedServers => "servers kept on this device",
@@ -82,10 +105,12 @@ impl Section {
         }
     }
 
-    pub(in super::super) fn location(self) -> String {
+    pub(in crate::features::settings) fn location(self) -> String {
         let section = |route, key| settings_section_location(route, key);
         match self {
             Section::Terminal => section(APP_SETTINGS_ROUTE, "terminal"),
+            Section::Appearance => section(APP_SETTINGS_ROUTE, "appearance"),
+            Section::Spacing => section(APP_SETTINGS_ROUTE, "spacing"),
             Section::Behaviour => section(APP_SETTINGS_ROUTE, "behaviour"),
             Section::Pro => section(APP_SETTINGS_ROUTE, "pro"),
             Section::SavedServers => section(APP_SETTINGS_ROUTE, "servers"),
@@ -101,6 +126,8 @@ impl Section {
     pub(in super::super) fn of_app(key: Option<&str>) -> (Section, bool) {
         match key {
             Some("terminal") => (Section::Terminal, true),
+            Some("appearance") => (Section::Appearance, true),
+            Some("spacing") => (Section::Spacing, true),
             Some("behaviour") => (Section::Behaviour, true),
             Some("pro") => (Section::Pro, true),
             Some("servers") => (Section::SavedServers, true),
@@ -112,7 +139,7 @@ impl Section {
     /// The same for `/settings`.
     pub(in super::super) fn of_server(key: Option<&str>) -> (Section, bool) {
         match key {
-            Some("connection") => (Section::Connection, true),
+            Some("connection") | Some(MULTIPLEXERS_KEY) => (Section::Connection, true),
             Some("lock") => (Section::Lock, true),
             _ => (Section::Connection, false),
         }
@@ -161,6 +188,7 @@ pub(in super::super) fn two_pane<S: 'static>(
         None
     };
     let order: Vec<Section> = sections.iter().map(|(section, _)| *section).collect();
+    let count = order.len();
 
     let (full, current) = (pane.full, pane.selected);
     let (pusher, popper) = (nav.clone(), nav.clone());
@@ -170,13 +198,14 @@ pub(in super::super) fn two_pane<S: 'static>(
         };
         if full {
             if section != current {
-                pusher.switch_leaf(&section.location());
+                pusher.switch_section(&section.location());
             }
         } else {
             pusher.push(&section.location());
         }
     });
     let list = section_list::<S>(&sections, shown, &on_select);
+    let list_shown = pane.full || !pane.detail_open;
     let body = if pane.full {
         any(row::<S>()
             .cross_axis(CrossAxisAlignment::Stretch)
@@ -203,7 +232,31 @@ pub(in super::super) fn two_pane<S: 'static>(
         list
     };
     let foot = foot.filter(|_| footed).map(list_foot);
-    page_tone(stack().child(body).children(foot), colors)
+    let page = page_tone(stack().child(body).children(foot), colors);
+    let mut keys = shortcuts(page);
+    if list_shown && count > 0 {
+        let last = count - 1;
+        let moves = [
+            ("Up", shown.map_or(last, |at| at.saturating_sub(1))),
+            ("Down", shown.map_or(0, |at| (at + 1).min(last))),
+            ("Home", 0),
+            ("End", last),
+        ];
+        for (chord, target) in moves {
+            let select = Rc::clone(&on_select);
+            keys = keys.on(chord, "settings section", move |_: &mut S| {
+                if shown != Some(target) {
+                    select(target);
+                }
+            });
+        }
+    } else if !list_shown {
+        let back = nav.clone();
+        keys = keys.on("Escape", "back to the settings list", move |_: &mut S| {
+            back.pop()
+        });
+    }
+    keys
 }
 
 /// The grouped section list: a caption per group and one row per section, the selected one
@@ -237,8 +290,11 @@ fn section_list<S: 'static>(
     )))
 }
 
-/// The one-pane detail's back row, above the header.
-fn back_row<S: 'static>(back: impl Fn() + 'static, colors: &Palette) -> AnyView<S> {
+/// A detail's back row, above the header.
+pub(in super::super) fn back_row<S: 'static>(
+    back: impl Fn() + 'static,
+    colors: &Palette,
+) -> AnyView<S> {
     any(SizedBox::<S>(None, Some(BACK_ROW_HEIGHT)).child(Padding(
         EdgeInsets::symmetric(spacing::XS, 0.0),
         list_row::<S>(BACK_LABEL)

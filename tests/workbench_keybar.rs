@@ -29,7 +29,6 @@ use muxr::features::terminal::data::repositories::mock_terminal_repository::{
     verb_log_for_tests,
 };
 use muxr::features::terminal::domain::feed::TerminalFeed;
-use muxr::features::terminal::presentation::keybar::tablet_key_bar;
 use muxr::features::terminal::presentation::keyrail::KeyRail;
 use muxr::features::terminal::presentation::pages::debug_controller;
 use muxr::features::terminal::presentation::term::{
@@ -37,7 +36,6 @@ use muxr::features::terminal::presentation::term::{
     terminal_grid,
 };
 use muxr::features::terminal::presentation::workbench_keybar::{BarSpec, workbench_key_bar};
-use muxr::responsive::WidthBand;
 use muxr::routes::app_nav;
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
 use muxr::ui::palette::Palette;
@@ -46,8 +44,8 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     drag, frame_at_sized, frame_sized, ime_bottom_inset, metrics_at, ms, node_center_by_label,
-    node_labels, node_values, pointer, pump_frames, reprovide_metrics, serial, set_workbench,
-    settle_sized, setup, tap,
+    node_labels, node_values, pointer, pump_frames, reprovide_metrics, serial, settle_sized, setup,
+    tap,
 };
 
 /// Wide enough that the whole row is on screen.
@@ -65,7 +63,6 @@ struct Stage {
     rail: KeyRail,
     fn_row: RwSignal<bool>,
     more: RwSignal<bool>,
-    tablet: bool,
 }
 
 impl Component for Stage {
@@ -88,24 +85,15 @@ impl Component for Stage {
             available: true,
             lap: 0.0,
         };
-        let bar = if self.tablet {
-            any(tablet_key_bar::<Self::State>(
-                true,
-                WidthBand::Full,
-                self.fn_row,
-                &self.seam,
-            ))
-        } else {
-            any(workbench_key_bar::<Self::State>(
-                spec,
-                self.fn_row,
-                self.more,
-                &self.seam,
-                &self.rail,
-                None,
-                None,
-            ))
-        };
+        let bar = workbench_key_bar::<Self::State>(
+            spec,
+            self.fn_row,
+            self.more,
+            &self.seam,
+            &self.rail,
+            None,
+            None,
+        );
         any(FlexView::new(
             Axis::Vertical,
             vec![flexible(1, grid), inflexible(bar)],
@@ -127,10 +115,6 @@ struct Mounted {
 
 impl Mounted {
     fn new(size: Size, keyboard: f64) -> Self {
-        Self::with_bar(size, keyboard, false)
-    }
-
-    fn with_bar(size: Size, keyboard: f64, tablet: bool) -> Self {
         provide_context(ime_bottom_inset(keyboard));
         let feed = Rc::new(RefCell::new(DemoFeed::manual()));
         let seam = InputSeam::new(Rc::clone(&feed) as SharedFeed);
@@ -146,7 +130,6 @@ impl Mounted {
                 rail: rail.clone(),
                 fn_row,
                 more,
-                tablet,
             }))
         });
         let mut root = RenderRoot::new();
@@ -296,29 +279,30 @@ fn face_of(mounted: &mut Mounted, label: &str) -> (Vec<Color>, Vec<Color>) {
 }
 
 #[test]
-fn idle_latched_and_locked_modifiers_paint_apart_on_both_bars() {
+fn idle_latched_and_locked_modifiers_paint_apart_and_a_tap_releases_a_lock() {
     let _serial = serial();
     let _owner = setup();
     let colors = Palette::from_theme(&frust_glyph::baseline());
 
-    for tablet in [false, true] {
-        let mut mounted = Mounted::with_bar(WIDE, 0.0, tablet);
-        let idle = face_of(&mut mounted, "Control");
-        mounted.tap_key("Control");
-        let latched = face_of(&mut mounted, "Control");
-        // The tablet cap only toggles the latch: a lock reaches it from another key source.
-        mounted.seam.cycle_latch(Modifier::Ctrl);
-        mounted.frame();
-        assert_eq!(mounted.seam.latch().ctrl, LatchState::Locked);
-        let locked = face_of(&mut mounted, "Control");
+    let mut mounted = Mounted::new(WIDE, 0.0);
+    let idle = face_of(&mut mounted, "Control");
+    mounted.tap_key("Control");
+    let latched = face_of(&mut mounted, "Control");
+    // A cap tap only toggles the latch: a lock reaches it from another key source.
+    mounted.seam.cycle_latch(Modifier::Ctrl);
+    mounted.frame();
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Locked);
+    let locked = face_of(&mut mounted, "Control");
 
-        // The face is the last fill; a border is painted as a fill or a stroke around it.
-        assert_eq!(idle.0.last(), Some(&colors.raised));
-        assert!(!idle.0.contains(&colors.on_selected) && !idle.1.contains(&colors.on_selected));
-        assert_eq!(latched.0.last(), Some(&colors.selected));
-        assert!(latched.0.contains(&colors.on_selected) || latched.1.contains(&colors.on_selected));
-        assert_eq!(locked.0.last(), Some(&colors.on_selected));
-    }
+    // The face is the last fill; a border is painted as a fill or a stroke around it.
+    assert_eq!(idle.0.last(), Some(&colors.raised));
+    assert!(!idle.0.contains(&colors.on_selected) && !idle.1.contains(&colors.on_selected));
+    assert_eq!(latched.0.last(), Some(&colors.selected));
+    assert!(latched.0.contains(&colors.on_selected) || latched.1.contains(&colors.on_selected));
+    assert_eq!(locked.0.last(), Some(&colors.on_selected));
+
+    mounted.tap_key("Control");
+    assert_eq!(mounted.seam.latch().ctrl, LatchState::Off);
 }
 
 #[test]
@@ -429,35 +413,31 @@ fn a_sideways_drag_on_the_nub_steers_and_never_scrolls_the_row() {
 }
 
 #[test]
-fn a_key_that_sends_or_latches_is_felt_once_on_both_bars() {
+fn a_key_that_sends_or_latches_is_felt_once() {
     let _serial = serial();
     let _owner = setup();
 
-    for tablet in [false, true] {
-        let mut mounted = Mounted::with_bar(WIDE, 0.0, tablet);
-        for key in ["Escape", "Control"] {
-            use_recording_feedback_for_tests();
-            mounted.tap_key(key);
-            assert_eq!(
-                recorded_feedback_for_tests(),
-                [frust::HapticFeedback::Selection],
-                "{key}, tablet {tablet}"
-            );
-        }
-        if !tablet {
-            mounted.tap_key("More keys");
-        }
+    let mut mounted = Mounted::new(WIDE, 0.0);
+    for key in ["Escape", "Control"] {
         use_recording_feedback_for_tests();
-        mounted.tap_key("Function keys");
+        mounted.tap_key(key);
         assert_eq!(
             recorded_feedback_for_tests(),
             [frust::HapticFeedback::Selection],
-            "the function row toggle, tablet {tablet}"
+            "{key}"
         );
-        use_recording_feedback_for_tests();
-        mounted.hardware("q");
-        assert_eq!(recorded_feedback_for_tests(), [], "tablet {tablet}");
     }
+    mounted.tap_key("More keys");
+    use_recording_feedback_for_tests();
+    mounted.tap_key("Function keys");
+    assert_eq!(
+        recorded_feedback_for_tests(),
+        [frust::HapticFeedback::Selection],
+        "the function row toggle"
+    );
+    use_recording_feedback_for_tests();
+    mounted.hardware("q");
+    assert_eq!(recorded_feedback_for_tests(), []);
 }
 
 /// The labels of the row's keys, leading edge first; the nub reads as its group. The row is found
@@ -673,7 +653,7 @@ type AppLogic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
 const DEADLINE: Duration = Duration::from_secs(5);
 const HERDR: &str = "herdr:herdr";
 
-/// The whole app on a tablet with the workbench on, attached to the mock herdr session, whose
+/// The whole app on a tablet, attached to the mock herdr session, whose
 /// pane 40 of tab 3 is the one in front.
 struct App {
     root: RenderRoot<AppState, AnyView<AppState>>,
@@ -706,7 +686,6 @@ impl App {
             tcx: TextContext::new(),
             size,
         };
-        set_workbench(true);
         app.frame();
         expect_connection_controller().connect(ConnectTarget {
             host: "mock.example".to_string(),

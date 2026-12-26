@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use frust::authoring::WindowInsets;
 use frust::authoring::text::{FamilyName, FontFamily, GenericSlot, TextStyle};
-use frust::authoring::{CornerInset, CornerInsets, WindowInsets};
 use frust::{
-    Align, Alignment, AnyView, Component, Get, GetUntracked, NavigatorController, Set, SizedBox,
-    Stack, WindowMetrics, any, navigator, provide_context,
+    Align, Alignment, AnyView, Component, GetUntracked, NavigatorController, Set, SizedBox, Stack,
+    WindowMetrics, any, navigator, provide_context,
 };
 use frust_core::accesskit::{Node, Rect, Role, Toggled};
 use frust_core::{FrameTime, NamedKey, PaintScene, PointerPhase, RenderRoot};
@@ -22,7 +22,9 @@ use kurbo::{Point, Size};
 use peniko::Color;
 
 use muxr::connection::{
-    ConnectTarget, ConnectionController, TrustMode, expect_connection_controller,
+    ConnectStep, ConnectTarget, ConnectionController, TrustMode, expect_connection_controller,
+    fail_next_mock_dials_for_tests, hold_next_mock_dials_for_tests,
+    hold_next_mock_reconnect_for_tests, step_next_mock_dial_for_tests,
 };
 use muxr::failure::AppFailure;
 use muxr::features::connect::data::repositories::MockCredentialService;
@@ -48,6 +50,7 @@ use muxr::features::connect::presentation::pages::{
 };
 use muxr::features::connect::presentation::widgets::badge::{SUBTITLE, heading};
 use muxr::features::connect::presentation::widgets::cta::CONNECT_LABEL;
+use muxr::features::connect::presentation::widgets::fields::SCAN_TOKEN_LABEL;
 use muxr::features::connect::presentation::widgets::fields::{
     SERVER_URL_PLACEHOLDER, TOKEN_PLACEHOLDER, field_text_style,
 };
@@ -57,10 +60,10 @@ use muxr::features::connect::presentation::widgets::pairing::{
 };
 use muxr::features::connect::presentation::widgets::qr_sheet::{NO_CAMERA, qr_sheet_body};
 use muxr::features::connect::presentation::widgets::saved::{NO_SAVED_SERVERS, PRO_TAG};
-use muxr::features::connect::presentation::widgets::tablet::{
-    tablet_splash_layout, tablet_splash_pieces,
+use muxr::features::connect::presentation::widgets::trust::trust_option_line;
+use muxr::features::connect::presentation::widgets::unlock::{
+    ADD_A_SERVER_LABEL, TOKEN_INSTEAD_LABEL, TOKEN_LABEL, UNLOCK_HEADLINE,
 };
-use muxr::features::connect::presentation::widgets::trust::{PAIRED_CAPTION, PINNED_CAPTION};
 use muxr::features::connect::presentation::widgets::{Live, connect_pieces, connect_pieces_with};
 use muxr::features::pro::data::repositories::MockEntitlementRepository;
 use muxr::features::pro::di::{
@@ -110,9 +113,6 @@ const DOCS_URL: &str = "https://muxr.app/docs.html";
 const LAYER_PAD_X: f64 = 22.0;
 const MIN_TAP_TARGET: f64 = 44.0;
 const CONNECT_CLAMP_WIDTH: f64 = 520.0;
-const QR_SQUARE: f64 = 44.0;
-const CTA_ROW_GAP: f64 = 8.0;
-const SQUARE_SHARE: f64 = QR_SQUARE + CTA_ROW_GAP;
 
 /// The seeded store's third row — pinned and read-only, so tapping it changes
 /// *both* the URL and the trust mode away from their defaults.
@@ -120,6 +120,16 @@ const PINNED_ENDPOINT: &str = "herdr.internal:7443";
 
 const UNKNOWN_URL: &str = "fresh.example:50051";
 const UNKNOWN_HOST: &str = "fresh.example";
+
+const CERTIFICATE_PREFIX: &str = "Certificate: ";
+const PINNED_TRUST: &str = "Pinned certificate";
+
+fn certificate_row_of<S: 'static, V: frust::View<S>>(root: &RenderRoot<S, V>) -> String {
+    support::node_labels(root)
+        .into_iter()
+        .find(|label| label.starts_with(CERTIFICATE_PREFIX))
+        .expect("the form carries its certificate row")
+}
 
 type Logic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
 
@@ -305,14 +315,28 @@ impl Harness {
             .collect()
     }
 
+    /// Whether the certificate row names `label` as the posture.
     fn trust_selected(&self, label: &str) -> bool {
-        self.root
-            .semantics()
-            .nodes
-            .iter()
-            .find(|(_, node)| node.role() == Role::RadioButton && node.label() == Some(label))
-            .map(|(_, node)| node.is_selected() == Some(true))
-            .unwrap_or_else(|| panic!("no trust row labelled {label:?}"))
+        self.certificate_row() == format!("{CERTIFICATE_PREFIX}{label}")
+    }
+
+    fn certificate_row(&self) -> String {
+        certificate_row_of(&self.root)
+    }
+
+    /// Opens the certificate sheet and picks `label`.
+    fn choose_trust(&mut self, label: &str) {
+        self.open_certificate_sheet();
+        self.tap_node("the sheet's trust row", |node| {
+            node.role() == Role::RadioButton && node.label() == Some(label)
+        });
+    }
+
+    fn open_certificate_sheet(&mut self) {
+        let row = self.certificate_row();
+        self.tap_node("the certificate row", |node| {
+            node.role() == Role::Button && node.label() == Some(&row)
+        });
     }
 
     fn trust_rows(&self) -> Vec<String> {
@@ -356,7 +380,7 @@ impl Harness {
             .semantics()
             .nodes
             .iter()
-            .find(|(_, node)| node.role() == Role::Switch)
+            .find(|(_, node)| node.role() == Role::CheckBox)
             .map(|(_, node)| node.toggled() == Some(Toggled::True))
             .expect("the remember toggle contributes a Switch node")
     }
@@ -429,13 +453,14 @@ fn the_token_field_masks_its_glyphs_but_stays_editable() {
 fn the_selector_offers_the_mocks_two_rows_and_flags_the_insecure_one() {
     let _g = serial();
     let _ambient = setup();
-    let harness = Harness::mount();
+    let mut harness = Harness::mount();
+    harness.open_certificate_sheet();
 
     assert_eq!(
         harness.trust_rows(),
         vec![SYSTEM_TRUST.to_string(), INSECURE_TRUST.to_string()],
         "the selector offers exactly the design's two rows, safest first — \
-         `TrustMode::Pinned` is never hand-picked (see widgets::trust::trust_selector)"
+         `TrustMode::Pinned` is never hand-picked (see widgets::trust)"
     );
     assert!(
         harness.shows_chip(INSECURE_CHIP),
@@ -455,9 +480,7 @@ fn selecting_a_trust_mode_sticks() {
     );
     assert!(!harness.trust_selected(INSECURE_TRUST));
 
-    harness.tap_node("the trust-anyway row", |node| {
-        node.role() == Role::RadioButton && node.label() == Some(INSECURE_TRUST)
-    });
+    harness.choose_trust(INSECURE_TRUST);
 
     // The row is a controlled component like the `Radio` it replaced — it
     // never self-selects, so the row reading as selected after a rebuild means
@@ -467,6 +490,7 @@ fn selecting_a_trust_mode_sticks() {
         !harness.trust_selected(SYSTEM_TRUST),
         "the selection is exclusive"
     );
+    harness.open_certificate_sheet();
     assert!(
         harness.shows_chip(INSECURE_CHIP),
         "and the chip stays with the row it flags"
@@ -481,6 +505,7 @@ fn tapping_the_insecure_rows_own_warning_chip_still_selects_it() {
 
     assert!(!harness.trust_selected(INSECURE_TRUST));
 
+    harness.open_certificate_sheet();
     harness.tap_node("the insecure row's warning chip", |node| {
         node.role() == Role::Status && node.label() == Some(INSECURE_CHIP)
     });
@@ -494,17 +519,16 @@ fn tapping_the_insecure_rows_own_warning_chip_still_selects_it() {
         !harness.trust_selected(SYSTEM_TRUST),
         "the selection is exclusive"
     );
+    assert!(harness.trust_rows().is_empty(), "the pick closes the sheet");
 }
 
 #[test]
 fn tapping_a_saved_server_refills_the_url_and_its_trust_mode() {
     let _g = serial();
     let _ambient = setup();
-    let mut harness = Harness::mount();
+    let mut harness = sized(TALL_TABLET, Harness::mount);
 
-    harness.tap_node("the pinned saved-server row", |node| {
-        node.role() == Role::Label && node.value() == Some(PINNED_ENDPOINT)
-    });
+    harness.tap_node("the pinned saved-server row", saved_row_at(PINNED_ENDPOINT));
 
     assert_eq!(
         harness.field_values().first().map(String::as_str),
@@ -516,9 +540,9 @@ fn tapping_a_saved_server_refills_the_url_and_its_trust_mode() {
         "a pinned posture must not light a phantom selection"
     );
     assert!(
-        harness.shows_value(PINNED_CAPTION),
+        harness.trust_selected(PINNED_TRUST),
         "…and says so instead: {:?}",
-        harness.trust_rows()
+        harness.certificate_row()
     );
 }
 
@@ -526,22 +550,18 @@ fn tapping_a_saved_server_refills_the_url_and_its_trust_mode() {
 fn switching_away_from_a_pinned_server_leaves_the_pinned_state() {
     let _g = serial();
     let _ambient = setup();
-    let mut harness = Harness::mount();
+    let mut harness = sized(TALL_TABLET, Harness::mount);
 
-    harness.tap_node("the pinned saved-server row", |node| {
-        node.role() == Role::Label && node.value() == Some(PINNED_ENDPOINT)
-    });
-    harness.tap_node("the public-CA row", |node| {
-        node.role() == Role::RadioButton && node.label() == Some(SYSTEM_TRUST)
-    });
+    harness.tap_node("the pinned saved-server row", saved_row_at(PINNED_ENDPOINT));
+    harness.choose_trust(SYSTEM_TRUST);
 
     assert!(
         harness.trust_selected(SYSTEM_TRUST),
         "tapping a row out of the pinned state simply selects that row"
     );
     assert!(
-        !harness.shows_value(PINNED_CAPTION),
-        "and the caption goes with the state it explained"
+        !harness.trust_selected(PINNED_TRUST),
+        "and the row no longer names the pin"
     );
 }
 
@@ -551,14 +571,10 @@ fn the_cta_spans_the_layer_and_clears_the_minimum_tap_target() {
     let _ambient = setup();
     let harness = Harness::mount();
 
-    // `.cta-row` fills the layer between its two 22px paddings: the CTA takes
-    // all of it but the QR square and the gap before it.
-    let cta = harness.bounds("the connect CTA", |node| {
-        node.role() == Role::Button && node.label() == Some(CONNECT_LABEL)
-    });
+    let cta = harness.bounds("the connect CTA", connect_cta);
     let layer = SURFACE.width - 2.0 * LAYER_PAD_X;
     assert!(
-        (cta.width() - (layer - SQUARE_SHARE)).abs() < 0.5,
+        (cta.width() - layer).abs() < 0.5,
         "the CTA spans {:.1}px of a {layer:.1}px layer",
         cta.width()
     );
@@ -567,19 +583,7 @@ fn the_cta_spans_the_layer_and_clears_the_minimum_tap_target() {
         "the CTA is {:.1}px tall, under the {MIN_TAP_TARGET}px minimum",
         cta.height()
     );
-
-    let square = harness.bounds("the QR square", |node| {
-        node.role() == Role::Button && node.label() == Some(QR_LABEL)
-    });
-    assert!(
-        (square.width() - QR_SQUARE).abs() < 0.5 && (square.height() - QR_SQUARE).abs() < 0.5,
-        "{square:?}"
-    );
-    assert!(
-        (square.x1 - (SURFACE.width - LAYER_PAD_X)).abs() < 0.5
-            && (square.x0 - cta.x1 - CTA_ROW_GAP).abs() < 0.5,
-        "the square trails the CTA by the row's gap: {square:?} vs {cta:?}"
-    );
+    assert_qr_above_the_fields(&harness);
 }
 
 fn compact_wide() -> WindowMetrics {
@@ -603,7 +607,7 @@ fn wide_metrics_clamp_and_center_the_content_column() {
         margin + LAYER_PAD_X
     );
     assert!(
-        (cta.width() - (CONNECT_CLAMP_WIDTH - 2.0 * LAYER_PAD_X - SQUARE_SHARE)).abs() < 0.5,
+        (cta.width() - (CONNECT_CLAMP_WIDTH - 2.0 * LAYER_PAD_X)).abs() < 0.5,
         "the CTA spans the clamped layer, not the whole surface: {:.1}",
         cta.width()
     );
@@ -620,21 +624,17 @@ fn narrow_metrics_leave_the_layout_unclamped_like_no_metrics_at_all() {
     });
     let layer = SURFACE.width - 2.0 * LAYER_PAD_X;
     assert!(
-        (cta.width() - (layer - SQUARE_SHARE)).abs() < 0.5,
+        (cta.width() - layer).abs() < 0.5,
         "narrow metrics take the same unclamped branch as no metrics: {:.1}",
         cta.width()
     );
     assert!((cta.x0 - LAYER_PAD_X).abs() < 0.5, "{:?}", cta);
 }
 
-fn splash_cta_bounds(saved: &[SavedServer]) -> Rect {
+fn splash_cta_bounds() -> Rect {
     let theme = frust_glyph::baseline();
-    let saved = saved.to_vec();
-    let mut logic = move |_state: &mut ()| {
-        any(Stack(vec![connect_layout(connect_pieces::<()>(
-            &theme, &saved,
-        ))]))
-    };
+    let mut logic =
+        move |_state: &mut ()| any(Stack(vec![connect_layout(connect_pieces::<()>(&theme))]));
     let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
     let mut state = ();
     let mut tcx = TextContext::new();
@@ -655,7 +655,7 @@ fn the_splash_assembly_clamps_exactly_like_the_live_screen() {
     let live = harness.bounds("the connect CTA", |node| {
         node.role() == Role::Button && node.label() == Some(CONNECT_LABEL)
     });
-    let splash = splash_cta_bounds(&expect_saved_servers().list().expect("the mock lists"));
+    let splash = splash_cta_bounds();
 
     assert!(
         (splash.x0 - live.x0).abs() < EPSILON && (splash.x1 - live.x1).abs() < EPSILON,
@@ -664,8 +664,8 @@ fn the_splash_assembly_clamps_exactly_like_the_live_screen() {
     );
     assert!(
         (splash.y0 - live.y0).abs() < EPSILON,
-        "…and start at the same height — the static trust rows above the CTA \
-         are exactly as tall as the live radio rows: splash {splash:?} vs live {live:?}"
+        "…and start at the same height — the static rows above the CTA \
+         are exactly as tall as the live ones: splash {splash:?} vs live {live:?}"
     );
     let margin = (SURFACE.width - CONNECT_CLAMP_WIDTH) / 2.0;
     assert!(
@@ -674,7 +674,7 @@ fn the_splash_assembly_clamps_exactly_like_the_live_screen() {
     );
 
     provide_context(support::metrics_at(400.0, SURFACE.height));
-    let narrow = splash_cta_bounds(&[]);
+    let narrow = splash_cta_bounds();
     assert!(
         (splash.y0 - narrow.y0).abs() < EPSILON,
         "clamping must not move the column vertically: wide {splash:?} vs \
@@ -688,23 +688,21 @@ fn narrow_metrics_leave_the_splash_assembly_full_bleed_too() {
     let _ambient = setup();
     provide_context(support::metrics_at(400.0, SURFACE.height));
 
-    let splash = splash_cta_bounds(&[]);
-    let layer = SURFACE.width - 2.0 * LAYER_PAD_X - SQUARE_SHARE;
+    let splash = splash_cta_bounds();
+    let layer = SURFACE.width - 2.0 * LAYER_PAD_X;
     assert!(
         (splash.width() - layer).abs() < EPSILON && (splash.x0 - LAYER_PAD_X).abs() < EPSILON,
         "narrow metrics leave the splash unclamped: {splash:?}"
     );
 }
 
-fn tablet_splash_bounds(size: Size, full: bool, saved: &[SavedServer]) -> (Rect, Rect) {
+fn tablet_splash_bounds(size: Size, saved: &[SavedServer]) -> (Rect, Rect) {
+    provide_context(support::metrics_at(size.width, size.height));
     let theme = frust_glyph::baseline();
     let saved = saved.to_vec();
     let mut logic = move |_state: &mut ()| {
-        any(Stack(vec![tablet_splash_layout(
-            &theme,
-            full,
-            tablet_splash_pieces::<()>(&theme, &saved, full),
-        )]))
+        let (pieces, layout) = splash_assembly::<()>(&theme, &saved);
+        any(Stack(vec![layout(pieces)]))
     };
     let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
     let mut state = ();
@@ -741,8 +739,8 @@ fn the_splash_assembly_follows_the_windows_size_class() {
     let (tablet, _) = splash_assembly::<()>(&theme, &[]);
     assert_eq!(
         tablet.len(),
-        9,
-        "the Full band's interleaved panel and form"
+        5,
+        "strip, headline, saved list, guide row and card"
     );
     provide_context(compact_wide());
     let (phone, _) = splash_assembly::<()>(&theme, &[]);
@@ -762,7 +760,7 @@ fn the_full_tablet_splash_assembles_the_two_column_screen_in_place() {
     let live_header = harness.bounds("the saved header", saved_header);
     let saved = expect_saved_servers().list().expect("the mock lists");
 
-    let (cta, header) = tablet_splash_bounds(FULL_TABLET, true, &saved);
+    let (cta, header) = tablet_splash_bounds(FULL_TABLET, &saved);
     assert!(
         same_box(cta, live_cta),
         "the splash's CTA lands on the live screen's box: {cta:?} vs {live_cta:?}"
@@ -778,7 +776,7 @@ fn the_full_tablet_splash_assembles_the_two_column_screen_in_place() {
 }
 
 #[test]
-fn the_collapsed_tablet_splash_folds_the_list_under_the_button_row_like_the_screen() {
+fn the_collapsed_tablet_splash_stacks_the_list_over_the_card_like_the_screen() {
     let _g = serial();
     let _ambient = setup();
     let harness = sized(COLLAPSED_TABLET, Harness::mount);
@@ -786,7 +784,7 @@ fn the_collapsed_tablet_splash_folds_the_list_under_the_button_row_like_the_scre
     let live_header = harness.bounds("the saved header", saved_header);
     let saved = expect_saved_servers().list().expect("the mock lists");
 
-    let (cta, header) = tablet_splash_bounds(COLLAPSED_TABLET, false, &saved);
+    let (cta, header) = tablet_splash_bounds(COLLAPSED_TABLET, &saved);
     assert!(
         same_box(cta, live_cta),
         "the splash's CTA lands on the live screen's box: {cta:?} vs {live_cta:?}"
@@ -796,8 +794,8 @@ fn the_collapsed_tablet_splash_folds_the_list_under_the_button_row_like_the_scre
         "…and its saved header too: {header:?} vs {live_header:?}"
     );
     assert!(
-        cta.y1 <= header.y0,
-        "the collapsed band's folded order, button row over the list: {cta:?} vs {header:?}"
+        header.y1 <= cta.y0,
+        "the collapsed band's folded order, list over the card: {header:?} vs {cta:?}"
     );
 }
 
@@ -809,36 +807,24 @@ fn the_qr_affordance_paints_a_vector_rather_than_a_font_glyph() {
     let _ambient = setup();
     let mut harness = Harness::mount();
 
-    let fab = harness.bounds("the QR affordance", |node| {
-        node.role() == Role::Button && node.label() == Some(QR_LABEL)
-    });
+    let scan = harness.bounds("the token's scan button", button_labelled(SCAN_TOKEN_LABEL));
     let scene = harness.settle();
 
-    let rows = expect_saved_servers()
-        .list()
-        .expect("the mock store never fails")
-        .len();
     assert_eq!(
         scene.paths.len(),
-        2 * rows + 4,
-        "every vector on the screen is the square's, the getting-started, the gear's, the dock's or a row's lock/delete mark: {:?}",
+        1,
+        "the only vector on the form is the scan mark: {:?}",
         scene.paths
     );
-    let (origin, size) = *scene
-        .paths
-        .iter()
-        .find(|(origin, size)| {
-            origin.x >= fab.x0 - 0.5
-                && origin.y >= fab.y0 - 0.5
-                && origin.x + size.width <= fab.x1 + 0.5
-                && origin.y + size.height <= fab.y1 + 0.5
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "the scan mark paints inside the square's own box: {:?} in {fab:?}",
-                scene.paths
-            )
-        });
+    let (origin, size) = scene.paths[0];
+    assert!(
+        origin.x >= scan.x0 - 0.5
+            && origin.y >= scan.y0 - 0.5
+            && origin.x + size.width <= scan.x1 + 0.5
+            && origin.y + size.height <= scan.y1 + 0.5,
+        "the scan mark paints inside its own button: {:?} in {scan:?}",
+        scene.paths
+    );
     assert!(
         size.width > 0.0 && size.height > 0.0,
         "…and it is a real shape, not a collapsed path: {origin:?}/{size:?}"
@@ -873,20 +859,14 @@ fn info_button(node: &Node) -> bool {
 }
 
 #[test]
-fn the_getting_started_affordance_sits_in_the_top_trailing_corner() {
+fn the_getting_started_affordance_sits_at_the_foot_of_the_form() {
     let _g = serial();
     let _ambient = setup();
     let harness = Harness::mount();
 
     let info = harness.bounds("the getting-started affordance", info_button);
-    assert!(
-        info.x0 > SURFACE.width / 2.0,
-        "in the trailing half of the surface: {info:?}"
-    );
-    assert!(
-        info.y1 < SURFACE.height / 4.0,
-        "at the top of the surface: {info:?}"
-    );
+    let cta = harness.bounds("the connect CTA", connect_cta);
+    assert!(info.y0 >= cta.y1, "below the CTA: {info:?} vs {cta:?}");
     assert!(
         info.width() >= MIN_TAP_TARGET && info.height() >= MIN_TAP_TARGET,
         "clears the {MIN_TAP_TARGET}px platform minimum tap target: {info:?}"
@@ -973,22 +953,19 @@ fn top_path(harness: &Harness) -> Option<String> {
 }
 
 #[test]
-fn the_app_settings_gear_sits_beside_the_info_mark_with_no_server_connected() {
+fn app_settings_sits_beside_getting_started_with_no_server_connected() {
     let _g = serial();
     let _ambient = setup();
     let harness = Harness::mount();
     assert!(!expect_connection_controller().connected.get_untracked());
 
-    let gear = harness.bounds("the app-settings gear", gear_button);
+    let settings = harness.bounds("the app-settings button", gear_button);
     let info = harness.bounds("the getting-started affordance", info_button);
     assert!(
-        gear.x1 <= info.x0 && (gear.y0 - info.y0).abs() < 0.5,
-        "the gear sits just left of the info mark, on its line: {gear:?} vs {info:?}"
+        info.x1 <= settings.x0 && (settings.y0 - info.y0).abs() < 0.5,
+        "one row, orientation first: {info:?} vs {settings:?}"
     );
-    assert!(
-        (gear.width() - info.width()).abs() < 0.5 && (gear.height() - info.height()).abs() < 0.5,
-        "…at the same size: {gear:?} vs {info:?}"
-    );
+    assert!(settings.height() >= MIN_TAP_TARGET, "{settings:?}");
 }
 
 #[test]
@@ -1005,33 +982,6 @@ fn the_app_settings_gear_pushes_the_app_settings_route() {
         Some(APP_SETTINGS_ROUTE),
         "the gear opens app settings with nothing connected"
     );
-}
-
-#[test]
-fn both_tablet_bands_carry_the_app_settings_gear() {
-    let _g = serial();
-    let _ambient = setup();
-    for size in [FULL_TABLET, COLLAPSED_TABLET] {
-        let mut harness = sized(size, Harness::mount);
-        assert_eq!(count(&harness, gear_button), 1, "{size:?}: one gear");
-        let gear = harness.bounds("the app-settings gear", gear_button);
-        assert!(
-            gear.x0 > size.width / 2.0 && gear.y1 < size.height / 4.0,
-            "{size:?}: top trailing corner: {gear:?}"
-        );
-        if count(&harness, info_button) == 1 {
-            let info = harness.bounds("the info mark", info_button);
-            assert!(gear.x1 <= info.x0, "{size:?}: clear of the info mark");
-        }
-
-        harness.tap_node("the app-settings gear", gear_button);
-        harness.settle();
-        assert_eq!(
-            top_path(&harness).as_deref(),
-            Some(APP_SETTINGS_ROUTE),
-            "{size:?}"
-        );
-    }
 }
 
 #[test]
@@ -1193,32 +1143,27 @@ fn mock_target() -> ConnectTarget {
 fn a_successful_connect_clears_the_login_token() {
     let _g = serial();
     let _ambient = setup();
-    let mut harness = Harness::mount();
-
-    type_url(&mut harness, VALID_URL);
-    harness.tap_node("the login token field", |node| {
-        node.role() == Role::PasswordInput
-    });
-    harness.type_text("s3cr3t");
-    assert_ne!(
-        harness.field_values()[1],
-        String::new(),
-        "the token landed on the controller before connecting"
+    let connection = muxr::connection::provide_connection_controller();
+    let nav: NavigatorController<AppState> = NavigatorController::new();
+    let _router = install_app_router(&nav, &nav, Arc::clone(&connection));
+    let controller = controller_over(
+        Arc::new(MockSavedServersRepository::with_servers(Vec::new())),
+        Arc::new(MockCredentialService::new()),
+        Arc::clone(&connection),
     );
+    controller.set_url(VALID_URL.to_string());
+    controller.set_token("s3cr3t".to_string());
 
-    harness.tap_node("the connect CTA", |node| {
-        node.role() == Role::Button && node.label() == Some(CONNECT_LABEL)
-    });
+    controller.connect(&app_nav(), Rc::new(|_offer| {}), ungated());
 
     assert!(
-        expect_connection_controller().connected.get_untracked(),
+        connection.connected.get_untracked(),
         "the connect itself still went through"
     );
     assert_eq!(
-        harness.field_values()[1],
-        String::new(),
-        "the token field is scrubbed the instant a connection opens with it \
-         (`ConnectController::connect`'s `Ok` branch)"
+        controller.token.get_untracked().as_str(),
+        "",
+        "the token is scrubbed the instant a connection opens with it"
     );
 }
 
@@ -1317,7 +1262,7 @@ fn toggling_remember_off_suppresses_the_credential_offer() {
     let _ambient = setup();
     let mut harness = Harness::mount();
 
-    harness.tap_node("the remember toggle", |node| node.role() == Role::Switch);
+    harness.tap_node("the remember toggle", |node| node.role() == Role::CheckBox);
     assert!(
         !harness.remember_on(),
         "the toggle is a control, not art: the press moved the controller's \
@@ -1436,10 +1381,12 @@ impl Form {
             on_unlock: Rc::new(|| {}),
             on_reset_credentials: Rc::new(|| {}),
             on_scan: Rc::new(|| {}),
+            on_certificate: Rc::new(|| {}),
+            on_getting_started: Rc::new(|| {}),
+            on_app_settings: Rc::new(|| {}),
         };
         let logic: FormLogic = Box::new(move |_state: &mut ()| {
-            let saved = live.controller.saved.get();
-            connect_layout(connect_pieces_with::<()>(&theme, Some(&live), &saved))
+            connect_layout(connect_pieces_with::<()>(&theme, Some(&live)))
         });
         let mut form = Form {
             root: RenderRoot::new(),
@@ -1512,36 +1459,7 @@ impl Form {
     }
 
     fn trust_selected(&self, label: &str) -> bool {
-        self.root
-            .semantics()
-            .nodes
-            .iter()
-            .find(|(_, node)| node.role() == Role::RadioButton && node.label() == Some(label))
-            .map(|(_, node)| node.is_selected() == Some(true))
-            .unwrap_or_else(|| panic!("no trust row labelled {label:?}"))
-    }
-
-    /// Tap the trust-selector row labelled `label` and render the frame after
-    /// it — [`Self::tap_button`]'s twin for a `Role::RadioButton` node.
-    fn tap_trust_row(&mut self, label: &str) {
-        let point = self
-            .root
-            .semantics()
-            .nodes
-            .iter()
-            .find_map(|(_, node)| {
-                if node.role() != Role::RadioButton || node.label() != Some(label) {
-                    return None;
-                }
-                let bounds = node.bounds()?;
-                Some(Point::new(
-                    (bounds.x0 + bounds.x1) / 2.0,
-                    (bounds.y0 + bounds.y1) / 2.0,
-                ))
-            })
-            .unwrap_or_else(|| panic!("no trust row labelled {label:?}"));
-        tap(&mut self.root, &mut self.state, point);
-        self.frame();
+        certificate_row_of(&self.root) == format!("{CERTIFICATE_PREFIX}{label}")
     }
 }
 
@@ -1674,14 +1592,7 @@ fn a_scanned_payload_prefills_the_form_and_raises_the_pinned_cta() {
         "…and the real token is what landed behind the mask"
     );
     assert!(!form.trust_selected(SYSTEM_TRUST) && !form.trust_selected(INSECURE_TRUST));
-    assert!(
-        form.shows_value(PAIRED_CAPTION),
-        "{PAIRED_CAPTION:?} missing"
-    );
-    assert!(
-        !form.shows_value(PINNED_CAPTION),
-        "the saved-server caption must not stand in for a scanned pin"
-    );
+    assert!(form.trust_selected(PINNED_TRUST), "the scanned pin shows");
     // The explicit action — a scan prefills, only this connects.
     assert!(
         form.button(PINNED_CONNECT_LABEL).is_some(),
@@ -1855,7 +1766,7 @@ fn editing_the_endpoint_away_from_the_scan_drops_the_pairing() {
         "and the posture falls back to the manual default rather than staying \
          pinned with no pin behind it"
     );
-    assert!(!form.shows_value(PAIRED_CAPTION));
+    assert!(!form.trust_selected(PINNED_TRUST));
 }
 
 #[test]
@@ -1919,7 +1830,8 @@ fn choosing_a_trust_mode_by_hand_drops_the_pairing() {
     form.frame();
     assert!(form.button(PAIRED_CONNECT_LABEL).is_some());
 
-    form.tap_trust_row(INSECURE_TRUST);
+    controller.select_trust_mode(TrustMode::NoVerification);
+    form.frame();
 
     assert_eq!(
         controller.pending_pairing.get_untracked(),
@@ -1957,7 +1869,8 @@ fn re_selecting_the_pairings_own_trust_keeps_it() {
     form.frame();
     assert!(form.button(PAIRED_CONNECT_LABEL).is_some());
 
-    form.tap_trust_row(SYSTEM_TRUST);
+    controller.select_trust_mode(TrustMode::System);
+    form.frame();
 
     assert!(
         controller.pending_pairing.get_untracked().is_some(),
@@ -2749,19 +2662,21 @@ fn accepting_the_offer_at_a_known_server_replaces_its_credential_and_keeps_one_r
 fn tapping_a_credential_row_on_the_real_screen_unlocks_and_lands_on_sessions() {
     let _g = serial();
     let _ambient = setup();
-    let mut harness = Harness::mount_seeded(|| {
-        let mut row = credential_row(true, None);
-        row.last_used_ms = epoch_millis();
-        expect_saved_servers()
-            .save(row)
-            .expect("the mock store never fails");
-        mock_credentials()
-            .expect("tests/support opted this process into the mock")
-            .seed(CRED_ENDPOINT, CRED_TOKEN);
+    let mut harness = sized(TALL_TABLET, || {
+        Harness::mount_seeded(|| {
+            let mut row = credential_row(true, None);
+            row.last_used_ms = epoch_millis();
+            expect_saved_servers()
+                .save(row)
+                .expect("the mock store never fails");
+            mock_credentials()
+                .expect("tests/support opted this process into the mock")
+                .seed(CRED_ENDPOINT, CRED_TOKEN);
+        })
     });
     let credentials = mock_credentials().expect("the mock service is published");
     let before = harness.nav.depth();
-    harness.tap_node("the saved row", |node| node.value() == Some(CRED_ENDPOINT));
+    harness.tap_node("the saved row", saved_row_at(CRED_ENDPOINT));
     pump_until_done("the recovered connect", || {
         expect_connection_controller().connected.get_untracked()
     });
@@ -2800,7 +2715,7 @@ fn cred_row_is_stored() -> bool {
 fn the_delete_affordance_confirms_first_and_never_fires_the_rows_own_tap() {
     let _g = serial();
     let _ambient = setup();
-    let mut harness = mount_with_credential_row();
+    let mut harness = sized(TALL_TABLET, mount_with_credential_row);
     let credentials = mock_credentials().expect("the mock service is published");
     let before = harness.nav.depth();
 
@@ -2844,7 +2759,7 @@ fn the_delete_affordance_confirms_first_and_never_fires_the_rows_own_tap() {
 fn confirming_the_delete_clears_the_row_and_its_credential_from_this_device() {
     let _g = serial();
     let _ambient = setup();
-    let mut harness = mount_with_credential_row();
+    let mut harness = sized(TALL_TABLET, mount_with_credential_row);
     let credentials = mock_credentials().expect("the mock service is published");
     let before = harness.nav.depth();
 
@@ -2862,7 +2777,7 @@ fn confirming_the_delete_clears_the_row_and_its_credential_from_this_device() {
         "the credential goes with the row it was filed under"
     );
     assert!(
-        !harness.shows_value(CRED_ENDPOINT),
+        harness.center(&saved_row_at(CRED_ENDPOINT)).is_none(),
         "…and the list refreshes in place rather than painting a row the store \
          no longer holds: {:?}",
         node_labels(&harness.root)
@@ -2891,7 +2806,7 @@ fn confirming_the_delete_clears_the_row_and_its_credential_from_this_device() {
 fn every_saved_row_carries_its_own_named_delete_affordance() {
     let _g = serial();
     let _ambient = setup();
-    let harness = Harness::mount();
+    let harness = sized(TALL_TABLET, Harness::mount);
 
     // The seeded store's three rigs, each addressable by its own name — a bare
     // "Delete" repeated three times would leave a screen reader with no way to
@@ -2941,13 +2856,13 @@ fn mount_with_gated_row(trust_mode: TrustMode) -> Harness {
 fn a_no_verification_saved_row_tap_unlocks_and_connects_with_no_confirm() {
     let _g = serial();
     let _ambient = setup();
-    let mut harness = mount_with_gated_row(TrustMode::NoVerification);
+    let mut harness = sized(TALL_TABLET, || {
+        mount_with_gated_row(TrustMode::NoVerification)
+    });
     let credentials = mock_credentials().expect("the mock service is published");
     let before = harness.nav.depth();
 
-    harness.tap_node("the no-verification saved row", |node| {
-        node.value() == Some(CRED_ENDPOINT)
-    });
+    harness.tap_node("the no-verification saved row", saved_row_at(CRED_ENDPOINT));
     assert_eq!(
         harness.nav.depth(),
         before,
@@ -2974,11 +2889,11 @@ fn a_verified_saved_rows_credential_flow_is_never_gated() {
     // harness re-provides the app-scoped connection controller, so only the
     // most recently mounted one is live.
     for trust_mode in [TrustMode::System, TrustMode::Pinned] {
-        let mut harness = mount_with_gated_row(trust_mode);
+        let mut harness = sized(TALL_TABLET, || mount_with_gated_row(trust_mode));
         let credentials = mock_credentials().expect("the mock service is published");
         let before = harness.nav.depth();
 
-        harness.tap_node("the saved row", |node| node.value() == Some(CRED_ENDPOINT));
+        harness.tap_node("the saved row", saved_row_at(CRED_ENDPOINT));
         pump_until_done("the recovered connect", || {
             expect_connection_controller().connected.get_untracked()
         });
@@ -3102,7 +3017,7 @@ fn a_first_connect_asks_on_connect_and_lands_only_once_the_save_has_settled() {
 }
 
 #[test]
-fn the_manual_cta_reports_busy_between_accepting_the_offer_and_the_save_settling() {
+fn the_form_stays_away_between_accepting_the_offer_and_the_save_settling() {
     let _g = serial();
     let _ambient = setup();
     let mut harness = Harness::mount();
@@ -3119,20 +3034,13 @@ fn the_manual_cta_reports_busy_between_accepting_the_offer_and_the_save_settling
         "the dialog closed and the redirect is still held on the save"
     );
 
-    let cta_disabled = harness
-        .root
-        .semantics()
-        .nodes
-        .iter()
-        .find(|(_, node)| node.role() == Role::Button && node.label() == Some(CONNECT_LABEL))
-        .map(|(_, node)| node.is_disabled());
     assert_eq!(
-        cta_disabled,
-        Some(true),
-        "the manual CTA must render busy while the offer's save is still \
-         running: {:?}",
+        count(&harness, connect_cta),
+        0,
+        "no CTA to tap again while the offer's save is still running: {:?}",
         node_labels(&harness.root)
     );
+    assert!(shows_text(&harness, "Connecting to fresh.example"));
 
     harness.pump_until("the credential save", |harness| harness.nav.depth() > 1);
 }
@@ -3603,12 +3511,10 @@ fn not_now_leaves_the_paywall_closed_the_form_typed_and_nothing_dialed() {
 fn a_two_row_free_install_is_told_which_row_to_forget_before_any_unlock() {
     let _g = serial();
     let _ambient = setup();
-    let mut harness = mount_over_the_limit();
+    let mut harness = sized(TALL_TABLET, mount_over_the_limit);
     let credentials = mock_credentials().expect("the mock service is published");
 
-    harness.tap_node("the saved row carrying a credential", |node| {
-        node.value() == Some(LIMIT_A)
-    });
+    harness.tap_node("the saved row carrying a credential", saved_row_at(LIMIT_A));
     harness.flush();
 
     assert!(
@@ -3631,12 +3537,12 @@ fn a_two_row_free_install_is_told_which_row_to_forget_before_any_unlock() {
 fn a_saved_row_tapped_mid_dial_raises_no_paywall_and_forgets_nothing() {
     let _g = serial();
     let _ambient = setup();
-    let mut harness = mount_over_the_limit();
+    let mut harness = sized(TALL_TABLET, mount_over_the_limit);
     let credentials = mock_credentials().expect("the mock service is published");
     let before = harness.nav.depth();
     expect_connection_controller().connecting.set(true);
 
-    harness.tap_node("the older saved row", |node| node.value() == Some(LIMIT_A));
+    harness.tap_node("the older saved row", saved_row_at(LIMIT_A));
     harness.flush();
 
     assert!(
@@ -3674,10 +3580,10 @@ fn forgetting_from_a_saved_rows_paywall_dials_that_row_after_the_index_shift() {
     // kept the index would unlock the wrong row or none at all.
     let _g = serial();
     let _ambient = setup();
-    let mut harness = mount_over_the_limit();
+    let mut harness = sized(TALL_TABLET, mount_over_the_limit);
     let credentials = mock_credentials().expect("the mock service is published");
 
-    harness.tap_node("the older saved row", |node| node.value() == Some(LIMIT_A));
+    harness.tap_node("the older saved row", saved_row_at(LIMIT_A));
     harness.flush();
     assert!(
         shows_text(&harness, FORGET_LIMIT_B),
@@ -3918,6 +3824,26 @@ fn unlocking_from_the_qr_paywall_lands_in_the_scanner() {
 const FULL_TABLET: Size = Size::new(1024.0, 720.0);
 const COLLAPSED_TABLET: Size = Size::new(720.0, 720.0);
 const PHONE: Size = Size::new(390.0, 844.0);
+/// The collapsed band, tall enough that the saved list folded under the form is on screen.
+const TALL_TABLET: Size = Size::new(720.0, 1400.0);
+
+/// The tablet saved row for `endpoint`, by its meta line.
+/// The phone row prints its endpoint in the meta line; the tablet row is named for its server.
+fn saved_row_at(endpoint: &str) -> impl Fn(&Node) -> bool {
+    let meta = format!("{endpoint} · ");
+    let label = expect_saved_servers()
+        .list()
+        .expect("the mock store never fails")
+        .into_iter()
+        .find(|server| server.endpoint() == endpoint)
+        .map(|server| server.label);
+    move |node| {
+        node.value().is_some_and(|value| value.starts_with(&meta))
+            || (matches!(node.role(), Role::Button | Role::ListItem)
+                && label.is_some()
+                && node.label() == label.as_deref())
+    }
+}
 const SAVED_HEADER: &str = "SAVED SERVERS";
 const PINNED_LABEL: &str = "herdr staging";
 
@@ -3925,8 +3851,10 @@ fn qr_action(node: &Node) -> bool {
     node.role() == Role::Button && node.label() == Some(QR_LABEL)
 }
 
+/// The phone form and the tablet card name their connect button differently.
 fn connect_cta(node: &Node) -> bool {
-    node.role() == Role::Button && node.label() == Some(CONNECT_LABEL)
+    node.role() == Role::Button
+        && matches!(node.label(), Some(CONNECT_LABEL) | Some(WB_CONNECT_LABEL))
 }
 
 fn saved_header(node: &Node) -> bool {
@@ -3943,134 +3871,21 @@ fn count(harness: &Harness, pred: impl Fn(&Node) -> bool) -> usize {
         .count()
 }
 
-fn assert_qr_beside_the_cta(harness: &Harness) {
+/// The QR button leads the form: full width, above the address field and the CTA.
+fn assert_qr_above_the_fields(harness: &Harness) {
     assert_eq!(count(harness, qr_action), 1, "one QR action, no FAB");
     let qr = harness.bounds("the QR button", qr_action);
+    let url = harness.bounds("the address field", |node| node.role() == Role::TextInput);
     let cta = harness.bounds("the connect CTA", connect_cta);
     assert!(
-        (qr.y0 - cta.y0).abs() < EPSILON && (qr.y1 - cta.y1).abs() < EPSILON,
-        "the QR button shares the CTA's row: {qr:?} vs {cta:?}"
+        (qr.x0 - cta.x0).abs() < EPSILON && (qr.x1 - cta.x1).abs() < EPSILON,
+        "the QR button is as wide as the CTA: {qr:?} vs {cta:?}"
     );
-    assert!(qr.x0 > cta.x1, "…trailing it: {qr:?} vs {cta:?}");
+    assert!(
+        qr.y1 <= url.y0 && url.y1 <= cta.y0,
+        "{qr:?} / {url:?} / {cta:?}"
+    );
     assert!(qr.height() >= MIN_TAP_TARGET, "{qr:?}");
-}
-
-#[test]
-fn the_compact_info_button_clears_a_top_trailing_window_control_corner() {
-    let _g = serial();
-    let _ambient = setup();
-    let plain = sized(PHONE, Harness::mount);
-    let flush = plain.bounds("the info button", info_button);
-
-    let corner = CornerInsets {
-        top_right: CornerInset::new(100.0, 40.0),
-        ..CornerInsets::ZERO
-    };
-    let insets = WindowInsets::default().with_corner_insets(corner);
-    let metrics = WindowMetrics::new(PHONE, 1.0, insets);
-    let mut shifted = mount_with_metrics(Some(metrics));
-    shifted.surface = PHONE;
-    shifted.settle();
-    let moved = shifted.bounds("the info button", info_button);
-
-    assert!(
-        PHONE.width - moved.x1 >= PHONE.width - flush.x1 + 100.0 - EPSILON,
-        "100px further from the trailing edge: {moved:?} vs {flush:?}"
-    );
-    assert!(
-        moved.y0 >= flush.y0 + 40.0 - EPSILON,
-        "40px lower: {moved:?} vs {flush:?}"
-    );
-}
-
-fn corner_metrics(size: Size, corner: CornerInsets) -> WindowMetrics {
-    WindowMetrics::new(
-        size,
-        1.0,
-        WindowInsets::default().with_corner_insets(corner),
-    )
-}
-
-const TOP_RIGHT_CORNER: CornerInsets = CornerInsets {
-    top_right: CornerInset::new(100.0, 40.0),
-    ..CornerInsets::ZERO
-};
-
-#[test]
-fn a_resize_that_adds_a_corner_moves_the_info_button_live() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut harness = sized(PHONE, Harness::mount);
-    let flush = harness.bounds("the info button", info_button);
-
-    support::reprovide_metrics(corner_metrics(PHONE, TOP_RIGHT_CORNER));
-    for _ in 0..3 {
-        harness.settle();
-    }
-    let moved = harness.bounds("the info button", info_button);
-
-    assert!(
-        moved.x1 <= flush.x1 - 100.0 + EPSILON && moved.y0 >= flush.y0 + 40.0 - EPSILON,
-        "the builder re-read the corner on resize: {moved:?} vs {flush:?}"
-    );
-}
-
-#[test]
-fn a_collapsed_tablet_info_button_clears_the_top_trailing_corner() {
-    let _g = serial();
-    let _ambient = setup();
-    let plain = sized(COLLAPSED_TABLET, Harness::mount);
-    let flush = plain.bounds("the info button", info_button);
-
-    let mut shifted = mount_with_metrics(Some(corner_metrics(COLLAPSED_TABLET, TOP_RIGHT_CORNER)));
-    shifted.surface = COLLAPSED_TABLET;
-    shifted.settle();
-    let moved = shifted.bounds("the info button", info_button);
-
-    assert!(
-        flush.x1 - moved.x1 >= 100.0 - EPSILON && moved.y0 - flush.y0 >= 40.0 - EPSILON,
-        "at least the corner's width and height: {moved:?} vs {flush:?}"
-    );
-}
-
-#[test]
-fn a_full_tablet_mounts_no_info_button_even_with_a_corner() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut harness = mount_with_metrics(Some(corner_metrics(FULL_TABLET, TOP_RIGHT_CORNER)));
-    harness.surface = FULL_TABLET;
-    harness.settle();
-
-    assert_eq!(
-        count(&harness, info_button),
-        0,
-        "the panel carries the copy"
-    );
-}
-
-#[test]
-fn a_top_left_corner_pushes_the_full_panels_brand_tile_clear_of_it() {
-    let _g = serial();
-    let _ambient = setup();
-    let corner = CornerInsets {
-        top_left: CornerInset::new(66.0, 43.0),
-        ..CornerInsets::ZERO
-    };
-    let mut harness = mount_with_metrics(Some(corner_metrics(FULL_TABLET, corner)));
-    harness.surface = FULL_TABLET;
-    let scene = harness.settle();
-
-    let tile = scene
-        .rounded_fills
-        .iter()
-        .find(|(_, size, _, _)| {
-            (size.width - 60.0).abs() < EPSILON && (size.height - 60.0).abs() < EPSILON
-        })
-        .map(|(origin, size, _, _)| (*origin, *size))
-        .expect("the panel's 60x60 brand tile is painted");
-    let (origin, _) = tile;
-    let overlaps = origin.x < 66.0 && origin.y < 43.0;
-    assert!(!overlaps, "the tile clears the window control: {tile:?}");
 }
 
 #[test]
@@ -4084,9 +3899,7 @@ fn a_credential_less_row_past_the_free_tier_is_tagged_refills_on_tap_and_gates_a
     let mut harness = sized(FULL_TABLET, || mount_limited(Tier::Free, rows));
     assert_eq!(pro_tags(&harness), 2, "both rows are past the free tier");
 
-    harness.tap_node("the credential-less row", |node| {
-        node.role() == Role::Label && node.value() == Some(LIMIT_A_LABEL)
-    });
+    harness.tap_node("the credential-less row", saved_row_at(LIMIT_A));
     harness.flush();
     assert!(
         !shows_text(&harness, UPGRADE_TITLE),
@@ -4108,60 +3921,6 @@ fn a_credential_less_row_past_the_free_tier_is_tagged_refills_on_tap_and_gates_a
 }
 
 #[test]
-fn a_full_tablet_puts_orientation_and_saved_servers_beside_the_form() {
-    let _g = serial();
-    let _ambient = setup();
-    let harness = sized(FULL_TABLET, Harness::mount);
-
-    assert!(
-        harness.shows_value(GETTING_STARTED_BODY),
-        "the orientation paragraph is inline: {:?}",
-        node_labels(&harness.root)
-    );
-    assert_eq!(
-        count(&harness, |node| node.label() == Some(INFO_LABEL)),
-        0,
-        "…so the corner affordance that raised it is not mounted"
-    );
-    assert_eq!(count(&harness, saved_header), 1, "one saved-servers header");
-    assert_qr_beside_the_cta(&harness);
-
-    let header = harness.bounds("the saved header", saved_header);
-    let cta = harness.bounds("the connect CTA", connect_cta);
-    assert!(
-        header.x1 <= cta.x0,
-        "the saved list sits in the left panel, beside the form: {header:?} vs {cta:?}"
-    );
-}
-
-#[test]
-fn a_collapsed_tablet_folds_the_saved_list_under_the_button_row() {
-    let _g = serial();
-    let _ambient = setup();
-    let harness = sized(COLLAPSED_TABLET, Harness::mount);
-
-    assert!(
-        !harness.shows_value(GETTING_STARTED_BODY),
-        "no left panel, so no paragraph until asked"
-    );
-    assert_eq!(
-        count(&harness, |node| node.label() == Some(INFO_LABEL)),
-        1,
-        "the info mark keeps the orientation reachable"
-    );
-    assert_eq!(count(&harness, saved_header), 1, "one saved-servers header");
-    assert_qr_beside_the_cta(&harness);
-
-    let cta = harness.bounds("the connect CTA", connect_cta);
-    let header = harness.bounds("the saved header", saved_header);
-    let row = harness.bounds("the pinned row", |node| node.value() == Some(PINNED_LABEL));
-    assert!(
-        cta.y1 <= header.y0 && header.y1 <= row.y0,
-        "the phone's order: button row, header, rows: {cta:?} / {header:?} / {row:?}"
-    );
-}
-
-#[test]
 fn a_collapsed_tablet_raises_the_getting_started_dialog_from_the_info_mark() {
     let _g = serial();
     let _ambient = setup();
@@ -4175,22 +3934,29 @@ fn a_collapsed_tablet_raises_the_getting_started_dialog_from_the_info_mark() {
 }
 
 #[test]
-fn a_phone_keeps_the_corner_affordances_and_no_inline_paragraph() {
+fn a_phone_keeps_the_footer_affordances_and_no_saved_list() {
     let _g = serial();
     let _ambient = setup();
     let harness = sized(PHONE, Harness::mount);
 
     assert!(!harness.shows_value(GETTING_STARTED_BODY));
-    assert_eq!(count(&harness, info_button), 1, "the info mark is up");
-    assert_eq!(count(&harness, saved_header), 1);
-    assert_qr_beside_the_cta(&harness);
-    let square = harness.bounds("the QR square", qr_action);
-    assert!((square.width() - QR_SQUARE).abs() < 0.5, "{square:?}");
+    assert_eq!(
+        count(&harness, info_button),
+        1,
+        "getting started is offered"
+    );
+    assert_eq!(count(&harness, gear_button), 1, "and app settings");
+    assert_eq!(
+        count(&harness, saved_header),
+        0,
+        "no saved list in the form"
+    );
+    assert_qr_above_the_fields(&harness);
 }
 
 fn pro_tags(harness: &Harness) -> usize {
     count(harness, |node| {
-        node.role() == Role::Status && node.label() == Some(PRO_TAG)
+        matches!(node.role(), Role::Status | Role::Label) && node.label() == Some(PRO_TAG)
     })
 }
 
@@ -4204,7 +3970,7 @@ fn a_free_install_with_two_rows_tags_both_on_both_classes() {
             older_limit_row(LIMIT_B, LIMIT_B_LABEL, false),
         ]
     };
-    for size in [PHONE, FULL_TABLET] {
+    for size in [TALL_TABLET, FULL_TABLET] {
         let harness = sized(size, || mount_limited(Tier::Free, rows()));
         assert_eq!(pro_tags(&harness), 2, "free at {size:?}");
     }
@@ -4254,28 +4020,24 @@ fn a_tablet_saved_row_leads_with_its_label_and_refills_the_form_like_the_phone_r
     let _ambient = setup();
     let mut harness = sized(FULL_TABLET, Harness::mount);
 
-    let meta_prefix = format!("{PINNED_ENDPOINT} · pinned TLS · ");
     assert!(
-        harness
-            .root
-            .semantics()
-            .nodes
-            .iter()
-            .any(|(_, node)| node.value().is_some_and(|v| v.starts_with(&meta_prefix))),
-        "the meta line leads with host:port: {:?}",
+        harness.shows_value(PINNED_LABEL),
+        "the row leads with its label"
+    );
+    assert!(
+        harness.shows_value("pinned TLS"),
+        "the row names its posture: {:?}",
         node_labels(&harness.root)
     );
 
-    harness.tap_node("the pinned row", |node| {
-        node.role() == Role::Label && node.value() == Some(PINNED_LABEL)
-    });
+    harness.tap_node("the pinned row", saved_row_at(PINNED_ENDPOINT));
     assert_eq!(
         harness.field_values().first().map(String::as_str),
         Some(PINNED_ENDPOINT),
         "the row filled the server-URL field"
     );
     assert!(
-        harness.shows_value(PINNED_CAPTION),
+        harness.trust_selected(PINNED_TRUST),
         "…and its pinned posture"
     );
 }
@@ -4323,31 +4085,6 @@ fn a_tablet_credential_row_unlocks_and_lands_on_sessions() {
 
     assert_eq!(credentials.prompts().len(), 1, "exactly one prompt");
     assert!(harness.nav.depth() > before, "…and landed on /sessions");
-}
-
-#[test]
-fn the_tablet_guide_button_hands_the_docs_url_to_the_link_opener() {
-    let _g = serial();
-    let _ambient = setup();
-    let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&opened);
-    set_link_opener_for_tests(move |url| {
-        sink.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(url.to_string());
-    });
-    let mut harness = sized(FULL_TABLET, Harness::mount);
-    let before = harness.nav.depth();
-
-    harness.tap_node("the inline guide button", |node| {
-        node.role() == Role::Button && node.label() == Some(OPEN_GUIDE_LABEL)
-    });
-
-    assert_eq!(
-        *opened.lock().unwrap_or_else(|e| e.into_inner()),
-        vec![DOCS_URL.to_string()]
-    );
-    assert_eq!(harness.nav.depth(), before, "no dialog in between");
 }
 
 #[test]
@@ -4417,7 +4154,7 @@ fn the_static_splash_mocks_fields_refuse_editing_on_tap() {
     let _ambient = setup();
 
     let theme = frust_glyph::baseline();
-    let mut logic = move |_state: &mut ()| connect_layout(connect_pieces::<()>(&theme, &[]));
+    let mut logic = move |_state: &mut ()| connect_layout(connect_pieces::<()>(&theme));
     let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
     let mut state = ();
     let mut tcx = TextContext::new();
@@ -4728,6 +4465,25 @@ fn button_labelled(label: &'static str) -> impl Fn(&Node) -> bool {
     move |node| node.role() == Role::Button && node.label() == Some(label)
 }
 
+/// Dismisses the unlock screen's prompt and takes the way to the form; costs one prompt.
+fn reach_the_form(harness: &mut Harness) {
+    let credentials = dock_credentials();
+    let before = credentials.prompts().len();
+    credentials.set_gate(CredentialStatus::Canceled);
+    harness.tap_node("the unlock button", |node| {
+        node.role() == Role::Button
+            && node
+                .label()
+                .is_some_and(|label| label.starts_with("Unlock"))
+    });
+    harness.pump_until("the canceled unlock", |harness| {
+        count(harness, button_labelled(TRY_AGAIN)) == 1
+    });
+    credentials.set_gate(CredentialStatus::Success);
+    harness.tap_node("the way to the form", button_labelled(TOKEN_INSTEAD_LABEL));
+    assert_eq!(credentials.prompts().len(), before + 1);
+}
+
 fn connected() -> bool {
     expect_connection_controller().connected.get_untracked()
 }
@@ -4781,6 +4537,7 @@ fn the_dock_unlocks_every_row_behind_one_prompt_and_lands_on_the_most_recent_one
         seed_both_in_the_vault,
     );
     let before = harness.nav.depth();
+    assert!(harness.field_values().is_empty(), "no form field");
 
     harness.tap_node("the dock", button_labelled(UNLOCK_TWO));
     harness.pump_until("the dock's connect", |_| connected());
@@ -4862,7 +4619,7 @@ fn a_free_install_with_two_rows_raises_the_paywall_before_any_prompt() {
 }
 
 #[test]
-fn a_canceled_dock_unlock_is_silent_and_leaves_the_dock_idle() {
+fn a_canceled_dock_unlock_is_silent_and_offers_another_try() {
     let _g = serial();
     let _ambient = setup();
     let _bio = Biometrics::available();
@@ -4874,8 +4631,10 @@ fn a_canceled_dock_unlock_is_silent_and_leaves_the_dock_idle() {
 
     harness.tap_node("the dock", button_labelled(UNLOCK_TWO));
     harness.pump_until("the canceled unlock to settle", |harness| {
-        dock_credentials().prompts().len() == 1 && count(harness, button_labelled(UNLOCK_TWO)) == 1
+        dock_credentials().prompts().len() == 1 && count(harness, button_labelled(TRY_AGAIN)) == 1
     });
+    assert_eq!(count(&harness, button_labelled(TOKEN_INSTEAD_LABEL)), 1);
+    assert!(harness.field_values().is_empty(), "no form field yet");
 
     assert!(!connected());
     assert!(
@@ -4888,9 +4647,13 @@ fn a_canceled_dock_unlock_is_silent_and_leaves_the_dock_idle() {
         .semantics()
         .nodes
         .iter()
-        .find(|(_, node)| button_labelled(UNLOCK_TWO)(node))
+        .find(|(_, node)| button_labelled(TRY_AGAIN)(node))
         .map(|(_, node)| node.is_disabled());
-    assert_eq!(disabled, Some(false), "the idle dock takes the next tap");
+    assert_eq!(disabled, Some(false), "the button takes the next tap");
+
+    harness.tap_node("the way to the form", button_labelled(TOKEN_INSTEAD_LABEL));
+    assert_eq!(harness.field_values().len(), 2, "the form is up");
+    assert_eq!(dock_credentials().prompts().len(), 1, "and asked nothing");
 }
 
 #[test]
@@ -4981,12 +4744,16 @@ fn a_vault_invalidated_by_re_enrollment_is_reset_and_every_row_cleared() {
     );
     assert_eq!(credentials.writes(), 0);
     assert!(!connected());
-    assert_eq!(count(&harness, button_labelled(TRY_AGAIN)), 1);
+    assert_eq!(count(&harness, button_labelled(TRY_AGAIN)), 0);
     assert_eq!(
         count(&harness, button_labelled(RESET_ACTION)),
         0,
         "nothing left to reset"
     );
+    assert!(harness.field_values().is_empty());
+
+    harness.tap_node("the token way in", button_labelled(TOKEN_LABEL));
+    assert_eq!(harness.field_values().len(), 2, "the form is up");
 }
 
 #[test]
@@ -5003,9 +4770,11 @@ fn a_failed_unlock_offers_the_reset_only_behind_its_confirm() {
 
     harness.tap_node("the dock", button_labelled(UNLOCK_TWO));
     harness.pump_until("the failed dock", |harness| {
-        count(harness, button_labelled(RESET_ACTION)) == 1
+        count(harness, button_labelled(TRY_AGAIN)) == 1
     });
-    assert_eq!(count(&harness, button_labelled(TRY_AGAIN)), 1);
+    assert_eq!(count(&harness, button_labelled(RESET_ACTION)), 1);
+    assert_eq!(count(&harness, button_labelled(TOKEN_INSTEAD_LABEL)), 1);
+    assert!(harness.shows_value(CredentialStatus::Failed.message().expect("it has copy")));
     assert!(
         app_toasts()
             .pending_untracked()
@@ -5038,6 +4807,7 @@ fn a_failed_unlock_offers_the_reset_only_behind_its_confirm() {
     );
     assert!(!saved_row(DOCK_A).has_credential && !saved_row(DOCK_B).has_credential);
     assert_eq!(dock_credentials().prompts().len(), 1);
+    assert_eq!(count(&harness, button_labelled(TOKEN_LABEL)), 1);
 }
 
 fn save_through_the_offer(creds: &Creds) {
@@ -5114,22 +4884,20 @@ fn cta_fill(harness: &mut Harness) -> Color {
 }
 
 #[test]
-fn the_cta_steps_down_to_secondary_once_servers_are_saved() {
+fn the_cta_stays_the_primary_button_whatever_is_saved() {
     let _g = serial();
     let _ambient = setup();
     let mut empty = mount_limited(Tier::Pro, Vec::new());
     let primary = cta_fill(&mut empty);
-    assert_eq!(count(&empty, button_labelled(UNLOCK_TWO)), 0, "no dock");
-    assert_qr_beside_the_cta(&empty);
+    assert_qr_above_the_fields(&empty);
 
     let mut saved = mount_limited(Tier::Pro, dock_rows(TrustMode::System));
-    let secondary = cta_fill(&mut saved);
-    assert_ne!(primary, secondary, "the CTA steps down beside the dock");
-    assert_eq!(count(&saved, button_labelled(UNLOCK_TWO)), 1);
-    assert_qr_beside_the_cta(&saved);
-
-    let mut emptied = mount_limited(Tier::Pro, Vec::new());
-    assert_eq!(cta_fill(&mut emptied), primary, "…and back up without rows");
+    assert_eq!(cta_fill(&mut saved), primary);
+    assert_eq!(
+        count(&saved, button_labelled(UNLOCK_TWO)),
+        0,
+        "the unlock belongs to the unlock screen, not the form"
+    );
 }
 
 #[test]
@@ -5137,27 +4905,31 @@ fn rows_are_informational_while_the_dock_can_unlock_and_delete_stays_ungated() {
     let _g = serial();
     let _ambient = setup();
     let _bio = Biometrics::available();
-    let mut harness = mount_dock(
-        Tier::Pro,
-        dock_rows(TrustMode::System),
-        seed_both_in_the_vault,
-    );
+    let mut harness = sized(TALL_TABLET, || {
+        mount_dock(
+            Tier::Pro,
+            dock_rows(TrustMode::System),
+            seed_both_in_the_vault,
+        )
+    });
+    reach_the_form(&mut harness);
 
-    harness.tap_node("the older row", |node| node.value() == Some(DOCK_B));
+    harness.tap_node("the older row", saved_row_at(DOCK_B));
     harness.flush();
     assert_eq!(
         harness.field_values().first().map(String::as_str),
         Some(""),
         "the row tap refills nothing"
     );
-    assert!(dock_credentials().prompts().is_empty() && !connected());
+    assert_eq!(dock_credentials().prompts().len(), 1);
+    assert!(!connected());
 
     harness.tap_node("the older row's delete", button_labelled("Delete Dock B"));
     harness.tap_node("the remove confirm", button_labelled(REMOVE_CONFIRM));
     harness.pump_until("the row to go", |_| {
         app_saved_endpoints() == vec![DOCK_A.to_string()]
     });
-    assert!(dock_credentials().prompts().is_empty(), "delete is ungated");
+    assert_eq!(dock_credentials().prompts().len(), 1, "delete is ungated");
 }
 
 #[test]
@@ -5173,15 +4945,21 @@ fn the_tablet_list_closes_on_the_same_dock_with_informational_rows() {
         )
     });
 
+    reach_the_form(&mut harness);
+
     harness.tap_node("the older tablet row", |node| {
         node.value() == Some("Dock B")
     });
     harness.flush();
-    assert!(dock_credentials().prompts().is_empty() && !connected());
+    assert_eq!(dock_credentials().prompts().len(), 1);
+    assert!(!connected());
 
     harness.tap_node("the dock", button_labelled(UNLOCK_TWO));
     harness.pump_until("the dock's connect", |_| connected());
-    assert_eq!(dock_credentials().prompts(), vec![UNLOCK_TWO.to_string()]);
+    assert_eq!(
+        dock_credentials().prompts(),
+        vec![UNLOCK_TWO.to_string(), UNLOCK_TWO.to_string()]
+    );
 }
 
 #[derive(Default)]
@@ -6047,7 +5825,6 @@ fn wb_rows(credential: bool) -> Vec<SavedServer> {
 fn wb_mount(size: Size, tier: Tier, rows: Vec<SavedServer>, seed: impl FnOnce()) -> Harness {
     sized(size, move || {
         Harness::mount_tiered(tier, move || {
-            support::set_workbench(true);
             only_saved(rows);
             seed();
         })
@@ -6098,8 +5875,7 @@ fn the_workbench_connect_screen_draws_the_strip_and_both_columns_on_both_bands()
             WB_RESET_LINK,
             WB_CONNECT_LABEL,
             QR_LABEL,
-            SYSTEM_TRUST,
-            INSECURE_TRUST,
+            "Certificate: Public domain (CA)",
         ] {
             assert!(
                 wb_has_label(&harness, label),
@@ -6119,7 +5895,7 @@ fn the_workbench_connect_screen_draws_the_strip_and_both_columns_on_both_bands()
             SAVED_HEADER,
             WB_GUIDE_HINT,
             "Connect to server",
-            "or pair with a QR code",
+            "or type it in",
             "SERVER URL",
             WB_URL_HINT,
             "LOGIN TOKEN",
@@ -6131,7 +5907,10 @@ fn the_workbench_connect_screen_draws_the_strip_and_both_columns_on_both_bands()
                 node_labels(&harness.root)
             );
         }
-        assert!(harness.shows_chip(INSECURE_CHIP), "{size:?}");
+        assert!(
+            !harness.shows_chip(INSECURE_CHIP),
+            "{size:?}: the chip lives in the certificate sheet"
+        );
         assert_eq!(
             count(&harness, gear_button),
             0,
@@ -6177,7 +5956,6 @@ fn wb_mount_inset(size: Size, right: f64) -> Harness {
     let metrics = WindowMetrics::new(size, 1.0, insets);
     let mut harness = support::mount_with_metrics(Some(metrics), || {
         Harness::mount_tiered(Tier::Pro, || {
-            support::set_workbench(true);
             only_saved(wb_rows(false));
         })
     });
@@ -6252,19 +6030,6 @@ fn a_full_window_too_narrow_for_the_card_stacks_the_columns() {
         headline.y1 <= saved.y0 && saved.y1 <= guide.y0 && guide.y1 <= card.y0,
         "headline, saved, guide, card top to bottom: {headline:?} {saved:?} {guide:?} {card:?}"
     );
-}
-
-#[test]
-fn the_workbench_off_keeps_the_existing_tablet_arrangement() {
-    let _g = serial();
-    let _ambient = setup();
-    let harness = sized(WB_LANDSCAPE, || {
-        Harness::mount_tiered(Tier::Pro, || support::set_workbench(false))
-    });
-
-    assert!(!wb_has_label(&harness, WB_ADD_LABEL), "no strip");
-    assert_eq!(count(&harness, gear_button), 1, "the gear stays");
-    assert!(harness.shows_value(SAVED_HEADER));
 }
 
 #[test]
@@ -6358,6 +6123,7 @@ fn the_workbench_unlock_button_runs_the_dock_path_on_both_bands() {
                 (WB_C, "wb-token-c"),
             ]);
         });
+        reach_the_form(&mut harness);
         assert!(
             harness.shows_value("locked"),
             "{size:?}: the card names the keyring state"
@@ -6422,9 +6188,7 @@ fn the_trust_radio_remember_toggle_and_qr_button_behave_as_on_the_plain_tablet()
         let mut harness = wb_mount(size, Tier::Pro, wb_rows(false), || {});
 
         assert!(harness.trust_selected(SYSTEM_TRUST), "{size:?}");
-        harness.tap_node("the trust-anyway row", |node| {
-            node.role() == Role::RadioButton && node.label() == Some(INSECURE_TRUST)
-        });
+        harness.choose_trust(INSECURE_TRUST);
         assert!(harness.trust_selected(INSECURE_TRUST), "{size:?}");
         assert!(!harness.trust_selected(SYSTEM_TRUST), "{size:?}");
 
@@ -6485,7 +6249,6 @@ fn the_add_mode_uses_the_same_arrangement_and_shows_the_live_tile() {
     for (size, _full) in WB_BANDS {
         let harness = sized(size, || {
             Harness::mount_add_page(Tier::Pro, || {
-                support::set_workbench(true);
                 let mut rows = wb_rows(false);
                 rows.push(SavedServer {
                     host: "mock.example".to_string(),
@@ -6551,7 +6314,8 @@ fn the_workbench_dock_shows_only_while_a_row_holds_a_credential() {
         assert!(!wb_has_dock(&bare), "{size:?}: nothing to unlock");
         assert!(!bare.shows_value("locked"), "{size:?}");
 
-        let held = wb_mount(size, Tier::Pro, wb_rows(true), || {});
+        let mut held = wb_mount(size, Tier::Pro, wb_rows(true), || {});
+        reach_the_form(&mut held);
         assert!(wb_has_dock(&held), "{size:?}");
         let dock = held.bounds("the dock", button_labelled("Unlock 3 servers"));
         assert!(
@@ -6562,31 +6326,24 @@ fn the_workbench_dock_shows_only_while_a_row_holds_a_credential() {
 }
 
 #[test]
-fn the_workbench_trust_rows_are_radios_across_their_whole_width() {
+fn the_certificate_sheet_rows_take_a_tap_across_their_whole_width() {
     let _g = serial();
     let _ambient = setup();
     let mut harness = wb_mount(WB_LANDSCAPE, Tier::Pro, wb_rows(false), || {});
-    assert_eq!(harness.trust_rows(), [SYSTEM_TRUST, INSECURE_TRUST]);
 
-    for (label, x_of) in [
-        (
-            INSECURE_TRUST,
-            (|row: Rect| row.x0 + 20.0) as fn(Rect) -> f64,
-        ),
-        (SYSTEM_TRUST, |row: Rect| row.x1 - 20.0),
+    for (label, line) in [
+        (INSECURE_TRUST, trust_option_line(TrustMode::NoVerification)),
+        (SYSTEM_TRUST, trust_option_line(TrustMode::System)),
     ] {
+        harness.open_certificate_sheet();
+        assert_eq!(harness.trust_rows(), [SYSTEM_TRUST, INSECURE_TRUST]);
         let row = harness.bounds(label, |node| {
             node.role() == Role::RadioButton && node.label() == Some(label)
         });
-        assert!((row.height() - 44.0).abs() <= EPSILON, "{row:?}");
-        let copy = harness.bounds(label, |node| node.value() == Some(label));
-        assert!(
-            ((copy.y0 + copy.y1) - (row.y0 + row.y1)).abs() <= 2.0,
-            "{copy:?} is centred in {row:?}"
-        );
-        harness.tap(Point::new(x_of(row), (row.y0 + row.y1) / 2.0));
+        let copy = harness.bounds(line, |node| node.value() == Some(line));
+        harness.tap(Point::new(copy.x1 - 4.0, (copy.y0 + copy.y1) / 2.0));
         harness.settle();
-        assert!(harness.trust_selected(label), "{label}");
+        assert!(harness.trust_selected(label), "{label}: {row:?} / {copy:?}");
     }
 }
 
@@ -6681,4 +6438,760 @@ fn the_workbench_dot_grid_paints_under_the_body_and_not_the_strip() {
             &dots[..2]
         );
     }
+}
+
+fn pump_connection(what: &str, mut done: impl FnMut() -> bool) {
+    let runtime = frust_reactive::ReactiveRuntime::get().expect("setup() installed the runtime");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        runtime.pump_local();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+fn pump_to_step(connection: &ConnectionController, step: ConnectStep) {
+    pump_connection(&format!("{step:?}"), || {
+        connection.connect_step.get_untracked() == Some(step)
+    });
+}
+
+fn pump_to_settled(connection: &ConnectionController) {
+    pump_connection("the dial to settle", || {
+        !connection.connecting.get_untracked()
+    });
+}
+
+fn verifying_target() -> ConnectTarget {
+    ConnectTarget {
+        trust_mode: TrustMode::System,
+        ..mock_target()
+    }
+}
+
+#[test]
+fn a_connect_walks_its_steps_in_order_and_ends_with_none() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+    let controller = controller_over(
+        Arc::new(MockSavedServersRepository::seeded()),
+        Arc::new(MockCredentialService::new()),
+        Arc::clone(&connection),
+    );
+    assert_eq!(controller.connect_step().get_untracked(), None);
+
+    let dial = step_next_mock_dial_for_tests();
+    connection.connect(verifying_target());
+    assert_eq!(
+        controller.connect_step().get_untracked(),
+        Some(ConnectStep::Reaching)
+    );
+    dial.advance();
+    pump_to_step(&connection, ConnectStep::Verifying);
+    dial.advance();
+    pump_to_step(&connection, ConnectStep::SigningIn);
+    dial.advance();
+    pump_to_step(&connection, ConnectStep::Loading);
+    assert!(connection.connected.get_untracked());
+
+    connection.mark_loaded();
+    assert_eq!(controller.connect_step().get_untracked(), None);
+    assert_eq!(controller.failed_step().get_untracked(), None);
+}
+
+#[test]
+fn a_connect_that_verifies_nothing_skips_verifying() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+
+    let dial = step_next_mock_dial_for_tests();
+    connection.connect(mock_target());
+    dial.advance();
+    pump_connection("the step after Reaching", || {
+        connection.connect_step.get_untracked() != Some(ConnectStep::Reaching)
+    });
+    assert_eq!(
+        connection.connect_step.get_untracked(),
+        Some(ConnectStep::SigningIn)
+    );
+}
+
+#[test]
+fn a_refused_dial_fails_on_reaching_until_the_next_attempt() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+
+    fail_next_mock_dials_for_tests(1);
+    connection.connect(verifying_target());
+    assert_eq!(connection.connect_step.get_untracked(), None);
+    assert_eq!(
+        connection.failed_step.get_untracked(),
+        Some(ConnectStep::Reaching)
+    );
+
+    connection.connect(verifying_target());
+    assert_eq!(connection.failed_step.get_untracked(), None);
+}
+
+#[test]
+fn a_rejected_token_fails_on_signing_in() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+
+    let dial = step_next_mock_dial_for_tests();
+    connection.connect(verifying_target());
+    dial.advance();
+    dial.advance();
+    pump_to_step(&connection, ConnectStep::SigningIn);
+    dial.reject_token();
+    pump_to_settled(&connection);
+
+    assert_eq!(connection.connect_step.get_untracked(), None);
+    assert_eq!(
+        connection.failed_step.get_untracked(),
+        Some(ConnectStep::SigningIn)
+    );
+    assert!(!connection.connected.get_untracked());
+}
+
+#[test]
+fn a_superseded_dial_never_writes_the_newer_attempts_step() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+
+    let stale = step_next_mock_dial_for_tests();
+    connection.connect(verifying_target());
+    connection.disconnect();
+    assert_eq!(connection.connect_step.get_untracked(), None);
+
+    let newer = step_next_mock_dial_for_tests();
+    connection.connect(verifying_target());
+    newer.advance();
+    newer.advance();
+    pump_to_step(&connection, ConnectStep::SigningIn);
+
+    stale.advance();
+    let runtime = frust_reactive::ReactiveRuntime::get().expect("setup() installed the runtime");
+    for _ in 0..FLUSH_ROUNDS {
+        runtime.pump_local();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(
+        connection.connect_step.get_untracked(),
+        Some(ConnectStep::SigningIn),
+        "the old dial's Verifying went nowhere"
+    );
+
+    drop(stale);
+    for _ in 0..FLUSH_ROUNDS {
+        runtime.pump_local();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(connection.failed_step.get_untracked(), None);
+    assert!(connection.connecting.get_untracked());
+}
+
+#[test]
+fn a_quiet_switch_reports_its_steps() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+    connection.connect(mock_target());
+
+    let dial = step_next_mock_dial_for_tests();
+    connection.switch_to_quiet(verifying_target(), |_| {});
+    assert_eq!(
+        connection.connect_step.get_untracked(),
+        Some(ConnectStep::Reaching)
+    );
+    dial.advance();
+    pump_to_step(&connection, ConnectStep::Verifying);
+    drop(dial);
+    pump_to_settled(&connection);
+    assert_eq!(
+        connection.failed_step.get_untracked(),
+        Some(ConnectStep::Verifying)
+    );
+}
+
+#[test]
+fn a_reconnect_reports_its_steps() {
+    let _g = serial();
+    let _ambient = setup();
+    let connection = muxr::connection::provide_connection_controller();
+    connection.connect(verifying_target());
+    connection.mark_loaded();
+
+    for succeed in [true, false] {
+        let held = hold_next_mock_reconnect_for_tests();
+        let done = Rc::new(std::cell::Cell::new(false));
+        let (rebuilding, finished) = (Arc::clone(&connection), Rc::clone(&done));
+        frust::spawn_local(async move {
+            let _ = rebuilding.reconnect().await;
+            finished.set(true);
+        });
+        pump_to_step(&connection, ConnectStep::Reaching);
+        held.release(succeed);
+        pump_connection("the reconnect to end", || done.get());
+
+        assert_eq!(connection.connect_step.get_untracked(), None);
+        assert_eq!(
+            connection.failed_step.get_untracked(),
+            (!succeed).then_some(ConnectStep::Reaching)
+        );
+    }
+}
+
+/// Distinct ages, so the list's order is the index order.
+fn many_rows(count: usize) -> Vec<SavedServer> {
+    (0..count)
+        .map(|index| SavedServer {
+            last_used_ms: epoch_millis() - 60_000 * index as i64,
+            ..limit_row(
+                &format!("many-{index}.example:50051"),
+                &format!("Many {index}"),
+                true,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_locked_keyring_shows_the_unlock_screen_on_every_size_and_no_form() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    for (size, tablet) in [
+        (Size::new(390.0, 844.0), false),
+        (FULL_TABLET, true),
+        (COLLAPSED_TABLET, true),
+        (WB_LANDSCAPE, true),
+    ] {
+        let harness = sized(size, || {
+            Harness::mount_tiered(Tier::Pro, || {
+                only_saved(many_rows(7));
+            })
+        });
+
+        assert!(harness.field_values().is_empty(), "{size:?}: no form field");
+        assert!(harness.shows_value(UNLOCK_HEADLINE), "{size:?}");
+        let device = match (tablet, cfg!(target_os = "ios")) {
+            (false, _) => "phone",
+            (true, true) => "iPad",
+            (true, false) => "tablet",
+        };
+        let line = format!("7 servers are saved on this {device}. Many 0 opens first.");
+        assert!(
+            harness.shows_value(&line),
+            "{size:?}: {:?}",
+            harness
+                .root
+                .semantics()
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.value().map(str::to_string))
+                .collect::<Vec<_>>()
+        );
+        for label in ["Unlock 7 servers", ADD_A_SERVER_LABEL, RESET_ACTION] {
+            assert!(
+                harness
+                    .center(
+                        &|node: &Node| node.role() == Role::Button && node.label() == Some(label)
+                    )
+                    .is_some(),
+                "{size:?}: {label}"
+            );
+        }
+        assert_eq!(harness.shows_value("Many 4"), tablet, "{size:?}");
+        assert!(
+            !harness.shows_value("Many 5"),
+            "{size:?}: five rows at most"
+        );
+        assert_eq!(harness.shows_value("+2 more"), tablet, "{size:?}");
+    }
+}
+
+#[test]
+fn the_form_stays_when_there_is_nothing_to_unlock() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    for rows in [Vec::new(), dock_rows(TrustMode::System)] {
+        let unlocked = !rows.is_empty();
+        let harness = Harness::mount_tiered(Tier::Pro, move || {
+            only_saved(rows);
+            if unlocked {
+                expect_keyring().publish(Keyring::new());
+            }
+        });
+        assert_eq!(harness.field_values().len(), 2);
+        assert!(!harness.shows_value(UNLOCK_HEADLINE));
+    }
+}
+
+#[test]
+fn a_lock_brings_the_unlock_screen_back_over_a_dismissed_one() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    let mut harness = sized(TALL_TABLET, || {
+        mount_dock(
+            Tier::Pro,
+            dock_rows(TrustMode::System),
+            seed_both_in_the_vault,
+        )
+    });
+    reach_the_form(&mut harness);
+    harness.tap_node("the dock", button_labelled(UNLOCK_TWO));
+    harness.pump_until("the dock's connect", |_| connected());
+    harness.settle();
+
+    expect_connection_controller().lock_and_disconnect(&expect_keyring());
+    harness.settle();
+
+    assert!(harness.field_values().is_empty());
+    assert!(harness.shows_value(UNLOCK_HEADLINE));
+}
+
+#[test]
+fn add_a_server_pushes_the_add_page_and_reset_still_confirms() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    let mut harness = mount_dock(
+        Tier::Pro,
+        dock_rows(TrustMode::System),
+        seed_both_in_the_vault,
+    );
+    let before = harness.nav.depth();
+
+    harness.tap_node("the reset", button_labelled(RESET_ACTION));
+    assert!(shows_text(&harness, RESET_TITLE));
+    assert!(dock_credentials().vault_endpoints().is_some());
+    harness.nav.pop();
+    harness.flush();
+
+    harness.tap_node("add a server", button_labelled(ADD_A_SERVER_LABEL));
+    assert_eq!(harness.nav.depth(), before + 1);
+    assert!(harness.shows_value(ADD_SERVER_HEADING));
+    assert!(dock_credentials().prompts().is_empty());
+}
+
+#[test]
+fn a_free_installs_add_a_server_still_raises_the_upgrade_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    let mut harness = mount_dock(
+        Tier::Free,
+        vec![limit_row(DOCK_A, "Dock A", true)],
+        seed_both_in_the_vault,
+    );
+    assert!(harness.shows_value("Dock A is saved on this phone."));
+
+    harness.tap_node("add a server", button_labelled(ADD_A_SERVER_LABEL));
+    harness.flush();
+
+    assert!(
+        shows_text(&harness, UPGRADE_TITLE),
+        "{:?}",
+        node_labels(&harness.root)
+    );
+}
+
+/// The form's parts, top to bottom, as `(what, node)` predicates.
+fn assert_form_order(harness: &Harness, size: Size) {
+    let by_label = |label: &str| {
+        let label = label.to_string();
+        move |node: &Node| node.label() == Some(label.as_str())
+    };
+    let by_value = |value: &str| {
+        let value = value.to_string();
+        move |node: &Node| node.value() == Some(value.as_str())
+    };
+    let parts = [
+        harness.bounds("the heading", by_value("Connect to server")),
+        harness.bounds("the QR button", qr_action),
+        harness.bounds("the divider copy", by_value("or type it in")),
+        harness.bounds("the address", |node| node.role() == Role::TextInput),
+        harness.bounds("the token", |node| node.role() == Role::PasswordInput),
+        harness.bounds("remember", |node| node.role() == Role::CheckBox),
+        harness.bounds("the certificate row", by_label(&harness.certificate_row())),
+        harness.bounds("the CTA", connect_cta),
+    ];
+    for pair in parts.windows(2) {
+        assert!(
+            pair[0].y1 <= pair[1].y0 + EPSILON,
+            "{size:?}: out of order: {pair:?}"
+        );
+    }
+    let scan = harness.bounds("the token scan", by_label(SCAN_TOKEN_LABEL));
+    let token = parts[4];
+    assert!(
+        scan.x0 >= token.x1 && scan.y0 < token.y1 && scan.y1 > token.y0,
+        "{size:?}: the scan button sits beside the token field: {scan:?} vs {token:?}"
+    );
+    // The tablet keeps Settings in its strip; only the phone form ends on it.
+    if size == PHONE {
+        let cta = parts[parts.len() - 1];
+        let foot = harness.bounds("getting started or settings", gear_button);
+        assert!(
+            cta.y1 <= foot.y0 + EPSILON,
+            "{size:?}: out of order: {cta:?} then {foot:?}"
+        );
+    }
+}
+
+#[test]
+fn the_form_reads_in_the_same_order_on_phone_and_tablet() {
+    let _g = serial();
+    let _ambient = setup();
+    for size in [PHONE, TALL_TABLET, FULL_TABLET] {
+        let harness = sized(size, Harness::mount);
+        assert_eq!(
+            harness.certificate_row(),
+            format!("{CERTIFICATE_PREFIX}{SYSTEM_TRUST}"),
+            "{size:?}"
+        );
+        assert!(
+            harness.trust_rows().is_empty(),
+            "{size:?}: no radios inline"
+        );
+        assert_form_order(&harness, size);
+    }
+}
+
+#[test]
+fn the_token_scan_button_opens_the_scanner() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(PHONE, Harness::mount);
+    let before = harness.nav.depth();
+
+    harness.tap_node("the token scan", button_labelled(SCAN_TOKEN_LABEL));
+    harness.settle();
+
+    assert_eq!(harness.nav.depth(), before + 1);
+}
+
+#[test]
+fn the_certificate_sheet_explains_each_mode_and_shows_a_pin_it_will_not_take() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(TALL_TABLET, Harness::mount);
+
+    harness.open_certificate_sheet();
+    for mode in [TrustMode::System, TrustMode::NoVerification] {
+        assert!(shows_text(&harness, trust_option_line(mode)), "{mode:?}");
+    }
+    assert!(!shows_text(&harness, trust_option_line(TrustMode::Pinned)));
+
+    let mut harness = sized(TALL_TABLET, Harness::mount);
+    harness.tap_node("the pinned saved-server row", saved_row_at(PINNED_ENDPOINT));
+    harness.open_certificate_sheet();
+    assert_eq!(
+        harness.trust_rows(),
+        [SYSTEM_TRUST, INSECURE_TRUST, PINNED_TRUST]
+    );
+    assert!(shows_text(&harness, trust_option_line(TrustMode::Pinned)));
+    let depth = harness.nav.depth();
+    harness.tap_node("the pinned row", |node| {
+        node.role() == Role::RadioButton && node.label() == Some(PINNED_TRUST)
+    });
+    assert_eq!(harness.nav.depth(), depth, "a pin is not a pick");
+    assert!(harness.trust_selected(PINNED_TRUST));
+}
+
+const COULD_NOT_CONNECT: &str = "Couldn't connect to fresh.example:50051";
+const COULD_NOT_REACH: &str = "Couldn't reach fresh.example:50051";
+const COULD_NOT_VERIFY: &str = "Couldn't verify fresh.example";
+const COULD_NOT_SIGN_IN: &str = "Couldn't sign in to fresh.example";
+const SIGN_IN_REFUSED: &str = "Sign-in was refused";
+const CHECK_ADDRESS: &str = "Check the address, and that this device can see the server.";
+const CHECK_ADDRESS_OR_CERTIFICATE: &str = "Check the address, and that this device can see the \
+     server. If both are right, the certificate may not have been accepted: see Certificate above.";
+const CANCEL: &str = "Cancel";
+
+fn step_reads(harness: &mut Harness, rows: &[&str]) {
+    let spoken = |harness: &Harness| {
+        node_labels(&harness.root)
+            .into_iter()
+            .filter(|label| {
+                [": done", ": in progress", ": waiting"]
+                    .iter()
+                    .any(|state| label.ends_with(state))
+            })
+            .collect::<Vec<_>>()
+    };
+    harness.pump_until(&format!("{rows:?}"), |harness| spoken(harness) == rows);
+}
+
+/// Fills the address and presses the CTA.
+fn dial_from_the_form(harness: &mut Harness) {
+    type_url(harness, UNKNOWN_URL);
+    app_toasts().clear();
+    harness.tap_node("the connect CTA", connect_cta);
+}
+
+#[test]
+fn the_connecting_screen_walks_the_steps_and_cancel_aborts_the_dial() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(PHONE, Harness::mount);
+    let dial = step_next_mock_dial_for_tests();
+
+    dial_from_the_form(&mut harness);
+
+    assert!(shows_text(&harness, "Connecting to fresh.example"));
+    assert!(harness.field_values().is_empty(), "the form is replaced");
+    step_reads(
+        &mut harness,
+        &[
+            "Reached the server: in progress",
+            "Certificate verified: waiting",
+            "Signing in: waiting",
+            "Loading sessions: waiting",
+        ],
+    );
+    dial.advance();
+    step_reads(
+        &mut harness,
+        &[
+            "Reached the server: done",
+            "Certificate verified: in progress",
+            "Signing in: waiting",
+            "Loading sessions: waiting",
+        ],
+    );
+    dial.advance();
+    step_reads(
+        &mut harness,
+        &[
+            "Reached the server: done",
+            "Certificate verified: done",
+            "Signing in: in progress",
+            "Loading sessions: waiting",
+        ],
+    );
+
+    harness.tap_node("Cancel", button_labelled(CANCEL));
+
+    let connection = expect_connection_controller();
+    assert!(!connection.connecting.get_untracked());
+    assert!(!connected());
+    assert_eq!(
+        harness.field_values().first().map(String::as_str),
+        Some(UNKNOWN_URL),
+        "the form is back as it was left"
+    );
+    assert_eq!(count(&harness, connect_cta), 1, "with no failure on it");
+}
+
+#[test]
+fn a_no_verification_connect_has_no_certificate_step() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(PHONE, Harness::mount);
+    harness.choose_trust(INSECURE_TRUST);
+    let _dial = step_next_mock_dial_for_tests();
+
+    dial_from_the_form(&mut harness);
+
+    step_reads(
+        &mut harness,
+        &[
+            "Reached the server: in progress",
+            "Signing in: waiting",
+            "Loading sessions: waiting",
+        ],
+    );
+}
+
+#[test]
+fn each_failed_step_returns_to_the_form_with_its_own_notice_and_try_again() {
+    let _g = serial();
+    let _ambient = setup();
+    for (advances, title, detail) in [
+        (0, COULD_NOT_CONNECT, CHECK_ADDRESS_OR_CERTIFICATE),
+        (1, COULD_NOT_VERIFY, "The certificate was not accepted."),
+        (2, SIGN_IN_REFUSED, "Check the token."),
+    ] {
+        let mut harness = sized(PHONE, Harness::mount);
+        let dial = step_next_mock_dial_for_tests();
+        dial_from_the_form(&mut harness);
+        for _ in 0..advances {
+            dial.advance();
+        }
+        dial.reject_token();
+        harness.pump_until(title, |harness| shows_text(harness, title));
+
+        assert!(shows_text(&harness, detail), "{title}");
+        assert!(app_toasts().pending().is_empty(), "{title}: inline only");
+        assert_eq!(count(&harness, connect_cta), 0, "{title}");
+        let notice = harness.bounds(title, |node| node.value() == Some(title));
+        let retry = harness.bounds("Try again", button_labelled(TRY_AGAIN));
+        assert!(notice.y1 <= retry.y0, "{title}: above the button");
+
+        harness.tap_node("Try again", button_labelled(TRY_AGAIN));
+        harness.pump_until("the retry", |_| connected());
+    }
+}
+
+#[test]
+fn a_dropped_sign_in_is_not_reported_as_a_refused_token() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(PHONE, Harness::mount);
+    let dial = step_next_mock_dial_for_tests();
+    dial_from_the_form(&mut harness);
+    dial.advance();
+    dial.advance();
+    drop(dial);
+    harness.pump_until(COULD_NOT_SIGN_IN, |harness| {
+        shows_text(harness, COULD_NOT_SIGN_IN)
+    });
+
+    assert!(shows_text(
+        &harness,
+        "The connection dropped or the server did not answer. Try again."
+    ));
+    assert!(!shows_text(&harness, SIGN_IN_REFUSED));
+    assert_eq!(count(&harness, button_labelled(TRY_AGAIN)), 1);
+}
+
+#[test]
+fn a_failed_no_verification_dial_says_nothing_of_the_certificate() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(PHONE, Harness::mount);
+    harness.choose_trust(INSECURE_TRUST);
+    fail_next_mock_dials_for_tests(1);
+
+    dial_from_the_form(&mut harness);
+    harness.pump_until(COULD_NOT_REACH, |harness| {
+        shows_text(harness, COULD_NOT_REACH)
+    });
+
+    assert!(shows_text(&harness, CHECK_ADDRESS));
+    assert!(!shows_text(&harness, COULD_NOT_CONNECT));
+}
+
+#[test]
+fn a_pinned_server_with_no_pin_could_not_be_verified() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(TALL_TABLET, || {
+        mount_limited(
+            Tier::Pro,
+            vec![SavedServer {
+                trust_mode: TrustMode::Pinned,
+                fingerprint: None,
+                ..limit_row(UNKNOWN_URL, "Unpinned", false)
+            }],
+        )
+    });
+    harness.tap_node("the unpinned row", saved_row_at(UNKNOWN_URL));
+    app_toasts().clear();
+
+    harness.tap_node("the connect CTA", connect_cta);
+    harness.pump_until(COULD_NOT_VERIFY, |harness| {
+        shows_text(harness, COULD_NOT_VERIFY)
+    });
+
+    assert!(shows_text(&harness, "The certificate was not accepted."));
+    assert!(!connected());
+    assert!(app_toasts().pending().is_empty(), "inline only");
+}
+
+#[test]
+fn a_pending_verifying_dial_has_not_reached_the_server_yet() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(PHONE, Harness::mount);
+    let _held = hold_next_mock_dials_for_tests(1);
+
+    dial_from_the_form(&mut harness);
+
+    step_reads(
+        &mut harness,
+        &[
+            "Reached the server: in progress",
+            "Certificate verified: waiting",
+            "Signing in: waiting",
+            "Loading sessions: waiting",
+        ],
+    );
+}
+
+#[test]
+fn an_unlock_and_connect_shows_the_steps_and_cancel_leaves_the_server_in_the_form() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    let mut harness = mount_dock(
+        Tier::Pro,
+        dock_rows(TrustMode::System),
+        seed_both_in_the_vault,
+    );
+    let _dial = step_next_mock_dial_for_tests();
+
+    harness.tap_node("the unlock button", button_labelled(UNLOCK_TWO));
+    harness.pump_until("the connecting screen", |harness| {
+        shows_text(harness, "Connecting to dock-a.example")
+    });
+    harness.tap_node("Cancel", button_labelled(CANCEL));
+
+    assert!(!connected());
+    assert_eq!(
+        harness.field_values().first().map(String::as_str),
+        Some(DOCK_A)
+    );
+}
+
+#[test]
+fn try_again_after_a_failed_unlock_connect_dials_the_saved_server_without_a_prompt() {
+    let _g = serial();
+    let _ambient = setup();
+    let _bio = Biometrics::available();
+    let mut harness = mount_dock(
+        Tier::Pro,
+        dock_rows(TrustMode::System),
+        seed_both_in_the_vault,
+    );
+    fail_next_mock_dials_for_tests(1);
+
+    harness.tap_node("the unlock button", button_labelled(UNLOCK_TWO));
+    let title = "Couldn't connect to dock-a.example:50051";
+    harness.pump_until(title, |harness| shows_text(harness, title));
+    assert_eq!(
+        harness.field_values().first().map(String::as_str),
+        Some(DOCK_A)
+    );
+
+    harness.tap_node("Try again", button_labelled(TRY_AGAIN));
+    harness.pump_until("the retry", |_| connected());
+
+    assert_eq!(dock_credentials().prompts().len(), 1);
+}
+
+#[test]
+fn a_failure_from_another_dial_leaves_no_notice_on_the_form() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(PHONE, Harness::mount);
+
+    fail_next_mock_dials_for_tests(1);
+    expect_connection_controller().connect(verifying_target());
+    harness.settle();
+
+    assert_eq!(count(&harness, connect_cta), 1);
+    assert_eq!(count(&harness, button_labelled(TRY_AGAIN)), 0);
 }

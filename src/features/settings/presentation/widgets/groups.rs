@@ -2,22 +2,24 @@ use std::rc::Rc;
 
 use frust::{AnyView, ButtonStyle, any, button};
 
-use crate::connection::{ServerBackend, TrustMode};
-use crate::features::settings::domain::entities::{AppearancePrefs, PollPrefs};
+use crate::connection::TrustMode;
 use crate::features::settings::presentation::app_pages::AppSettingsState;
 use crate::features::settings::presentation::controller::TokenListView;
 use crate::features::settings::presentation::pages::{self, SettingsState};
 use crate::features::settings::presentation::theme_credits_page::community_themes;
 use crate::ui::palette::Palette;
 
-use super::misc::{bell_notifications_row, touch_feedback_row};
-use super::pickers::PickerKind;
 use super::rows::{self, RowAction, ValueTone, settings_row};
 use super::server_sheet::{DELETE_LABEL, FORGET_SERVER_LABEL, SAVED_CREDENTIAL_LABEL};
 
 const APP_SETTINGS_VALUE: &str = "fonts, bell, Muxr Pro, servers";
 const GETTING_STARTED_VALUE: &str = "pair a server in three steps";
 pub const THEME_LABEL: &str = "theme";
+pub const BEHAVIOUR_LINK: &str = "Behaviour";
+pub const PRO_LINK: &str = "Muxr Pro";
+pub const SERVERS_LINK: &str = "Saved servers";
+pub const ABOUT_LINK: &str = "About";
+const BEHAVIOUR_VALUE: &str = "refresh, bell, touch feedback";
 pub const THEME_CREDITS_LABEL: &str = "theme credits";
 
 /// The same copy the saved-server sheet prints for these two actions.
@@ -94,15 +96,6 @@ pub(in super::super) fn forget_server_row(colors: &Palette) -> AnyView<SettingsS
     )
 }
 
-pub(super) fn backend_stat_label(backend: ServerBackend) -> &'static str {
-    match backend {
-        ServerBackend::Zellij => "zellij",
-        ServerBackend::Herdr => "herdr",
-        ServerBackend::Tmux => "tmux",
-        ServerBackend::Rex => "rex",
-    }
-}
-
 /// Branches on the [`TrustMode`] variant, never on `ServerInfo::tls_label` (display text).
 pub(super) fn tls_posture(mode: TrustMode) -> (&'static str, ValueTone) {
     match mode {
@@ -156,71 +149,45 @@ pub(in super::super) fn about_rows(colors: &Palette) -> Vec<AnyView<AppSettingsS
     ]
 }
 
-/// `theme_name` is the effective theme's, which a lapsed entitlement may hold below the stored one.
-pub(in super::super) fn appearance_rows(
-    prefs: &AppearancePrefs,
-    theme_name: &'static str,
+/// The phone page's last card: one row per section that opens as a page of its own.
+pub(in super::super) fn section_links(
+    plan: &'static str,
+    servers: usize,
     colors: &Palette,
 ) -> Vec<AnyView<AppSettingsState>> {
+    let link = |mark, label, value: String, key: &'static str| {
+        rows::action_row(
+            mark,
+            label,
+            value,
+            false,
+            rows::chevron(colors),
+            Some(Rc::new(move |state: &mut AppSettingsState| {
+                state.open_section(key)
+            })),
+            colors,
+        )
+    };
+    let noun = if servers == 1 { "server" } else { "servers" };
     vec![
-        settings_row(
-            rows::MARK_THEME,
-            THEME_LABEL,
-            theme_name,
-            ValueTone::Plain,
-            RowAction::Theme,
-            colors,
-        ),
-        settings_row(
-            rows::MARK_FONT_FAMILY,
-            "font family",
-            // The display name, not the persisted family.
-            crate::fonts::display_name(&prefs.font_family),
-            ValueTone::Plain,
-            RowAction::Picker(PickerKind::FontFamily),
-            colors,
-        ),
-        settings_row(
-            rows::MARK_FONT_SIZE,
-            "font size",
-            prefs.font_size_label(),
-            ValueTone::Plain,
-            RowAction::Picker(PickerKind::FontSize),
-            colors,
-        ),
-        settings_row(
-            rows::MARK_CURSOR,
-            "cursor style",
-            prefs.cursor_style.label(),
-            ValueTone::Plain,
-            RowAction::Picker(PickerKind::CursorStyle),
-            colors,
-        ),
-    ]
-}
-
-pub(in super::super) fn poll_rows(
-    prefs: &PollPrefs,
-    colors: &Palette,
-) -> Vec<AnyView<AppSettingsState>> {
-    vec![
-        settings_row(
+        link(
             rows::MARK_REFRESH,
-            "layout refresh",
-            prefs.layout_refresh_label(),
-            ValueTone::Plain,
-            RowAction::Picker(PickerKind::LayoutRefresh),
-            colors,
+            BEHAVIOUR_LINK,
+            BEHAVIOUR_VALUE.to_string(),
+            "behaviour",
         ),
-        bell_notifications_row(
-            prefs.bell_notifications,
-            colors,
-            |state: &mut AppSettingsState| state.actions.toggle_bell(),
+        link(rows::MARK_PLAN, PRO_LINK, plan.to_string(), "pro"),
+        link(
+            rows::MARK_APP_SETTINGS,
+            SERVERS_LINK,
+            format!("{servers} {noun}"),
+            "servers",
         ),
-        touch_feedback_row(
-            prefs.touch_feedback,
-            colors,
-            |state: &mut AppSettingsState| state.actions.toggle_touch_feedback(),
+        link(
+            rows::MARK_VERSION,
+            ABOUT_LINK,
+            env!("CARGO_PKG_VERSION").to_string(),
+            "about",
         ),
     ]
 }

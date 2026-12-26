@@ -1,4 +1,4 @@
-//! The session-info popover, mounted through the whole app at tablet size with the workbench on:
+//! The session-info popover, mounted through the whole app at tablet size:
 //! each entry point opens it beside what asked, its pane map focuses or attaches, its rows run the
 //! existing dialogs, and a window-class change hands it to the phone's info sheet.
 
@@ -33,7 +33,7 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, SETTLE_MS, frame_at_sized, metrics_at, ms, node_by_label, node_centers_by_label,
-    node_labels, node_values, pointer, reprovide_metrics, serial, set_workbench, setup, tap,
+    node_labels, node_values, pointer, reprovide_metrics, serial, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
@@ -92,7 +92,6 @@ impl Harness {
             clock: 16.0,
         };
         reprovide_metrics(metrics_at(size.width, size.height));
-        set_workbench(true);
         h.frame();
         expect_connection_controller().connect(mock_target());
         h.pump_until("the connection", |_| {

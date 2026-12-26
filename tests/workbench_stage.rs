@@ -1,5 +1,5 @@
 //! The stage's tab bar, health bands and key bar, through the whole app at a tablet window with the
-//! workbench on and the mock terminal attached: what each shows of the terminal, what its
+//! mock terminal attached: what each shows of the terminal, what its
 //! controls record, and how the frame meets the bottom inset.
 
 use std::sync::OnceLock;
@@ -54,7 +54,7 @@ mod support;
 use support::{
     HELD_MS, RecScene, frame_at_sized, frame_sized, ime_bottom_inset, long_press, ms,
     node_centers_by_label, node_labels, node_values, pointer, pump_frames, reprovide_metrics,
-    serial, set_workbench, settle_sized, setup, tap,
+    serial, settle_sized, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
@@ -144,7 +144,6 @@ impl Harness {
             tcx: TextContext::new(),
             size,
         };
-        set_workbench(true);
         h.frame();
         expect_connection_controller().connect(mock_target());
         app_nav().push(&format!("/terminal?session={session}"));
@@ -275,6 +274,17 @@ impl Harness {
             .unwrap_or_else(|| panic!("nothing labelled {label}: {:?}", node_labels(&self.root)));
         tap(&mut self.root, &mut self.state, at);
         self.settle();
+    }
+
+    fn text_field(&self) -> Point {
+        self.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.bounds())
+            .map(|b| Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0))
+            .unwrap_or_else(|| panic!("no text field: {:?}", node_labels(&self.root)))
     }
 
     fn logged(&self, verb: &str) -> bool {
@@ -630,6 +640,60 @@ fn a_backend_with_spaces_switches_creates_and_renames_them_from_the_bar() {
         h.tap_label(CANCEL);
         h.pump_until("the dialog gone", |h| !h.shown(CANCEL));
     }
+}
+
+#[test]
+fn the_new_space_dialog_sends_a_typed_label_to_the_repository() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached_to(HERDR, TABLET, plain());
+    h.tap_label("Space forgekit. Switch space");
+    h.pump_until("the spaces", |h| h.shown("New space"));
+    h.tap_label("New space");
+    h.pump_until("the dialog", |h| h.shown(CANCEL));
+
+    // Prefilled empty: Enter on the blank field submits nothing.
+    let field = h.text_field();
+    tap(&mut h.root, &mut h.state, field);
+    h.settle();
+    h.root.event(&mut h.state, &pressed(NamedKey::Enter));
+    h.settle();
+    assert!(h.shown(CANCEL), "a blank label stays in the dialog");
+
+    for c in "alpha".chars() {
+        h.root.event(&mut h.state, &typed(c));
+        h.settle();
+    }
+    h.root.event(&mut h.state, &pressed(NamedKey::Enter));
+    h.settle();
+    h.pump_until("the dialog gone", |h| !h.shown(CANCEL));
+    // The mock answers a space create as unsupported: its toast proves the label was sent.
+    h.pump_until("the create to be answered", |h| {
+        node_labels(&h.root)
+            .iter()
+            .any(|label| label.starts_with("Something went wrong"))
+    });
+}
+
+#[test]
+fn a_read_only_credential_still_switches_tabs_from_the_chips() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET, plain());
+    expect_connection_controller().is_read_only.set(true);
+    h.settle();
+    let third = debug_controller().expect("mounted").tabs.get_untracked()[2].tab_id;
+    let chip = &chips()[2];
+    let label = format!("{} {}", chip.index, chip.name);
+    let at = h
+        .tab_nodes()
+        .into_iter()
+        .find(|(name, _)| *name == label)
+        .expect("the third chip")
+        .1;
+
+    tap(&mut h.root, &mut h.state, at);
+    h.expect_verb(&format!("go_to_tab:{third}"));
 }
 
 #[test]
@@ -2232,6 +2296,8 @@ fn tapping_a_mirror_focuses_it_once_and_the_grid_follows_the_new_layout() {
     let (mut h, controller) = mirrored();
     let before = interactive_grid(&h);
     let target = mirror_grid(&h, TITLES[1]);
+    let probe = debug_live_probe().expect("live");
+    let feed = probe.feed.clone().expect("a demo replay");
     clear_verb_log_for_tests();
 
     tap(&mut h.root, &mut h.state, low_in(target));
@@ -2253,6 +2319,12 @@ fn tapping_a_mirror_focuses_it_once_and_the_grid_follows_the_new_layout() {
     assert!((after.x0 - target.x0).abs() < 0.5 && (after.y0 - target.y0).abs() < 0.5);
     let old = mirror_grid(&h, TITLES[0]);
     assert!((old.x0 - before.x0).abs() < 0.5 && (old.y0 - before.y0).abs() < 0.5);
+    let kept = debug_live_probe().expect("the live pane survived the commit");
+    assert!(std::rc::Rc::ptr_eq(&probe.emulator, &kept.emulator));
+    assert!(std::rc::Rc::ptr_eq(
+        &feed,
+        &kept.feed.expect("a demo replay")
+    ));
 }
 
 /// One background per pane, so what a frame paints says whose content it is.

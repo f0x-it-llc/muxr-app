@@ -36,6 +36,7 @@ use muxr::features::connect::domain::entities::{
 use muxr::features::connect::domain::keyring::Keyring;
 use muxr::features::connect::domain::repositories::CredentialService;
 use muxr::features::connect::presentation::pages::ADD_SERVER_HEADING;
+use muxr::features::connect::presentation::widgets::getting_started::DOCS_URL;
 use muxr::features::connect::presentation::widgets::getting_started::GETTING_STARTED_TITLE;
 use muxr::features::pro::data::repositories::MockEntitlementRepository;
 use muxr::features::pro::di::{
@@ -61,11 +62,11 @@ use muxr::features::settings::domain::entities::{
     MintedToken, PollPrefs, Preferences, TokenScope,
 };
 use muxr::features::settings::domain::repositories::{AuthTokensRepository, PreferencesRepository};
-use muxr::features::settings::presentation::app_pages::app_settings_page;
+use muxr::features::settings::presentation::app_pages::{app_settings_page, app_settings_page_at};
 use muxr::features::settings::presentation::controller::{
     AppSettingsController, EpochFence, SavedServersController, ThemeSelection,
 };
-use muxr::features::settings::presentation::pages::settings_page;
+use muxr::features::settings::presentation::pages::{settings_page, settings_page_at};
 use muxr::features::settings::presentation::scramble::{
     TIMELINE_MS, advance_animation_clock_for_tests, set_animation_clock_for_tests,
 };
@@ -75,14 +76,18 @@ use muxr::features::settings::presentation::theme_credits_page::{
 use muxr::features::settings::presentation::theme_page::{CHECKING_PRO_TOAST, theme_page};
 use muxr::features::settings::presentation::token_pages::{open_new_token, tokens_page};
 use muxr::features::settings::presentation::widgets::{
-    CONNECTED_META, CREDENTIAL_CHIP, CURRENT_THEME_VALUE, DARK_TAB, DELETE_LABEL,
-    FORGET_SERVER_LABEL, LIGHT_TAB, NEW_TOKEN_ACTION, NO_MATCH_LABEL, PLAN_LABEL, PRO_GROUP_LABEL,
-    PRO_TAG_LABEL, SAVED_CREDENTIAL_LABEL, SERVERS_GROUP_LABEL, SHEET_FOOTNOTE, SWITCH_LABEL,
-    THEME_LABEL, THIS_DEVICE_PREFIX, THIS_SERVER_CHIP, TokenMenu, set_copy_name_sink_for_tests,
-    token_actions_label,
+    ABOUT_LINK, BEHAVIOUR_LINK, CREDENTIAL_CHIP, CURRENT_THEME_VALUE, DARK_TAB, DELETE_LABEL,
+    FORGET_SERVER_LABEL, LIGHT_TAB, NEW_TOKEN_ACTION, NO_MATCH_LABEL, PLAN_LABEL, PRO_LINK,
+    PRO_TAG_LABEL, READ_ONLY_SUB_LINE, SAVED_CREDENTIAL_LABEL, SERVERS_LINK, SHEET_FOOTNOTE,
+    SWITCH_LABEL, THEME_CREDITS_LABEL, THEME_LABEL, THIS_DEVICE_TAG, THIS_SERVER_CHIP, TokenMenu,
+    set_copy_name_sink_for_tests, token_actions_label,
+};
+use muxr::features::settings::presentation::widgets::{
+    CLOSE_LABEL, CONNECTED_META, HOW_TO_UPDATE_LABEL,
 };
 use muxr::fonts::catalog::{CatalogStatus, FontState};
 use muxr::fonts::source::FontSource;
+use muxr::links::set_link_opener_for_tests;
 use muxr::routes::{APP_SETTINGS_ROUTE, TOKENS_ROUTE, app_nav, install_app_router};
 use muxr::ui::feedback;
 use muxr::ui::themes::{MUXR_DARK_ID, MUXR_LIGHT_ID, ThemeMode, all as all_themes};
@@ -93,8 +98,8 @@ mod support;
 use support::{
     EPSILON, RecScene, added, by_width, center, char_key, frame_sized, ime_bottom_inset, largest,
     named_key, node_center_by_label, node_center_by_role, node_centers_by_label,
-    node_centers_by_value, node_labels, node_roles, node_values, pointer, serial, settle_sized,
-    setup, smallest, tap,
+    node_centers_by_value, node_labels, node_values, pointer, serial, settle_sized, setup,
+    smallest, tap,
 };
 
 const SURFACE: Size = Size::new(800.0, 1700.0);
@@ -115,8 +120,7 @@ const ADD_SERVER_ROW: &str = "add server";
 const SEEDED_TOKENS: [&str; 2] = ["zelli-mobile-100-71-31-57-mr3g6w5g", "token_2"];
 const SERVER_GROUPS: [&str; 3] = ["ACCESS", "THIS SERVER", "APP"];
 const SEEDED_COUNT_VALUE: &str = "2 tokens \u{b7} 1 read-only";
-const TABLET_TOKENS_TITLE: &str = "AUTH TOKENS \u{b7} 2";
-const APP_GROUPS: [&str; 5] = ["TERMINAL", "BEHAVIOUR", "MUXR PRO", "SERVERS", "ABOUT"];
+const APP_GROUPS: [&str; 3] = ["TERMINAL", "APPEARANCE", "SIZE AND SPACING"];
 const APP_SETTINGS_ROW: &str = "app settings";
 
 const CRED_ENDPOINT: &str = "cred.example:50051";
@@ -184,6 +188,8 @@ enum Page {
     Server,
     Tokens,
     App,
+    ServerSection(&'static str),
+    AppSection(&'static str),
     Theme,
     ThemeCredits,
 }
@@ -217,6 +223,42 @@ impl Harness {
         harness
     }
 
+    /// The phone's sub page for one app section.
+    fn section(key: &'static str) -> Self {
+        Self::section_seeded(key, || {})
+    }
+
+    fn section_seeded(key: &'static str, seed: impl FnOnce()) -> Self {
+        let mut harness = Self::mount_page(Page::AppSection(key), seed);
+        harness.await_preferences();
+        harness
+    }
+
+    fn tap_segment(&mut self, label: &str) {
+        let update = self.root.semantics();
+        let named = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Tab && node.label() == Some(label))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("no segment {label:?}: {:?}", node_labels(&self.root)));
+        let tabs: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Tab && node.bounds() == Some(named))
+            .collect();
+        let at = tabs
+            .iter()
+            .position(|(_, node)| node.label() == Some(label))
+            .expect("the segment is among its siblings");
+        let share = (at as f64 * 2.0 + 1.0) / (tabs.len() as f64 * 2.0);
+        self.tap(Point::new(
+            named.x0 + (named.x1 - named.x0) * share,
+            (named.y0 + named.y1) / 2.0,
+        ));
+        self.settle();
+    }
+
     fn mount_page(page: Page, seed: impl FnOnce()) -> Self {
         let state = MuxrApp.init();
         seed();
@@ -230,6 +272,8 @@ impl Harness {
                 Page::Server => any(settings_page(screen_nav)),
                 Page::Tokens => any(tokens_page(screen_nav)),
                 Page::App => any(app_settings_page(screen_nav)),
+                Page::ServerSection(key) => any(settings_page_at(screen_nav, Some(key.into()))),
+                Page::AppSection(key) => any(app_settings_page_at(screen_nav, Some(key.into()))),
                 Page::Theme => any(theme_page(screen_nav)),
                 Page::ThemeCredits => any(theme_credits_page()),
             };
@@ -252,7 +296,11 @@ impl Harness {
             surface: match page {
                 Page::Theme => THEME_SURFACE,
                 Page::ThemeCredits => CREDITS_SURFACE,
-                Page::Server | Page::Tokens | Page::App => SURFACE,
+                Page::Server
+                | Page::Tokens
+                | Page::App
+                | Page::ServerSection(_)
+                | Page::AppSection(_) => SURFACE,
             },
         };
         harness.frame();
@@ -388,18 +436,6 @@ impl Harness {
             )
         });
         self.tap(point);
-    }
-
-    fn viewport_around(&self, x: f64, y: f64) -> Rect {
-        self.root
-            .semantics()
-            .nodes
-            .iter()
-            .filter(|(_, node): &&(_, Node)| node.role() == Role::ScrollView)
-            .filter_map(|(_, node)| node.bounds())
-            .filter(|b| b.x0 <= x && x <= b.x1 && b.y0 <= y && y <= b.y1)
-            .min_by(|a, b| a.area().total_cmp(&b.area()))
-            .unwrap_or_else(|| panic!("no scroll viewport holds ({x}, {y})"))
     }
 
     fn center_of(&self, value: &str) -> Point {
@@ -539,15 +575,6 @@ impl Chrome {
     }
 }
 
-fn open_picker(h: &mut Harness, row: &str) -> Chrome {
-    let before = h.frame();
-    h.tap_value(row);
-    let after = h.settle();
-    let sheet = Chrome::diff(&before, &after);
-    assert_eq!(h.depth(), 2, "the picker is pushed as its own page");
-    sheet
-}
-
 fn pick(h: &mut Harness, sheet: &Chrome, selected: usize, target: usize) {
     h.tap(pick_row(sheet, selected, target));
     h.flush();
@@ -603,15 +630,16 @@ fn the_server_page_shows_only_its_own_groups_and_the_disconnect_action() {
 
     assert_eq!(
         group_labels_in_order(&h),
-        SERVER_GROUPS,
+        ["ACCESS"],
         "{:?}",
         node_values(&h.root)
     );
     let values = node_values(&h.root);
     for label in [
-        "TLS",
-        "LATENCY",
-        "ZELLIJ",
+        "Address",
+        "Certificate",
+        "muxrd",
+        "Multiplexers",
         "auth tokens",
         FORGET_SERVER_LABEL,
         APP_SETTINGS_ROW,
@@ -624,7 +652,7 @@ fn the_server_page_shows_only_its_own_groups_and_the_disconnect_action() {
     for gone in ["server url", "tls certificate", "zellij version"] {
         assert!(
             !values.iter().any(|v| v == gone),
-            "the identity card replaced the {gone:?} row: {values:?}"
+            "the connection rows replaced the {gone:?} row: {values:?}"
         );
     }
     for moved in [
@@ -685,13 +713,11 @@ fn the_server_pages_app_settings_row_pushes_the_app_page() {
 }
 
 #[test]
-fn the_app_page_renders_its_five_groups_in_order_on_a_phone() {
+fn the_app_page_renders_its_preview_three_cards_and_the_section_links_on_a_phone() {
     let _g = serial();
     let _ambient = setup();
     let h = Harness::app();
 
-    assert_eq!(PRO_GROUP_LABEL.to_uppercase(), "MUXR PRO");
-    assert_eq!(SERVERS_GROUP_LABEL.to_uppercase(), "SERVERS");
     assert_eq!(
         group_labels_in_order(&h),
         APP_GROUPS,
@@ -699,43 +725,270 @@ fn the_app_page_renders_its_five_groups_in_order_on_a_phone() {
         node_values(&h.root)
     );
     let values = node_values(&h.root);
-    let at = |needle: &str| {
-        values
-            .iter()
-            .position(|v| v == needle)
-            .unwrap_or_else(|| panic!("{needle:?} renders: {values:?}"))
-    };
     let order = [
+        "TERMINAL",
         "font family",
         "font size",
         "cursor style",
+        "APPEARANCE",
+        THEME_LABEL,
+        "brightness",
+        "SIZE AND SPACING",
+        "pane spacing",
+        "pane padding",
+        BEHAVIOUR_LINK,
+        PRO_LINK,
+        SERVERS_LINK,
+        ABOUT_LINK,
+    ];
+    let mut from = 0;
+    for wanted in order {
+        from += values[from..]
+            .iter()
+            .position(|v| v == wanted)
+            .unwrap_or_else(|| panic!("{wanted:?} in order: {values:?}"))
+            + 1;
+    }
+    for absent in [
         "layout refresh",
         "bell notifications",
         "Touch feedback",
         PLAN_LABEL,
-        "Home rig",
         ADD_SERVER_ROW,
         "version",
-        "getting started",
-    ];
-    for pair in order.windows(2) {
-        assert!(at(pair[0]) < at(pair[1]), "{pair:?}: {values:?}");
-    }
-    assert!(values.iter().any(|v| v == "Free"), "{values:?}");
-    for absent in ["licences", "server url", APP_SETTINGS_ROW] {
+        APP_SETTINGS_ROW,
+    ] {
         assert!(
             !values.iter().any(|v| v == absent),
-            "{absent:?}: {values:?}"
+            "{absent:?} is on a sub page: {values:?}"
         );
     }
-    assert!(
-        !node_labels(&h.root)
-            .iter()
-            .any(|l| l == LOCK_AND_DISCONNECT),
-        "nothing on this page is about a server"
-    );
 }
 
+#[test]
+fn each_phone_sub_page_lists_exactly_its_own_rows() {
+    let _g = serial();
+    let _ambient = setup();
+    let cases: [(&str, &[&str], &[&str]); 4] = [
+        (
+            "behaviour",
+            &["layout refresh", "bell notifications", "Touch feedback"],
+            &["font family", PLAN_LABEL, ADD_SERVER_ROW, "version"],
+        ),
+        (
+            "pro",
+            &[PLAN_LABEL],
+            &["font family", "layout refresh", ADD_SERVER_ROW, "version"],
+        ),
+        (
+            "servers",
+            &["Home rig", ADD_SERVER_ROW],
+            &["font family", "layout refresh", PLAN_LABEL, "version"],
+        ),
+        (
+            "about",
+            &["version", "getting started", THEME_CREDITS_LABEL],
+            &["font family", "layout refresh", PLAN_LABEL, ADD_SERVER_ROW],
+        ),
+    ];
+    for (key, present, absent) in cases {
+        let h = Harness::section(key);
+        let values = node_values(&h.root);
+        for wanted in present {
+            assert!(
+                values.iter().any(|v| v == wanted),
+                "{key} {wanted}: {values:?}"
+            );
+        }
+        for unwanted in absent {
+            assert!(
+                !values.iter().any(|v| v == unwanted),
+                "{key} {unwanted}: {values:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_section_link_pushes_its_sub_page() {
+    let _g = serial();
+    let _ambient = setup();
+    for (link, key) in [
+        (BEHAVIOUR_LINK, "behaviour"),
+        (PRO_LINK, "pro"),
+        (SERVERS_LINK, "servers"),
+        (ABOUT_LINK, "about"),
+    ] {
+        let mut h = Harness::app();
+        h.tap_value(link);
+        h.settle();
+        let pushed = h
+            .nav
+            .route_stack()
+            .current_route()
+            .cloned()
+            .expect("a route is pushed");
+        assert_eq!(pushed.path, APP_SETTINGS_ROUTE, "{link}");
+        assert_eq!(
+            pushed.query.get("section").map(String::as_str),
+            Some(key),
+            "{link}"
+        );
+    }
+}
+
+/// The plus and minus halves of the stepper announced under `value`'s row.
+fn stepper_ends(h: &Harness, nth: usize) -> (Point, Point) {
+    let b = h
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::SpinButton)
+        .filter_map(|(_, node)| node.bounds())
+        .nth(nth)
+        .expect("the stepper");
+    let middle = (b.y0 + b.y1) / 2.0;
+    (
+        Point::new(b.x0 + 14.0, middle),
+        Point::new(b.x1 - 14.0, middle),
+    )
+}
+
+fn stored_appearance() -> AppearancePrefs {
+    block_on_theme(expect_preferences_repository().load_preferences())
+        .expect("the mock store never fails a load")
+        .appearance
+}
+
+#[test]
+fn the_phone_steppers_write_their_preferences_and_hold_at_their_bounds() {
+    let _g = serial();
+    let _ambient = setup();
+    type Read = fn(&AppearancePrefs) -> u32;
+    let cases: [(usize, Read, u32, u32, u32); 3] = [
+        (0, |prefs| prefs.font_size_px, 1, 10, 24),
+        (1, |prefs| prefs.pane_gap_px, 2, 0, 32),
+        (2, |prefs| prefs.pane_inset_px, 2, 0, 32),
+    ];
+    for (nth, read, step, min, max) in cases {
+        let mut h = Harness::app();
+        for (target, plus) in [(min, false), (max, true)] {
+            for _ in 0..40 {
+                let before = read(&stored_appearance());
+                if before == target {
+                    break;
+                }
+                let ends = stepper_ends(&h, nth);
+                h.tap(if plus { ends.1 } else { ends.0 });
+                h.settle();
+                h.pump_until_shown("the step", |_| read(&stored_appearance()) != before);
+                h.pump_once();
+                assert_eq!(read(&stored_appearance()).abs_diff(before), step, "{nth}");
+            }
+            assert_eq!(read(&stored_appearance()), target, "{nth}");
+            let ends = stepper_ends(&h, nth);
+            h.tap(if plus { ends.1 } else { ends.0 });
+            h.settle();
+            h.pump_once();
+            assert_eq!(read(&stored_appearance()), target, "{nth} holds");
+            assert!(
+                node_values(&h.root)
+                    .iter()
+                    .any(|v| v == &format!("{target} px")),
+                "{:?}",
+                node_values(&h.root)
+            );
+        }
+    }
+}
+
+#[test]
+fn the_cursor_and_refresh_segments_write_their_preferences() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::app();
+    for (segment, style) in [
+        ("Bar", CursorStyle::Bar),
+        ("Underline", CursorStyle::Underline),
+        ("Block", CursorStyle::Block),
+    ] {
+        h.tap_segment(segment);
+        h.pump_until_shown(segment, |_| stored_appearance().cursor_style == style);
+    }
+
+    let mut h = Harness::section("behaviour");
+    let refresh = || {
+        block_on_theme(expect_preferences_repository().load_preferences())
+            .expect("the mock store never fails a load")
+            .poll
+            .layout_refresh_secs
+    };
+    for secs in [10, 1, 5, 3] {
+        h.tap_segment(&format!("{secs}s"));
+        h.pump_until_shown("the refresh write", |_| refresh() == secs);
+    }
+}
+
+#[test]
+fn every_control_is_announced_under_its_rows_name() {
+    let _g = serial();
+    let _ambient = setup();
+    let h = Harness::app();
+    let labels = node_labels(&h.root);
+    for wanted in [
+        "font size",
+        "cursor style",
+        "brightness",
+        "pane spacing",
+        "pane padding",
+    ] {
+        assert!(labels.iter().any(|l| l == wanted), "{wanted}: {labels:?}");
+    }
+    let h = Harness::section("behaviour");
+    let labels = node_labels(&h.root);
+    for wanted in ["layout refresh", "bell notifications", "Touch feedback"] {
+        assert!(labels.iter().any(|l| l == wanted), "{wanted}: {labels:?}");
+    }
+}
+
+#[test]
+fn the_brightness_control_switches_a_theme_to_its_counterpart() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::app();
+    for (segment, id) in [("Light", MUXR_LIGHT_ID), ("Dark", "muxr-dark")] {
+        h.tap_segment(segment);
+        h.pump_until_shown(segment, |_| stored_appearance().theme_id == id);
+    }
+    assert_eq!(h.depth(), 1, "a paired theme switches in place");
+}
+
+#[test]
+fn the_brightness_control_opens_the_theme_page_where_there_is_no_pair() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::app_seeded(|| {
+        let selection = expect_theme_selection();
+        let repository = expect_preferences_repository();
+        let controller = AppSettingsController::new(repository, selection);
+        block_on_theme(controller.set_theme("gruvbox-dark".to_string()));
+    });
+    h.tap_segment("Light");
+    h.settle();
+    let pushed = h
+        .nav
+        .route_stack()
+        .current_route()
+        .cloned()
+        .expect("the theme page is pushed");
+    assert_eq!(pushed.path, "/settings/app/theme");
+    assert_eq!(
+        pushed.query.get("brightness").map(String::as_str),
+        Some(LIGHT_TAB)
+    );
+    assert_eq!(stored_appearance().theme_id, "gruvbox-dark");
+}
 #[test]
 fn the_app_page_mounts_and_works_with_no_server_connected() {
     let _g = serial();
@@ -743,27 +996,20 @@ fn the_app_page_mounts_and_works_with_no_server_connected() {
     let mut h = Harness::app();
     assert!(!expect_connection_controller().connected.get_untracked());
 
-    let sheet = open_picker(&mut h, "cursor style");
-    pick(&mut h, &sheet, 0, 2);
-    h.pump_until_values("bar", |values| values.iter().any(|v| v == "bar"));
-
-    h.tap_label("bell notifications");
-    let deadline = Instant::now() + PUMP_DEADLINE;
-    while h.bell_state() != Some(Toggled::False) {
-        assert!(Instant::now() < deadline, "the bell never turned off");
-        h.pump_once();
-    }
+    h.tap_segment("Bar");
+    h.pump_until_shown("the cursor write", |_| {
+        stored_appearance().cursor_style == CursorStyle::Bar
+    });
     assert!(
         !expect_connection_controller().connected.get_untracked(),
         "…and nothing dialed a server"
     );
 }
-
 #[test]
 fn the_version_row_shows_the_package_version() {
     let _g = serial();
     let _ambient = setup();
-    let h = Harness::app();
+    let h = Harness::section("about");
 
     let values = node_values(&h.root);
     let at = values
@@ -777,7 +1023,7 @@ fn the_version_row_shows_the_package_version() {
 fn the_getting_started_row_opens_the_connect_dialog() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app();
+    let mut h = Harness::section("about");
 
     h.tap_value("getting started");
     h.settle();
@@ -791,36 +1037,32 @@ fn the_getting_started_row_opens_the_connect_dialog() {
 }
 
 #[test]
-fn a_full_band_tablet_lays_the_app_page_out_in_two_columns() {
+fn a_tablet_with_the_workbench_off_lists_the_seven_sections_beside_one_detail() {
     let _g = serial();
     let _ambient = setup();
     let mut h = app_with_metrics(Some(support::metrics_at(1024.0, 720.0)));
     h.frame();
 
-    let terminal = value_center(&h, "TERMINAL");
-    let pro = value_center(&h, "MUXR PRO");
-    let behaviour = value_center(&h, "BEHAVIOUR");
-    let about = value_center(&h, "ABOUT");
-    let servers = value_center(&h, "SERVERS");
+    let labels = node_labels(&h.root);
+    for title in [
+        "terminal",
+        "appearance",
+        "size and spacing",
+        "behaviour",
+        "muxr pro",
+        "saved servers",
+        "about",
+    ] {
+        assert!(labels.iter().any(|l| l == title), "{title}: {labels:?}");
+    }
     assert!(
-        (servers.x - pro.x).abs() < 20.0 && servers.y > pro.y,
-        "the servers card sits under muxr pro in the right column: {servers:?} vs {pro:?}"
+        !labels.iter().any(|l| l == "connection"),
+        "no server group off the workbench: {labels:?}"
     );
-    assert!(
-        (terminal.y - pro.y).abs() < 0.5,
-        "terminal and muxr pro open each column: {terminal:?} vs {pro:?}"
-    );
-    assert!(pro.x > terminal.x + 100.0, "side by side: {pro:?}");
-    assert!(
-        (behaviour.x - terminal.x).abs() < 20.0 && (about.x - terminal.x).abs() < 20.0,
-        "behaviour and about stay in the left column: {behaviour:?} {about:?}"
-    );
-    assert!(
-        terminal.y < behaviour.y && behaviour.y < about.y,
-        "{terminal:?} {behaviour:?} {about:?}"
-    );
+    let values = node_values(&h.root);
+    assert!(values.iter().any(|v| v == "font family"), "{values:?}");
+    assert!(!values.iter().any(|v| v == "version"), "{values:?}");
 }
-
 fn value_after(values: &[String], needle: &str) -> String {
     let at = values
         .iter()
@@ -830,132 +1072,169 @@ fn value_after(values: &[String], needle: &str) -> String {
 }
 
 #[test]
-fn the_identity_card_prints_the_live_servers_facts() {
-    let _g = serial();
-    let _ambient = setup();
-    let h = Harness::connected();
-
-    let values = node_values(&h.root);
-    assert!(
-        values.iter().any(|v| v == "mock.example"),
-        "an unsaved server is named by its host: {values:?}"
-    );
-    assert!(
-        values.iter().any(|v| v == "mock.example:7777"),
-        "the endpoint is the connected one: {values:?}"
-    );
-    assert!(
-        node_labels(&h.root).iter().any(|l| l == CONNECTED_META),
-        "the connected chip renders: {:?}",
-        node_labels(&h.root)
-    );
-    assert_eq!(value_after(&values, "TLS"), "insecure (plaintext)");
-    assert_eq!(value_after(&values, "LATENCY"), MOCK_LATENCY_VALUE);
-    assert_eq!(
-        value_after(&values, "ZELLIJ"),
-        "0.44.3",
-        "the version prints without the product name"
-    );
-    assert!(
-        !values.iter().any(|v| v == "HERDR"),
-        "a single-backend server gets one version cell: {values:?}"
-    );
-}
-
-fn shown_text(h: &Harness) -> Vec<String> {
-    let mut shown = node_values(&h.root);
-    shown.extend(node_labels(&h.root));
-    shown
-}
-
-#[test]
-fn the_identity_card_prints_the_daemon_version_and_no_update_chip_when_current() {
+fn the_connection_rows_print_the_live_servers_facts() {
     let _g = serial();
     let _ambient = setup();
     muxr::connection::set_mock_latest_version_for_tests(None);
     let h = Harness::connected();
 
     let values = node_values(&h.root);
+    let status = format!("connected \u{b7} {MOCK_LATENCY_VALUE}");
+    assert!(values.contains(&status), "{values:?}");
+    assert_eq!(value_after(&values, "Address"), "mock.example:7777");
+    assert_eq!(value_after(&values, "Certificate"), "insecure (plaintext)");
     assert_eq!(
-        value_after(&values, "MUXRD"),
+        value_after(&values, "muxrd"),
         muxr::connection::MOCK_MUXRD_VERSION
     );
-    let shown = shown_text(&h);
+    assert_eq!(value_after(&values, "Multiplexers"), "zellij");
     assert!(
-        !shown.iter().any(|text| text.contains("available")),
-        "a current server announces nothing: {shown:?}"
+        !values.iter().any(|v| v.contains("available")),
+        "a current server announces nothing: {values:?}"
     );
 }
 
-#[test]
-fn the_identity_card_names_the_newer_release_the_server_reports() {
-    struct ResetLatest;
-    impl Drop for ResetLatest {
-        fn drop(&mut self) {
-            muxr::connection::set_mock_latest_version_for_tests(None);
-        }
-    }
+struct ResetLatest;
 
+impl Drop for ResetLatest {
+    fn drop(&mut self) {
+        muxr::connection::set_mock_latest_version_for_tests(None);
+    }
+}
+
+fn outdated() -> ResetLatest {
+    muxr::connection::set_mock_latest_version_for_tests(Some("9.9.9"));
+    ResetLatest
+}
+
+fn update_value() -> String {
+    format!(
+        "{} \u{b7} 9.9.9 available",
+        muxr::connection::MOCK_MUXRD_VERSION
+    )
+}
+
+#[test]
+fn the_daemon_row_names_the_newer_release_the_server_reports() {
     let _g = serial();
     let _ambient = setup();
-    let _reset = ResetLatest;
-    muxr::connection::set_mock_latest_version_for_tests(Some("9.9.9"));
+    let _reset = outdated();
     let h = Harness::connected();
 
     let values = node_values(&h.root);
-    assert_eq!(
-        value_after(&values, "MUXRD"),
+    assert_eq!(value_after(&values, "muxrd"), update_value());
+}
+
+#[test]
+fn a_current_server_has_no_update_sheet_to_open() {
+    let _g = serial();
+    let _ambient = setup();
+    muxr::connection::set_mock_latest_version_for_tests(None);
+    let mut h = Harness::connected();
+
+    h.tap_value("muxrd");
+    h.settle();
+    assert_eq!(h.depth(), 1, "the row is inert");
+}
+
+fn record_links() -> Arc<Mutex<Vec<String>>> {
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&opened);
+    set_link_opener_for_tests(move |url| sink.lock().expect("unpoisoned").push(url.to_string()));
+    opened
+}
+
+#[test]
+fn the_update_row_opens_a_sheet_on_a_phone() {
+    let _g = serial();
+    let _ambient = setup();
+    let _reset = outdated();
+    let opened = record_links();
+    let body = format!(
+        "mock.example runs {}. Updating happens on the server, not from this device.",
         muxr::connection::MOCK_MUXRD_VERSION
     );
-    let shown = shown_text(&h);
+
+    let mut h = connected_with_metrics(Some(support::metrics_at(400.0, 800.0)));
+    h.frame();
+    h.tap_value("muxrd");
+    h.settle();
+    assert_eq!(h.depth(), 2, "the sheet is its own page");
+    let values = node_values(&h.root);
     assert!(
-        shown.iter().any(|text| text == "9.9.9 available"),
-        "the update chip renders: {shown:?}"
+        values.iter().any(|v| v == "muxrd 9.9.9 is available"),
+        "{values:?}"
+    );
+    assert!(values.contains(&body), "{values:?}");
+
+    opened.lock().expect("unpoisoned").clear();
+    h.tap_label(HOW_TO_UPDATE_LABEL);
+    h.settle();
+    assert_eq!(
+        *opened.lock().expect("unpoisoned"),
+        [DOCS_URL.to_string()],
+        "the documentation link"
+    );
+
+    h.tap_label(CLOSE_LABEL);
+    h.flush();
+    assert_eq!(h.depth(), 1, "closed");
+}
+
+#[test]
+fn the_multiplexers_row_pushes_its_sub_page() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+
+    h.tap_value("Multiplexers");
+    h.settle();
+
+    let pushed = h
+        .nav
+        .route_stack()
+        .current_route()
+        .cloned()
+        .expect("a route is pushed");
+    assert_eq!(pushed.path, "/settings");
+    assert_eq!(
+        pushed.query.get("section").map(String::as_str),
+        Some("multiplexers")
     );
 }
 
 #[test]
-fn a_disconnected_identity_card_says_not_connected_on_the_daemon_row() {
+fn the_multiplexers_page_lists_each_backend_with_its_version_and_session_count() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::mount_page(Page::ServerSection("multiplexers"), || {});
+    expect_connection_controller().connect(mock_target(TrustMode::NoVerification));
+    h.pump_until_values("the session count", |values| {
+        values.iter().any(|v| v == "2 sessions")
+    });
+
+    let values = node_values(&h.root);
+    assert!(values.iter().any(|v| v == "MULTIPLEXERS"), "{values:?}");
+    assert_eq!(value_after(&values, "zellij"), "2 sessions");
+    assert!(values.iter().any(|v| v == "0.44.3"), "{values:?}");
+    for absent in ["herdr", "tmux", "rex", "Address", "auth tokens"] {
+        assert!(!values.iter().any(|v| v == absent), "{absent}: {values:?}");
+    }
+}
+
+#[test]
+fn disconnected_rows_say_not_connected() {
     let _g = serial();
     let _ambient = setup();
     let h = Harness::mount();
 
     let values = node_values(&h.root);
-    assert_eq!(value_after(&values, "MUXRD"), "not connected");
-    let shown = shown_text(&h);
+    for row in ["Address", "Certificate", "muxrd", "Multiplexers"] {
+        assert_eq!(value_after(&values, row), "not connected", "{row}");
+    }
     assert!(
-        !shown.iter().any(|text| text.contains("available")),
-        "{shown:?}"
-    );
-}
-
-#[test]
-fn the_identity_card_prefers_the_saved_label_over_the_host() {
-    let _g = serial();
-    let _ambient = setup();
-    let (h, _recording) = server_page_on_cred(true);
-
-    let values = node_values(&h.root);
-    assert!(values.iter().any(|v| v == CRED_LABEL), "{values:?}");
-    assert!(values.iter().any(|v| v == CRED_ENDPOINT), "{values:?}");
-    assert_eq!(value_after(&values, "TLS"), "public CA");
-}
-
-#[test]
-fn a_disconnected_identity_card_says_not_connected_in_every_cell() {
-    let _g = serial();
-    let _ambient = setup();
-    let h = Harness::mount();
-
-    let values = node_values(&h.root);
-    assert!(
-        values.iter().filter(|v| *v == "not connected").count() >= 4,
-        "the name and each stat say so: {values:?}"
-    );
-    assert_eq!(value_after(&values, "LATENCY"), "not connected");
-    assert!(
-        !node_labels(&h.root).iter().any(|l| l == CONNECTED_META),
-        "no connected chip with nothing connected"
+        values.iter().filter(|v| *v == "not connected").count() >= 5,
+        "the status line and each row say so: {values:?}"
     );
     for absent in [FORGET_SERVER_LABEL, SAVED_CREDENTIAL_LABEL] {
         assert!(
@@ -972,14 +1251,14 @@ fn a_disconnected_identity_card_says_not_connected_in_every_cell() {
 }
 
 #[test]
-fn the_tls_stat_warns_only_for_the_posture_that_skips_validation() {
+fn the_certificate_row_names_each_posture() {
     let _g = serial();
     let _ambient = setup();
 
     let insecure = Harness::connected_with(TrustMode::NoVerification);
     let values = node_values(&insecure.root);
     assert_eq!(
-        value_after(&values, "TLS"),
+        value_after(&values, "Certificate"),
         "insecure (plaintext)",
         "the unverified posture is named by its consequence: {values:?}"
     );
@@ -987,7 +1266,11 @@ fn the_tls_stat_warns_only_for_the_posture_that_skips_validation() {
 
     let validated = Harness::connected_with(TrustMode::System);
     let values = node_values(&validated.root);
-    assert_eq!(value_after(&values, "TLS"), "public CA", "{values:?}");
+    assert_eq!(
+        value_after(&values, "Certificate"),
+        "public CA",
+        "{values:?}"
+    );
     assert!(
         !values.iter().any(|v| v == "insecure (plaintext)"),
         "…and never as the insecure one: {values:?}"
@@ -995,19 +1278,19 @@ fn the_tls_stat_warns_only_for_the_posture_that_skips_validation() {
 }
 
 #[test]
-fn the_identity_stats_are_informational() {
+fn the_address_and_certificate_rows_are_informational() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
     app_toasts().clear();
 
-    for stat in ["TLS", "LATENCY"] {
-        h.tap_value(stat);
+    for row in ["Address", "Certificate"] {
+        h.tap_value(row);
         h.frame();
         let pending = app_toasts().pending_untracked();
         assert!(
             pending.is_empty(),
-            "{stat:?} is inert, no toast: {pending:?}"
+            "{row:?} is inert, no toast: {pending:?}"
         );
         assert_eq!(h.depth(), 1, "…and it pushed nothing");
     }
@@ -1081,7 +1364,14 @@ fn server_page_on_cred(has_credential: bool) -> (Harness, Arc<RecordingRevoke>) 
     });
     expect_connection_controller().connect(connected_to_cred());
     harness.await_tokens();
-    await_label(&mut harness, CRED_LABEL);
+    await_label(
+        &mut harness,
+        if has_credential {
+            SAVED_CREDENTIAL_LABEL
+        } else {
+            FORGET_SERVER_LABEL
+        },
+    );
     let recording = recording.borrow_mut().take().expect("the seed ran");
     (harness, recording)
 }
@@ -1207,23 +1497,6 @@ fn the_forget_row_shows_only_while_the_connected_server_has_a_saved_profile() {
         expect_connection_controller().connected.get_untracked(),
         "the connection outlives its forgotten profile"
     );
-}
-
-#[test]
-fn the_tablet_this_server_card_carries_the_forget_row_only_for_a_saved_server() {
-    let _g = serial();
-    let _ambient = setup();
-    let full = || Some(support::metrics_at(1024.0, 720.0));
-    let mut unsaved = connected_with_metrics(full());
-    unsaved.frame();
-    let values = node_values(&unsaved.root);
-    assert!(values.iter().any(|v| v == "THIS SERVER"), "{values:?}");
-    assert!(!shows_forget(&unsaved), "{values:?}");
-    drop(unsaved);
-
-    let mut saved = support::mount_with_metrics(full(), Harness::connected_saved);
-    saved.frame();
-    assert!(shows_forget(&saved), "{:?}", node_values(&saved.root));
 }
 
 #[test]
@@ -1718,6 +1991,42 @@ fn the_bars_plus_mints_a_token_then_reveals_and_reloads() {
 }
 
 #[test]
+fn a_mint_that_lands_before_the_create_sheet_has_left_still_reveals_its_secret() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::tokens();
+    app_toasts().clear();
+
+    let form = open_create_dialog(&mut h);
+    h.tap(center(form.content_child()));
+    h.type_text("laptop");
+    h.frame();
+    h.press(NamedKey::Enter);
+
+    // Every frame until the flush is at time zero, so an exit animation cannot finish here.
+    let secret = format!("{MOCK_MINTED_SECRET_PREFIX}laptop");
+    h.pump_until_values("the secret", |values| values.contains(&secret));
+    assert_eq!(
+        h.depth(),
+        2,
+        "the create sheet is gone by the time the reveal is up"
+    );
+    h.flush();
+
+    assert_eq!(h.depth(), 2, "only the reveal is over the page");
+    let values = node_values(&h.root);
+    assert!(values.contains(&secret), "{values:?}");
+
+    dismiss_secret_reveal(&mut h);
+    filter_tokens(&mut h, "laptop");
+    assert_eq!(
+        filter_value(&h).as_deref(),
+        Some("laptop"),
+        "no stranded page swallows the page's input"
+    );
+}
+
+#[test]
 fn a_mint_that_lands_after_a_server_switch_reveals_no_secret() {
     let _g = serial();
     let _ambient = setup();
@@ -1907,7 +2216,7 @@ fn new_token_dialog_actions_clear_the_keyboard_on_a_short_display() {
 fn a_dead_space_down_blurs_the_focused_name_field_without_closing_the_dialog() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::tokens();
+    let mut h = tablet_tokens();
 
     let dialog = open_create_dialog(&mut h);
     assert_eq!(h.depth(), 2, "the dialog is pushed as its own page");
@@ -1933,6 +2242,82 @@ fn a_dead_space_down_blurs_the_focused_name_field_without_closing_the_dialog() {
         h.root.ime_state().is_some(),
         "a second tap on the field re-engages it"
     );
+}
+
+/// The tokens page mounted by itself in a tablet window.
+fn tablet_tokens() -> Harness {
+    support::mount_with_metrics(Some(support::metrics_at(1024.0, 720.0)), Harness::tokens)
+}
+
+#[test]
+fn the_new_token_form_is_a_sheet_on_a_phone_and_a_dialog_on_a_tablet() {
+    let _g = serial();
+    let _ambient = setup();
+    for tablet in [false, true] {
+        let mut h = if tablet {
+            tablet_tokens()
+        } else {
+            Harness::tokens()
+        };
+        let form = open_create_dialog(&mut h);
+        assert_eq!(h.depth(), 2);
+        let width = form.panel().1.width;
+        assert_eq!(
+            (width - h.surface.width).abs() < EPSILON,
+            !tablet,
+            "tablet={tablet}: a sheet spans the window, a dialog does not: {width}"
+        );
+        let values = node_values(&h.root);
+        for line in ["New token", "NAME", "read-only", READ_ONLY_SUB_LINE] {
+            assert!(values.iter().any(|v| v == line), "{line:?}: {values:?}");
+        }
+        h.tap_label("Cancel");
+        h.flush();
+        assert_eq!(h.depth(), 1, "tablet={tablet}: Cancel closes the form");
+        assert!(
+            !node_values(&h.root)
+                .iter()
+                .any(|v| v.contains(MOCK_MINTED_SECRET_PREFIX))
+        );
+    }
+}
+
+#[test]
+fn the_revealed_secret_copies_from_its_button() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::tokens();
+    app_toasts().clear();
+    let copied = record_copies();
+
+    mint_token(&mut h, "laptop", true);
+    await_secret_reveal(&mut h, "laptop");
+    h.tap_label("Copy secret");
+    set_copy_name_sink_for_tests(None);
+
+    assert_eq!(
+        copied.borrow().as_slice(),
+        [format!("{MOCK_MINTED_SECRET_PREFIX}laptop")]
+    );
+    assert!(
+        app_toasts()
+            .pending_untracked()
+            .iter()
+            .any(|toast| toast == "Copied to clipboard")
+    );
+    dismiss_secret_reveal(&mut h);
+}
+
+#[test]
+fn an_empty_token_list_says_so() {
+    let _g = serial();
+    let _ambient = setup();
+    let shared: SharedAuthTokensRepository = ScriptedTokens::named("none", 0);
+    let mut h = Harness::mount_page(Page::Tokens, move || provide_context(shared));
+    expect_connection_controller().connect(mock_target(TrustMode::NoVerification));
+    h.pump_until_values("the empty list", |values| {
+        values.iter().any(|v| v == "no tokens")
+    });
 }
 
 fn record_copies() -> Rc<std::cell::RefCell<Vec<String>>> {
@@ -2036,20 +2421,20 @@ fn each_segment_narrows_by_scope_and_combines_with_the_filter() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::tokens();
-    assert_eq!(segment_labels(&h), ["all 2", "read-write 1", "read-only 1"]);
-    assert_eq!(selected_segment(&h).as_deref(), Some("all 2"));
+    assert_eq!(segment_labels(&h), ["All 2", "Read-write 1", "Read-only 1"]);
+    assert_eq!(selected_segment(&h).as_deref(), Some("All 2"));
     assert!(
         !node_values(&h.root).iter().any(|v| v.contains(" of ")),
         "no count with nothing narrowed"
     );
 
-    select_segment(&mut h, "read-only");
+    select_segment(&mut h, "Read-only");
     let values = node_values(&h.root);
     assert!(values.iter().any(|v| v == SEEDED_TOKENS[1]), "{values:?}");
     assert!(!values.iter().any(|v| v == SEEDED_TOKENS[0]), "{values:?}");
     assert!(values.iter().any(|v| v == "1 of 2 tokens"), "{values:?}");
 
-    select_segment(&mut h, "read-write");
+    select_segment(&mut h, "Read-write");
     let values = node_values(&h.root);
     assert!(values.iter().any(|v| v == SEEDED_TOKENS[0]), "{values:?}");
     assert!(!values.iter().any(|v| v == SEEDED_TOKENS[1]), "{values:?}");
@@ -2062,11 +2447,11 @@ fn each_segment_narrows_by_scope_and_combines_with_the_filter() {
     );
     assert_eq!(
         segment_labels(&h),
-        ["all 2", "read-write 1", "read-only 1"],
+        ["All 2", "Read-write 1", "Read-only 1"],
         "the counts stay the server's"
     );
 
-    select_segment(&mut h, "all");
+    select_segment(&mut h, "All");
     let values = node_values(&h.root);
     assert!(values.iter().any(|v| v == SEEDED_TOKENS[1]), "{values:?}");
 }
@@ -2137,25 +2522,25 @@ fn the_token_this_device_signed_in_with_is_pinned_first_and_marked() {
     let _g = serial();
     let _ambient = setup();
     let mut h = tokens_on_cred(Some(SEEDED_TOKENS[1]));
-    let mine = format!("{THIS_DEVICE_PREFIX}created 2026-07-10");
-    h.pump_until_values("the pinned row", |values| values.contains(&mine));
+    h.pump_until_shown("the pinned row", |h| tag_count(h) == 1);
 
     assert!(
         h.center_of(SEEDED_TOKENS[1]).y < h.center_of(SEEDED_TOKENS[0]).y,
         "pinned above the server's first token"
     );
+    let tag = bounds_by_label(&h.root, THIS_DEVICE_TAG);
+    let pinned = h.center_of(SEEDED_TOKENS[1]);
+    assert!(
+        tag.y0 < pinned.y && pinned.y < tag.y1,
+        "the tag sits on the pinned row's name line: {tag:?} vs {pinned:?}"
+    );
     let values = node_values(&h.root);
     assert!(
-        values.iter().any(|v| v == "created 2026-07-02"),
-        "the other row keeps a plain meta line: {values:?}"
+        values.iter().any(|v| v == "created 2026-07-02")
+            && values.iter().any(|v| v == "created 2026-07-10"),
+        "both rows keep a plain meta line: {values:?}"
     );
-    assert_eq!(
-        values
-            .iter()
-            .filter(|v| v.starts_with(THIS_DEVICE_PREFIX))
-            .count(),
-        1
-    );
+    assert_eq!(tag_count(&h), 1);
 }
 
 #[test]
@@ -2167,16 +2552,20 @@ fn an_unknown_or_unmatched_credential_name_pins_and_marks_nothing() {
         for _ in 0..3 {
             h.pump_once();
         }
-        let values = node_values(&h.root);
-        assert!(
-            !values.iter().any(|v| v.starts_with(THIS_DEVICE_PREFIX)),
-            "{name:?}: {values:?}"
-        );
+        assert_eq!(tag_count(&h), 0, "{name:?}: {:?}", node_labels(&h.root));
         assert!(
             h.center_of(SEEDED_TOKENS[0]).y < h.center_of(SEEDED_TOKENS[1]).y,
             "{name:?}: the server's order"
         );
     }
+}
+
+/// The `this device` tags on screen.
+fn tag_count(h: &Harness) -> usize {
+    node_labels(&h.root)
+        .iter()
+        .filter(|label| *label == THIS_DEVICE_TAG)
+        .count()
 }
 
 /// A token store with a fixed list, recording its revokes.
@@ -2301,7 +2690,7 @@ fn a_server_switch_reloads_the_list_clears_the_filter_and_revokes_on_the_new_ser
         values.iter().any(|v| v == "beta-00") && values.iter().any(|v| v == "beta-01")
     });
     assert_eq!(filter_value(&h).as_deref(), Some(""), "the filter cleared");
-    assert_eq!(segment_labels(&h), ["all 2", "read-write 2", "read-only 0"]);
+    assert_eq!(segment_labels(&h), ["All 2", "Read-write 2", "Read-only 0"]);
 
     let _clock = AnimationClock::pinned();
     let dialog = open_revoke(&mut h, "beta-01");
@@ -2328,7 +2717,7 @@ fn forty_tokens_scroll_beneath_a_filter_that_stays_in_reach() {
     settle_phone(&mut h);
     assert_eq!(
         segment_labels(&h),
-        ["all 40", "read-write 27", "read-only 13"]
+        ["All 40", "Read-write 27", "Read-only 13"]
     );
     let field = node_center_by_role(&h.root, Role::TextInput).expect("the filter field");
     let last = h.center_of("fleet-39");
@@ -2429,7 +2818,7 @@ fn await_label(h: &mut Harness, label: &str) {
 fn with_saved_credential(has_credential: bool) -> (Harness, Arc<RecordingRevoke>) {
     let recording = Rc::new(std::cell::RefCell::new(None));
     let slot = Rc::clone(&recording);
-    let mut harness = Harness::app_seeded(move || {
+    let mut harness = Harness::section_seeded("servers", move || {
         *slot.borrow_mut() = Some(provide_recording_revoke());
         expect_saved_servers()
             .save(credential_row(has_credential))
@@ -2511,7 +2900,7 @@ fn the_servers_group_rows_print_label_meta_and_the_right_chip() {
 fn with_no_connection_no_row_is_marked_connected() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app_seeded(|| {
+    let mut h = Harness::section_seeded("servers", || {
         expect_saved_servers()
             .save(mock_row_without_credential())
             .expect("the mock store never fails");
@@ -2532,7 +2921,7 @@ fn with_no_connection_no_row_is_marked_connected() {
 fn an_empty_store_says_no_saved_servers_above_add_server() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app_seeded(|| {
+    let mut h = Harness::section_seeded("servers", || {
         for server in expect_saved_servers()
             .list()
             .expect("the mock store never fails")
@@ -2808,8 +3197,8 @@ fn with_vault_credential(page: Page, unlocked: bool, pro: bool) -> Harness {
     });
     expect_connection_controller().connect(mock_target(TrustMode::NoVerification));
     match page {
-        Page::Server | Page::Tokens => harness.await_tokens(),
-        Page::App => await_label(&mut harness, CRED_LABEL),
+        Page::Server | Page::ServerSection(_) | Page::Tokens => harness.await_tokens(),
+        Page::App | Page::AppSection(_) => await_label(&mut harness, CRED_LABEL),
         Page::Theme | Page::ThemeCredits => {}
     }
     if pro {
@@ -2838,7 +3227,7 @@ fn tap_switch(h: &mut Harness) {
 fn switching_from_the_sheet_with_the_keyring_unlocked_needs_no_prompt_and_closes_it() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = with_vault_credential(Page::App, true, true);
+    let mut h = with_vault_credential(Page::AppSection("servers"), true, true);
     let credentials = mock_credentials().expect("the mock service is published");
     assert_eq!(connected_endpoint().as_deref(), Some("mock.example:7777"));
     assert_eq!(
@@ -2869,7 +3258,7 @@ fn switching_from_the_sheet_with_the_keyring_unlocked_needs_no_prompt_and_closes
 fn the_list_rereads_the_store_after_a_switch() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = with_vault_credential(Page::App, true, true);
+    let mut h = with_vault_credential(Page::AppSection("servers"), true, true);
     open_server_sheet(&mut h, CRED_LABEL);
     let mut late = mock_row_without_credential();
     late.host = "late.example".to_string();
@@ -2889,7 +3278,7 @@ fn the_list_rereads_the_store_after_a_switch() {
 fn the_list_rereads_the_store_after_add_server() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = with_vault_credential(Page::App, true, true);
+    let mut h = with_vault_credential(Page::AppSection("servers"), true, true);
 
     h.tap_value(ADD_SERVER_ROW);
     h.settle();
@@ -2927,7 +3316,7 @@ const RETIRED_UNVERIFIED_TITLE: &str = "Connect without verification?";
 fn a_saved_unverified_row_switches_unlocked_with_no_confirm_and_no_prompt() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = with_vault_credential(Page::App, true, true);
+    let mut h = with_vault_credential(Page::AppSection("servers"), true, true);
     make_credential_row_unverified();
     let credentials = mock_credentials().expect("the mock service is published");
     open_server_sheet(&mut h, CRED_LABEL);
@@ -2948,7 +3337,7 @@ fn a_saved_unverified_row_switches_unlocked_with_no_confirm_and_no_prompt() {
 fn a_saved_unverified_row_switches_locked_with_exactly_one_prompt_and_no_confirm() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = with_vault_credential(Page::App, false, true);
+    let mut h = with_vault_credential(Page::AppSection("servers"), false, true);
     make_credential_row_unverified();
     let credentials = mock_credentials().expect("the mock service is published");
     open_server_sheet(&mut h, CRED_LABEL);
@@ -2994,7 +3383,7 @@ fn saved_endpoints() -> Vec<String> {
 fn switching_away_from_a_credentialless_server_via_the_sheet_forgets_it() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = with_vault_credential(Page::App, true, true);
+    let mut h = with_vault_credential(Page::AppSection("servers"), true, true);
     expect_saved_servers()
         .save(mock_row_without_credential())
         .expect("the mock store never fails");
@@ -3034,7 +3423,7 @@ fn lock_and_disconnect_from_a_credentialless_server_keeps_its_row() {
 fn switching_from_the_sheet_with_the_keyring_locked_prompts_once_then_switches() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = with_vault_credential(Page::App, false, true);
+    let mut h = with_vault_credential(Page::AppSection("servers"), false, true);
     let credentials = mock_credentials().expect("the mock service is published");
     open_server_sheet(&mut h, CRED_LABEL);
 
@@ -3059,7 +3448,7 @@ fn switching_from_the_sheet_with_the_keyring_locked_prompts_once_then_switches()
 fn a_blocked_switch_from_the_sheet_raises_the_paywall_and_dials_nothing() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = with_vault_credential(Page::App, true, false);
+    let mut h = with_vault_credential(Page::AppSection("servers"), true, false);
     let credentials = mock_credentials().expect("the mock service is published");
     open_server_sheet(&mut h, CRED_LABEL);
 
@@ -3112,7 +3501,7 @@ fn lock_and_disconnect_locks_the_keyring_and_returns_to_connect() {
 fn forgetting_with_the_keyring_unlocked_evicts_its_entry() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = with_vault_credential(Page::App, true, false);
+    let mut h = with_vault_credential(Page::AppSection("servers"), true, false);
     let credentials = mock_credentials().expect("the mock service is published");
     let keyring = expect_keyring();
     open_server_sheet(&mut h, CRED_LABEL);
@@ -3139,7 +3528,7 @@ fn forgetting_with_the_keyring_unlocked_evicts_its_entry() {
 fn deleting_a_credential_with_the_keyring_unlocked_rewrites_the_vault_once() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = with_vault_credential(Page::App, true, false);
+    let mut h = with_vault_credential(Page::AppSection("servers"), true, false);
     let credentials = mock_credentials().expect("the mock service is published");
     let keyring = expect_keyring();
     open_server_sheet(&mut h, CRED_LABEL);
@@ -3173,7 +3562,7 @@ fn deleting_a_credential_with_the_keyring_unlocked_rewrites_the_vault_once() {
 fn forgetting_while_unlocked_drops_the_handles_token_even_when_the_vault_rewrite_is_refused() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = with_vault_credential(Page::App, true, false);
+    let mut h = with_vault_credential(Page::AppSection("servers"), true, false);
     let credentials = mock_credentials().expect("the mock service is published");
     credentials.set_gate(CredentialStatus::Canceled);
     let keyring = expect_keyring();
@@ -3201,7 +3590,7 @@ fn forgetting_while_unlocked_drops_the_handles_token_even_when_the_vault_rewrite
 fn switching_to_a_row_without_a_credential_opens_the_add_page_and_never_spends_a_keyring_token() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app_seeded(|| {
+    let mut h = Harness::section_seeded("servers", || {
         expect_saved_servers()
             .save(credential_row(false))
             .expect("the mock store never fails");
@@ -3239,7 +3628,7 @@ fn switching_to_a_row_without_a_credential_opens_the_add_page_and_never_spends_a
 fn a_row_that_lost_its_credential_behind_the_screens_back_is_never_dialed_with_a_keyring_token() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = with_vault_credential(Page::App, true, true);
+    let mut h = with_vault_credential(Page::AppSection("servers"), true, true);
     open_server_sheet(&mut h, CRED_LABEL);
     expect_saved_servers()
         .save(credential_row(false))
@@ -3263,12 +3652,13 @@ fn a_row_that_lost_its_credential_behind_the_screens_back_is_never_dialed_with_a
 fn the_add_server_row_closes_the_group_and_pushes_the_add_page() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = with_vault_credential(Page::App, true, true);
+    let mut h = with_vault_credential(Page::AppSection("servers"), true, true);
     assert_eq!(h.depth(), 1);
     let values = node_values(&h.root);
     let at = |needle: &str| values.iter().position(|v| v == needle);
     assert!(
-        at(CRED_LABEL) < at(ADD_SERVER_ROW) && at(ADD_SERVER_ROW) < at("ABOUT"),
+        at(CRED_LABEL) < at(ADD_SERVER_ROW)
+            && values.last().map(String::as_str) == Some(ADD_SERVER_ROW),
         "{values:?}"
     );
 
@@ -3283,11 +3673,13 @@ fn the_add_server_row_closes_the_group_and_pushes_the_add_page() {
     );
 }
 
+const PRO_UPSELL: &str = "Every theme, more servers and the server monitor. One-time purchase.";
+
 #[test]
 fn the_pro_group_prints_free_and_its_plan_row_opens_the_paywall() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app();
+    let mut h = Harness::section("pro");
 
     let values = node_values(&h.root);
     assert!(values.iter().any(|v| v == "Free"), "{values:?}");
@@ -3299,6 +3691,19 @@ fn the_pro_group_prints_free_and_its_plan_row_opens_the_paywall() {
     assert!(
         !labels.iter().any(|l| l == "Restore purchases"),
         "…both of them: {labels:?}"
+    );
+
+    assert!(values.iter().any(|v| v == PRO_UPSELL), "{values:?}");
+    assert!(
+        position_of(&values, PLAN_LABEL) < position_of(&values, PRO_UPSELL)
+            && position_of(&values, PRO_UPSELL) < position_of(&values, RESTORE_LABEL),
+        "plan, then the upsell, then restore: {values:?}"
+    );
+    assert!(
+        values
+            .iter()
+            .any(|v| v == "for a purchase made on another device"),
+        "{values:?}"
     );
 
     h.tap_value(PLAN_LABEL);
@@ -3319,13 +3724,19 @@ fn the_pro_group_prints_free_and_its_plan_row_opens_the_paywall() {
     h.flush();
 
     assert_eq!(h.depth(), 1, "Not now dismisses the sheet");
+
+    h.tap_label("Upgrade");
+    h.settle();
+
+    assert_eq!(h.depth(), 2, "the section's button opens the same paywall");
+    assert!(node_center_by_label(&h.root, NOT_NOW_LABEL).is_some());
 }
 
 #[test]
 fn a_pro_entitlement_prints_pro_and_the_plan_row_leads_nowhere() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app();
+    let mut h = Harness::section("pro");
     let mock = mock_entitlement().expect("tests/support opted this process into the mock");
     mock.set_entitlement(Entitlement::Pro);
 
@@ -3339,7 +3750,10 @@ fn a_pro_entitlement_prints_pro_and_the_plan_row_leads_nowhere() {
     h.settle();
 
     assert_eq!(h.depth(), 1, "an entitled plan row opens nothing");
+    let values = node_values(&h.root);
+    assert!(!values.iter().any(|v| v == PRO_UPSELL), "{values:?}");
     let labels = node_labels(&h.root);
+    assert!(!labels.iter().any(|l| l == "Upgrade"), "{labels:?}");
     assert!(
         !labels.iter().any(|l| l == "Upgrade to Pro"),
         "an entitled install offers nothing to buy: {labels:?}"
@@ -3354,7 +3768,7 @@ fn a_pro_entitlement_prints_pro_and_the_plan_row_leads_nowhere() {
 fn restoring_from_the_paywall_flips_the_plan_row_and_closes_the_sheet() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app();
+    let mut h = Harness::section("pro");
     let mock = mock_entitlement().expect("tests/support opted this process into the mock");
     mock.set_entitlement(Entitlement::Pro);
 
@@ -3379,7 +3793,7 @@ fn restoring_from_the_paywall_flips_the_plan_row_and_closes_the_sheet() {
 fn mounting_app_settings_refreshes_the_pro_entitlement_beside_the_apps_own_launch_refresh() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app();
+    let mut h = Harness::section("pro");
     let mock = mock_entitlement().expect("tests/support opted this process into the mock");
 
     pump_until(
@@ -3395,78 +3809,6 @@ fn mounting_app_settings_refreshes_the_pro_entitlement_beside_the_apps_own_launc
     );
 }
 
-const PICKERS: [(&str, usize, usize, &str); 3] = [
-    ("font size", 15, 2, "24px"),
-    ("cursor style", 3, 0, "bar"),
-    ("layout refresh", 4, 1, "every 10s"),
-];
-
-#[test]
-fn every_picker_opens_with_its_own_options_and_the_stored_one_checked() {
-    let _g = serial();
-    let _ambient = setup();
-
-    for (row, options, selected, _) in PICKERS {
-        let mut h = Harness::app();
-        let sheet = open_picker(&mut h, row);
-
-        assert_eq!(
-            sheet.runs,
-            options + 1,
-            "{row}: one run per option plus the title"
-        );
-        assert_eq!(
-            sheet.vectors().len(),
-            1,
-            "{row}: exactly one row carries the check vector"
-        );
-
-        let (origin, size) = sheet.selected_pick_row();
-        let (panel_origin, panel_size) = sheet.panel();
-        assert!(
-            (origin.x - panel_origin.x).abs() < EPSILON,
-            "{row}: the fill starts at the panel's own edge: {origin:?} vs {panel_origin:?}"
-        );
-        assert!(
-            (size.width - panel_size.width).abs() < EPSILON,
-            "{row}: …and spans its whole width"
-        );
-        let viewport = h.viewport_around(origin.x + size.width / 2.0, origin.y + size.height / 2.0);
-        assert!(
-            viewport.x0 <= origin.x + EPSILON
-                && origin.x + size.width <= viewport.x1 + EPSILON
-                && viewport.y0 <= origin.y + EPSILON
-                && origin.y + size.height <= viewport.y1 + EPSILON,
-            "{row}: the fill {origin:?} {size:?} escapes the scroll viewport {viewport:?}"
-        );
-        let first_row_top = origin.y - selected as f64 * size.height;
-        assert!(
-            first_row_top > panel_origin.y,
-            "{row}: the first row sits inside the panel: {first_row_top} vs {panel_origin:?}"
-        );
-
-        h.tap(SCRIM_POINT);
-        h.flush();
-        assert_eq!(h.depth(), 1, "{row}: dismissed");
-    }
-}
-
-#[test]
-fn picking_an_option_persists_it_and_updates_the_row() {
-    let _g = serial();
-    let _ambient = setup();
-
-    for (row, options, selected, expected) in PICKERS {
-        let mut h = Harness::app();
-        let sheet = open_picker(&mut h, row);
-
-        pick(&mut h, &sheet, selected, options - 1);
-
-        h.pump_until_values(expected, |values| values.iter().any(|v| v == expected));
-        assert_eq!(h.depth(), 1, "{row}: the sheet closed behind the choice");
-    }
-}
-
 #[test]
 fn a_second_tap_on_a_picker_row_closes_the_sheet_once_and_keeps_the_route() {
     // The picker's close is immediate, but a pop only lands at the next rebuild.
@@ -3475,107 +3817,21 @@ fn a_second_tap_on_a_picker_row_closes_the_sheet_once_and_keeps_the_route() {
     let mut h = Harness::app();
     let floor = h.push_route_floor();
 
-    let before = h.frame();
-    h.tap_value("cursor style");
-    let after = h.settle();
-    let sheet = Chrome::diff(&before, &after);
+    h.tap_value("font family");
+    h.settle();
     assert_eq!(h.depth(), floor + 1, "the picker is up over the route");
 
     // Twice, with no frame in between.
-    let row = pick_row(&sheet, 0, 2);
+    let row = node_centers_by_value(&h.root, "JetBrains Mono")
+        .into_iter()
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("the sheet's own row");
     h.tap(row);
     h.tap(row);
     h.flush();
 
     assert_eq!(h.depth(), floor, "one pop, and the route is still under it");
-    h.pump_until_values("bar", |values| values.iter().any(|v| v == "bar"));
 }
-
-#[test]
-fn a_picked_value_is_still_checked_when_the_sheet_is_reopened() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::app();
-
-    let first = open_picker(&mut h, "cursor style");
-    let (before_origin, row_height) = first.selected_pick_row();
-    pick(&mut h, &first, 0, 2);
-    h.pump_until_values("bar", |values| values.iter().any(|v| v == "bar"));
-
-    let second = open_picker(&mut h, "cursor style");
-    let (after_origin, _) = second.selected_pick_row();
-    let moved = after_origin.y - before_origin.y;
-    assert!(
-        (moved - 2.0 * row_height.height).abs() < EPSILON,
-        "the check moved two rows down: {moved} vs {}",
-        2.0 * row_height.height
-    );
-}
-
-#[test]
-fn picking_font_size_20px_through_the_picker_persists_and_reads_back() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::app();
-
-    let sheet = open_picker(&mut h, "font size");
-    pick(&mut h, &sheet, 2, 10);
-
-    h.pump_until_values("20px", |values| values.iter().any(|v| v == "20px"));
-    assert_eq!(h.depth(), 1, "the sheet closed behind the choice");
-}
-
-fn picks_the_largest_font_size_at(width: f64, height: f64) {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = app_with_metrics(Some(support::metrics_at(width, height)));
-    h.frame();
-    let last = format!(
-        "{}px",
-        AppearancePrefs::FONT_SIZES_PX[AppearancePrefs::FONT_SIZES_PX.len() - 1]
-    );
-
-    h.tap_value("font size");
-    h.settle();
-    let first = h.center_of(&format!("{}px", AppearancePrefs::FONT_SIZES_PX[0]));
-    let band_span = h.center_of(&last).y - first.y;
-    assert!(
-        band_span > height - 220.0,
-        "the list overflows its band, so it must scroll: {band_span}"
-    );
-    for _ in 0..40 {
-        h.root.event(
-            &mut h.state,
-            &InputEvent::Scroll {
-                position: first,
-                delta: ScrollDelta::Lines(0.0, 3.0),
-            },
-        );
-        h.settle();
-    }
-    let reached = h.center_of(&last);
-    assert!(
-        reached.y - first.y < band_span - 100.0,
-        "wheeling moved the list: {reached:?} vs {band_span}"
-    );
-    h.tap(reached);
-    h.flush();
-    h.pump_until_values(&last, |values| {
-        values.iter().filter(|v| **v == last).count() == 1
-    });
-    assert_eq!(h.depth(), 1, "the sheet closed behind the choice");
-}
-
-#[test]
-fn the_font_size_picker_scrolls_to_24px_on_a_phone_in_landscape() {
-    picks_the_largest_font_size_at(844.0, 390.0);
-}
-
-#[test]
-fn the_font_size_picker_scrolls_to_24px_on_the_smallest_tablet() {
-    picks_the_largest_font_size_at(1024.0, 720.0);
-}
-
 /// The bytes every fixture download serves: a real, parseable TTF.
 const FIXTURE_FONT: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Light.ttf");
 
@@ -3920,6 +4176,93 @@ fn the_catalog_lists_downloadable_fonts_and_a_download_installs_and_flips_the_ro
     );
 }
 
+/// Opens the sheet on the fixture catalog and presses the first row's `download`.
+fn press_download(corrupt: bool) -> (Harness, Arc<Mutex<Vec<String>>>) {
+    let fetched = use_fixture_catalog_serving(corrupt);
+    let mut h = Harness::app();
+    open_font_picker(&mut h);
+    await_catalog(&mut h, CatalogStatus::Ready);
+    h.pump_until_shown("the download buttons", |h| {
+        node_labels(&h.root).iter().any(|l| l == "download")
+    });
+    h.tap_label("download");
+    (h, fetched)
+}
+
+fn face_fetches(fetched: &Mutex<Vec<String>>) -> usize {
+    fetched
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .filter(|url| url.ends_with("FixtureA-Regular.ttf"))
+        .count()
+}
+
+#[test]
+fn a_rows_download_button_installs_its_face_once_and_keeps_the_sheet() {
+    let _g = serial();
+    let _ambient = setup();
+    let _cache = fresh_font_cache("btn-ok");
+    let (mut h, fetched) = press_download(false);
+
+    h.pump_until_shown("the font to install", |_| {
+        muxr::fonts::store::registered_family_for(FIXTURE_A_FAMILY).is_some()
+    });
+
+    assert_eq!(h.depth(), 2, "a download selects nothing");
+    assert_eq!(face_fetches(&fetched), 1, "one press, one download");
+}
+
+#[test]
+fn a_rows_failed_download_offers_a_retry_button() {
+    let _g = serial();
+    let _ambient = setup();
+    let _cache = fresh_font_cache("btn-bad");
+    let (mut h, fetched) = press_download(true);
+
+    h.pump_until_shown("the retry button", |h| {
+        node_labels(&h.root).iter().any(|l| l == "retry")
+    });
+    assert_eq!(face_fetches(&fetched), 1, "one press, one download");
+
+    h.tap_label("retry");
+    h.pump_until_shown("the second attempt", |_| face_fetches(&fetched) == 2);
+    assert_eq!(h.depth(), 2);
+}
+
+#[test]
+fn a_tablet_theme_page_lays_three_cards_to_a_line_and_links_the_credits() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h =
+        support::mount_with_metrics(Some(support::metrics_at(1024.0, 720.0)), Harness::theme);
+    let card = |h: &Harness, name: &str| {
+        h.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(name))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("no card {name:?}: {:?}", theme_listing(h)))
+    };
+    let names: Vec<&str> = all_themes()
+        .iter()
+        .filter(|info| info.family == "Catppuccin" && info.mode == ThemeMode::Dark)
+        .map(|info| info.name)
+        .collect();
+    assert_eq!(names.len(), 3);
+    let cards: Vec<Rect> = names.iter().map(|name| card(&h, name)).collect();
+    assert!(
+        cards.iter().all(|c| (c.y0 - cards[0].y0).abs() < EPSILON),
+        "{cards:?}"
+    );
+    assert!(cards[0].x1 < cards[1].x0 && cards[1].x1 < cards[2].x0);
+
+    tap_theme(&mut h, "Gruvbox Dark");
+    await_installed(&mut h, "gruvbox-dark");
+    assert!(is_current(&h, "Gruvbox Dark"));
+}
+
 #[test]
 fn a_download_whose_bytes_do_not_verify_fails_the_row_and_caches_nothing() {
     let _g = serial();
@@ -4232,7 +4575,7 @@ fn font_sheet_runs(installed: usize, available: usize, note: bool) -> usize {
 fn the_bell_row_toggles_its_preference() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app();
+    let mut h = Harness::section("behaviour");
 
     assert_eq!(
         h.bell_state(),
@@ -4260,7 +4603,7 @@ fn the_bell_row_toggles_its_preference() {
 fn the_bell_switch_is_a_real_switch_role_whose_own_tap_flips_it() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app();
+    let mut h = Harness::section("behaviour");
 
     assert_eq!(
         h.bell_state(),
@@ -4280,7 +4623,7 @@ fn the_bell_switch_is_a_real_switch_role_whose_own_tap_flips_it() {
 fn the_touch_feedback_row_starts_on_and_its_choice_survives_a_reload() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app();
+    let mut h = Harness::section("behaviour");
     feedback::use_recording_feedback_for_tests();
 
     assert_eq!(h.touch_state(), Some(Toggled::True));
@@ -4397,7 +4740,7 @@ fn disconnect_confirms_first_then_deauthenticates_and_lands_on_connect() {
     h.frame();
     assert!(
         node_values(&h.root).iter().any(|v| v == "not connected"),
-        "the identity card cleared: {:?}",
+        "the connection rows cleared: {:?}",
         node_values(&h.root)
     );
     match app_nav().resolve("/sessions") {
@@ -4448,128 +4791,15 @@ fn narrow_metrics_leave_the_groups_column_unclamped_like_no_metrics_at_all() {
     assert!((disconnect.x0 - ROW_PAD_X).abs() < 0.5, "{:?}", disconnect);
 }
 
-fn value_center(h: &Harness, value: &str) -> Point {
-    h.center_of(value)
-}
-
 fn connected_with_metrics(metrics: Option<WindowMetrics>) -> Harness {
     support::mount_with_metrics(metrics, Harness::connected)
-}
-
-#[test]
-fn a_full_band_tablet_packs_the_cards_into_two_columns() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = support::mount_with_metrics(
-        Some(support::metrics_at(1024.0, 720.0)),
-        Harness::connected_saved,
-    );
-    h.frame();
-
-    let values = node_values(&h.root);
-    for group in ["ACCESS", "THIS SERVER", TABLET_TOKENS_TITLE] {
-        assert!(values.iter().any(|v| v == group), "{group:?}: {values:?}");
-    }
-    assert!(
-        !values.iter().any(|v| v == "auth tokens"),
-        "the tokens card replaces the tokens row: {values:?}"
-    );
-    let identity = value_center(&h, "TLS");
-    let access = value_center(&h, "ACCESS");
-    let this_server = value_center(&h, "THIS SERVER");
-    let tokens = value_center(&h, TABLET_TOKENS_TITLE);
-    assert!(
-        identity.y < access.y && access.y < this_server.y,
-        "the left column runs identity, access, this server: {identity:?} {access:?} {this_server:?}"
-    );
-    assert!(
-        (identity.x - access.x).abs() < 120.0 && (access.x - this_server.x).abs() < 20.0,
-        "…in one column: {identity:?} {access:?} {this_server:?}"
-    );
-    assert!(tokens.x > access.x + 100.0, "side by side: {tokens:?}");
-    assert!(tokens.y < access.y, "the tokens card tops its column");
-    for left in [APP_SETTINGS_ROW, FORGET_SERVER_LABEL] {
-        let at = value_center(&h, left);
-        assert!(at.x < tokens.x - 100.0, "{left:?} sits left: {at:?}");
-    }
-    let lock = node_center_by_label(&h.root, LOCK_AND_DISCONNECT)
-        .expect("the this-server card holds the button");
-    assert!(
-        lock.x < tokens.x - 100.0 && lock.y > this_server.y,
-        "…under its title, in the left column: {lock:?}"
-    );
-    for name in SEEDED_TOKENS {
-        assert!(
-            value_center(&h, name).x > tokens.x - 100.0,
-            "the token list is in the right card: {values:?}"
-        );
-    }
-}
-
-#[test]
-fn the_full_band_tokens_card_carries_the_filter_segments_rows_and_new_token() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = connected_with_metrics(Some(support::metrics_at(1024.0, 720.0)));
-    h.frame();
-
-    let roles = node_roles(&h.root);
-    assert!(roles.contains(&Role::TextInput), "the filter: {roles:?}");
-    assert!(roles.contains(&Role::TabList), "the segments: {roles:?}");
-    assert_eq!(segment_labels(&h), ["all 2", "read-write 1", "read-only 1"]);
-    for name in SEEDED_TOKENS {
-        assert_eq!(actions_buttons(&h, name), 1, "{name:?} has its row");
-    }
-
-    filter_tokens(&mut h, "token");
-    let values = node_values(&h.root);
-    assert!(
-        !values.iter().any(|v| v == SEEDED_TOKENS[0]),
-        "the card filters like the page: {values:?}"
-    );
-    assert!(values.iter().any(|v| v == "1 of 2 tokens"), "{values:?}");
-
-    h.tap_value(NEW_TOKEN_ACTION);
-    h.settle();
-    assert_eq!(h.depth(), 2, "+ new token opens the create dialog");
-    assert!(node_labels(&h.root).iter().any(|l| l == "Save"));
-}
-
-#[test]
-fn a_collapsed_band_tablet_stacks_the_cards() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = connected_with_metrics(Some(support::metrics_at(720.0, 720.0)));
-    h.frame();
-
-    let identity = value_center(&h, "TLS");
-    let access = value_center(&h, "ACCESS");
-    let this_server = value_center(&h, "THIS SERVER");
-    let tokens_row = value_center(&h, "auth tokens");
-    assert!(
-        (access.x - this_server.x).abs() < 20.0,
-        "one column (title centres differ only by text width): {access:?} {this_server:?}"
-    );
-    assert!(
-        identity.y < access.y && access.y < tokens_row.y && tokens_row.y < this_server.y,
-        "stacked in phone order, the tokens row in access: {identity:?} {access:?} {tokens_row:?} \
-         {this_server:?}"
-    );
-    let values = node_values(&h.root);
-    assert_eq!(value_after(&values, "auth tokens"), SEEDED_COUNT_VALUE);
-    assert!(
-        !values
-            .iter()
-            .any(|v| v.starts_with("AUTH TOKENS") || v == SEEDED_TOKENS[0]),
-        "the list is the page's, not a card's: {values:?}"
-    );
 }
 
 #[test]
 fn the_restore_row_restores_once_and_toasts_when_nothing_is_found() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app();
+    let mut h = Harness::section("pro");
     let mock = mock_entitlement().expect("tests/support opted this process into the mock");
     app_toasts().clear();
 
@@ -4592,7 +4822,7 @@ fn the_restore_row_restores_once_and_toasts_when_nothing_is_found() {
 fn the_restore_row_is_absent_on_pro() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app();
+    let mut h = Harness::section("pro");
     let mock = mock_entitlement().expect("tests/support opted this process into the mock");
     mock.set_entitlement(Entitlement::Pro);
     let controller = expect_pro_controller();
@@ -4610,7 +4840,7 @@ fn the_restore_row_is_absent_on_pro() {
 fn a_failed_restore_from_the_row_toasts_the_failure_message_once() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app();
+    let mut h = Harness::section("pro");
     let mock = mock_entitlement().expect("tests/support opted this process into the mock");
     let failure = AppFailure::Network("store unreachable".to_string());
     mock.fail_next_restore(failure.clone());
@@ -4692,7 +4922,7 @@ fn a_second_restore_tap_while_the_first_is_in_flight_leaves_restoring_standing()
     let _ambient = setup();
     let gate = Arc::new(Gate::default());
     let gated = Arc::clone(&gate);
-    let mut h = Harness::app_seeded(move || {
+    let mut h = Harness::section_seeded("pro", move || {
         let store: SharedEntitlementRepository = Arc::new(GatedStore {
             inner: MockEntitlementRepository::free(),
             gate: gated,
@@ -4730,7 +4960,7 @@ fn a_second_restore_tap_while_the_first_is_in_flight_leaves_restoring_standing()
 fn a_purchase_side_busy_never_switches_the_restore_row_to_restoring() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app();
+    let mut h = Harness::section("pro");
     let restoring = |values: &[String]| values.iter().any(|v| v == "restoring\u{2026}");
 
     let pro = expect_pro_controller();
@@ -5240,7 +5470,7 @@ fn theme_listing(h: &Harness) -> Vec<Listed> {
             let label = node.label()?.to_string();
             match node.role() {
                 Role::Heading => Some(Listed::Family(label)),
-                Role::Button => Some(Listed::Theme(label)),
+                Role::Button if label != THEME_CREDITS_LABEL => Some(Listed::Theme(label)),
                 _ => None,
             }
         })
@@ -5374,7 +5604,7 @@ fn the_appearance_group_opens_with_the_theme_row_naming_the_installed_theme() {
     let h = Harness::app();
 
     let values = node_values(&h.root);
-    let group = position_of(&values, "TERMINAL");
+    let group = position_of(&values, "APPEARANCE");
     assert_eq!(
         values.get(group + 1).map(String::as_str),
         Some(THEME_LABEL),
@@ -5386,11 +5616,10 @@ fn the_appearance_group_opens_with_the_theme_row_naming_the_installed_theme() {
         "{values:?}"
     );
     assert!(
-        group + 2 < position_of(&values, "font family"),
-        "{values:?}"
+        position_of(&values, "font family") < group,
+        "terminal comes first: {values:?}"
     );
 }
-
 #[test]
 fn the_theme_row_names_the_effective_theme_once_the_stored_one_is_locked() {
     let _g = serial();
@@ -5472,6 +5701,21 @@ fn the_theme_page_lists_every_theme_once_under_its_own_tab_and_family_with_muxr_
         names.sort();
         assert_eq!(names, expected, "{tab}: every theme of the mode, once");
     }
+}
+
+#[test]
+fn the_theme_page_links_the_theme_credits_under_its_list() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::theme();
+
+    h.tap_label(THEME_CREDITS_LABEL);
+    h.settle();
+
+    assert_eq!(
+        current_path(&h).as_deref(),
+        Some("/settings/app/theme-credits")
+    );
 }
 
 #[test]
@@ -5685,7 +5929,7 @@ fn credits() -> Harness {
 fn the_theme_credits_row_counts_the_community_themes_and_leaves_out_muxrs_own() {
     let _g = serial();
     let _ambient = setup();
-    let h = Harness::app();
+    let h = Harness::section("about");
 
     let community = all_themes()
         .iter()
@@ -5705,7 +5949,7 @@ fn the_theme_credits_row_counts_the_community_themes_and_leaves_out_muxrs_own() 
 fn tapping_the_theme_credits_row_pushes_the_notices_page() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::app();
+    let mut h = Harness::section("about");
 
     h.tap_value("theme credits");
     h.settle();
@@ -5789,8 +6033,10 @@ mod workbench_settings {
     const FULL: Size = Size::new(1_194.0, 834.0);
     const PORTRAIT: Size = Size::new(834.0, 1_194.0);
     const DEADLINE: Duration = Duration::from_secs(5);
-    const APP_SECTIONS: [&str; 5] = [
-        "terminal & appearance",
+    const APP_SECTIONS: [&str; 7] = [
+        "terminal",
+        "appearance",
+        "size and spacing",
         "behaviour",
         "muxr pro",
         "saved servers",
@@ -5836,7 +6082,6 @@ mod workbench_settings {
                 tcx: TextContext::new(),
                 size,
             };
-            support::set_workbench(true);
             wb.settle();
             wb
         }
@@ -6082,7 +6327,7 @@ mod workbench_settings {
             let mut wb = Wb::connected(size);
             wb.push(&server_at("connection"));
             let pane = detail_pane(&wb);
-            let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("TLS"));
+            let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("Certificate"));
             assert_inset(card, pane, "the card");
             assert!(
                 card.y0 - pane.y0 >= PANE_HEADER_GAP,
@@ -6092,70 +6337,35 @@ mod workbench_settings {
     }
 
     #[test]
-    fn a_font_row_aligns_with_its_caption_and_stays_inside_the_pane() {
+    fn the_update_row_opens_a_dialog_on_a_tablet() {
         let _g = serial();
         let _ambient = setup();
-        for size in [FULL, PORTRAIT] {
-            let mut wb = Wb::connected(size);
-            wb.push(&app_at("terminal"));
-            let pane = detail_pane(&wb);
-            let caption = wb.bounds("FONT FAMILY");
-            let row = button_bounds(&wb, "JetBrains Mono");
-            assert_eq!(row.x0, caption.x0, "{size:?}");
-            let list = smallest_around(&wb, Role::ScrollView, row);
-            assert!(
-                list.x0 >= pane.x0 && list.x1 <= pane.x1 && list.x0 < caption.x0,
-                "{size:?}: the font list {list:?} strays from {pane:?}"
-            );
-            assert_inset(row, pane, "the font row");
-            assert!(row.height() == 40.0, "{size:?}: {row:?}");
-        }
-    }
-
-    #[derive(Default)]
-    struct BaselineScene {
-        baselines: Vec<(f64, f64)>,
-    }
-
-    impl frust_core::PaintScene for BaselineScene {
-        fn fill_rect(&mut self, _: Point, _: Size, _: peniko::Color) {}
-        fn fill_rounded_rect(&mut self, _: Point, _: Size, _: f64, _: peniko::Color) {}
-        fn draw_text(&mut self, _: Point, _: &str) {}
-        fn draw_glyph_run(&mut self, run: frust_scene::GlyphRun) {
-            let shift = run.transform.translation();
-            self.baselines.extend(
-                run.glyphs
-                    .iter()
-                    .map(|g| (shift.x + f64::from(g.x), shift.y + f64::from(g.y))),
-            );
-        }
-        fn draw_image(&mut self, _: &peniko::ImageData, _: kurbo::Rect) {}
-        fn fill_path(&mut self, _: Point, _: &kurbo::BezPath, _: &peniko::Brush) {}
-        fn stroke_path(&mut self, _: Point, _: &kurbo::BezPath, _: f64, _: &peniko::Brush) {}
-        fn push_transform(&mut self, _: kurbo::Affine) {}
-    }
-
-    #[test]
-    fn a_font_buttons_label_is_centred_in_its_button() {
-        let _g = serial();
-        let _ambient = setup();
-        let mut wb = Wb::connected(FULL);
-        wb.push(&app_at("terminal"));
-        let button = button_bounds(&wb, "JetBrains Mono");
-        let mut scene = BaselineScene::default();
-        wb.root.paint(&mut scene, support::ms(support::SETTLE_MS));
-        let mid = (button.y0 + button.y1) / 2.0;
-        let inside: Vec<f64> = scene
-            .baselines
-            .iter()
-            .filter(|(x, y)| *x > button.x0 && *x < button.x1 && *y > button.y0 && *y < button.y1)
-            .map(|(_, y)| *y)
-            .collect();
-        assert!(!inside.is_empty(), "no text painted in {button:?}");
-        assert!(
-            inside.iter().all(|y| *y > mid && *y < mid + 10.0),
-            "baselines {inside:?} are off the centre {mid} of {button:?}"
+        let _reset = outdated();
+        let opened = record_links();
+        let body = format!(
+            "mock.example runs {}. Updating happens on the server, not from this device.",
+            muxr::connection::MOCK_MUXRD_VERSION
         );
+        let mut wb = Wb::connected(FULL);
+        wb.push(&server_at("connection"));
+        let depth = wb.state.overlays.depth();
+
+        wb.tap_label("muxrd");
+        assert_eq!(wb.state.overlays.depth(), depth + 1, "{}", wb.digest());
+        assert!(wb.shows("muxrd 9.9.9 is available"), "{}", wb.digest());
+        assert!(wb.shows(&body), "{}", wb.digest());
+
+        opened.lock().expect("unpoisoned").clear();
+        wb.tap_label(HOW_TO_UPDATE_LABEL);
+        assert_eq!(
+            *opened.lock().expect("unpoisoned"),
+            [DOCS_URL.to_string()],
+            "the documentation link"
+        );
+
+        wb.tap_label(CLOSE_LABEL);
+        wb.pump();
+        assert_eq!(wb.state.overlays.depth(), depth, "closed");
     }
 
     #[test]
@@ -6165,7 +6375,7 @@ mod workbench_settings {
         let mut wb = Wb::on_cred(FULL);
         wb.push(&server_at("connection"));
         let pane = detail_pane(&wb);
-        let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("TLS"));
+        let card = smallest_around(&wb, Role::GenericContainer, wb.bounds("Certificate"));
         let label = text_bounds(&wb, "forget server");
         let value = text_bounds(&wb, "remove the profile and its credential");
         assert_inset(label, pane, "the forget row's label");
@@ -6190,7 +6400,7 @@ mod workbench_settings {
             "no list header under the page bar: {}",
             wb.digest()
         );
-        assert_eq!(wb.selected_sections(), ["terminal & appearance"]);
+        assert_eq!(wb.selected_sections(), ["terminal"]);
 
         wb.switch(&app_at("behaviour"));
         assert_eq!(wb.selected_sections(), ["behaviour"]);
@@ -6202,7 +6412,36 @@ mod workbench_settings {
         wb.switch(&server_at("connection"));
         assert_eq!(wb.selected_sections(), ["connection"]);
         wb.switch(THEME_ROUTE);
-        assert_eq!(wb.selected_sections(), ["terminal & appearance"]);
+        assert_eq!(wb.selected_sections(), ["appearance"]);
+    }
+
+    #[test]
+    fn the_multiplexers_detail_opens_beside_the_list_and_goes_back_to_the_connection() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.switch(&server_at("connection"));
+
+        wb.tap_label("Multiplexers");
+        wb.until("the session count", |wb| wb.shows("2 sessions"));
+        assert!(wb.shows("0.44.3"), "{}", wb.digest());
+        assert!(!wb.shows("Address"), "{}", wb.digest());
+        assert_eq!(wb.selected_sections(), ["connection"]);
+        assert_eq!(app_nav().inner_stack_for_tests().len(), 2);
+
+        wb.tap_label("\u{2039} Back");
+        wb.until("the connection rows", |wb| wb.shows("Address"));
+        assert!(!wb.shows("2 sessions"), "{}", wb.digest());
+    }
+
+    #[test]
+    fn the_phone_bar_is_titled_with_the_saved_label() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::on_cred(Size::new(402.0, 874.0));
+        wb.push(SETTINGS_ROUTE);
+        assert!(wb.shows(CRED_LABEL), "{}", wb.digest());
+        assert!(!wb.shows("server settings"), "{}", wb.digest());
     }
 
     #[test]
@@ -6247,35 +6486,41 @@ mod workbench_settings {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
-        let cases: [(String, &[&str]); 8] = [
+        let cases: [(String, &[&str]); 10] = [
             (
                 app_at("terminal"),
                 &[
-                    "FONT FAMILY",
+                    "font family",
                     "JetBrains Mono",
-                    "FONT SIZE",
+                    "font size",
                     "or pinch in a pane",
-                    "CURSOR",
-                    "block",
-                    "underline",
-                    "bar",
-                    "THEME",
-                    "dark",
-                    "light",
-                    "Muxr Dark",
-                    "Muxr Pro",
+                    "12 px",
+                    "cursor style",
+                    "Block",
+                    "Underline",
+                    "Bar",
                 ],
+            ),
+            (
+                app_at("appearance"),
+                &["theme", "Muxr Dark", "brightness", "Dark", "Light"],
+            ),
+            (
+                app_at("spacing"),
+                &["pane spacing", "pane padding", "12 px", "6 px", "htop"],
             ),
             (
                 app_at("behaviour"),
                 &[
-                    "LAYOUT REFRESH",
+                    "layout refresh",
+                    "how often the session list is polled",
                     "1s",
                     "3s",
                     "5s",
                     "10s",
                     "bell notifications",
                     "Touch feedback",
+                    SHOW_ALL_PANES_LABEL,
                 ],
             ),
             (app_at("pro"), &["plan", "Free", "Restore purchases"]),
@@ -6291,11 +6536,12 @@ mod workbench_settings {
                 server_at("connection"),
                 &[
                     "mock.example:7777",
-                    "TLS",
+                    "connected \u{b7} 36ms",
+                    "Address",
+                    "Certificate",
                     "public CA",
-                    "LATENCY",
-                    "36ms",
-                    "MUXRD",
+                    "muxrd",
+                    "Multiplexers",
                 ],
             ),
             (
@@ -6354,7 +6600,7 @@ mod workbench_settings {
                 .expect("the mock store never fails");
             wb.switch(&app_at("behaviour"));
             wb.switch(&app_at("terminal"));
-            wb.until("the stored size", |wb| wb.shows(&format!("{edge}px")));
+            wb.until("the stored size", |wb| wb.shows(&format!("{edge} px")));
             let at = if tap_minus { minus(&wb) } else { plus(&wb) };
             wb.tap_at(at);
             wb.pump();
@@ -6367,12 +6613,12 @@ mod workbench_settings {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
-        wb.switch(&app_at("terminal"));
-        assert!(wb.shows("PANE SPACING"), "{}", wb.digest());
+        wb.switch(&app_at("spacing"));
+        assert!(wb.shows("pane spacing"), "{}", wb.digest());
         assert!(wb.shows("space between pane frames; applies to the tablet layout"));
         let gap = || stored().appearance.pane_gap_px;
         assert_eq!(gap(), 12, "the design's spacing until it is changed");
-        a_px_stepper_walks_in_twos_and_holds_at_zero(&mut wb, 1, &gap, |prefs| AppearancePrefs {
+        a_px_stepper_walks_in_twos_and_holds_at_zero(&mut wb, 0, &gap, |prefs| AppearancePrefs {
             pane_gap_px: 0,
             ..prefs
         });
@@ -6384,12 +6630,12 @@ mod workbench_settings {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
-        wb.switch(&app_at("terminal"));
-        assert!(wb.shows("PANE PADDING"), "{}", wb.digest());
+        wb.switch(&app_at("spacing"));
+        assert!(wb.shows("pane padding"), "{}", wb.digest());
         assert!(wb.shows("space inside each pane frame; applies to the tablet layout"));
         let padding = || stored().appearance.pane_inset_px;
         assert_eq!(padding(), 6);
-        a_px_stepper_walks_in_twos_and_holds_at_zero(&mut wb, 2, &padding, |prefs| {
+        a_px_stepper_walks_in_twos_and_holds_at_zero(&mut wb, 1, &padding, |prefs| {
             AppearancePrefs {
                 pane_inset_px: 0,
                 ..prefs
@@ -6434,8 +6680,8 @@ mod workbench_settings {
         block_on_theme(async move { repository.save_appearance(zero).await })
             .expect("the mock store never fails");
         wb.switch(&app_at("behaviour"));
-        wb.switch(&app_at("terminal"));
-        wb.until("the stored zero", |wb| wb.shows("0px"));
+        wb.switch(&app_at("spacing"));
+        wb.until("the stored zero", |wb| wb.shows("0 px"));
         let (minus, _) = ends(wb);
         wb.tap_at(minus);
         wb.pump();
@@ -6448,11 +6694,11 @@ mod workbench_settings {
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
         wb.switch(&app_at("terminal"));
-        wb.tap_segment("underline");
+        wb.tap_segment("Underline");
         wb.until("the cursor write", |_| {
             stored().appearance.cursor_style == CursorStyle::Underline
         });
-        wb.tap_segment("bar");
+        wb.tap_segment("Bar");
         wb.until("the cursor write", |_| {
             stored().appearance.cursor_style == CursorStyle::Bar
         });
@@ -6463,7 +6709,7 @@ mod workbench_settings {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(FULL);
-        wb.switch(&app_at("terminal"));
+        wb.switch(THEME_ROUTE);
         assert!(wb.shows(PRO_TAG_LABEL), "{}", wb.digest());
         assert!(wb.shows("Upgrade"));
 
@@ -6474,7 +6720,7 @@ mod workbench_settings {
         wb.tap_label("Not now");
 
         wb.switch(&app_at("behaviour"));
-        wb.switch(&app_at("terminal"));
+        wb.switch(THEME_ROUTE);
         wb.tap_segment("light");
         wb.tap_button("Muxr Light");
         wb.until("the free theme", |_| {
@@ -6491,6 +6737,7 @@ mod workbench_settings {
         let mut wb = Wb::connected(FULL);
         app_toasts().clear();
         wb.switch(&app_at("terminal"));
+        wb.tap_label("font family");
         wb.until("the catalog row", |wb| wb.shows(FIXTURE_A_DISPLAY));
         wb.tap_label(FIXTURE_A_DISPLAY);
         wb.until("the install", |_| {
@@ -6524,7 +6771,7 @@ mod workbench_settings {
         ] {
             assert!(wb.shows(text), "{text}: {}", wb.digest());
         }
-        wb.tap_segment("read-only 1");
+        wb.tap_segment("Read-only 1");
         wb.pump();
         assert!(wb.shows(SEEDED_TOKENS[1]));
         assert!(!wb.shows(SEEDED_TOKENS[0]), "{}", wb.digest());
@@ -6604,7 +6851,7 @@ mod workbench_settings {
         let subtitle = "how often the layout refreshes, and bell alerts";
         assert!(wb.listed("behaviour"), "{}", wb.digest());
         assert!(!wb.shows(subtitle));
-        assert!(!wb.shows("LAYOUT REFRESH"));
+        assert!(!wb.shows("layout refresh"));
 
         wb.tap_label("behaviour");
         wb.until("the detail", |wb| wb.shows(subtitle));
@@ -6678,122 +6925,23 @@ mod workbench_settings {
     }
 
     #[test]
-    fn the_terminal_page_has_two_columns_at_full_and_stacks_in_portrait() {
-        let _g = serial();
-        let _ambient = setup();
-        let mut wb = Wb::connected(FULL);
-        wb.switch(&app_at("terminal"));
-        let size = text_bounds(&wb, "FONT SIZE");
-        let font = text_bounds(&wb, "FONT FAMILY");
-        let theme = text_bounds(&wb, "THEME");
-        let upgrade = button_bounds(&wb, "Upgrade");
-        assert!(size.y0 < font.y0, "{size:?} {font:?}");
-        assert!(upgrade.y1 < theme.y0, "{upgrade:?} {theme:?}");
-        assert!(upgrade.x0 > font.x0 + 300.0, "{font:?} {upgrade:?}");
-        assert!(theme.x0 > font.x0 + 300.0, "{font:?} {theme:?}");
-        assert!(theme.y0 < size.y0 + 180.0, "{size:?} {theme:?}");
-
-        let mut wb = Wb::connected(PORTRAIT);
-        wb.switch(&app_at("terminal"));
-        wb.tap_label("terminal & appearance");
-        wb.until("the detail", |wb| wb.shows("THEME"));
-        let font = text_bounds(&wb, "FONT FAMILY");
-        let theme = text_bounds(&wb, "THEME");
-        assert!(theme.y0 > font.y1, "{font:?} {theme:?}");
-        assert!((theme.x0 - font.x0).abs() < 1.0, "{font:?} {theme:?}");
-    }
-
-    /// The terminal section stacked in one column, as a portrait tablet shows it.
-    fn stacked_terminal_page() -> Wb {
-        let mut wb = Wb::connected(PORTRAIT);
-        wb.switch(&app_at("terminal"));
-        wb.tap_label("terminal & appearance");
-        wb.until("the detail", |wb| wb.shows("THEME"));
-        wb
-    }
-
-    /// The tops of the size stepper, the cursor control, the pane spacing and the pane padding.
-    fn control_tops(wb: &Wb) -> [f64; 4] {
-        let tops = |role: Role| -> Vec<f64> {
-            wb.root
-                .semantics()
-                .nodes
-                .iter()
-                .filter(|(_, node)| node.role() == role)
-                .filter_map(|(_, node)| node.bounds())
-                .map(|b| b.y0)
-                .collect()
-        };
-        let steppers = tops(Role::SpinButton);
-        assert_eq!(steppers.len(), 3, "{}", wb.digest());
-        let cursor = wb
-            .root
-            .semantics()
-            .nodes
-            .iter()
-            .find(|(_, node)| node.role() == Role::Tab && node.label() == Some("block"))
-            .and_then(|(_, node)| node.bounds())
-            .expect("the cursor control")
-            .y0;
-        [steppers[0], cursor, steppers[1], steppers[2]]
-    }
-
-    #[test]
-    fn a_free_account_stacks_the_controls_and_the_pro_card_above_the_font_and_theme_lists() {
-        let _g = serial();
-        let _ambient = setup();
-        let wb = stacked_terminal_page();
-        let [size, cursor, gap, padding] = control_tops(&wb);
-        let upgrade = button_bounds(&wb, "Upgrade");
-        let font = button_bounds(&wb, "JetBrains Mono");
-        let theme = button_bounds(&wb, "Muxr Dark");
-        assert!(
-            size < cursor && cursor < gap && gap < padding,
-            "{size} {cursor} {gap} {padding}"
-        );
-        assert!(padding < upgrade.y0, "{padding} {upgrade:?}");
-        assert!(upgrade.y1 < font.y0, "{upgrade:?} {font:?}");
-        assert!(font.y1 < theme.y0, "{font:?} {theme:?}");
-    }
-
-    #[test]
-    fn a_pro_account_stacks_the_controls_above_the_font_list_with_no_card() {
-        let _g = serial();
-        let _ambient = setup();
-        let mut wb = stacked_terminal_page();
-        set_store_entitlement(Entitlement::Pro);
-        let pro = expect_pro_controller();
-        spawn_local(async move { pro.refresh().await });
-        wb.until("the card to leave", |wb| !wb.listed("Upgrade"));
-        let [size, cursor, gap, padding] = control_tops(&wb);
-        let font = button_bounds(&wb, "JetBrains Mono");
-        let theme = button_bounds(&wb, "Muxr Dark");
-        assert!(
-            size < cursor && cursor < gap && gap < padding,
-            "{size} {cursor} {gap} {padding}"
-        );
-        assert!(padding < font.y0, "{padding} {font:?}");
-        assert!(font.y1 < theme.y0, "{font:?} {theme:?}");
-    }
-
-    #[test]
-    fn the_theme_grid_shows_four_cards_on_a_row_at_full() {
+    fn the_theme_grid_shows_three_cards_on_a_row_at_full() {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(Size::new(1_366.0, 1_024.0));
-        wb.switch(&app_at("terminal"));
+        wb.switch(THEME_ROUTE);
         let names: Vec<&str> = muxr::ui::themes::all()
             .into_iter()
             .filter(|info| info.mode == muxr::ui::themes::ThemeMode::Dark)
             .map(|info| info.name)
-            .take(5)
+            .take(4)
             .collect();
         let cards: Vec<Rect> = names.iter().map(|name| button_bounds(&wb, name)).collect();
-        for card in &cards[..4] {
+        for card in &cards[..3] {
             assert!((card.y0 - cards[0].y0).abs() < 1.0, "{cards:?}");
         }
-        assert!(cards[4].y0 > cards[0].y1, "{cards:?}");
-        assert!(cards[3].x0 > cards[0].x0, "{cards:?}");
+        assert!(cards[3].y0 > cards[0].y1, "{cards:?}");
+        assert!(cards[2].x0 > cards[0].x0, "{cards:?}");
     }
 
     #[test]
@@ -6981,13 +7129,151 @@ mod workbench_settings {
         let _g = serial();
         let _ambient = setup();
         let mut wb = Wb::connected(Size::new(390.0, 3_000.0));
-        wb.push(APP_ROUTE);
-        assert!(
-            wb.shows("layout refresh") || wb.shows("BEHAVIOUR"),
-            "{}",
-            wb.digest()
-        );
+        wb.push(&app_at("behaviour"));
+        assert!(wb.shows("layout refresh"), "{}", wb.digest());
         assert!(!wb.shows(SHOW_ALL_PANES_VALUE), "{}", wb.digest());
         assert!(switch_center(&wb, SHOW_ALL_PANES_LABEL).is_none());
+    }
+
+    #[test]
+    fn the_theme_page_opens_at_the_themes_block() {
+        let _g = serial();
+        let _ambient = setup();
+        for size in [FULL, PORTRAIT] {
+            let mut wb = Wb::connected(size);
+            wb.push(THEME_ROUTE);
+            let pane = detail_pane(&wb);
+            let caption = text_bounds(&wb, "THEME");
+            assert!(
+                caption.y0 - pane.y0 < 40.0,
+                "{size:?}: {caption:?} heads {pane:?}"
+            );
+            assert!(wb.listed("Muxr Dark"), "{}", wb.digest());
+            assert!(wb.listed("Upgrade"), "{}", wb.digest());
+            assert!(!wb.shows("font family"), "{}", wb.digest());
+        }
+    }
+
+    #[test]
+    fn a_pro_account_sees_the_themes_block_with_no_card() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.push(THEME_ROUTE);
+        set_store_entitlement(Entitlement::Pro);
+        let pro = expect_pro_controller();
+        spawn_local(async move { pro.refresh().await });
+        wb.until("the card to leave", |wb| !wb.listed("Upgrade"));
+    }
+
+    #[test]
+    fn the_brightness_shortcut_opens_the_themes_on_that_tab() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.push(THEME_ROUTE);
+        wb.tap_button("Gruvbox Dark");
+        wb.until("the theme", |_| {
+            stored().appearance.theme_id == "gruvbox-dark"
+        });
+        wb.switch(&app_at("appearance"));
+        wb.tap_segment("Light");
+        wb.until("the light themes", |wb| wb.listed("Muxr Light"));
+        let stack = app_nav().inner_stack_for_tests();
+        assert!(
+            stack
+                .last()
+                .is_some_and(|top| top.ends_with("theme?brightness=light")),
+            "{stack:?}"
+        );
+        assert_eq!(stored().appearance.theme_id, "gruvbox-dark");
+    }
+
+    #[test]
+    fn each_section_lists_no_other_sections_rows() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        let rows: [(&str, &[&str]); 4] = [
+            ("terminal", &["font family", "font size", "cursor style"]),
+            ("appearance", &["theme", "brightness"]),
+            ("spacing", &["pane spacing", "pane padding"]),
+            (
+                "behaviour",
+                &["layout refresh", "bell notifications", "Touch feedback"],
+            ),
+        ];
+        for (key, _) in rows {
+            wb.switch(&app_at(key));
+            for (other, theirs) in rows {
+                for row in theirs {
+                    assert_eq!(wb.shows(row), key == other, "{key} {row}: {}", wb.digest());
+                }
+            }
+        }
+    }
+
+    fn press(wb: &mut Wb, key: NamedKey) {
+        wb.root.event(&mut wb.state, &named_key(key));
+        wb.settle();
+        wb.pump();
+    }
+
+    #[test]
+    fn the_arrow_keys_walk_the_section_list() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        wb.push(APP_ROUTE);
+        let depth = app_nav().inner_stack_for_tests().len();
+        let steps = [
+            (NamedKey::ArrowDown, "appearance"),
+            (NamedKey::ArrowDown, "size and spacing"),
+            (NamedKey::ArrowUp, "appearance"),
+            (NamedKey::End, "auth tokens"),
+            (NamedKey::Home, "terminal"),
+            (NamedKey::ArrowUp, "terminal"),
+        ];
+        for (key, wanted) in steps {
+            press(&mut wb, key);
+            wb.until(wanted, |wb| wb.selected_sections() == [wanted]);
+        }
+        assert_eq!(
+            app_nav().inner_stack_for_tests().len(),
+            depth,
+            "a section replaces the one before it"
+        );
+    }
+
+    #[test]
+    fn escape_returns_from_a_one_pane_detail_to_the_list() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(PORTRAIT);
+        wb.push(APP_ROUTE);
+        press(&mut wb, NamedKey::ArrowDown);
+        wb.until("the first detail", |wb| wb.shows("font family"));
+        assert!(!wb.listed("about"), "{}", wb.digest());
+        press(&mut wb, NamedKey::Escape);
+        wb.until("the list", |wb| wb.listed("about"));
+    }
+
+    #[test]
+    fn every_section_key_old_and_new_opens_its_section() {
+        let _g = serial();
+        let _ambient = setup();
+        let mut wb = Wb::connected(FULL);
+        for (key, title) in [
+            ("terminal", "terminal"),
+            ("appearance", "appearance"),
+            ("spacing", "size and spacing"),
+            ("behaviour", "behaviour"),
+            ("pro", "muxr pro"),
+            ("servers", "saved servers"),
+            ("about", "about"),
+        ] {
+            wb.switch(&app_at(key));
+            assert_eq!(wb.selected_sections(), [title], "{key}");
+        }
     }
 }

@@ -4,7 +4,7 @@
 
 use std::any::Any;
 
-use frust::authoring::text::{TextContext, TextStyle};
+use frust::authoring::text::{FontWeight, TextContext, TextStyle};
 use frust::authoring::{Point, View, any};
 use frust::{
     AnyView, Component, Get, NavigatorController, RwSignal, SizedBox, Stack, Theme, navigator,
@@ -16,14 +16,13 @@ use kurbo::{Rect, Size};
 use peniko::Color;
 
 use muxr::connection::expect_connection_controller;
-use muxr::features::connect::domain::entities::SavedServer;
+use muxr::features::connect::di::expect_saved_servers;
+use muxr::features::connect::presentation::controller::set_biometrics_available_for_tests;
 use muxr::features::connect::presentation::pages::{connect_layout, connect_page, splash_assembly};
+use muxr::features::connect::presentation::widgets::badge::SUBTITLE;
 use muxr::features::connect::presentation::widgets::connect_pieces;
-use muxr::features::connect::presentation::widgets::getting_started::GETTING_STARTED_BODY;
+use muxr::features::connect::presentation::widgets::getting_started::GETTING_STARTED_HINT;
 use muxr::features::connect::presentation::widgets::saved::splash_saved_servers;
-use muxr::features::connect::presentation::widgets::tablet::{
-    tablet_splash_layout, tablet_splash_pieces,
-};
 use muxr::routes::install_app_router;
 use muxr::ui::backdrop::page_backdrop;
 use muxr::ui::splash::icon_phase::{IconArt, splash_icon_art};
@@ -41,9 +40,8 @@ const FRAME_NS: u64 = 16_666_667;
 /// One 120Hz frame — the cadence the clock-driven timeline must land identically on.
 const FRAME_NS_120: u64 = 8_333_333;
 const REDUCED_HOLD_MS: f64 = 200.0;
-const HEADING_DELAY_MS: f64 = 260.0;
+const HEADING_DELAY_MS: f64 = 0.0;
 const RESTING_SHADOWS: usize = 0;
-const SEEDED_ROWS: usize = 3;
 const RAIN_FREE_CEILING: usize = 44;
 const BURST_COUNT: usize = 14;
 const FULL_TABLET: Size = Size::new(1024.0, 720.0);
@@ -212,13 +210,6 @@ fn heading_ids() -> Vec<u32> {
     glyph_ids("Connect to server", &theme.type_scale.title_medium)
 }
 
-fn orientation_ids() -> Vec<u32> {
-    const OPENING: &str = "Muxr is the mobile client";
-    assert!(GETTING_STARTED_BODY.starts_with(OPENING));
-    let theme = frust_glyph::baseline();
-    glyph_ids(OPENING, &theme.type_scale.body_small)
-}
-
 fn burst_glyphs(scene: &Recorder) -> usize {
     let theme = frust_glyph::baseline();
     let style = TextStyle::default()
@@ -247,17 +238,15 @@ fn decoded_icon() -> IconArt {
 fn mount_sequence_on(
     clock: &[u64],
     reduce_motion: bool,
-    saved: Option<Vec<SavedServer>>,
 ) -> (Vec<(Recorder, bool)>, RwSignal<bool>) {
     let mut state = MuxrApp.init();
-    let saved = saved.unwrap_or_else(splash_saved_servers);
     let art = decoded_icon();
     let done = RwSignal::new(false);
     let mut logic = move |_: &mut AppState| -> AnyView<AppState> {
         AnyView::new(splash_sequence(
             art.clone(),
             7,
-            connect_pieces(&frust_glyph::baseline(), &saved),
+            connect_pieces(&frust_glyph::baseline()),
             connect_layout,
             done,
         ))
@@ -270,13 +259,12 @@ fn mount_sequence_at(
     cadence_ns: u64,
     reduce_motion: bool,
     frames: usize,
-    saved: Option<Vec<SavedServer>>,
 ) -> (Vec<(Recorder, bool)>, RwSignal<bool>) {
-    mount_sequence_on(&steady_clock(cadence_ns, frames), reduce_motion, saved)
+    mount_sequence_on(&steady_clock(cadence_ns, frames), reduce_motion)
 }
 
 fn mount_sequence(reduce_motion: bool, frames: usize) -> (Vec<(Recorder, bool)>, RwSignal<bool>) {
-    mount_sequence_at(FRAME_NS, reduce_motion, frames, None)
+    mount_sequence_at(FRAME_NS, reduce_motion, frames)
 }
 
 #[test]
@@ -296,19 +284,16 @@ fn the_sequence_walks_icon_then_burst_and_assembly_off_one_clock() {
     );
 
     let burst_beat = &frames[frame_at(dissolve_cue_ms() + 100.0)].0;
+    let subtitle = glyph_ids(SUBTITLE, &frust_glyph::baseline().type_scale.body_small);
     assert_eq!(
         (burst_glyphs(burst_beat), burst_beat.glyph_ids.len()),
-        (BURST_COUNT, BURST_COUNT),
-        "the dissolve must paint {BURST_COUNT} burst particles and no other text: {} of {} \
-         glyphs came from the particle alphabet",
+        (BURST_COUNT, BURST_COUNT + heading.len() + subtitle.len()),
+        "the dissolve must paint {BURST_COUNT} burst particles and no text but the heading \
+         piece, which leads the stagger: {} of {} glyphs came from the particle alphabet",
         burst_glyphs(burst_beat),
         burst_beat.glyph_ids.len()
     );
-    assert_eq!(
-        occurrences(&burst_beat.glyph_ids, &heading),
-        0,
-        "the heading has not reached its stagger yet"
-    );
+    assert_eq!(occurrences(&burst_beat.glyph_ids, &heading), 1);
 
     for (index, (scene, _)) in frames.iter().enumerate() {
         assert!(
@@ -320,17 +305,17 @@ fn the_sequence_walks_icon_then_burst_and_assembly_off_one_clock() {
         );
     }
 
-    let before_heading = &frames[frame_at(assembly_start_ms() + HEADING_DELAY_MS - 60.0)].0;
+    let before_heading = &frames[frame_at(assembly_start_ms() - 60.0)].0;
     assert_eq!(
         occurrences(&before_heading.glyph_ids, &heading),
         0,
-        "the heading waits for its own 260ms stagger"
+        "the heading waits for the assembly's cue"
     );
     let after_heading = &frames[frame_at(assembly_start_ms() + HEADING_DELAY_MS + 60.0)].0;
     assert_eq!(
         occurrences(&after_heading.glyph_ids, &heading),
         1,
-        "and then drops in"
+        "and drops in first"
     );
     assert!(
         after_heading.shadows > 0,
@@ -366,14 +351,8 @@ fn a_tablet_window_assembles_the_tablet_screen_rather_than_the_phone_column() {
     let done = RwSignal::new(false);
     let baseline = frust_glyph::baseline();
     let mut logic = move |_: &mut AppState| -> AnyView<AppState> {
-        let assemble_theme = baseline.clone();
-        AnyView::new(splash_sequence(
-            art.clone(),
-            7,
-            tablet_splash_pieces(&baseline, &saved, true),
-            move |pieces| tablet_splash_layout(&assemble_theme, true, pieces),
-            done,
-        ))
+        let (pieces, layout) = splash_assembly::<AppState>(&baseline, &saved);
+        AnyView::new(splash_sequence(art.clone(), 7, pieces, layout, done))
     };
     let metrics = support::metrics_at(FULL_TABLET.width, FULL_TABLET.height);
     let frames = support::mount_with_metrics(Some(metrics), || {
@@ -385,8 +364,9 @@ fn a_tablet_window_assembles_the_tablet_screen_rather_than_the_phone_column() {
             FULL_TABLET,
         )
     });
-    let orientation = orientation_ids();
-    let heading = heading_ids();
+    let face = frust_glyph::baseline().type_scale.label_small.clone();
+    let orientation = glyph_ids(GETTING_STARTED_HINT, &face);
+    let heading = glyph_ids("Connect to server", &face.with_weight(FontWeight::BOLD));
 
     assert_eq!(
         frames[frame_at(500.0)].0.glyph_runs,
@@ -397,19 +377,19 @@ fn a_tablet_window_assembles_the_tablet_screen_rather_than_the_phone_column() {
     assert_eq!(
         occurrences(&gate.glyph_ids, &orientation),
         0,
-        "the orientation card waits for its own stagger"
+        "the getting-started row waits for its own stagger"
     );
 
     let (last, needs_frame) = frames.last().expect("frames were painted");
     assert_eq!(
         occurrences(&last.glyph_ids, &orientation),
         1,
-        "the finished overlay is the Tablet screen: its panel's orientation card is painted"
+        "the finished overlay is the Tablet screen: its getting-started row is painted"
     );
     assert_eq!(
         occurrences(&last.glyph_ids, &heading),
         1,
-        "…beside the form's heading"
+        "…beside the connect card's title"
     );
     assert_eq!(last.images, 0, "the icon is long gone");
     assert!(
@@ -420,25 +400,20 @@ fn a_tablet_window_assembles_the_tablet_screen_rather_than_the_phone_column() {
 }
 
 #[test]
-fn a_store_with_no_saved_servers_assembles_no_saved_card_at_all() {
+fn the_phone_assembly_paints_no_saved_rows_whatever_the_store_holds() {
     let _g = serial();
     let _ambient = setup();
-
     let end = frame_at(sequence_end_ms() + 200.0);
-    let (empty, _) = mount_sequence_at(FRAME_NS, false, end, Some(Vec::new()));
-    let (last, _) = empty.last().expect("frames were painted");
+    let (frames, _) = mount_sequence_at(FRAME_NS, false, end);
+    assert!(
+        !splash_saved_servers().is_empty(),
+        "the store is seeded, so an assembled row would show"
+    );
+    let (last, _) = frames.last().expect("frames were painted");
     assert_eq!(
         saved_rows_painted(last),
         0,
-        "no saved servers must assemble no saved rows"
-    );
-
-    let (seeded, _) = mount_sequence_at(FRAME_NS, false, end, None);
-    let (last_seeded, _) = seeded.last().expect("frames were painted");
-    assert_eq!(
-        saved_rows_painted(last_seeded),
-        SEEDED_ROWS,
-        "the seeded store's rows still assemble, one per rig"
+        "the saved list belongs to the unlock screen and the server sheet"
     );
 }
 
@@ -471,7 +446,7 @@ fn a_frame_gap_straddling_the_gate_delays_the_unmount_rather_than_cutting_it_sho
         assembly_start_ms(),
         frame_at(sequence_end_ms() + gap_ms + 200.0),
     );
-    let (frames, done) = mount_sequence_on(&clock, false, None);
+    let (frames, done) = mount_sequence_on(&clock, false);
     let at = |frame: usize| clock[frame] as f64 / 1_000_000.0;
     assert!(done.get(), "the janked run still cues its own unmount");
 
@@ -526,7 +501,6 @@ fn observed_beats(cadence_ns: u64) -> Beats {
         cadence_ns,
         false,
         frame_at_cadence(sequence_end_ms() + 200.0, cadence_ns),
-        None,
     );
 
     let dissolve_cue = first_frame(&frames, "the dissolve cue", |(scene, _)| {
@@ -776,7 +750,6 @@ fn the_workbench_splash_assembly_lands_on_the_routes_first_frame() {
     let _g = serial();
     let _ambient = setup();
     let mut state = MuxrApp.init();
-    support::set_workbench(true);
     let saved = splash_saved_servers();
     let theme = frust_glyph::baseline();
 
@@ -833,4 +806,148 @@ fn the_workbench_splash_assembly_lands_on_the_routes_first_frame() {
             );
         }
     }
+}
+
+const HANDOFF_SIZES: [(Size, bool); 4] = [
+    (Size::new(390.0, 844.0), false),
+    (Size::new(720.0, 720.0), true),
+    (Size::new(1194.0, 834.0), true),
+    (Size::new(834.0, 1194.0), true),
+];
+
+fn text_boxes<S: 'static, V: View<S>>(root: &RenderRoot<S, V>) -> Vec<(String, [f64; 4])> {
+    let mut boxes: Vec<(String, [f64; 4])> = root
+        .semantics()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let name = node.label().or_else(|| node.value())?.to_string();
+            let b = node.bounds()?;
+            Some((name, [b.x0, b.y0, b.x1, b.y1]))
+        })
+        .collect();
+    boxes.sort_by(|a, b| a.partial_cmp(b).expect("finite bounds"));
+    boxes
+}
+
+/// The splash's assembled pieces and the route's first frame at `size`.
+fn handoff_boxes(state: &mut AppState, size: Size) -> [Vec<(String, [f64; 4])>; 2] {
+    provide_context(support::metrics_at(size.width, size.height));
+    let theme = frust_glyph::baseline();
+    let saved = splash_saved_servers();
+    let mut splash_logic = |_: &mut ()| {
+        let (pieces, assemble) = splash_assembly::<()>(&theme, &saved);
+        AnyView::new(Stack(vec![assemble(pieces)]))
+    };
+    let mut splash_root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
+    let mut splash_tcx = TextContext::new();
+    support::frame_sized(
+        &mut splash_root,
+        &mut splash_logic,
+        &mut (),
+        &mut splash_tcx,
+        size,
+    );
+
+    let nav: NavigatorController<AppState> = NavigatorController::new();
+    let _router = install_app_router(&nav, &nav, expect_connection_controller());
+    let (page_nav, host_nav) = (nav.clone(), nav.clone());
+    let mut route_logic = move |_: &mut AppState| {
+        AnyView::new(Stack(vec![
+            AnyView::new(connect_page(page_nav.clone())),
+            AnyView::new(navigator(&host_nav, || {
+                AnyView::new(SizedBox::<AppState>(Some(0.0), Some(0.0)))
+            })),
+        ]))
+    };
+    let mut route_root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
+    let mut route_tcx = TextContext::new();
+    support::settle_sized(
+        &mut route_root,
+        &mut route_logic,
+        state,
+        &mut route_tcx,
+        size,
+    );
+    [text_boxes(&splash_root), text_boxes(&route_root)]
+}
+
+fn assert_lands(splash: &[(String, [f64; 4])], route: &[(String, [f64; 4])], name: &str) {
+    let at = |boxes: &[(String, [f64; 4])]| {
+        boxes
+            .iter()
+            .find(|(found, _)| found == name)
+            .map(|(_, b)| *b)
+            .unwrap_or_else(|| panic!("{name:?} is painted: {boxes:?}"))
+    };
+    let (a, b) = (at(splash), at(route));
+    assert!(
+        a.iter()
+            .zip(&b)
+            .all(|(x, y)| (x - y).abs() < support::EPSILON),
+        "{name:?} is where the route paints it: {a:?} vs {b:?}"
+    );
+}
+
+#[test]
+fn the_splash_lands_on_the_unlock_screen_when_the_route_paints_it() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut state = MuxrApp.init();
+    set_biometrics_available_for_tests(Some(true));
+    let store = expect_saved_servers();
+    let mut row = store.list().expect("mock store")[0].clone();
+    row.has_credential = true;
+    store.save(row).expect("mock store");
+
+    for (size, _) in HANDOFF_SIZES {
+        let [splash, route] = handoff_boxes(&mut state, size);
+        let button = splash
+            .iter()
+            .map(|(name, _)| name.clone())
+            .find(|name| name.starts_with("Unlock "))
+            .expect("the unlock button assembles");
+        for name in [
+            "Welcome back",
+            button.as_str(),
+            "Add a server",
+            "Reset saved credentials",
+        ] {
+            assert_lands(&splash, &route, name);
+        }
+        assert!(
+            !splash.iter().any(|(name, _)| name == "SERVER URL"),
+            "{size:?}: no form under the splash"
+        );
+    }
+    set_biometrics_available_for_tests(Some(false));
+}
+
+#[test]
+fn the_splash_lands_on_the_form_when_there_is_nothing_to_unlock() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut state = MuxrApp.init();
+    set_biometrics_available_for_tests(Some(true));
+
+    for (size, tablet) in HANDOFF_SIZES {
+        let [splash, route] = handoff_boxes(&mut state, size);
+        let connect = if tablet {
+            "Connect \u{2192}"
+        } else {
+            "\u{2192} connect"
+        };
+        for name in [
+            "Connect to server",
+            "Pair by QR code",
+            "or type it in",
+            "SERVER URL",
+            "Certificate: Public domain (CA)",
+            connect,
+        ] {
+            assert_lands(&splash, &route, name);
+        }
+        assert!(!splash.iter().any(|(name, _)| name == "Welcome back"));
+    }
+    set_biometrics_available_for_tests(Some(false));
 }

@@ -75,9 +75,9 @@ impl ScopeFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            ScopeFilter::All => "all",
-            ScopeFilter::ReadWrite => TokenScope::ReadWrite.label(),
-            ScopeFilter::ReadOnly => TokenScope::ReadOnly.label(),
+            ScopeFilter::All => "All",
+            ScopeFilter::ReadWrite => "Read-write",
+            ScopeFilter::ReadOnly => "Read-only",
         }
     }
 
@@ -1583,7 +1583,7 @@ mod tests {
     }
 
     #[test]
-    fn the_workbench_switch_persists_and_answers_what_was_stored() {
+    fn a_workbench_preference_persists_and_answers_what_was_stored() {
         let store = Arc::new(MockPreferencesRepository::seeded());
         let pro = Arc::new(ProController::new(Arc::new(
             MockEntitlementRepository::free(),
@@ -1592,12 +1592,12 @@ mod tests {
             Arc::clone(&store) as _,
             ThemeSelection::install(Preferences::defaults().appearance.theme_id, pro),
         );
-        let on = WorkbenchPrefs {
-            enabled: true,
+        let next = WorkbenchPrefs {
+            show_all_panes: false,
             ..Preferences::defaults().workbench
         };
 
-        assert_eq!(block_on(c.set_workbench_prefs(on)), Some(on));
-        assert_eq!(store.snapshot().workbench, on, "…and the store holds it");
+        assert_eq!(block_on(c.set_workbench_prefs(next)), Some(next));
+        assert_eq!(store.snapshot().workbench, next, "…and the store holds it");
     }
 }

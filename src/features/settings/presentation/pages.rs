@@ -2,27 +2,34 @@
 //! `&mut SettingsState`; a dialog or sheet it pushes is a page on the app's overlay host and sees
 //! `&mut AppState`, so [`Actions`] is a clonable bundle serving both sides.
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::authoring::Rect;
 use frust::{
-    AnyView, Component, EdgeInsets, Either, Get, GetUntracked, NavigatorController, Padding,
-    PopResult, RwSignal, Set, View, WindowMetrics, any, component, spawn_local, use_context,
+    AnyView, Component, CrossAxisAlignment, EdgeInsets, Either, Get, GetUntracked,
+    NavigatorController, Padding, PopResult, RwSignal, Set, View, WindowMetrics, any, column,
+    component, spawn_local, use_context,
 };
 use frust_glyph::show_glyph_menu;
 
-use super::workbench_prefs::workbench_prefs;
 use crate::AppState;
-use crate::connection::{ConnectionController, expect_connection_controller};
+use crate::connection::{ConnectionController, ServerBackend, expect_connection_controller};
 use crate::failure::AppFailure;
 use crate::features::connect::di::{KeyringHandle, expect_keyring};
 use crate::features::connect::domain::entities::SavedServer;
+use crate::features::sessions::di::{
+    SharedSessionsRepository, expect_sessions_repository, session_counts,
+};
 use crate::features::settings::di::expect_auth_tokens_repository;
 use crate::features::settings::domain::entities::TokenScope;
 use crate::responsive::{OnWorkbenchStage, Responsive};
-use crate::routes::{APP_SETTINGS_ROUTE, Nav, PageMark, TOKENS_ROUTE, app_nav};
+use crate::routes::{
+    APP_SETTINGS_ROUTE, Nav, PageMark, SETTINGS_ROUTE, TOKENS_ROUTE, app_nav,
+    settings_section_location,
+};
 use crate::ui::dialogs::confirm_dialog;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::show_sheet;
@@ -35,9 +42,10 @@ use super::controller::{
 };
 use super::scramble::{RevokeAnimations, RevokeScramble, ScramblePose};
 use super::widgets::{self, DISCONNECT_COPY, DISCONNECT_LABEL, RowAction, RowHost, TokenMenu};
-use super::widgets::{Pane, Section};
+use super::widgets::{MULTIPLEXERS_KEY, Pane, Section, UpdateFacts};
 
 const CONNECT_ROUTE: &str = "/";
+const MULTIPLEXERS_TITLE: &str = "multiplexers";
 
 const READ_ONLY_TOKEN_TOAST: &str =
     "Read-only session \u{2014} reconnect with a read-write token to change this";
@@ -70,6 +78,13 @@ pub struct SettingsState {
     tokens_mark: Option<PageMark>,
     /// Revokes begun under an earlier connection, whose rows never show under this one.
     stale_scrambles: Vec<String>,
+    /// Whether this page is the multiplexers sub page.
+    multiplexers: bool,
+    sessions: SharedSessionsRepository,
+    /// Sessions per multiplexer, tagged with the connection they were read over.
+    counts: RwSignal<Option<(u64, HashMap<ServerBackend, usize>)>>,
+    /// The connection epoch the counts were last requested for.
+    counts_epoch: Option<u64>,
 }
 
 /// The token list's filter, kept where a dialog's callback can clear it.
@@ -125,9 +140,12 @@ pub struct Actions {
     pub(super) scrambles: RevokeAnimations,
     /// Set by each build: the workbench stage shows a minted secret in the page, not a sheet.
     pub(super) docked: Rc<Cell<bool>>,
+    /// Set by each build: the window's classes, which a press cannot read.
+    tablet: Rc<Cell<bool>>,
+    full: Rc<Cell<bool>>,
 }
 
-/// One build's view of the token list, shared by the tokens page and the Tablet card.
+/// One build's view of the token list, shared by the tokens page and the two-pane detail.
 pub(super) struct TokenFrame {
     pub(super) view: TokenListView,
     pub(super) loaded: bool,
@@ -150,76 +168,60 @@ impl Component for SettingsScreen {
         let colors = Palette::from_theme(&theme);
 
         let responsive = Responsive::of(use_context::<WindowMetrics>());
-        let stage = OnWorkbenchStage::of(use_context())
-            || (responsive.is_tablet() && workbench_prefs().enabled);
+        let stage = OnWorkbenchStage::of(use_context()) || responsive.is_tablet();
         state.actions.docked.set(stage);
+        state.actions.tablet.set(responsive.is_tablet());
+        state.actions.full.set(responsive.is_full());
+        state.multiplexers = self.section.as_deref() == Some(MULTIPLEXERS_KEY);
         if stage {
             let (section, open) = Section::of_server(self.section.as_deref());
             return Either::Left(state.stage(section, open, responsive, &colors));
         }
         let info = state.actions.connection.server_info.get();
+        if state.multiplexers {
+            let counts = state.read_counts();
+            let rows = widgets::mux_rows(info.as_ref(), counts.as_ref(), &colors);
+            let card = widgets::section_card(Some(MULTIPLEXERS_TITLE), rows, &colors);
+            return Either::Right(widgets::page_tone(
+                widgets::phone_scroller(vec![card], responsive.wide_clamp),
+                &colors,
+            ));
+        }
 
         let saved = state.actions.servers.controller.saved.get();
         let connected = state.actions.servers.connected_endpoint();
         state.reread_servers_on_change(connected.clone());
         state.reread_tokens_on_return();
         let saved_row = connected_row(&saved, connected.as_deref());
-        let label = info.as_ref().map(|info| {
-            saved_row.map_or_else(|| host_of(&info.endpoint), |server| server.label.clone())
-        });
         let has_credential = saved_row.is_some_and(|server| server.has_credential);
         let device_token = saved_row.and_then(|server| server.token_name.clone());
         let tokens = state.token_frame(device_token.as_deref(), theme.motion.reduce_motion);
 
-        let identity = widgets::identity_card(info.as_ref(), label.as_deref(), &colors);
+        let status = Padding(
+            EdgeInsets::symmetric(spacing::XL, spacing::SM),
+            widgets::connection_line(info.as_ref(), &colors),
+        );
+        let facts = widgets::section_card(
+            None,
+            widgets::connection_rows(info.as_ref(), &colors),
+            &colors,
+        );
         let credential = has_credential.then(|| widgets::saved_credential_row(&colors));
         let forget = saved_row.map(|_| widgets::forget_server_row(&colors));
         let tokens_row = widgets::tokens_row(&tokens.view, tokens.loaded, tokens.failed, &colors);
 
-        if responsive.is_tablet() {
-            let full = responsive.is_full();
-            let mut access: Vec<AnyView<SettingsState>> = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
-            if !full {
-                access.push(tokens_row);
-            }
-            access.extend(credential);
-            access.extend(widgets::app_settings_rows(&colors));
-            let mut this_server: Vec<AnyView<SettingsState>> = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
-            this_server.extend(forget);
-            this_server.push(any(widgets::disconnect_button()));
-            let read_only = state.actions.connection.is_read_only.get();
-            return Either::Right(widgets::page_tone(
-                Either::Left(widgets::server_tablet_scroller(
-                    widgets::ServerCards {
-                        identity: any(identity),
-                        access,
-                        this_server,
-                        tokens: full.then(|| widgets::tokens_card(&tokens, read_only, &colors)),
-                    },
-                    full,
-                    &colors,
-                )),
-                &colors,
-            ));
-        }
-
-        let mut body = vec![any(Padding(
-            EdgeInsets::symmetric(spacing::XL, 0.0),
-            identity,
-        ))]; // erasure: keep accumulator into Vec<AnyView>
-        body.push(any(widgets::group_label("access", &colors)));
-        body.push(tokens_row);
-        body.extend(credential);
+        let mut access = vec![tokens_row]; // erasure: keep accumulator into Vec<AnyView>
+        access.extend(credential);
+        let mut body = vec![any(status), facts]; // erasure: keep accumulator into Vec<AnyView>
+        body.push(widgets::section_card(Some("access"), access, &colors));
         if let Some(forget) = forget {
-            body.push(any(widgets::group_label("this server", &colors)));
-            body.push(forget);
+            body.push(widgets::section_card(None, vec![forget], &colors));
         }
         body.push(any(widgets::disconnect_button()));
-        body.push(any(widgets::group_label("app", &colors)));
         body.extend(widgets::app_settings_rows(&colors));
 
         Either::Right(widgets::page_tone(
-            Either::Right(widgets::phone_scroller(body, responsive.wide_clamp)),
+            widgets::phone_scroller(body, responsive.wide_clamp),
             &colors,
         ))
     }
@@ -290,12 +292,37 @@ impl SettingsState {
                 filter: TokenFilter::new(),
                 scrambles: RevokeAnimations::new(),
                 docked: Rc::new(Cell::new(false)),
+                tablet: Rc::new(Cell::new(false)),
+                full: Rc::new(Cell::new(false)),
             },
             servers_seen: None,
             tokens_epoch,
             tokens_mark: None,
             stale_scrambles: Vec::new(),
+            multiplexers: false,
+            sessions: expect_sessions_repository(),
+            counts: RwSignal::new(None),
+            counts_epoch: None,
         }
+    }
+
+    /// Tracked. One read per connection; nothing shows until it lands.
+    fn read_counts(&mut self) -> Option<HashMap<ServerBackend, usize>> {
+        let epoch = self.actions.connection.connection_epoch.get();
+        if self.counts_epoch != Some(epoch) {
+            self.counts_epoch = Some(epoch);
+            let repository = Arc::clone(&self.sessions);
+            let counts = self.counts;
+            spawn_local(async move {
+                if let Ok(read) = session_counts(repository).await {
+                    counts.set(Some((epoch, read)));
+                }
+            });
+        }
+        self.counts
+            .get()
+            .filter(|(read_at, _)| *read_at == epoch)
+            .map(|(_, read)| read)
     }
 
     /// The workbench stage's two-pane arrangement for one server section. Shared by `/settings`
@@ -330,12 +357,24 @@ impl SettingsState {
         } else {
             section
         };
+        let multiplexers = self.multiplexers && section == Section::Connection;
         let detail = match section {
+            Section::Connection if multiplexers => {
+                let counts = self.read_counts();
+                let rows = widgets::mux_rows(info.as_ref(), counts.as_ref(), colors);
+                widgets::scrolled(rows, None)
+            }
             Section::Connection => {
-                let mut rows = vec![any(Padding(
-                    EdgeInsets::symmetric(widgets::ROW_PAD_X, 0.0),
-                    widgets::identity_card(info.as_ref(), label.as_deref(), colors),
-                ))]; // erasure: keep accumulator into Vec<AnyView>
+                let mut rows = vec![
+                    any(Padding(
+                        EdgeInsets::symmetric(widgets::ROW_PAD_X, 0.0),
+                        widgets::connection_line(info.as_ref(), colors),
+                    )),
+                    any(Padding(
+                        EdgeInsets::symmetric(widgets::ROW_PAD_X, 0.0),
+                        widgets::connection_card(info.as_ref(), colors),
+                    )),
+                ]; // erasure: keep accumulator into Vec<AnyView>
                 if has_credential {
                     rows.push(widgets::saved_credential_row(colors));
                 }
@@ -362,7 +401,32 @@ impl SettingsState {
         } else {
             widgets::DETAIL_PAD_X
         };
-        let header = widgets::header_row(section.title(), section.subtitle(), pad_x, colors);
+        let header = if multiplexers {
+            let host = info.as_ref().map(|info| host_of(&info.endpoint));
+            let title = widgets::header_row(
+                MULTIPLEXERS_TITLE,
+                host.as_deref().unwrap_or_default(),
+                pad_x,
+                colors,
+            );
+            // Two panes have no back row of their own, and the list's `connection` entry is
+            // already the selected one.
+            if full {
+                let nav = self.actions.app_nav.clone();
+                let back = widgets::back_row(
+                    move || nav.switch_section(&Section::Connection.location()),
+                    colors,
+                );
+                any(column()
+                    .cross_axis(CrossAxisAlignment::Stretch)
+                    .child(back)
+                    .child(title))
+            } else {
+                title
+            }
+        } else {
+            widgets::header_row(section.title(), section.subtitle(), pad_x, colors)
+        };
         let pane = Pane {
             server_label: label.as_deref(),
             selected: section,
@@ -612,6 +676,35 @@ impl Actions {
         }
     }
 
+    /// Nothing to tell without a newer release.
+    pub fn open_update_sheet(&self) {
+        let Some(info) = self.connection.server_info.get_untracked() else {
+            return;
+        };
+        let Some(latest) = info.update_available() else {
+            return;
+        };
+        widgets::show_update_sheet(
+            &self.overlays,
+            self.tablet.get(),
+            UpdateFacts {
+                host: host_of(&info.endpoint),
+                current: info.server_version.clone(),
+                latest: latest.to_string(),
+            },
+        );
+    }
+
+    /// A sub page over the connection; beside the section list it takes the detail's place.
+    pub fn open_multiplexers(&self) {
+        let location = settings_section_location(SETTINGS_ROUTE, MULTIPLEXERS_KEY);
+        if self.docked.get() && self.full.get() {
+            self.app_nav.switch_section(&location);
+        } else {
+            self.app_nav.push(&location);
+        }
+    }
+
     pub fn open_app_settings(&self) {
         self.app_nav.push(APP_SETTINGS_ROUTE);
     }
@@ -654,6 +747,14 @@ impl RowHost for SettingsState {
             | RowAction::ThemeCredits => {}
         }
     }
+}
+
+pub(super) fn open_update_sheet(state: &mut SettingsState) {
+    state.actions.open_update_sheet();
+}
+
+pub(super) fn open_multiplexers(state: &mut SettingsState) {
+    state.actions.open_multiplexers();
 }
 
 pub(super) fn open_create_token_dialog(state: &mut SettingsState) {

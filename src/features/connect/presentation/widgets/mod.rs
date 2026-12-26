@@ -1,8 +1,8 @@
-//! The Connect screen's eight staggered pieces and its chrome. Under `None` for [`Live`]
-//! (the splash) a piece paints the same pixels with no callbacks; splash fields are
-//! `read_only`, never `enabled(false)`, so they keep the focus gate without the dimming.
+//! The Connect form's eight staggered pieces. Under `None` for [`Live`] (the splash) they paint
+//! with no callbacks; splash fields are `read_only`, not `enabled(false)`, so they never dim.
 
 pub mod badge;
+pub mod connecting;
 pub mod credential_dialogs;
 pub mod cta;
 pub mod fields;
@@ -16,23 +16,20 @@ pub mod qr_affordance;
 pub mod qr_sheet;
 pub mod saved;
 pub mod tablet;
+pub mod tablet_form;
 pub mod trust;
-pub mod workbench;
-pub mod workbench_form;
+pub mod unlock;
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use frust::{
     AnyView, Axis, CrossAxisAlignment, FlexView, SizedBox, Theme, View, ViewSeq, any, column,
-    container, inflexible,
+    container,
 };
 
-use self::cta::Prominence;
 use super::controller::ConnectController;
-use crate::features::connect::domain::entities::SavedServer;
 use crate::ui::palette::Palette;
-use crate::ui::spacing;
 
 /// Actions are `Rc<dyn Fn(..)>`: they navigate or raise an overlay, so cannot live on the
 /// `Send + Sync` controller.
@@ -48,6 +45,9 @@ pub struct Live {
     pub on_unlock: Rc<dyn Fn()>,
     pub on_reset_credentials: Rc<dyn Fn()>,
     pub on_scan: Rc<dyn Fn()>,
+    pub on_certificate: Rc<dyn Fn()>,
+    pub on_getting_started: Rc<dyn Fn()>,
+    pub on_app_settings: Rc<dyn Fn()>,
 }
 
 fn v_gap<S: 'static>(gap: f64) -> impl View<S> {
@@ -81,75 +81,24 @@ fn backed<S: 'static, V: View<S>>(child: V, colors: &Palette) -> impl View<S> + 
     container(child).fill(colors.page)
 }
 
-pub fn connect_pieces_with<S: 'static>(
-    theme: &Theme,
-    live: Option<&Live>,
-    saved: &[SavedServer],
-) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
+/// Heading, QR, address, token, remember, certificate, primary button, footer.
+pub fn connect_pieces_with<S: 'static>(theme: &Theme, live: Option<&Live>) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
 {
     let colors = Palette::from_theme(theme);
     vec![
-        any(mark::connect_mark(theme, &colors)),
-        any(badge::server_badge(theme, &colors)),
         badge::heading(theme, &colors),
+        any(qr_affordance::qr_block(theme, &colors, live)),
         any(fields::server_url_field(theme, &colors, live)),
         any(fields::token_field(theme, &colors, live)),
-        any(trust::remember_row(theme, &colors, live)),
-        any(cta::connect_button(
-            theme,
-            &colors,
-            live,
-            Prominence::for_saved(saved),
-        )),
-        any(saved::saved_address(theme, &colors, saved, live)),
+        any(trust::remember_row(&colors, live)),
+        any(trust::certificate_row(&colors, live)),
+        any(cta::connect_button(theme, &colors, live)),
+        any(getting_started::footer(live)),
     ]
 }
 
-pub fn tablet_panel_pieces<S: 'static>(
-    theme: &Theme,
-    live: Option<&Live>,
-    saved: &[SavedServer],
-) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
-{
-    let colors = Palette::from_theme(theme);
-    vec![
-        any(centered_row::<S>(vec![
-            inflexible(mark::connect_mark(theme, &colors)),
-            inflexible(badge::server_badge(theme, &colors)),
-        ])
-        .gap(spacing::LG)),
-        any(getting_started::tablet_headline(theme, &colors)),
-        any(getting_started::getting_started_card(theme, &colors)),
-        any(saved::tablet_saved_list(theme, &colors, saved, live)),
-    ]
-}
-
-pub fn tablet_form_pieces<S: 'static>(
-    theme: &Theme,
-    live: Option<&Live>,
-    prominence: Prominence,
-    folded: Option<&[SavedServer]>,
-    secondary: impl View<S>,
-) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
-{
-    let colors = Palette::from_theme(theme);
-    let mut pieces = vec![
-        badge::heading(theme, &colors),
-        any(fields::server_url_field(theme, &colors, live)),
-        any(fields::token_field(theme, &colors, live)),
-        any(trust::remember_row(theme, &colors, live)),
-        any(cta::connect_actions(
-            theme, &colors, live, prominence, secondary,
-        )),
-    ];
-    if let Some(saved) = folded {
-        pieces.push(any(saved::tablet_saved_list(theme, &colors, saved, live)));
-    }
-    pieces
-}
-
-pub fn connect_pieces<S: 'static>(theme: &Theme, saved: &[SavedServer]) -> Vec<AnyView<S>> {
-    connect_pieces_with(theme, None, saved)
+pub fn connect_pieces<S: 'static>(theme: &Theme) -> Vec<AnyView<S>> {
+    connect_pieces_with(theme, None)
 }
 
 #[cfg(test)]
@@ -162,7 +111,7 @@ mod tests {
     fn there_is_one_piece_per_source_stagger() {
         let theme = frust_glyph::baseline();
         assert_eq!(
-            connect_pieces::<AppState>(&theme, &[]).len(),
+            connect_pieces::<AppState>(&theme).len(),
             spec::PIECE_DELAYS_MS.len(),
             "the piece list and the `data-delay` table are the same eight \
              elements, in the same order"

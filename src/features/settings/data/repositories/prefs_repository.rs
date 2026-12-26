@@ -25,7 +25,6 @@ const KEY_FONT_FAMILY: &str = "pref_font_family";
 const KEY_THEME_ID: &str = "pref_theme_id";
 const KEY_PANE_GAP: &str = "pref_pane_gap";
 const KEY_PANE_INSET: &str = "pref_pane_inset";
-const KEY_WORKBENCH_ENABLED: &str = "pref_workbench_enabled";
 const KEY_WORKBENCH_RAIL_LANDSCAPE: &str = "pref_workbench_rail_landscape";
 const KEY_WORKBENCH_RAIL_PORTRAIT: &str = "pref_workbench_rail_portrait";
 const KEY_WORKBENCH_SHOW_ALL_PANES: &str = "pref_workbench_show_all_panes";
@@ -196,9 +195,6 @@ fn read_workbench(store: &SharedPreferences) -> WorkbenchPrefs {
             .unwrap_or(fallback)
     };
     WorkbenchPrefs {
-        enabled: store
-            .get_bool(KEY_WORKBENCH_ENABLED)
-            .unwrap_or(defaults.enabled),
         rail: RailMemory::new(
             rail_for(KEY_WORKBENCH_RAIL_LANDSCAPE, defaults.rail.landscape),
             rail_for(KEY_WORKBENCH_RAIL_PORTRAIT, defaults.rail.portrait),
@@ -210,9 +206,6 @@ fn read_workbench(store: &SharedPreferences) -> WorkbenchPrefs {
 }
 
 fn write_workbench(store: &SharedPreferences, prefs: WorkbenchPrefs) {
-    if let Err(err) = store.set_bool(KEY_WORKBENCH_ENABLED, prefs.enabled) {
-        log::warn!("preferences: failed to persist workbench switch: {err}");
-    }
     if let Err(err) = store.set_string(
         KEY_WORKBENCH_RAIL_LANDSCAPE,
         rail_to_key(prefs.rail.landscape),
@@ -716,10 +709,23 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_workbench_switch_is_neither_read_nor_removed() {
+        let store = SharedPreferences::in_memory();
+        store
+            .set_bool("pref_workbench_enabled", false)
+            .expect("in-memory write");
+
+        let read = read_workbench(&store);
+        write_workbench(&store, read);
+
+        assert_eq!(read, WorkbenchPrefs::default());
+        assert_eq!(store.get_bool("pref_workbench_enabled"), Some(false));
+    }
+
+    #[test]
     fn workbench_prefs_round_trip_through_the_codec() {
         let store = SharedPreferences::in_memory();
         let prefs = WorkbenchPrefs {
-            enabled: true,
             rail: RailMemory::new(RailState::Hidden, RailState::Shown),
             ..WorkbenchPrefs::default()
         };
@@ -758,7 +764,7 @@ mod tests {
     fn an_unreadable_workbench_value_falls_back_per_field() {
         let store = SharedPreferences::in_memory();
         store
-            .set_string(KEY_WORKBENCH_ENABLED, "yes")
+            .set_string(KEY_WORKBENCH_SHOW_ALL_PANES, "no")
             .expect("in-memory write");
         store
             .set_string(KEY_WORKBENCH_RAIL_LANDSCAPE, "floating")
@@ -768,27 +774,25 @@ mod tests {
             .expect("in-memory write");
 
         let read = read_workbench(&store);
-        assert!(!read.enabled);
         assert_eq!(read.rail.landscape, RailState::Shown);
         assert_eq!(read.rail.portrait, RailState::Shown);
-        assert!(read.show_all_panes, "a store without the field keeps it on");
+        assert!(read.show_all_panes, "an unreadable switch keeps it on");
     }
 
     #[test]
     fn saving_workbench_prefs_persists_through_the_repository() {
         let store = SharedPreferences::in_memory();
         let prefs = WorkbenchPrefs {
-            enabled: true,
             rail: RailMemory::new(RailState::Hidden, RailState::Shown),
-            ..WorkbenchPrefs::default()
+            show_all_panes: false,
         };
         let saved = save_through_the_repository(over(&store).save_workbench_prefs(prefs))
             .expect("saving never fails");
         await_write("the portrait rail", || {
             store.get_string(KEY_WORKBENCH_RAIL_PORTRAIT).as_deref() == Some("expanded")
         });
-        await_write("the switch", || {
-            store.get_bool(KEY_WORKBENCH_ENABLED) == Some(true)
+        await_write("the mirrors switch", || {
+            store.get_bool(KEY_WORKBENCH_SHOW_ALL_PANES) == Some(false)
         });
         await_write("the landscape rail", || {
             store.get_string(KEY_WORKBENCH_RAIL_LANDSCAPE).as_deref() == Some("hidden")
@@ -802,12 +806,10 @@ mod tests {
         let store = SharedPreferences::in_memory();
         let writes = WorkbenchWrites::default();
         let first = WorkbenchPrefs {
-            enabled: true,
             rail: RailMemory::new(RailState::Shown, RailState::Hidden),
             ..WorkbenchPrefs::default()
         };
         let second = WorkbenchPrefs {
-            enabled: true,
             rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
             ..WorkbenchPrefs::default()
         };

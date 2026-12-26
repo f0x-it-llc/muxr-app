@@ -260,7 +260,6 @@ mod tests {
         use crate::features::settings::domain::entities::{RailMemory, RailState};
         let repo = MockPreferencesRepository::seeded();
         let next = WorkbenchPrefs {
-            enabled: true,
             rail: RailMemory::new(RailState::Hidden, RailState::Shown),
             ..WorkbenchPrefs::default()
         };

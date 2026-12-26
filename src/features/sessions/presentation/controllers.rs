@@ -72,11 +72,6 @@ pub enum ConnectionTrouble {
     Recovered,
 }
 
-/// Inert Sessions snapshots built in this process; a suite reads it to prove a closed stage builds none.
-pub fn snapshots_built_for_tests() -> usize {
-    super::widgets::snapshots_built()
-}
-
 /// Whose entries [`SessionsController::recency`] holds.
 #[derive(Default)]
 struct RecencyScope {
@@ -114,7 +109,7 @@ pub struct SessionsController {
     pub loaded: RwSignal<bool>,
     /// Signals when the first `refresh()` has settled, success or failure; releases the loading-rain overlay.
     pub first_load_settled: RwSignal<bool>,
-    /// The Tablet detail's selection, keyed by [`Session::id`]; cleared by a load whose set lacks that id.
+    /// The selected session, keyed by [`Session::id`]; cleared by a load whose set lacks that id.
     pub selected: RwSignal<Option<String>>,
     pub agents: RwSignal<Vec<SessionAgent>>,
     /// The session [`Self::agents`] belongs to, written with it; `None` while the list is empty.
@@ -125,6 +120,8 @@ pub struct SessionsController {
     recency_scope: Mutex<RecencyScope>,
     repository: Arc<dyn SessionsRepository + Send + Sync>,
     glimpse_sink: Option<(LastSeenHandle, Arc<ConnectionController>)>,
+    /// Told when a list lands, which ends its connect's loading step.
+    connection: Option<Arc<ConnectionController>>,
     detail_visible: AtomicBool,
     agents_for: Mutex<Option<String>>,
     /// A surface-chosen target (a dialog): wins over the selection while its session is listed and live,
@@ -175,6 +172,7 @@ impl SessionsController {
             recency_scope: Mutex::new(RecencyScope::default()),
             repository,
             glimpse_sink: use_last_seen().zip(frust::use_context::<Arc<ConnectionController>>()),
+            connection: frust::use_context::<Arc<ConnectionController>>(),
             detail_visible: AtomicBool::new(false),
             agents_for: Mutex::new(None),
             agents_override: Mutex::new(None),
@@ -221,6 +219,7 @@ impl SessionsController {
         let my_generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let source = self.glimpse_source();
         let recency_endpoint = self.recency_endpoint();
+        let epoch = self.connection_epoch();
         let result = self
             .core
             .run(
@@ -252,6 +251,12 @@ impl SessionsController {
                 self.sessions.set(sessions);
                 self.loaded.set(true);
                 self.retarget_agents();
+                // A reply that outlived its connection says nothing about the next one.
+                if let Some(connection) = &self.connection
+                    && self.connection_epoch() == epoch
+                {
+                    connection.mark_loaded();
+                }
                 Ok(())
             }
             Err(failure) => Err(failure),
@@ -263,6 +268,12 @@ impl SessionsController {
             self.load_recency(&endpoint).await;
         }
         Some(outcome)
+    }
+
+    fn connection_epoch(&self) -> Option<u64> {
+        self.connection
+            .as_ref()
+            .and_then(|connection| connection.connection_epoch.try_get_untracked())
     }
 
     fn publish_glimpse(&self, source: Option<ServerInfo>, sessions: &[Session]) {
@@ -1344,6 +1355,37 @@ mod tests {
 
         assert!(c.loaded.get_untracked());
         assert!(c.first_load_settled.get_untracked());
+    }
+
+    #[test]
+    fn a_connects_loading_step_ends_when_the_first_list_arrives() {
+        let connection = Arc::new(ConnectionController::detached());
+        connection.connect(crate::connection::ConnectTarget {
+            host: "rig".to_string(),
+            port: 50051,
+            trust_mode: crate::connection::TrustMode::System,
+            label: "rig".to_string(),
+            offer_credential: false,
+            token: zeroize::Zeroizing::new("token".to_string()),
+            remember: false,
+            fingerprint: None,
+        });
+        let loading = Some(crate::connection::ConnectStep::Loading);
+        assert_eq!(connection.connect_step.get_untracked(), loading);
+
+        let failing = SessionsController {
+            connection: Some(Arc::clone(&connection)),
+            ..SessionsController::new(Arc::new(FailingSessionsRepository))
+        };
+        block_on(failing.refresh_background());
+        assert_eq!(connection.connect_step.get_untracked(), loading, "no list");
+
+        let c = SessionsController {
+            connection: Some(Arc::clone(&connection)),
+            ..controller()
+        };
+        block_on(c.refresh());
+        assert_eq!(connection.connect_step.get_untracked(), None);
     }
 
     #[test]

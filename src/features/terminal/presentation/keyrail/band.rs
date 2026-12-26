@@ -1,5 +1,5 @@
 //! The rail's layout: the key capsule, the nub slot and the smart capsule spread across the band
-//! the tablet bar also stands on, each key's face for its state, and the band's floating rows.
+//! the workbench bar also stands on, each key's face for its state, and the band's floating rows.
 
 use std::rc::Rc;
 

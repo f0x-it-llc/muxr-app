@@ -18,14 +18,15 @@ use frust::{
 use crate::AppState;
 use crate::connection::ConnectionController;
 use crate::features::connect::presentation::pages::{add_server_page, connect_page};
+use crate::features::connect::presentation::widgets::getting_started::DOCS_URL;
 use crate::features::monitor::presentation::pages::monitor_page;
+use crate::features::servers::di::expect_servers_controller;
 use crate::features::sessions::presentation::pages::{BodyInput, install_body_slot, sessions_page};
 use crate::features::sessions::presentation::widgets::host_of;
-use crate::features::settings::di::workbench_prefs;
 use crate::features::settings::presentation::app_pages::app_settings_page_at;
 use crate::features::settings::presentation::pages::settings_page_at;
 use crate::features::settings::presentation::theme_credits_page::theme_credits_page;
-use crate::features::settings::presentation::theme_page::theme_page;
+use crate::features::settings::presentation::theme_page::theme_page_at;
 use crate::features::settings::presentation::token_pages::tokens_page;
 use crate::features::terminal::presentation::pages::terminal_page;
 
@@ -40,6 +41,8 @@ pub const THEME_CREDITS_ROUTE: &str = "/settings/app/theme-credits";
 /// The workbench's settings sections: `/settings/app` and `/settings` carry the one the stage
 /// shows, and a bare route opens that route's first section.
 pub const SETTINGS_SECTION_QUERY_KEY: &str = "section";
+/// The theme page's `dark` or `light` tab; without it the installed theme's brightness opens.
+pub const THEME_BRIGHTNESS_QUERY_KEY: &str = "brightness";
 pub const MONITOR_ROUTE: &str = "/monitor";
 pub const MONITOR_CPU_ROUTE: &str = "/monitor/cpu";
 pub const MONITOR_MEMORY_ROUTE: &str = "/monitor/memory";
@@ -72,6 +75,11 @@ pub const fn monitor_location(view: MonitorView) -> &'static str {
 /// encoded.
 pub fn settings_section_location(route: &str, section: &str) -> String {
     format!("{route}?{SETTINGS_SECTION_QUERY_KEY}={section}")
+}
+
+/// The theme page opened on one brightness's themes.
+pub fn theme_location(brightness: &str) -> String {
+    format!("{THEME_ROUTE}?{THEME_BRIGHTNESS_QUERY_KEY}={brightness}")
 }
 
 /// The `/terminal` query keys, shared by the screens that push it and the one that reads it.
@@ -119,6 +127,8 @@ pub(crate) fn home_page(overlays: NavigatorController<AppState>) -> impl View<Ap
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarTitle {
     ConnectedHost,
+    /// The connected server's saved label, else its host.
+    ServerLabel,
     Fixed(&'static str),
 }
 
@@ -154,11 +164,22 @@ impl RouteMeta {
                 .get()
                 .map(|info| host_of(&info.endpoint).to_string())
                 .unwrap_or_else(|| DISCONNECTED_TITLE.to_string()),
+            BarTitle::ServerLabel => connection.server_info.get().map_or_else(
+                || SERVER_SETTINGS_TITLE.to_string(),
+                |info| {
+                    expect_servers_controller()
+                        .strip_faces()
+                        .into_iter()
+                        .find(|face| face.endpoint == info.endpoint)
+                        .map_or_else(|| host_of(&info.endpoint).to_string(), |face| face.label)
+                },
+            ),
         }
     }
 }
 
 const DISCONNECTED_TITLE: &str = "muxrd";
+const SERVER_SETTINGS_TITLE: &str = "server settings";
 
 /// `None` for a bar-less route; the bar-bearing routes are exactly the shell's children.
 pub fn route_meta(path: &str) -> Option<RouteMeta> {
@@ -176,7 +197,7 @@ pub fn route_meta(path: &str) -> Option<RouteMeta> {
             guarded: true,
         }),
         SETTINGS_ROUTE => Some(RouteMeta {
-            title: BarTitle::Fixed("server settings"),
+            title: BarTitle::ServerLabel,
             leading: BarLeading::Back,
             action: None,
             guarded: true,
@@ -425,6 +446,34 @@ impl Nav {
                 wanted
             }),
         });
+    }
+
+    /// Another settings section in place of the one on screen: a [`Self::switch_leaf`] under the
+    /// workbench, else a replace of the top page, which keeps whatever lies below it and needs no
+    /// connection.
+    pub fn switch_section(&self, location: &str) {
+        if crate::workbench::shell::WorkbenchUi::ensure().workbench_mounted() {
+            self.switch_leaf(location);
+            return;
+        }
+        if !self.shell_is_placed() || self.shell_is_covered() {
+            self.go(location);
+            return;
+        }
+        if let Resolution::Matched {
+            location: resolved,
+            pages,
+            ..
+        } = self.router.resolve(location)
+        {
+            *self.last_location.borrow_mut() = Some(resolved);
+            if self.inner.depth() <= 1
+                && let Some(leaf) = pages.into_iter().next_back()
+            {
+                *self.landing.borrow_mut() = Some(leaf);
+            }
+        }
+        self.router.replace(location);
     }
 
     /// A pick of a terminal target. In the workbench (frame mounted, shell not covered) it replaces the
@@ -795,7 +844,7 @@ impl Nav {
         }
     }
 
-    /// Read tracked, so a navigation shows or drops the switcher FAB and the phone's server title.
+    /// Read tracked, so a navigation shows or drops the phone's server title.
     pub fn on_sessions(&self) -> bool {
         self.routes.path() == SESSIONS_ROUTE
     }
@@ -925,15 +974,20 @@ pub(crate) fn session_guard_with(
     }
 }
 
+/// The documentation site, at the address the connect page's guide links.
+pub fn open_docs() {
+    crate::links::open_external(DOCS_URL);
+}
+
 /// Goes to the map: the stage's own switch to the sessions page, as the Map mode does.
 pub fn open_map() {
     app_nav().switch_leaf(SESSIONS_ROUTE);
 }
 
-/// With the workbench on, the sessions page shows the map in place of its master-detail.
+/// On a Tablet window the sessions page draws the map.
 fn install_map_body() {
     install_body_slot(Rc::new(|input: &BodyInput| {
-        if !(input.rule.is_tablet() && workbench_prefs().enabled) {
+        if !input.rule.is_tablet() {
             return None;
         }
         let actions = input.actions.clone();
@@ -1029,7 +1083,12 @@ pub(crate) fn build_routes(
                 }),
                 Route::new(THEME_ROUTE, {
                     let overlays = overlays.clone();
-                    move |_params: &RouteParams| theme_page(overlays.clone())
+                    move |params: &RouteParams| {
+                        theme_page_at(
+                            overlays.clone(),
+                            params.get(THEME_BRIGHTNESS_QUERY_KEY).cloned(),
+                        )
+                    }
                 }),
                 Route::new(THEME_CREDITS_ROUTE, |_params: &RouteParams| {
                     theme_credits_page()

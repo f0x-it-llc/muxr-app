@@ -44,7 +44,7 @@ pub fn server_label(source: &NavigatorSource) -> String {
 
 /// The attached tab's pane count while the stage mirrors its panes; `None` otherwise.
 pub fn mirrored_panes(pane_attached: bool, prefs: WorkbenchPrefs) -> Option<usize> {
-    if !(pane_attached && prefs.enabled && prefs.show_all_panes) {
+    if !(pane_attached && prefs.show_all_panes) {
         return None;
     }
     let source = NavigatorSource::current()?;

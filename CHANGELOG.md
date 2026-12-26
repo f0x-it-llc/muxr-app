@@ -5,6 +5,36 @@ Versions are the store versions, and dates are release dates.
 
 ## 1.0.5 - Unreleased
 
+### Added
+
+- Phones: a Go to search on the home screen that jumps to a session, tab, pane or server by name.
+- Phones: in the terminal, the session's name in the bar opens one sheet with its tabs, panes and pane actions. Rename, detach, kill, immersive mode and the attached clients are on its More page.
+- Phones: when an agent is waiting for an answer, an answer row above the keyboard replies without leaving the pane.
+- Tablets: an Overview page that shows every session on the server as a pane map.
+- Tablets: Go to finds sessions, tabs, panes and actions, and a keyboard shortcuts sheet lists the chords a hardware keyboard can use.
+- Server monitor: detail pages for memory, disks and network, with history on memory and network.
+- App settings: a touch feedback switch.
+
+### Changed
+
+- Phones: the home screen is one list of sessions. Agents that need you sit on top, and the screen shows one notice at a time, such as reconnecting, an unverified connection or a read-only token.
+- Phones: the server's name at the top opens a server menu to switch server, add one, lock, and open the monitor, server settings or app settings.
+- Tablets: one layout for every screen. A sidebar lists the server's sessions and agents and folds to a narrow strip, and one bar above the terminals carries the session's tabs and actions. The sidebar remembers whether it was open separately for portrait and landscape.
+- Tablets: the terminal shows the tab's other panes beside the attached one, on a muxrd that streams panes. The Show all panes switch in app settings turns this off.
+- Tablets: the key bar is shorter, with a second page for function keys, and shows answer keys while an agent is waiting.
+- Server monitor: the monitor opens on four numbers (cpu, memory, disk and network) and each opens its detail page.
+- Unlock is one button, and the Connect screen puts the QR scan first. The server's certificate has its own row and sheet. While connecting, the screen says which step it is on and can be cancelled, and a failure stays on the form with what went wrong and a Try again button.
+- Settings are regrouped into shorter sections, and server settings show the backend versions and the muxrd update.
+- Selected rows no longer use the accent colour, which is kept for the main action, focus, the caret and links. The colour for a waiting agent is distinct from the accent in every theme.
+- Works with the same muxrd versions as before.
+
+### Removed
+
+- The backend version chips and the vitals row on the sessions screen. Versions are in server settings, and vitals are in the monitor.
+- The server switcher button and its card carousel. Use the server menu.
+- The panes and tabs side sheet and the key rail's panel on phones, and the docked pane rail on tablets. Use the session sheet on phones and the sidebar and bar on tablets.
+- Sessions are no longer grouped by multiplexer in collapsing cards.
+
 ### Fixed
 
 - Terminal: backspace on the on-screen keyboard now deletes text the keyboard did not type itself: a command recalled from history, an accepted shell suggestion, and text typed from another device.

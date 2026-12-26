@@ -1,5 +1,5 @@
-//! The workbench's hardware-keyboard commands, through the whole app at a tablet window with the
-//! workbench on: each chord is dispatched as a key event and the mock terminal's verb log (or the
+//! The workbench's hardware-keyboard commands, through the whole app at a tablet window: each
+//! chord is dispatched as a key event and the mock terminal's verb log (or the
 //! route, or the rail) says what it did.
 
 use std::rc::Rc;
@@ -34,7 +34,7 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, frame_sized, metrics_at, node_centers_by_label, node_labels, node_values,
-    pump_frames, reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
+    pump_frames, reprovide_metrics, serial, settle_sized, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
@@ -106,7 +106,7 @@ struct Harness {
 }
 
 impl Harness {
-    /// The workbench on at `size`, the seeded session attached on `/terminal`.
+    /// At `size`, the seeded session attached on `/terminal`.
     fn attached(size: Size) -> Self {
         spend_cold_start();
         reprovide_metrics(metrics_at(size.width, size.height));
@@ -121,7 +121,6 @@ impl Harness {
             tcx: TextContext::new(),
             size,
         };
-        set_workbench(true);
         h.frame();
         expect_connection_controller().connect(mock_target());
         app_nav().push(&format!("/terminal?session={SESSION}"));
@@ -252,6 +251,29 @@ fn new_tab_opens_the_create_dialog_and_creating_reaches_the_controller() {
             .chain(node_labels(&h.root).iter())
             .any(|text| text.contains(INTERNAL_FAILURE_TOAST))
     });
+}
+
+#[test]
+fn cancelling_the_new_tab_dialog_reaches_the_controller_not_at_all() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::attached(TABLET);
+    h.press(character("t"), false, false);
+    h.pump_until("the dialog", |h| h.shown(NEW_TAB_SUBMIT_LABEL));
+
+    let cancel = node_centers_by_label(&h.root, "Cancel")[0];
+    tap(&mut h.root, &mut h.state, cancel);
+    h.pump_until("the dialog gone", |h| !h.shown(NEW_TAB_SUBMIT_LABEL));
+    for _ in 0..20 {
+        h.pump();
+    }
+    assert!(
+        !node_values(&h.root)
+            .iter()
+            .chain(node_labels(&h.root).iter())
+            .any(|text| text.contains(INTERNAL_FAILURE_TOAST)),
+        "nothing was sent, so nothing failed either"
+    );
 }
 
 #[test]
@@ -403,11 +425,7 @@ fn the_overview_chord_lands_on_sessions_and_the_settings_chord_on_settings() {
     );
 
     h.press(character(","), false, false);
-    assert_eq!(
-        title_of_route(),
-        Some(BarTitle::Fixed("server settings")),
-        "settings"
-    );
+    assert_eq!(title_of_route(), Some(BarTitle::ServerLabel), "settings");
 }
 
 #[test]

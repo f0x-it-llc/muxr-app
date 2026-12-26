@@ -91,10 +91,6 @@ pub fn is_develop_marker(marker: Option<&str>) -> bool {
     marker == Some("develop")
 }
 
-pub fn is_develop_build() -> bool {
-    is_develop_marker(flavor_marker())
-}
-
 /// Tests and `mock-iap` take precedence over the develop marker, which beats the real store.
 pub fn select_source(scripted: bool, mock_iap: bool, marker: Option<&str>) -> EntitlementSource {
     if scripted || mock_iap {

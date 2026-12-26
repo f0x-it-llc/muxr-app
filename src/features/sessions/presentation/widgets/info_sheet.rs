@@ -13,7 +13,7 @@ use frust::{
 };
 use frust_glyph::{BadgeVariant, avatar, badge};
 
-use crate::agents::AgentStatus;
+use crate::agents::{AgentStatus, AgentSummary};
 use crate::features::sessions::di::track_info_sheet;
 use crate::features::sessions::domain::entities::{
     Session, SessionBackend, TabSummary, ThirdMetric,
@@ -27,7 +27,6 @@ use crate::ui::sheet::{SheetHandle, show_scroll_sheet};
 use crate::ui::spacing;
 
 use super::super::pages::Actions;
-use super::backend_group::most_urgent;
 use super::manage_sheet::Access;
 use super::pane_map::{CHIP_HEIGHT, pane_map, tab_chip};
 
@@ -287,6 +286,19 @@ fn meta_line(session: &Session) -> String {
     } else {
         format!("{backend} \u{b7} saved")
     }
+}
+
+/// The status a roll-up is tinted by: blocked, then done, working, idle.
+fn most_urgent(summary: &AgentSummary) -> AgentStatus {
+    [
+        (AgentStatus::Blocked, summary.blocked),
+        (AgentStatus::Done, summary.done),
+        (AgentStatus::Working, summary.working),
+        (AgentStatus::Idle, summary.idle),
+    ]
+    .into_iter()
+    .find(|&(_, count)| count > 0)
+    .map_or(AgentStatus::Unknown, |(status, _)| status)
 }
 
 fn status_badge(session: &Session) -> (&'static str, BadgeVariant) {
@@ -573,6 +585,23 @@ fn clients_line(session: &Session) -> String {
 mod tests {
     use super::*;
     use crate::features::sessions::domain::entities::PaneSummary;
+
+    #[test]
+    fn the_most_urgent_status_wins_blocked_then_done_then_working_then_idle() {
+        let summary = |blocked, done, working, idle| AgentSummary {
+            total: blocked + done + working + idle,
+            blocked,
+            done,
+            working,
+            idle,
+            ..AgentSummary::default()
+        };
+        assert_eq!(most_urgent(&summary(1, 1, 1, 1)), AgentStatus::Blocked);
+        assert_eq!(most_urgent(&summary(0, 1, 3, 1)), AgentStatus::Done);
+        assert_eq!(most_urgent(&summary(0, 0, 2, 5)), AgentStatus::Working);
+        assert_eq!(most_urgent(&summary(0, 0, 0, 2)), AgentStatus::Idle);
+        assert_eq!(most_urgent(&summary(0, 0, 0, 0)), AgentStatus::Unknown);
+    }
 
     fn tab(index: u32, focused: bool) -> TabSummary {
         TabSummary {

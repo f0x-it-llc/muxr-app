@@ -1,15 +1,17 @@
 //! Route smoke tests: each route's page renders text headlessly through the full `MuxrApp` shell.
 //! The guard is checked against `Router::resolve` and the `app_nav` handle; the top bar is not exercised here.
 
-use frust::{AnyView, Component, Resolution};
+use frust::authoring::{InputEvent, ScrollDelta};
+use frust::{AnyView, Component, Location, Resolution};
 use frust_core::RenderRoot;
 use frust_text::TextContext;
+use kurbo::Point;
 
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::routes::{
     APP_SETTINGS_ROUTE, BarLeading, BarTitle, MONITOR_DISKS_ROUTE, MONITOR_MEMORY_ROUTE,
     MONITOR_NETWORK_ROUTE, Nav, THEME_CREDITS_ROUTE, THEME_ROUTE, TOKENS_ROUTE, app_nav,
-    route_meta,
+    route_meta, settings_section_location,
 };
 use muxr::{AppState, MuxrApp};
 
@@ -404,7 +406,9 @@ fn app_settings_pushed_from_server_settings_pops_back_to_it() {
     assert_eq!(state.nav.controller().depth(), 2, "the shell stays placed");
     let values = shown(&root);
     assert!(
-        values.iter().any(|v| v == "server settings") && !values.iter().any(|v| v == "font family"),
+        values.iter().any(|v| v == "mock.example")
+            && values.iter().any(|v| v == "Address")
+            && !values.iter().any(|v| v == "font family"),
         "back landed on server settings: {values:?}"
     );
 }
@@ -439,7 +443,9 @@ fn the_tokens_page_pushed_from_server_settings_wears_its_bar_and_pops_back_to_it
 
     let values = shown(&root);
     assert!(
-        values.iter().any(|v| v == "server settings") && !values.iter().any(|v| v == "New token"),
+        values.iter().any(|v| v == "mock.example")
+            && values.iter().any(|v| v == "Address")
+            && !values.iter().any(|v| v == "New token"),
         "back landed on server settings: {values:?}"
     );
 }
@@ -475,6 +481,20 @@ fn the_theme_row_in_app_settings_pushes_the_theme_page_and_back_returns_there() 
     app_nav().push(APP_SETTINGS_ROUTE);
     settle(&mut root, &mut logic, &mut state, &mut tcx);
     settle(&mut root, &mut logic, &mut state, &mut tcx);
+
+    // The row sits below the terminal card, so wheel the page until it is on screen.
+    let position = Point::new(200.0, 300.0);
+    for _ in 0..60 {
+        let on_screen = node_centers_by_value(&root, "theme")
+            .first()
+            .is_some_and(|row| row.y > 60.0 && row.y < 500.0);
+        if on_screen {
+            break;
+        }
+        let delta = ScrollDelta::Lines(0.0, 2.0);
+        root.event(&mut state, &InputEvent::Scroll { position, delta });
+        settle(&mut root, &mut logic, &mut state, &mut tcx);
+    }
 
     let row = node_centers_by_value(&root, "theme")
         .first()
@@ -607,4 +627,52 @@ fn the_memory_disks_and_network_routes_resolve_with_a_server_connected_and_bounc
     ] {
         assert_eq!(resolved_path(&state, route), route);
     }
+}
+
+#[test]
+fn settings_section_location_covers_every_app_section_key() {
+    for key in [
+        "terminal",
+        "appearance",
+        "spacing",
+        "behaviour",
+        "pro",
+        "servers",
+        "about",
+    ] {
+        let location = settings_section_location(APP_SETTINGS_ROUTE, key);
+        assert_eq!(location, format!("/settings/app?section={key}"));
+        assert_eq!(Location::parse(&location).path, APP_SETTINGS_ROUTE);
+    }
+}
+
+#[test]
+fn a_phone_sub_page_opens_over_app_settings_and_back_returns() {
+    let _g = serial();
+    let _ambient = setup();
+
+    let mut root: Root = RenderRoot::new();
+    let mut state = MuxrApp.init();
+    let mut logic = |s: &mut AppState| AnyView::new(MuxrApp.build(s));
+    let mut tcx = TextContext::new();
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    app_nav().push(APP_SETTINGS_ROUTE);
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    app_nav().push(&settings_section_location(APP_SETTINGS_ROUTE, "about"));
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    let values = shown(&root);
+    assert!(
+        values.iter().any(|v| v == "getting started") && !values.iter().any(|v| v == "font family"),
+        "the sub page holds its own rows: {values:?}"
+    );
+
+    app_nav().pop();
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    settle(&mut root, &mut logic, &mut state, &mut tcx);
+    let values = shown(&root);
+    assert!(
+        values.iter().any(|v| v == "font family"),
+        "back landed on app settings: {values:?}"
+    );
 }

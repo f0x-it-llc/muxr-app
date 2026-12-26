@@ -34,7 +34,6 @@ use crate::features::pro::domain::entities::ProFeature;
 use crate::features::pro::presentation::UpgradeContext;
 use crate::features::pro::presentation::controller::ProController;
 use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
-use crate::features::settings::di::workbench_prefs;
 use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{MONITOR_ROUTE, MonitorView, Nav, SESSIONS_ROUTE, app_nav, monitor_location};
 use crate::ui::notice::{NoticeSpec, NoticeTone, notice};
@@ -44,18 +43,16 @@ use crate::ui::spacing;
 use crate::ui::toasts::app_toasts;
 
 use super::actions::{
-    CLOCK_OFFSET_S, PanelSheetGuard, ProcessPanelScreen, SheetOpener, choose_sort, now_ms,
-    open_sort_menu,
+    PanelSheetGuard, ProcessPanelScreen, SheetOpener, choose_sort, now_ms, open_sort_menu,
 };
 use super::widgets::{
     ControlTaps, CpuReadings, DisksDetail, HostStrip, ListTaps, MemoryDetail, MemoryTaps,
     NetworkDetail, Overview, OverviewForm, OverviewTaps, PANEL_LABEL, PANEL_WIDTH, ProcessList,
-    ProcessTable, ProcessTaps, STAGE_CPU_TITLE, STAGE_DISKS_TITLE, STAGE_MEMORY_TITLE,
-    STAGE_NETWORK_TITLE, STAGE_PROCESSES_TITLE, StageControls, StageStatus, StageTable,
-    StageTableTaps, TableTaps, branded_identity, cpu_detail, cpu_identity, cpu_reading,
-    deciding_state, dimmed, disabled_state, disks_detail, host_strip, largest_process,
-    memory_detail, memory_range_series, menu_body, network_detail, network_range_series,
-    offline_state, overview, process_table, processes_identity, processes_meta, processes_view,
+    STAGE_CPU_TITLE, STAGE_DISKS_TITLE, STAGE_MEMORY_TITLE, STAGE_NETWORK_TITLE,
+    STAGE_PROCESSES_TITLE, StageControls, StageStatus, StageTable, StageTableTaps, cpu_detail,
+    cpu_identity, cpu_reading, deciding_state, dimmed, disabled_state, disks_detail, host_strip,
+    largest_process, memory_detail, memory_range_series, menu_body, network_detail,
+    network_range_series, offline_state, overview, processes_identity, processes_view,
     stage_controls, stage_processes, stage_status, unsupported_state, unverified_state,
     uptime_label,
 };
@@ -92,7 +89,6 @@ pub struct MonitorState {
     largest: Option<Arc<ProcessesHold>>,
     cover: Arc<Cover>,
     chips: Arc<AtomicBool>,
-    bar_pending: RwSignal<bool>,
     /// The client's own order over the received rows, set by the user column's header.
     user_sort: RwSignal<Option<TableSort>>,
     panel_sheet: PanelSheetGuard,
@@ -371,7 +367,6 @@ impl Component for MonitorScreen {
             largest,
             cover: Arc::default(),
             chips,
-            bar_pending: RwSignal::new(false),
             user_sort: RwSignal::new(None),
             panel_sheet: PanelSheetGuard::default(),
             staged,
@@ -382,9 +377,8 @@ impl Component for MonitorScreen {
     fn build(&self, state: &mut MonitorState) -> impl View<MonitorState> {
         let responsive = Responsive::of(use_context::<WindowMetrics>());
         let full = responsive.is_full();
-        // The workbench frame hosts the stage on a tablet-class window with the preference on.
-        let stage = OnWorkbenchStage::of(use_context())
-            || (responsive.is_tablet() && workbench_prefs().enabled);
+        // The workbench frame hosts the stage on a tablet-class window.
+        let stage = OnWorkbenchStage::of(use_context()) || responsive.is_tablet();
         if stage && !state.staged.swap(true, Ordering::SeqCst) {
             state.stages.fetch_add(1, Ordering::SeqCst);
         }
@@ -671,81 +665,7 @@ impl MonitorScreen {
         }
     }
 
-    /// The full band's process table; paused, it holds still and takes no taps.
-    fn table_page(
-        &self,
-        state: &MonitorState,
-        colors: &Palette,
-    ) -> impl View<MonitorState> + use<> {
-        let controller = &state.controller;
-        let rows = state.list.list();
-        let live = !controller.paused.get();
-        let (snapshot, query, filter, selected) = (
-            rows.snapshot.get(),
-            rows.query.get(),
-            rows.filter.get(),
-            rows.selected.get(),
-        );
-        let busy = !live || rows.signalling.get() || state.bar_pending.get();
-        let snapshot = listed(snapshot, &filter);
-        let meta = processes_meta(snapshot.as_ref(), controller.latest.get().as_ref());
-        Padding(
-            EdgeInsets::all(spacing::XXL),
-            process_table(
-                &ProcessTable {
-                    list: ProcessList {
-                        snapshot: snapshot.as_ref(),
-                        filter: &filter,
-                        sort: query.sort,
-                        reverse: query.reverse,
-                    },
-                    meta,
-                    selected,
-                    read_only: state.connection.is_read_only.get(),
-                    busy,
-                    utc_offset_s: CLOCK_OFFSET_S,
-                },
-                &self.table_taps(state, live),
-                colors,
-            ),
-        )
-    }
-
-    /// A still list takes no taps; the action bar confirms and signals through the sheet's path.
-    fn table_taps(&self, state: &MonitorState, live: bool) -> TableTaps {
-        if !live {
-            return TableTaps {
-                rows: ProcessTaps {
-                    on_filter: Rc::new(|_| {}),
-                    on_sort: Rc::new(|_| {}),
-                    on_open: Rc::new(|_| {}),
-                },
-                on_details: Rc::new(|_| {}),
-                on_signal: Rc::new(|_, _| {}),
-            };
-        }
-        let rows = state.list.list();
-        let opener = SheetOpener::new(
-            self.overlays.clone(),
-            Arc::clone(rows),
-            Arc::clone(&state.connection),
-            true,
-        );
-        let (filtering, sorting) = (Arc::clone(rows), Arc::clone(rows));
-        let (picking, detailing) = (opener.clone(), opener.clone());
-        let pending = state.bar_pending;
-        TableTaps {
-            rows: ProcessTaps {
-                on_filter: Rc::new(move |typed| filtering.set_filter(typed)),
-                on_sort: Rc::new(move |sort| choose_sort(&sorting, sort)),
-                on_open: Rc::new(move |row| picking.toggle(row)),
-            },
-            on_details: Rc::new(move |row| detailing.open(row)),
-            on_signal: Rc::new(move |signal, row| opener.confirm_from_bar(signal, row, pending)),
-        }
-    }
-
-    /// Paused, the list holds still and takes no taps, as the dashboard's does.
+    /// Paused, the list holds still and takes no taps, as the stage's does.
     fn processes_page(
         &self,
         state: &MonitorState,
@@ -1034,7 +954,6 @@ impl MonitorScreen {
         state.panel_sheet.0.release_if_open();
         let host = state.controller.host.get();
         let (identity, reading) = match self.view {
-            _ if full => (host.as_ref().map(|h| branded_identity(h, now_ms())), None),
             MonitorView::Cpu => {
                 let sample = state.controller.latest.get();
                 (
@@ -1076,16 +995,8 @@ impl MonitorScreen {
         );
         let content: AnyView<MonitorState> = match (self.view, &state.top) {
             (MonitorView::Overview, Some(top)) => {
-                let form = if full {
-                    OverviewForm::Wide
-                } else {
-                    OverviewForm::Phone
-                };
-                let page = self.overview_page(state, top, form, colors);
+                let page = self.overview_page(state, top, OverviewForm::Phone, colors);
                 any(safe_area(scroll_view(page)).top(false))
-            }
-            (MonitorView::Processes, _) if full => {
-                any(safe_area(self.table_page(state, colors)).top(false))
             }
             (MonitorView::Processes, _) => {
                 any(safe_area(self.processes_page(state, colors)).top(false))

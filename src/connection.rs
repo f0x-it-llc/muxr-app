@@ -8,12 +8,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use clean_signals::ControllerCore;
 use clean_signals_frust::{expect_controller, provide_controller};
 use frust::{GetUntracked, RwSignal, Set, Update, WithUntracked, spawn, spawn_local};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::failure::AppFailure;
@@ -55,6 +55,59 @@ const UNKNOWN_VERSION: &str = "unknown";
 const MISSING_PIN: &str = "a pinned connection needs a certificate fingerprint";
 const DIAL_ABANDONED: &str = "the connect task ended without an answer";
 const SESSION_EXPIRED: &str = "the server rejected the session token";
+
+/// How long [`ConnectStep::Loading`] waits for [`ConnectionController::mark_loaded`].
+const LOADING_CAP: Duration = Duration::from_secs(10);
+
+/// Where a connect attempt is, in the order the steps are walked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectStep {
+    Reaching,
+    /// Skipped when the trust mode verifies nothing.
+    Verifying,
+    SigningIn,
+    Loading,
+}
+
+/// Why the last failed attempt failed. A certificate rejected inside the dial reads as
+/// [`FailureKind::Network`]: the transport hands this layer no type to tell it by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureKind {
+    Auth,
+    Trust,
+    Network,
+    Other,
+}
+
+impl FailureKind {
+    fn of(step: Option<ConnectStep>, failure: &AppFailure) -> Self {
+        if step == Some(ConnectStep::Verifying) {
+            return FailureKind::Trust;
+        }
+        match failure {
+            AppFailure::Auth(_) => FailureKind::Auth,
+            AppFailure::Network(_) => FailureKind::Network,
+            AppFailure::Storage(_) | AppFailure::Internal(_) => FailureKind::Other,
+        }
+    }
+}
+
+enum DialEvent {
+    Step(ConnectStep),
+    Done(Box<ConnectOutcome>),
+}
+
+/// How a dial running off the UI thread names its step. The default reports to nobody.
+#[derive(Clone, Default)]
+pub struct StepReporter(Option<mpsc::UnboundedSender<DialEvent>>);
+
+impl StepReporter {
+    pub fn report(&self, step: ConnectStep) {
+        if let Some(events) = &self.0 {
+            let _ = events.send(DialEvent::Step(step));
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServerInfo {
@@ -197,6 +250,11 @@ pub trait ConnectionBackend: Send + Sync + 'static {
     /// A dial superseded before it lands must drop what it opened rather than install it.
     fn begin_connect(&self, target: ConnectTarget) -> ConnectRun;
 
+    /// [`Self::begin_connect`] naming its steps on the way; a backend that cannot reports none.
+    fn begin_connect_reporting(&self, target: ConnectTarget, _steps: StepReporter) -> ConnectRun {
+        self.begin_connect(target)
+    }
+
     /// Idempotent.
     fn disconnect(&self);
 
@@ -245,23 +303,77 @@ pub struct MockConnectionBackend;
 
 impl ConnectionBackend for MockConnectionBackend {
     fn begin_connect(&self, target: ConnectTarget) -> ConnectRun {
+        self.begin_connect_reporting(target, StepReporter::default())
+    }
+
+    fn begin_connect_reporting(&self, target: ConnectTarget, steps: StepReporter) -> ConnectRun {
+        if let Err(failure) = checked_trust(&target, &steps) {
+            return ConnectRun::Ready(Err(failure));
+        }
         if take_mock_dial_failure() {
             return ConnectRun::Ready(Err(AppFailure::Network(MOCK_DIAL_REFUSED.to_string())));
         }
         let info = mock_server_info(&target);
+        let walk = mock_walk(target.trust_mode);
+        if let Some(mut stepped) = take_mock_dial_steps() {
+            return ConnectRun::Pending(Box::pin(async move {
+                for step in walk {
+                    mock_advance(&mut stepped).await?;
+                    steps.report(step);
+                }
+                mock_advance(&mut stepped).await?;
+                Ok(info)
+            }));
+        }
         if let Some(held) = take_mock_dial_hold() {
             return ConnectRun::Pending(Box::pin(async move {
                 if held.await.unwrap_or(false) {
+                    walk.into_iter().for_each(|step| steps.report(step));
                     Ok(info)
                 } else {
                     Err(AppFailure::Network(MOCK_DIAL_REFUSED.to_string()))
                 }
             }));
         }
+        walk.into_iter().for_each(|step| steps.report(step));
         ConnectRun::Ready(Ok(info))
     }
 
     fn disconnect(&self) {}
+
+    fn reconnect(&self) -> ReconnectFuture {
+        let held = take_mock_reconnect_hold();
+        Box::pin(async move {
+            let released = match held {
+                Some(held) => held.await.unwrap_or(false),
+                None => true,
+            };
+            if released {
+                Ok(())
+            } else {
+                Err(AppFailure::Network(MOCK_DIAL_REFUSED.to_string()))
+            }
+        })
+    }
+}
+
+/// The steps a mock dial reports after [`ConnectStep::Reaching`].
+fn mock_walk(trust_mode: TrustMode) -> Vec<ConnectStep> {
+    match trust_mode {
+        TrustMode::NoVerification => vec![ConnectStep::SigningIn],
+        TrustMode::System | TrustMode::Pinned => {
+            vec![ConnectStep::Verifying, ConnectStep::SigningIn]
+        }
+    }
+}
+
+/// `false` is a rejected token, a closed channel a refused dial.
+async fn mock_advance(stepped: &mut mpsc::UnboundedReceiver<bool>) -> Result<(), AppFailure> {
+    match stepped.recv().await {
+        Some(true) => Ok(()),
+        Some(false) => Err(AppFailure::Auth(MOCK_TOKEN_REJECTED.to_string())),
+        None => Err(AppFailure::Network(MOCK_DIAL_REFUSED.to_string())),
+    }
 }
 
 #[cfg(test)]
@@ -344,7 +456,11 @@ impl Default for NetConnectionBackend {
 
 impl ConnectionBackend for NetConnectionBackend {
     fn begin_connect(&self, target: ConnectTarget) -> ConnectRun {
-        let trust = match trust_config_for(&target) {
+        self.begin_connect_reporting(target, StepReporter::default())
+    }
+
+    fn begin_connect_reporting(&self, target: ConnectTarget, steps: StepReporter) -> ConnectRun {
+        let trust = match checked_trust(&target, &steps) {
             Ok(trust) => trust,
             Err(failure) => return ConnectRun::Ready(Err(failure)),
         };
@@ -358,6 +474,7 @@ impl ConnectionBackend for NetConnectionBackend {
             ticket,
             target,
             trust,
+            steps,
         )))
     }
 
@@ -401,14 +518,27 @@ fn trust_config_for(target: &ConnectTarget) -> Result<TrustConfig, AppFailure> {
     }
 }
 
+/// [`trust_config_for`], naming [`ConnectStep::Verifying`] as the step a refusal stopped on.
+fn checked_trust(target: &ConnectTarget, steps: &StepReporter) -> Result<TrustConfig, AppFailure> {
+    trust_config_for(target).inspect_err(|_| steps.report(ConnectStep::Verifying))
+}
+
 /// Keeps the client only while `ticket` is still the newest.
 async fn open_session(
     live: Arc<Mutex<LiveSlot>>,
     ticket: u64,
     mut target: ConnectTarget,
     trust: TrustConfig,
+    steps: StepReporter,
 ) -> ConnectOutcome {
+    // The TCP dial and the TLS handshake are one call, so neither is behind until it returns.
+    steps.report(ConnectStep::Reaching);
+    let verifies = !matches!(trust, TrustConfig::InsecureAcceptAny);
     let client = MuxrClient::connect(&target.host, target.port, trust).await?;
+    if verifies {
+        steps.report(ConnectStep::Verifying);
+    }
+    steps.report(ConnectStep::SigningIn);
 
     let request = LoginRequest {
         auth_token: target.token.as_str().to_owned(),
@@ -546,6 +676,14 @@ pub struct ConnectionController {
     pub connected: RwSignal<bool>,
     /// A second connect while this is set is ignored.
     pub connecting: RwSignal<bool>,
+    /// The step of the dial or reconnect in flight, then [`ConnectStep::Loading`] until
+    /// [`Self::mark_loaded`]; `None` otherwise.
+    pub connect_step: RwSignal<Option<ConnectStep>>,
+    /// The step the last failed attempt was on, kept until the next one starts.
+    pub failed_step: RwSignal<Option<ConnectStep>>,
+    /// Set and cleared with [`Self::failed_step`].
+    pub failed_kind: RwSignal<Option<FailureKind>>,
+    loading_cap: Duration,
     pub server_info: RwSignal<Option<ServerInfo>>,
     pub is_read_only: RwSignal<bool>,
     /// Bumped by every published connect and teardown; per-server screen state resets on it.
@@ -568,6 +706,10 @@ impl ConnectionController {
             generation: AtomicU64::new(0),
             connected: RwSignal::new(false),
             connecting: RwSignal::new(false),
+            connect_step: RwSignal::new(None),
+            failed_step: RwSignal::new(None),
+            failed_kind: RwSignal::new(None),
+            loading_cap: LOADING_CAP,
             connection_epoch: RwSignal::new(0),
             server_info: RwSignal::new(None),
             is_read_only: RwSignal::new(false),
@@ -633,7 +775,40 @@ impl ConnectionController {
 
     /// Single-flight, so a concurrent caller collapses into the same dial; `Ok` while disconnected.
     pub async fn reconnect(&self) -> Result<(), AppFailure> {
-        self.backend.reconnect().await
+        let live = self.connected.try_get_untracked() == Some(true)
+            && self.connecting.try_get_untracked() == Some(false);
+        if !live {
+            return self.backend.reconnect().await;
+        }
+        let steps = ReconnectSteps::begin(self);
+        let result = self.backend.reconnect().await;
+        steps.finish(&result);
+        result
+    }
+
+    /// The first sessions list is in: ends [`ConnectStep::Loading`], and nothing else.
+    pub fn mark_loaded(&self) {
+        if self.connect_step.try_get_untracked() == Some(Some(ConnectStep::Loading)) {
+            self.connect_step.set(None);
+        }
+    }
+
+    /// Ends a [`ConnectStep::Loading`] nobody reports, unless a newer attempt owns the signal.
+    async fn cap_loading(&self, generation: u64) {
+        if self.connect_step.try_get_untracked() != Some(Some(ConnectStep::Loading)) {
+            return;
+        }
+        clean_signals::time::sleep(self.loading_cap).await;
+        if self.generation.load(Ordering::SeqCst) == generation {
+            self.mark_loaded();
+        }
+    }
+
+    /// A superseded dial never writes.
+    fn report_step(&self, generation: u64, step: ConnectStep) {
+        if self.generation.load(Ordering::SeqCst) == generation {
+            self.connect_step.set(Some(step));
+        }
     }
 
     pub fn connect(self: &Arc<Self>, target: ConnectTarget) {
@@ -715,21 +890,39 @@ impl ConnectionController {
         // Taken before the target moves into the backend.
         let offer = target.offer_credential.then(|| target.label.clone());
         self.connecting.set(true);
+        self.failed_kind.set(None);
+        self.failed_step.set(None);
+        self.connect_step.set(Some(ConnectStep::Reaching));
 
-        match self.backend.begin_connect(target) {
-            ConnectRun::Ready(outcome) => self.settle(generation, outcome, offer, report, on_done),
+        let (events, mut heard) = mpsc::unbounded_channel();
+        let steps = StepReporter(Some(events.clone()));
+        match self.backend.begin_connect_reporting(target, steps) {
+            ConnectRun::Ready(outcome) => {
+                while let Ok(DialEvent::Step(step)) = heard.try_recv() {
+                    self.report_step(generation, step);
+                }
+                self.settle(generation, outcome, offer, report, on_done);
+            }
             ConnectRun::Pending(work) => {
                 // Only the UI-thread coordinator below writes a signal.
-                let (tx, rx) = oneshot::channel();
                 spawn(async move {
-                    let _ = tx.send(work.await);
+                    let _ = events.send(DialEvent::Done(Box::new(work.await)));
                 });
                 let controller = Arc::clone(self);
                 spawn_local(async move {
-                    let outcome = rx
-                        .await
-                        .unwrap_or_else(|_| Err(AppFailure::Internal(DIAL_ABANDONED.to_string())));
+                    let outcome = loop {
+                        match heard.recv().await {
+                            Some(DialEvent::Step(step)) => {
+                                controller.report_step(generation, step);
+                            }
+                            Some(DialEvent::Done(outcome)) => break *outcome,
+                            None => {
+                                break Err(AppFailure::Internal(DIAL_ABANDONED.to_string()));
+                            }
+                        }
+                    };
                     controller.settle(generation, outcome, offer, report, on_done);
+                    controller.cap_loading(generation).await;
                 });
             }
         }
@@ -757,6 +950,7 @@ impl ConnectionController {
                 let read_only = info.is_read_only;
                 self.is_read_only.set(read_only);
                 self.server_info.set(Some(info));
+                self.connect_step.set(Some(ConnectStep::Loading));
                 self.connected.set(true);
                 self.bump_epoch();
                 if let Some(label) = offer
@@ -767,8 +961,16 @@ impl ConnectionController {
                 on_done(Ok(()));
             }
             Err(failure) => {
-                if report == Report::Emit {
-                    self.core.failures().emit(&failure);
+                let step = self.connect_step.get_untracked();
+                let kind = FailureKind::of(step, &failure);
+                self.failed_kind.set(Some(kind));
+                self.failed_step.set(step);
+                self.connect_step.set(None);
+                match report {
+                    Report::Emit => self.core.failures().emit(&failure),
+                    Report::Quiet => {
+                        log::warn!("dial failed at {step:?} ({kind:?}): {failure}");
+                    }
                 }
                 on_done(Err(failure));
             }
@@ -834,6 +1036,7 @@ impl ConnectionController {
 
     fn clear_server_state(&self) {
         self.renewing.store(false, Ordering::SeqCst);
+        self.connect_step.set(None);
         self.server_info.set(None);
         self.is_read_only.set(false);
         self.credential_offer.set(None);
@@ -944,6 +1147,48 @@ impl ConnectionController {
     }
 }
 
+/// The steps of one rebuild of the live channel; a dropped rebuild leaves no step behind.
+struct ReconnectSteps<'a> {
+    controller: &'a ConnectionController,
+    generation: u64,
+}
+
+impl<'a> ReconnectSteps<'a> {
+    fn begin(controller: &'a ConnectionController) -> Self {
+        let generation = controller.dial_generation();
+        controller.failed_kind.set(None);
+        controller.failed_step.set(None);
+        controller.connect_step.set(Some(ConnectStep::Reaching));
+        Self {
+            controller,
+            generation,
+        }
+    }
+
+    /// The rebuild is one call, so its failure is `Reaching`'s.
+    fn finish(self, result: &Result<(), AppFailure>) {
+        if let Err(failure) = result
+            && self.controller.dial_generation() == self.generation
+        {
+            let step = Some(ConnectStep::Reaching);
+            let kind = FailureKind::of(step, failure);
+            self.controller.failed_kind.set(Some(kind));
+            self.controller.failed_step.set(step);
+        }
+    }
+}
+
+impl Drop for ReconnectSteps<'_> {
+    fn drop(&mut self) {
+        let step = self.controller.connect_step.try_get_untracked().flatten();
+        if self.controller.dial_generation() == self.generation
+            && step == Some(ConnectStep::Reaching)
+        {
+            self.controller.connect_step.set(None);
+        }
+    }
+}
+
 impl AsRef<ControllerCore<AppFailure>> for ConnectionController {
     fn as_ref(&self) -> &ControllerCore<AppFailure> {
         &self.core
@@ -960,6 +1205,61 @@ pub fn use_mock_connection_for_tests() {
 static MOCK_DIAL_FAILURES: AtomicUsize = AtomicUsize::new(0);
 
 const MOCK_DIAL_REFUSED: &str = "mock dial refused";
+
+const MOCK_TOKEN_REJECTED: &str = "mock token rejected";
+
+static MOCK_DIAL_STEPS: Mutex<Option<mpsc::UnboundedReceiver<bool>>> = Mutex::new(None);
+
+/// A mock dial that waits at each step. Dropping it unfinished refuses the dial where it stands.
+pub struct SteppedDial {
+    advance: mpsc::UnboundedSender<bool>,
+}
+
+impl SteppedDial {
+    /// Reports the next step; after the last one, lands the dial.
+    pub fn advance(&self) {
+        let _ = self.advance.send(true);
+    }
+
+    /// Fails the dial where it stands, as a rejected token does.
+    pub fn reject_token(self) {
+        let _ = self.advance.send(false);
+    }
+}
+
+/// For the next dial that is not scripted to fail; process-wide, like the holds below.
+pub fn step_next_mock_dial_for_tests() -> SteppedDial {
+    let (advance, stepped) = mpsc::unbounded_channel();
+    *MOCK_DIAL_STEPS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(stepped);
+    SteppedDial { advance }
+}
+
+fn take_mock_dial_steps() -> Option<mpsc::UnboundedReceiver<bool>> {
+    MOCK_DIAL_STEPS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+}
+
+static MOCK_RECONNECT_HOLD: Mutex<Option<oneshot::Receiver<bool>>> = Mutex::new(None);
+
+/// Holds the next mock reconnect until released; process-wide.
+pub fn hold_next_mock_reconnect_for_tests() -> HeldDial {
+    let (release, held) = oneshot::channel();
+    *MOCK_RECONNECT_HOLD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(held);
+    HeldDial { release }
+}
+
+fn take_mock_reconnect_hold() -> Option<oneshot::Receiver<bool>> {
+    MOCK_RECONNECT_HOLD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+}
 
 /// Process-wide, so a suite using it holds the serial guard; reset leftovers with `0`.
 pub fn fail_next_mock_dials_for_tests(count: usize) {
@@ -1339,6 +1639,198 @@ mod tests {
         let info = work.await.expect("the fixture accepts its own pin + token");
         controller.server_info.set(Some(info.clone()));
         (controller, info)
+    }
+
+    /// Runs one real dial and returns the steps it named, with its outcome.
+    async fn steps_of_a_dial(connect: ConnectTarget) -> (Vec<ConnectStep>, ConnectOutcome) {
+        let (events, mut heard) = mpsc::unbounded_channel();
+        let backend = NetConnectionBackend::new();
+        let ConnectRun::Pending(work) =
+            backend.begin_connect_reporting(connect, StepReporter(Some(events)))
+        else {
+            panic!("a real dial is never decided before it runs");
+        };
+        let outcome = work.await;
+        let mut steps = Vec::new();
+        while let Ok(DialEvent::Step(step)) = heard.try_recv() {
+            steps.push(step);
+        }
+        (steps, outcome)
+    }
+
+    fn stepped_target(
+        fixture: &crate::net::testing::MuxrdFixture,
+        trust_mode: TrustMode,
+        token: &str,
+    ) -> ConnectTarget {
+        let mut connect = target(false);
+        connect.host = "127.0.0.1".to_string();
+        connect.port = fixture.port();
+        connect.trust_mode = trust_mode;
+        connect.token = Zeroizing::new(token.to_string());
+        connect.fingerprint = Some(fixture.fingerprint_hex().to_string());
+        connect
+    }
+
+    #[tokio::test]
+    async fn a_real_dial_names_verifying_only_when_the_trust_mode_verifies() {
+        use crate::net::testing::{self, MuxrdFixture};
+
+        let fixture = MuxrdFixture::start().await;
+        let (steps, outcome) = steps_of_a_dial(stepped_target(
+            &fixture,
+            TrustMode::Pinned,
+            testing::AUTH_TOKEN,
+        ))
+        .await;
+        assert!(outcome.is_ok());
+        assert_eq!(
+            steps,
+            [
+                ConnectStep::Reaching,
+                ConnectStep::Verifying,
+                ConnectStep::SigningIn
+            ]
+        );
+
+        let (steps, outcome) = steps_of_a_dial(stepped_target(
+            &fixture,
+            TrustMode::NoVerification,
+            testing::AUTH_TOKEN,
+        ))
+        .await;
+        assert!(outcome.is_ok());
+        assert_eq!(steps, [ConnectStep::Reaching, ConnectStep::SigningIn]);
+    }
+
+    #[tokio::test]
+    async fn a_real_dial_ends_on_the_step_that_failed() {
+        use crate::net::testing::{self, MuxrdFixture};
+
+        let fixture = MuxrdFixture::start().await;
+        let (steps, outcome) =
+            steps_of_a_dial(stepped_target(&fixture, TrustMode::Pinned, "not-the-token")).await;
+        assert!(outcome.is_err());
+        assert_eq!(steps.last(), Some(&ConnectStep::SigningIn));
+        assert_eq!(
+            settled(steps, outcome),
+            (Some(ConnectStep::SigningIn), Some(FailureKind::Auth))
+        );
+
+        let mut wrong_pin = stepped_target(&fixture, TrustMode::Pinned, testing::AUTH_TOKEN);
+        wrong_pin.fingerprint = Some("0".repeat(64));
+        let (steps, outcome) = steps_of_a_dial(wrong_pin).await;
+        assert!(outcome.is_err());
+        assert_eq!(steps, [ConnectStep::Reaching]);
+        assert_eq!(
+            settled(steps, outcome),
+            (Some(ConnectStep::Reaching), Some(FailureKind::Network)),
+            "unclassified: the handshake error arrives as text, so a rejected certificate \
+             cannot be told from an unreachable server"
+        );
+    }
+
+    /// Where a controller records one dial's steps and failure.
+    fn settled(
+        steps: Vec<ConnectStep>,
+        outcome: ConnectOutcome,
+    ) -> (Option<ConnectStep>, Option<FailureKind>) {
+        let controller = controller();
+        for step in steps {
+            controller.report_step(controller.dial_generation(), step);
+        }
+        controller.settle(
+            controller.dial_generation(),
+            outcome,
+            None,
+            Report::Quiet,
+            |_| {},
+        );
+        (
+            controller.failed_step.get_untracked(),
+            controller.failed_kind.get_untracked(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_dial_stays_on_reaching_until_the_connect_returns() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let closed_port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+            listener.local_addr().expect("a bound address").port()
+        };
+
+        for (port, answers) in [
+            (silent.local_addr().expect("a bound address").port(), false),
+            (closed_port, true),
+        ] {
+            let mut connect = target(false);
+            connect.host = "127.0.0.1".to_string();
+            connect.port = port;
+            connect.trust_mode = TrustMode::System;
+
+            let (events, mut heard) = mpsc::unbounded_channel();
+            let ConnectRun::Pending(work) = NetConnectionBackend::new()
+                .begin_connect_reporting(connect, StepReporter(Some(events)))
+            else {
+                panic!("a real dial is never decided before it runs");
+            };
+            let outcome = tokio::time::timeout(Duration::from_millis(500), work).await;
+            assert_eq!(outcome.is_ok(), answers, "port {port}");
+
+            let mut steps = Vec::new();
+            while let Ok(DialEvent::Step(step)) = heard.try_recv() {
+                steps.push(step);
+            }
+            assert_eq!(steps, [ConnectStep::Reaching], "port {port}");
+        }
+    }
+
+    #[test]
+    fn a_missing_or_malformed_pin_fails_verifying_as_trust() {
+        for fingerprint in [None, Some("not-a-pin".to_string())] {
+            let controller = Arc::new(ConnectionController::new(Arc::new(
+                NetConnectionBackend::new(),
+            )));
+            let mut connect = target(false);
+            connect.trust_mode = TrustMode::Pinned;
+            connect.fingerprint = fingerprint;
+            controller.switch_to_quiet(connect, |_| {});
+
+            assert_eq!(
+                controller.failed_step.get_untracked(),
+                Some(ConnectStep::Verifying)
+            );
+            assert_eq!(
+                controller.failed_kind.get_untracked(),
+                Some(FailureKind::Trust)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreported_loading_step_ends_at_the_cap_unless_superseded() {
+        let mut controller = ConnectionController::new(Arc::new(MockConnectionBackend));
+        assert_eq!(controller.loading_cap, Duration::from_secs(10));
+        controller.loading_cap = Duration::from_millis(1);
+        let controller = Arc::new(controller);
+        controller.connect(target(false));
+        assert_eq!(
+            controller.connect_step.get_untracked(),
+            Some(ConnectStep::Loading)
+        );
+
+        controller
+            .cap_loading(controller.dial_generation().wrapping_sub(1))
+            .await;
+        assert_eq!(
+            controller.connect_step.get_untracked(),
+            Some(ConnectStep::Loading),
+            "an older attempt's cap leaves the newer one alone"
+        );
+
+        controller.cap_loading(controller.dial_generation()).await;
+        assert_eq!(controller.connect_step.get_untracked(), None);
     }
 
     #[test]

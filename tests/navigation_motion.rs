@@ -45,9 +45,10 @@ const HOST: &str = "mock.example";
 const PORT: u16 = 7777;
 
 const BRAND: &str = "muxr";
+/// Server settings' bar is titled with the server's label, the host for an unsaved one.
+const SERVER_SETTINGS_TITLE: &str = HOST;
 const BACK: &str = "Back";
 const GEAR: &str = "Settings";
-const TABLET: Size = Size::new(1024.0, 768.0);
 
 const BANNED_GLYPHS: [&str; 2] = ["\u{2039}", "\u{2699}"];
 
@@ -103,14 +104,6 @@ impl Harness {
 
     fn themed(theme: Theme) -> Self {
         Self::themed_on(theme, support::surface())
-    }
-
-    fn on_tablet_sessions() -> Self {
-        support::reprovide_metrics(support::metrics_at(TABLET.width, TABLET.height));
-        let mut harness = Self::themed_on(theme(false), TABLET);
-        expect_connection_controller().connect(mock_target());
-        harness.push("/sessions");
-        harness
     }
 
     fn themed_on(theme: Theme, window: Size) -> Self {
@@ -296,30 +289,6 @@ fn connect_carries_no_bar_at_all() {
 }
 
 #[test]
-fn a_tablets_sessions_wears_the_brand_the_connected_host_and_the_gear() {
-    let _g = serial();
-    let _ambient = setup();
-    let h = Harness::on_tablet_sessions();
-
-    assert_titled(&h, HOST);
-    assert!(
-        h.values().iter().any(|v| v == BRAND),
-        "the stack's first titled route wears the brand: {:?}",
-        h.values()
-    );
-    assert!(
-        h.labels().iter().any(|l| l == GEAR),
-        "…and the ⚙ that reaches /settings: {:?}",
-        h.labels()
-    );
-    assert!(
-        !h.labels().iter().any(|l| l == BACK),
-        "…but no back button at the bottom of the stack: {:?}",
-        h.labels()
-    );
-}
-
-#[test]
 fn the_phones_sessions_bar_is_the_server_button_and_go_to() {
     let _g = serial();
     let _ambient = setup();
@@ -399,7 +368,7 @@ fn back_out_home(mut h: Harness) {
 fn settings_is_titled_and_backed_and_pops_home() {
     let _g = serial();
     let _ambient = setup();
-    round_trip_through("/settings", "server settings");
+    round_trip_through("/settings", SERVER_SETTINGS_TITLE);
 }
 
 #[test]
@@ -410,18 +379,6 @@ fn the_terminal_route_is_titled_and_backed_and_pops_home() {
     h.push("/terminal?session=s-1");
     assert_terminal_bar(&mut h);
     back_out_home(h);
-}
-
-#[test]
-fn a_tablet_bars_gear_reaches_settings() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::on_tablet_sessions();
-
-    h.tap_label(GEAR);
-    h.settle();
-
-    assert_titled(&h, "server settings");
 }
 
 fn open_overlay(h: &mut Harness) {
@@ -687,7 +644,7 @@ fn a_route_pushed_as_a_sheet_closes_keeps_its_bar_entry_under_the_next_overlay()
     h.park();
 
     assert_eq!(h.overlay_depth(), REST_DEPTH, "the sheet's page went");
-    assert_titled(&h, "server settings");
+    assert_titled(&h, SERVER_SETTINGS_TITLE);
 
     h.dispatch(&pointer(PointerPhase::Move, IDLE_MOVE));
 
@@ -709,7 +666,7 @@ fn a_route_pushed_as_a_sheet_closes_keeps_its_bar_entry_under_the_next_overlay()
     h.park();
 
     assert_eq!(h.overlay_depth(), REST_DEPTH, "the overlay popped");
-    assert_titled(&h, "server settings");
+    assert_titled(&h, SERVER_SETTINGS_TITLE);
     assert!(
         h.labels().iter().any(|l| l == BACK),
         "…back affordance and all — the route's own entry survived: {:?}",
@@ -724,24 +681,6 @@ fn a_route_pushed_as_a_sheet_closes_keeps_its_bar_entry_under_the_next_overlay()
 }
 
 const TERMINAL_MENU: &str = "Terminal menu";
-
-#[test]
-fn the_terminal_menu_button_keeps_its_name_on_a_tablet() {
-    let _g = serial();
-    let _ambient = setup();
-    let metrics = Some(support::metrics_at(1024.0, 720.0));
-    let mut h = support::mount_with_metrics(metrics, Harness::mount);
-    expect_connection_controller().connect(mock_target());
-    h.push("/sessions");
-    h.push("/terminal?session=s-1");
-    h.park();
-
-    assert!(
-        h.labels().iter().any(|l| l == TERMINAL_MENU),
-        "{:?}",
-        h.labels()
-    );
-}
 
 #[test]
 fn the_terminal_title_opens_the_session_sheet_and_gives_the_bar_back_after_it() {
@@ -819,7 +758,7 @@ fn settings_back_sessions_back_connect_retitles_the_bar_at_every_step() {
     assert_home(&h, HOST);
 
     h.push("/settings");
-    assert_titled(&h, "server settings");
+    assert_titled(&h, SERVER_SETTINGS_TITLE);
     assert!(h.labels().iter().any(|l| l == BACK));
 
     // back → sessions — an in-shell pop, same observer, no mirror to desync.
@@ -1177,6 +1116,7 @@ fn a_free_install_meets_the_paywall_first_and_not_now_pops_the_add_page() {
 
 const SAVED_HOST: &str = "saved.example";
 const SAVED_ENDPOINT: &str = "saved.example:50051";
+const SAVED_SERVERS_ROW: &str = "Saved servers";
 const SAVED_LABEL: &str = "Saved rig";
 const APP_SETTINGS_TITLE: &str = "app settings";
 const SAVED_TOKEN: &str = "saved-s3cr3t";
@@ -1226,6 +1166,7 @@ fn seed_saved_server(unlocked: bool) {
 }
 
 fn await_saved_row(h: &mut Harness) {
+    open_saved_servers(h);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !h.values().iter().any(|v| v == SAVED_LABEL) {
         assert!(
@@ -1238,13 +1179,29 @@ fn await_saved_row(h: &mut Harness) {
     h.park();
 }
 
+/// On a phone the saved servers sit one row below app settings.
+fn open_saved_servers(h: &mut Harness) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !h.values().iter().any(|v| v == SAVED_SERVERS_ROW) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "app settings never offered its saved servers row: {:?}",
+            h.values()
+        );
+        pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 1);
+    }
+    let row = value_point(h, SAVED_SERVERS_ROW);
+    tap(&mut h.root, &mut h.state, row);
+    h.settle();
+}
+
 /// Sessions, then server settings, then app settings: the stack its own link builds.
 fn on_app_settings_over_server_settings(unlocked: bool) -> Harness {
     let mut h = Harness::on_sessions();
     unlock_pro(&mut h);
     seed_saved_server(unlocked);
     h.push("/settings");
-    assert_titled(&h, "server settings");
+    assert_titled(&h, SERVER_SETTINGS_TITLE);
     h.push("/settings/app");
     await_saved_row(&mut h);
     assert_titled(&h, APP_SETTINGS_TITLE);
@@ -1386,7 +1343,11 @@ fn a_settings_switch_settling_after_back_lands_on_sessions_still_connected() {
     assert_ne!(connected_endpoint().as_deref(), Some(SAVED_ENDPOINT));
     press_back(&mut h);
     assert_eq!(h.overlay_depth(), REST_DEPTH, "Back took the sheet down");
-    for title in ["server settings", &server_title(HOST)] {
+    for title in [
+        APP_SETTINGS_TITLE,
+        SERVER_SETTINGS_TITLE,
+        &server_title(HOST),
+    ] {
         h.tap_label(BACK);
         h.settle();
         h.park();
@@ -1555,6 +1516,7 @@ fn a_credential_less_switch_from_connects_app_settings_lands_on_sessions_of_that
     h.tap_label(APP_SETTINGS_LABEL);
     h.settle();
     h.park();
+    open_saved_servers(&mut h);
     open_sheet_of(&mut h, BARE_LABEL);
 
     h.tap_label(SWITCH_LABEL);
@@ -1622,7 +1584,14 @@ fn a_connect_from_app_settings_inside_a_sessions_shell_returns_to_app_settings()
     assert_titled(&h, APP_SETTINGS_TITLE);
     assert!(connected(), "…on the added server");
     press_back(&mut h);
-    assert_titled(&h, "server settings");
+    assert_titled(&h, APP_SETTINGS_TITLE);
+    assert!(
+        h.values().iter().any(|v| v == SAVED_SERVERS_ROW),
+        "Back left the saved servers for app settings itself: {:?}",
+        h.values()
+    );
+    press_back(&mut h);
+    assert_titled(&h, ADDED_HOST);
     assert_eq!(h.overlay_depth(), REST_DEPTH, "Back popped, asking nothing");
 }
 
@@ -1641,7 +1610,7 @@ fn a_sheet_switch_from_a_deep_settings_stack_lands_on_the_sessions_root() {
     tap(&mut h.root, &mut h.state, live);
     h.settle();
     h.park();
-    assert_titled(&h, "server settings");
+    assert_titled(&h, LIVE_LABEL);
     h.push("/settings/app");
     await_saved_row(&mut h);
     assert_titled(&h, APP_SETTINGS_TITLE);
@@ -1724,11 +1693,9 @@ fn an_unwind_with_the_add_page_covering_takes_it_and_the_shell_off() {
     );
 }
 
-fn leaving_page_x(scene: &RecScene) -> f64 {
-    largest(&scene.rounded)
+fn leaving_page_chrome(settled: &RecScene) -> (Point, Size) {
+    largest(&settled.rounded)
         .unwrap_or_else(|| panic!("the leaving page painted no chrome to track"))
-        .0
-        .x
 }
 
 fn rect_sized(rects: &[(Point, Size)], size: Size) -> Option<(Point, Size)> {
@@ -1829,8 +1796,17 @@ fn reduce_motion_collapses_the_route_slide_to_a_pure_crossfade() {
     let _ambient = setup();
 
     let (settled, _pre_split, post_split) = probe_push_transition(true);
-    let base_x = leaving_page_x(&settled);
-    let mid_x = leaving_page_x(&post_split);
+    let (base, size) = leaving_page_chrome(&settled);
+    let base_x = base.x;
+    let mid_x = rect_sized(&post_split.rounded, size)
+        .unwrap_or_else(|| {
+            panic!(
+                "the leaving page's {size:?} chrome: {:?}",
+                post_split.rounded
+            )
+        })
+        .0
+        .x;
 
     assert!(
         (mid_x - base_x).abs() < EPSILON,
@@ -1848,7 +1824,7 @@ fn the_bar_still_retitles_under_reduce_motion() {
     h.push("/sessions");
     assert_home(&h, HOST);
     h.push("/settings");
-    assert_titled(&h, "server settings");
+    assert_titled(&h, SERVER_SETTINGS_TITLE);
     assert!(
         h.labels().iter().any(|l| l == BACK),
         "…back button included: {:?}",
@@ -1889,289 +1865,3 @@ fn the_navigator_survives_the_bar_appearing_and_disappearing() {
 }
 
 const SERVERS_FAB: &str = "Servers";
-const LOCK_CHIP: &str = "Lock keyring";
-const ADD_CHIP: &str = "add server";
-const CLOSE_CHIP: &str = "Close";
-
-fn switcher() -> Arc<muxr::features::servers::presentation::controller::ServersSwitcherController> {
-    muxr::features::servers::di::expect_servers_controller()
-}
-
-fn stage_is_open() -> bool {
-    switcher().open.get_untracked()
-}
-
-fn open_stage(h: &mut Harness) {
-    switcher().open();
-    h.park();
-}
-
-#[test]
-fn the_servers_fab_exists_only_on_sessions() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::on_tablet_sessions();
-    h.park();
-    assert!(
-        h.labels().iter().any(|l| l == SERVERS_FAB),
-        "sessions carries the FAB: {:?}",
-        h.labels()
-    );
-    let fab_role = h
-        .root
-        .semantics()
-        .nodes
-        .iter()
-        .find(|(_, node)| node.label() == Some(SERVERS_FAB))
-        .map(|(_, node)| node.role());
-    assert_eq!(fab_role, Some(Role::Button), "the FAB node is a Button");
-
-    h.push("/settings");
-    h.park();
-    assert!(
-        !h.labels().iter().any(|l| l == SERVERS_FAB),
-        "settings does not: {:?}",
-        h.labels()
-    );
-
-    h.push("/terminal?session=dev");
-    h.park();
-    assert!(
-        !h.labels().iter().any(|l| l == SERVERS_FAB),
-        "…nor does the terminal: {:?}",
-        h.labels()
-    );
-}
-
-#[test]
-fn the_fab_opens_the_stage_and_the_dots_read_the_strip() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::on_tablet_sessions();
-    h.park();
-    assert!(!stage_is_open());
-    let fab = node_centers_by_label(&h.root, SERVERS_FAB)[0];
-    h.tap_parked(fab);
-    assert!(stage_is_open(), "a tap on the FAB raised the stage");
-
-    let strip = muxr::features::servers::presentation::controller::peer_endpoints(
-        &switcher().faces.get_untracked(),
-    )
-    .len()
-        + 1;
-    let dots = format!("page 1 of {strip}");
-    assert!(
-        h.labels().contains(&dots),
-        "the dots' status reads {dots:?} (the live card is first): {:?}",
-        h.labels()
-    );
-}
-
-#[test]
-fn the_stage_bar_close_chip_dismisses_it() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::on_tablet_sessions();
-    open_stage(&mut h);
-    let close = node_centers_by_label(&h.root, CLOSE_CHIP)[0];
-    h.tap_parked(close);
-    assert!(!stage_is_open());
-}
-
-#[test]
-fn back_with_the_stage_open_closes_it_before_any_navigator_pops() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::on_tablet_sessions();
-    h.park();
-    open_stage(&mut h);
-    let generation = sessions_back_signal().get();
-    let (route_depth, overlay_depth) = (h.depth(), h.overlay_depth());
-
-    press_back(&mut h);
-
-    assert!(!stage_is_open(), "the press closed the stage");
-    assert_eq!(h.depth(), route_depth, "no route popped");
-    assert_eq!(h.overlay_depth(), overlay_depth, "no overlay appeared");
-    assert_eq!(
-        sessions_back_signal().get(),
-        generation + 1,
-        "the route navigator outranks the fallback and bumped Sessions' cell…"
-    );
-    assert!(
-        !showing_confirmation(&h),
-        "…which closed the stage instead of asking about disconnecting"
-    );
-    assert!(connected());
-
-    press_back(&mut h);
-    assert!(
-        showing_confirmation(&h),
-        "with the stage down, back is Sessions' own again"
-    );
-}
-
-#[test]
-fn the_stage_bars_add_chip_pushes_the_add_server_page_under_pro() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::on_tablet_sessions();
-    unlock_pro(&mut h);
-    open_stage(&mut h);
-    let add = node_centers_by_label(&h.root, ADD_CHIP)[0];
-
-    h.tap_parked(add);
-    h.settle();
-    h.park();
-
-    assert!(
-        h.values().iter().any(|v| v == ADD_SERVER_HEADING),
-        "the add form is up: {:?}",
-        h.values()
-    );
-    assert_eq!(h.depth(), 3, "pushed over the placed shell");
-    assert!(!stage_is_open(), "the add chip took the stage down with it");
-
-    press_back(&mut h);
-    assert_eq!(h.depth(), 2, "the add page popped back to the shell");
-    assert!(!stage_is_open(), "the stage does not reappear on pop");
-    assert!(
-        h.labels().iter().all(|l| !l.starts_with("page ")),
-        "no dots: {:?}",
-        h.labels()
-    );
-}
-
-#[test]
-fn the_stage_never_outlives_sessions() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::on_tablet_sessions();
-    open_stage(&mut h);
-    assert!(stage_is_open());
-
-    app_nav().push("/settings");
-    h.settle();
-    h.park();
-
-    assert!(!stage_is_open(), "leaving /sessions closed the stage");
-    assert!(
-        h.labels().iter().all(|l| !l.starts_with("page ")),
-        "no dots: {:?}",
-        h.labels()
-    );
-}
-
-#[test]
-fn the_stage_bars_lock_chip_locks_the_keyring_and_lands_on_connect() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::on_tablet_sessions();
-    let mut keyring = Keyring::new();
-    keyring.insert(SAVED_ENDPOINT, Zeroizing::new(SAVED_TOKEN.to_string()));
-    expect_keyring().publish(keyring);
-    open_stage(&mut h);
-    let lock = node_centers_by_label(&h.root, LOCK_CHIP)[0];
-
-    h.tap_parked(lock);
-    h.settle();
-    h.park();
-
-    assert!(!expect_keyring().is_unlocked(), "the vault is shut");
-    assert!(!connected(), "…and the connection dropped");
-    assert!(!stage_is_open());
-    assert_eq!(h.depth(), 1, "…landing on Connect");
-}
-
-fn stage_over_a_saved_server() -> Harness {
-    let mut h = Harness::on_tablet_sessions();
-    unlock_pro(&mut h);
-    expect_saved_servers()
-        .save(SavedServer {
-            host: SAVED_HOST.to_string(),
-            port: 50051,
-            trust_mode: TrustMode::System,
-            label: SAVED_LABEL.to_string(),
-            last_used_ms: epoch_millis(),
-            read_only: false,
-            has_credential: true,
-            token_name: None,
-            fingerprint: None,
-        })
-        .expect("the mock store never fails");
-    let mut keyring = Keyring::new();
-    keyring.insert(SAVED_ENDPOINT, Zeroizing::new(SAVED_TOKEN.to_string()));
-    expect_keyring().publish(keyring);
-    open_stage(&mut h);
-    h
-}
-
-#[test]
-fn selecting_a_peer_switches_the_server_and_the_stage_comes_down_on_it() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = stage_over_a_saved_server();
-    let epoch = expect_connection_controller()
-        .connection_epoch
-        .get_untracked();
-    let endpoints = muxr::features::servers::presentation::controller::peer_endpoints(
-        &switcher().faces.get_untracked(),
-    );
-    let peer = endpoints
-        .iter()
-        .position(|e| e == SAVED_ENDPOINT)
-        .expect("the saved row is a peer card");
-    let gate = muxr::features::servers::presentation::controller::SwitchGate::standard(
-        &h.state.overlays,
-        &expect_pro_controller(),
-        &app_nav(),
-    );
-
-    switcher().select(peer, &gate);
-    pump_until_true(&mut h, || {
-        connected_endpoint().as_deref() == Some(SAVED_ENDPOINT) && !stage_is_open()
-    });
-    h.park();
-
-    assert!(
-        expect_connection_controller()
-            .connection_epoch
-            .get_untracked()
-            > epoch,
-        "the epoch advanced"
-    );
-    assert!(switcher().expanding.get_untracked().is_none());
-    assert_eq!(h.depth(), 2, "still on the shell page, no navigation");
-    assert!(
-        h.labels().iter().any(|l| l == SERVERS_FAB),
-        "the new server's Sessions is up with its FAB: {:?}",
-        h.labels()
-    );
-}
-
-fn first_frame_shift(reduce_motion: bool) -> f64 {
-    support::reprovide_metrics(support::metrics_at(TABLET.width, TABLET.height));
-    let mut h = Harness::themed_on(theme(reduce_motion), TABLET);
-    expect_connection_controller().connect(mock_target());
-    h.push("/sessions");
-    h.park();
-    switcher().open();
-    h.requested_frame();
-    let first = node_centers_by_label(&h.root, SERVERS_FAB)[0];
-    h.park();
-    let settled = node_centers_by_label(&h.root, SERVERS_FAB)[0];
-    (first - settled).hypot()
-}
-
-#[test]
-fn reduce_motion_opens_at_card_scale_on_the_first_frame() {
-    let _g = serial();
-    let _ambient = setup();
-    let moving = first_frame_shift(false);
-    let snapped = first_frame_shift(true);
-    assert!(
-        moving > 1.0,
-        "with motion the first frame is mid-flight: {moving}"
-    );
-    assert!(snapped < 1.0, "reduce-motion snaps the scale: {snapped}");
-}

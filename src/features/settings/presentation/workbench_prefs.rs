@@ -105,7 +105,7 @@ fn load(repository: SharedPreferencesRepository, handle: WorkbenchPrefsHandle) {
             Ok(prefs) if handle.0.get_untracked().is_none() => handle.publish(prefs.workbench),
             Ok(_) => {}
             Err(err) => {
-                log::warn!("workbench: the preference is unreadable, keeping it off: {err}")
+                log::warn!("workbench: the preference is unreadable, keeping the defaults: {err}")
             }
         }
     });
@@ -136,12 +136,10 @@ mod tests {
         let shared: SharedPreferencesRepository = Arc::new(MockPreferencesRepository::seeded());
         let save = UpdateWorkbenchPrefs::new(shared);
         let first = WorkbenchPrefs {
-            enabled: true,
             rail: RailMemory::new(RailState::Shown, RailState::Hidden),
             ..WorkbenchPrefs::default()
         };
         let second = WorkbenchPrefs {
-            enabled: true,
             rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
             ..WorkbenchPrefs::default()
         };

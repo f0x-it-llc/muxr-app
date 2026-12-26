@@ -1,5 +1,5 @@
 //! The monitor's process actions: the sort choice, the process sheet, and the one confirmed signal
-//! path the sheet and the dashboard's action bar share.
+//! path the sheet and the docked inspector share.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -84,8 +84,8 @@ pub fn open_sort_menu(
     );
 }
 
-/// Opens the process sheet and carries a confirmed signal, from the sheet or the dashboard's action
-/// bar, back through the captured controller. `keeps_pick` leaves the selection after the sheet.
+/// Opens the process sheet and carries its confirmed signal back through the captured controller.
+/// `keeps_pick` leaves the selection after the sheet.
 #[derive(Clone)]
 pub struct SheetOpener {
     overlays: NavigatorController<AppState>,
@@ -123,29 +123,6 @@ impl SheetOpener {
                 sheet: sheet.clone(),
             })
         });
-    }
-
-    pub fn toggle(&self, row: &ProcessRow) {
-        let pick = (row.pid, row.start_unix_s);
-        let chosen = self.controller.selected.try_get_untracked().flatten();
-        self.controller
-            .select((chosen != Some(pick)).then_some(pick));
-    }
-
-    /// The action bar's path: the same confirmation, latched on the bar's own pending flag.
-    pub fn confirm_from_bar(
-        &self,
-        signal: ProcessSignal,
-        row: &ProcessRow,
-        pending: RwSignal<bool>,
-    ) {
-        let sent = Sent {
-            pending,
-            epoch: self.connection.connection_epoch.get_untracked(),
-            sheet: None,
-            reports_refusal: false,
-        };
-        self.confirm(signal, row, sent);
     }
 
     fn still_open(&self, pick: (u32, i64), epoch: u64) -> bool {

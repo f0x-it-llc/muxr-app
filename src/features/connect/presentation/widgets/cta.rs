@@ -1,16 +1,17 @@
-//! Piece 7: the CTA row, the QR square beside it, and the pinned pairing CTA above.
+//! The primary button, the pinned pairing button above it, and the failure notice above both.
 
 use std::rc::Rc;
 
-use frust::{Alignment, ButtonStyle, Either, SizedBox, Theme, View, button, flexible, inflexible};
+use frust::{Alignment, ButtonStyle, SizedBox, Theme, View, button};
 
+use super::super::controller::ConnectFailure;
+use super::keyring_dock::TRY_AGAIN_LABEL;
 use super::pairing::{pairing_banner, pairing_chrome};
-use super::qr_affordance::qr_square;
-use super::{Live, block_column, centered_row, h_gap, v_gap};
-use crate::features::connect::domain::entities::SavedServer;
+use super::{Live, block_column, v_gap};
+use crate::connection::{ConnectStep, FailureKind};
+use crate::ui::notice::{NoticeSpec, NoticeTone, notice};
 use crate::ui::palette::Palette;
 use crate::ui::spacing;
-use crate::ui::splash::spec::CTA_ROW_GAP;
 
 /// `pub`: `tests/connect.rs` locates the CTA by this accessibility label.
 pub const CONNECT_LABEL: &str = "→ connect";
@@ -18,98 +19,100 @@ pub const CONNECT_LABEL: &str = "→ connect";
 /// `ButtonWidget`'s own padding lands short of the platform minimum tap target here.
 const CTA_HEIGHT: f64 = 44.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Prominence {
-    Primary,
-    Secondary,
-}
-
-impl Prominence {
-    pub fn for_saved(saved: &[SavedServer]) -> Self {
-        if saved.is_empty() {
-            Prominence::Primary
-        } else {
-            Prominence::Secondary
-        }
-    }
-
-    fn style(self) -> ButtonStyle {
-        match self {
-            Prominence::Primary => ButtonStyle::Primary,
-            Prominence::Secondary => ButtonStyle::Secondary,
-        }
-    }
-}
-
 /// `ButtonView` has no per-instance color/text-style override, so the label shapes at
-/// `TextStyle::default()` rather than the mock's role. The pairing rows live here because
-/// the stagger table has exactly eight slots.
+/// `TextStyle::default()` rather than the mock's role. The notice and pairing rows live here
+/// because the stagger table has exactly eight slots.
 pub fn connect_button<S: 'static>(
     theme: &Theme,
     colors: &Palette,
     live: Option<&Live>,
-    prominence: Prominence,
 ) -> impl View<S> {
-    let on_scan = live.map(|live| Rc::clone(&live.on_scan));
-    let square = qr_square::<S>(colors, theme, on_scan);
-    connect_block(theme, colors, live, prominence, square, CTA_ROW_GAP)
+    connect_block(theme, colors, live, CONNECT_LABEL, CTA_HEIGHT)
 }
 
-pub fn connect_actions<S: 'static>(
+/// After a failure the button that dialed reads "Try again": the pinned one while a pairing is
+/// stashed, otherwise the plain one.
+pub(super) fn connect_block<S: 'static>(
     theme: &Theme,
     colors: &Palette,
     live: Option<&Live>,
-    prominence: Prominence,
-    secondary: impl View<S>,
-) -> impl View<S> {
-    connect_block(theme, colors, live, prominence, secondary, spacing::MD)
-}
-
-fn connect_block<S: 'static, V: View<S>>(
-    theme: &Theme,
-    colors: &Palette,
-    live: Option<&Live>,
-    prominence: Prominence,
-    secondary: V,
-    gap: f64,
-) -> impl View<S> {
+    label: &'static str,
+    height: f64,
+) -> impl View<S> + use<S> {
     let busy = live.is_some_and(|live| live.controller.busy());
+    let spec = live
+        .and_then(|live| live.controller.failure())
+        .and_then(failure_spec::<S>);
+    let failed = spec.is_some();
+    let pairing = pairing_chrome(live);
+    let failure = spec.map(|spec| block_column::<S, _>((notice(spec), v_gap::<S>(spacing::MD))));
+    let pinned = pairing.map(|pairing| {
+        let on_connect_pinned = live.map(|live| Rc::clone(&live.on_connect_pinned));
+        let label = if failed {
+            TRY_AGAIN_LABEL
+        } else {
+            pairing.connect_label()
+        };
+        block_column::<S, _>((
+            pairing_banner(theme, colors, pairing),
+            v_gap::<S>(spacing::MD),
+            SizedBox::<S>(None, Some(height)).child(
+                button(label, move |_state: &mut S| {
+                    if let Some(on_connect_pinned) = &on_connect_pinned {
+                        on_connect_pinned();
+                    }
+                })
+                .label_alignment(Alignment::CENTER)
+                .loading(busy),
+            ),
+            v_gap::<S>(spacing::MD),
+        ))
+    });
     let on_connect = live.map(|live| Rc::clone(&live.on_connect));
-    let cta = SizedBox::<S>(None, Some(CTA_HEIGHT)).child(
-        button(CONNECT_LABEL, move |_state: &mut S| {
+    let label = if failed && pinned.is_none() {
+        TRY_AGAIN_LABEL
+    } else {
+        label
+    };
+    let connect = SizedBox::<S>(None, Some(height)).child(
+        button(label, move |_state: &mut S| {
             if let Some(on_connect) = &on_connect {
                 on_connect();
             }
         })
-        .style(prominence.style())
+        .style(ButtonStyle::Primary)
         .label_alignment(Alignment::CENTER)
         // `busy` spans the offer's held redirect: this CTA is the only guard against a re-tap.
         .loading(busy),
     );
-    let cta = centered_row::<S>(vec![
-        flexible(1, cta),
-        inflexible(h_gap::<S>(gap)),
-        inflexible(SizedBox::<S>(None, Some(CTA_HEIGHT)).child(secondary)),
-    ]);
-    let Some(pairing) = pairing_chrome(live) else {
-        return Either::Left(cta);
-    };
-    let on_connect_pinned = live.map(|live| Rc::clone(&live.on_connect_pinned));
-    Either::Right(block_column::<S, _>((
-        pairing_banner(theme, colors, pairing),
-        v_gap::<S>(spacing::MD),
-        SizedBox::<S>(None, Some(CTA_HEIGHT)).child(
-            button(pairing.connect_label(), move |_state: &mut S| {
-                if let Some(on_connect_pinned) = &on_connect_pinned {
-                    on_connect_pinned();
-                }
-            })
-            .label_alignment(Alignment::CENTER)
-            .loading(busy),
+    block_column::<S, _>((failure, pinned, connect))
+}
+
+fn failure_spec<S>(failure: ConnectFailure) -> Option<NoticeSpec<S>> {
+    let (title, detail) = match (failure.step, failure.kind) {
+        (ConnectStep::Reaching, _) if !failure.verifies => (
+            format!("Couldn't reach {}", failure.endpoint),
+            "Check the address, and that this device can see the server.",
         ),
-        v_gap::<S>(spacing::MD),
-        cta,
-    )))
+        (ConnectStep::Reaching, _) => (
+            format!("Couldn't connect to {}", failure.endpoint),
+            "Check the address, and that this device can see the server. If both are right, \
+             the certificate may not have been accepted: see Certificate above.",
+        ),
+        (ConnectStep::Verifying, _) => (
+            format!("Couldn't verify {}", failure.host),
+            "The certificate was not accepted.",
+        ),
+        (ConnectStep::SigningIn, FailureKind::Auth) => {
+            ("Sign-in was refused".to_string(), "Check the token.")
+        }
+        (ConnectStep::SigningIn, _) => (
+            format!("Couldn't sign in to {}", failure.host),
+            "The connection dropped or the server did not answer. Try again.",
+        ),
+        (ConnectStep::Loading, _) => return None,
+    };
+    Some(NoticeSpec::new(NoticeTone::Danger, title).detail(detail))
 }
 
 #[cfg(test)]
@@ -119,22 +122,5 @@ mod tests {
     #[test]
     fn the_cta_clears_the_minimum_tap_target() {
         const { assert!(CTA_HEIGHT >= 44.0) };
-    }
-
-    #[test]
-    fn saved_servers_demote_the_cta() {
-        assert_eq!(Prominence::for_saved(&[]), Prominence::Primary);
-        let row = SavedServer {
-            host: "rig".to_string(),
-            port: 1,
-            trust_mode: crate::connection::TrustMode::System,
-            label: "rig".to_string(),
-            last_used_ms: 0,
-            read_only: false,
-            has_credential: false,
-            token_name: None,
-            fingerprint: None,
-        };
-        assert_eq!(Prominence::for_saved(&[row]), Prominence::Secondary);
     }
 }

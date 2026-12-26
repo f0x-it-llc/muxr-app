@@ -1,4 +1,4 @@
-//! Creating a session: the tablet's dialog, whose backend a group may fix, and the phone's sheet.
+//! Creating a session: the tablet's dialog, whose backend the caller may fix, and the phone's sheet.
 //! Both take a name and a multiplexer choice. Dismissals close without calling back; a blank name
 //! is refused.
 
@@ -15,7 +15,7 @@ use frust_glyph::{glyph_dialog, radio, section_header, segmented_control, show_g
 
 use crate::AppState;
 use crate::features::sessions::domain::entities::{Session, SessionBackend};
-use crate::features::sessions::domain::groups::group_by_backend;
+use crate::features::sessions::domain::{can_create, served_backends};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::sheet::{SheetHandle, show_scroll_sheet};
 use crate::ui::spacing;
@@ -37,7 +37,7 @@ fn title(backend: SessionBackend) -> String {
     format!("New {} session", backend.label())
 }
 
-/// Where the dialog's backend comes from: fixed by the group or row it was opened from, or picked
+/// Where the dialog's backend comes from: fixed by the caller, or picked
 /// in the dialog from the backends a server can create on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::features::sessions::presentation) enum BackendChoice {
@@ -168,11 +168,14 @@ pub(in crate::features::sessions::presentation) fn taken_backends(
     sessions: &[Session],
     available: &[SessionBackend],
 ) -> Vec<SessionBackend> {
-    group_by_backend(sessions, available)
+    served_backends(sessions, available)
         .into_iter()
-        .filter(|group| !group.can_create())
-        .filter(|group| group.sessions.iter().any(|s| s.status.is_live()))
-        .map(|group| group.backend)
+        .filter(|&backend| !can_create(backend))
+        .filter(|&backend| {
+            sessions
+                .iter()
+                .any(|s| s.backend == backend && s.status.is_live())
+        })
         .collect()
 }
 

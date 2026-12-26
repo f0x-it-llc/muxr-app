@@ -1,15 +1,10 @@
-//! `.term-statusrow`: the pane title and chrome-band buttons, the Tablet kebab's menu and the
-//! phone bar's title.
+//! The phone bar's title, and the name of the panes and tabs control.
 
-use std::rc::Rc;
-
-use frust::authoring::text::{LineHeight, TextOverflow};
+use frust::authoring::text::TextOverflow;
 use frust::{
-    Align, Alignment, ConstrainedBox, CrossAxisAlignment, EdgeInsets, Either, GestureDetector,
-    Padding, SizedBox, View, WindowMetrics, container, flexible, icons, inflexible, row, semantics,
-    stack, text,
+    ConstrainedBox, CrossAxisAlignment, Either, SizedBox, View, WindowMetrics, container, row,
+    semantics, text,
 };
-use frust_glyph::{MenuEntry, breadcrumb, crumb, menu_item, menu_item_danger, menu_separator};
 
 use crate::features::terminal::domain::entities::TabEntry;
 use crate::ui::paint::RADIUS_FULL;
@@ -17,24 +12,8 @@ use crate::ui::palette::{Palette, active_theme};
 use crate::ui::spacing;
 use crate::ui::topbar::{split_title_button, split_title_room};
 
-use super::super::chrome::{EXPAND_SIZE, expand_button};
-use super::card::CardInk;
-use super::util::{centered_row, h_gap, read_only_badge, sized};
+use super::util::sized;
 
-/// `.term-statusrow{padding:14px 14px 14px 18px}` with the vertical pair tightened to 6px.
-const STATUS_PAD_TOP: f64 = 6.0;
-const STATUS_PAD_RIGHT: f64 = 14.0;
-const STATUS_PAD_LEFT: f64 = 18.0;
-/// The expand button's whole press target: the 28px button plus the padding above and below.
-const STATUS_ROW_H: f64 = EXPAND_SIZE + 2.0 * STATUS_PAD_TOP;
-/// `.term-pane-title{font-size:13.5px}`, overriding only the display role's size.
-const TITLE_SIZE: f32 = 13.5;
-/// The display role's 36px line box would be taller than [`STATUS_ROW_H`] itself.
-const TITLE_LINE_HEIGHT: f32 = 18.0;
-
-/// A word per state, never the `⛶`/`⤡` glyph it draws.
-const EXPAND_LABEL: &str = "Fullscreen";
-const COLLAPSE_LABEL: &str = "Exit fullscreen";
 pub(crate) const PANES_LABEL: &str = "Panes & tabs";
 
 const BELL_DOT: f64 = 7.0;
@@ -131,203 +110,9 @@ pub(crate) fn phone_title_row<State: 'static, F: Fn(&mut State) + 'static>(
         .cross_axis(CrossAxisAlignment::Center)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TerminalMenuChoice {
-    Rename,
-    Immersive,
-    KeyBar,
-    Detach,
-}
-
-/// `None` marks the separator, which still occupies an index. Glyph's menu has no checked-item
-/// variant, so "Show key bar" carries a leading check only while it is on.
-fn terminal_menu_table(
-    fullscreen: bool,
-    key_bar_visible: bool,
-) -> Vec<(Option<TerminalMenuChoice>, MenuEntry)> {
-    let immersive = if fullscreen {
-        icons::FULLSCREEN_EXIT
-    } else {
-        icons::FULLSCREEN_EXPAND
-    };
-    let mut key_bar = menu_item("Show key bar");
-    if key_bar_visible {
-        key_bar = key_bar.icon(icons::CHECK);
-    }
-    vec![
-        (
-            Some(TerminalMenuChoice::Rename),
-            menu_item("Rename session").icon(icons::EDIT),
-        ),
-        (
-            Some(TerminalMenuChoice::Immersive),
-            menu_item("Immersive mode").icon(immersive),
-        ),
-        (Some(TerminalMenuChoice::KeyBar), key_bar),
-        (None, menu_separator()),
-        (
-            Some(TerminalMenuChoice::Detach),
-            menu_item_danger("Detach session").icon(icons::LOGOUT),
-        ),
-    ]
-}
-
-pub(crate) fn terminal_menu(fullscreen: bool, key_bar_visible: bool) -> Vec<MenuEntry> {
-    terminal_menu_table(fullscreen, key_bar_visible)
-        .into_iter()
-        .map(|(_, entry)| entry)
-        .collect()
-}
-
-/// Decodes through the builder's own table; its flags change only icons, so any pair decodes alike.
-pub(crate) fn terminal_menu_choice(index: usize) -> Option<TerminalMenuChoice> {
-    terminal_menu_table(false, false)
-        .get(index)
-        .and_then(|(choice, _)| *choice)
-}
-
-/// One struct to stay under clippy's `too_many_arguments` threshold.
-pub(crate) struct StatusOptions {
-    pub(crate) fullscreen: bool,
-    pub(crate) read_only: bool,
-}
-
-/// The padding sits on the title so the button column runs the full [`STATUS_ROW_H`] as one target.
-/// The column is a [`Stack`] with the button over a full-height [`GestureDetector`]: hit-testing is
-/// topmost-first and stops at the first handler, so each press fires the callback once.
-pub(crate) fn status_row<State: 'static, F: Fn(&mut State) + 'static>(
-    title: &str,
-    crumbs: &[String],
-    options: StatusOptions,
-    colors: &Palette,
-    ink: &CardInk,
-    on_toggle: F,
-) -> impl View<State> {
-    let StatusOptions {
-        fullscreen,
-        read_only,
-    } = options;
-    let theme = active_theme();
-    let mut title_style = sized(&theme.type_scale.display_small, TITLE_SIZE, ink.prompt);
-    title_style.line_height = LineHeight::Absolute(TITLE_LINE_HEIGHT);
-
-    let (mark, label) = if fullscreen {
-        (icons::FULLSCREEN_EXIT, COLLAPSE_LABEL)
-    } else {
-        (icons::FULLSCREEN_EXPAND, EXPAND_LABEL)
-    };
-    // `.expand-btn.on{...}`, the same trio as `:hover`, which a touch screen has no notion of.
-    let (fill, tint, border) = if fullscreen {
-        (colors.selected, colors.on_selected, colors.selected_border)
-    } else {
-        (ink.expand_fill, colors.fg_muted, ink.card_border)
-    };
-
-    let on_toggle = Rc::new(on_toggle);
-    let on_button = Rc::clone(&on_toggle);
-    let button = SizedBox::<State>(Some(EXPAND_SIZE), Some(STATUS_ROW_H)).child(Align(
-        Alignment::CENTER,
-        expand_button(mark, label, move |state: &mut State| on_button(state))
-            .tones(fill, tint, border)
-            .on(fullscreen),
-    ));
-    let press_band = GestureDetector(SizedBox::<State>(Some(EXPAND_SIZE), Some(STATUS_ROW_H)))
-        .on_tap(move |state: &mut State| on_toggle(state));
-
-    let mut children = vec![flexible(
-        1,
-        Padding(
-            EdgeInsets {
-                left: STATUS_PAD_LEFT,
-                top: STATUS_PAD_TOP,
-                right: 0.0,
-                bottom: STATUS_PAD_TOP,
-            },
-            text(title)
-                .style(title_style)
-                .max_lines(1)
-                .overflow(TextOverflow::Ellipsis),
-        ),
-    )];
-    if !crumbs.is_empty() {
-        children.push(h_gap(spacing::SM));
-        let trail = crumbs
-            .iter()
-            .map(|name| crumb::<State>(name.clone()))
-            .collect();
-        children.push(inflexible(breadcrumb(trail)));
-    }
-    if read_only {
-        children.push(h_gap(spacing::SM));
-        children.push(inflexible(read_only_badge()));
-    }
-    children.push(h_gap(spacing::SM));
-    children.push(inflexible(stack().child(press_band).child(button)));
-    // The button column owns the vertical padding.
-    children.push(h_gap(STATUS_PAD_RIGHT));
-    container(centered_row(children)).fill(ink.head)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_expand_affordance_announces_a_word_and_not_a_mark() {
-        for label in [EXPAND_LABEL, COLLAPSE_LABEL] {
-            assert!(
-                label.chars().all(|c| c.is_ascii_alphabetic() || c == ' '),
-                "{label:?} is a name, not a mark"
-            );
-        }
-    }
-
-    #[test]
-    fn the_terminal_menu_composes_the_checked_item_from_a_leading_icon() {
-        let labels: Vec<_> = terminal_menu(false, true)
-            .iter()
-            .map(|entry| match entry {
-                MenuEntry::Item(item) => Some((item.label.clone(), item.icon.is_some())),
-                MenuEntry::Separator | MenuEntry::Header(_) => None,
-            })
-            .collect();
-        assert_eq!(
-            labels[0].as_ref().map(|l| l.0.as_str()),
-            Some("Rename session")
-        );
-        assert_eq!(
-            labels[1].as_ref().map(|l| l.0.as_str()),
-            Some("Immersive mode")
-        );
-        assert_eq!(labels[2], Some(("Show key bar".to_string(), true)));
-        assert_eq!(labels[3], None);
-        assert_eq!(
-            labels[4].as_ref().map(|l| l.0.as_str()),
-            Some("Detach session")
-        );
-        let off = terminal_menu(false, false);
-        assert!(matches!(&off[2], MenuEntry::Item(item) if item.icon.is_none()));
-        assert_eq!(terminal_menu_choice(3), None);
-        assert_eq!(terminal_menu_choice(4), Some(TerminalMenuChoice::Detach));
-    }
-
-    #[test]
-    fn the_transcribed_geometry_is_the_mocks() {
-        assert_eq!(
-            (STATUS_PAD_TOP, STATUS_PAD_RIGHT, STATUS_PAD_LEFT),
-            (6.0, 14.0, 18.0)
-        );
-        assert_eq!(EXPAND_SIZE, 28.0);
-    }
-
-    #[test]
-    fn the_status_row_is_as_short_as_its_button_allows() {
-        assert_eq!(STATUS_ROW_H, 40.0);
-        assert!(
-            f64::from(TITLE_LINE_HEIGHT) + 2.0 * STATUS_PAD_TOP < STATUS_ROW_H,
-            "the title's line box never decides the row's height"
-        );
-    }
 
     #[test]
     fn the_panes_control_names_what_it_opens() {

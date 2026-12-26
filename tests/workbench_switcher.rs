@@ -48,7 +48,7 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, char_key, frame_sized, metrics_at, node_center_by_label, node_labels, node_values,
-    pump_frames, reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
+    pump_frames, reprovide_metrics, serial, settle_sized, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
@@ -108,7 +108,6 @@ impl Harness {
             state,
             tcx: TextContext::new(),
         };
-        set_workbench(true);
         h.frame();
         expect_connection_controller().connect(mock_target());
         app_nav().push(&format!("/terminal?session={HERDR}"));
@@ -474,7 +473,7 @@ fn enter_on_a_tab_goes_there_and_closes_and_enter_on_an_action_runs_it() {
     h.type_text("settings");
     h.key(Key::Named(NamedKey::Enter), plain());
     h.pump_until("settings", |_| {
-        app_nav().bar().meta.map(|meta| meta.title) == Some(BarTitle::Fixed("server settings"))
+        app_nav().bar().meta.map(|meta| meta.title) == Some(BarTitle::ServerLabel)
     });
     assert!(!h.palette_open());
 }
