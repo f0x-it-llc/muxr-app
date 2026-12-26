@@ -20,6 +20,7 @@ Versions are the store versions, and dates are release dates.
 - Phones: the home screen is one list of sessions. Agents that need you sit on top, and the screen shows one notice at a time, such as reconnecting, an unverified connection or a read-only token.
 - Phones: the server's name at the top opens a server menu to switch server, add one, lock, and open the monitor, server settings or app settings.
 - Tablets: one layout for every screen. A sidebar lists the server's sessions and agents and folds to a narrow strip, and one bar above the terminals carries the session's tabs and actions. The sidebar remembers whether it was open separately for portrait and landscape.
+- Tablets: the terminal shows the tab's other panes beside the attached one, on a muxrd that streams panes. The Show all panes switch in app settings turns this off.
 - Tablets: the key bar is shorter, with a second page for function keys, and shows answer keys while an agent is waiting.
 - Server monitor: the monitor opens on four numbers (cpu, memory, disk and network) and each opens its detail page.
 - Unlock is one button, and the Connect screen puts the QR scan first. The server's certificate has its own row and sheet. While connecting, the screen says which step it is on and can be cancelled, and a failure stays on the form with what went wrong and a Try again button.
