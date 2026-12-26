@@ -8,18 +8,22 @@ use std::sync::Arc;
 use frust::authoring::text::{FontWeight, LineHeight};
 use frust::{
     Align, Alignment, AnyView, CrossAxisAlignment, EdgeInsets, NavigatorController, Padding,
-    SizedBox, Stack, Theme, View, WindowMetrics, any, colored_box, container, flexible, icons,
-    inflexible, row, safe_area, scroll_view, text, use_context,
+    SizedBox, Stack, Theme, View, WindowMetrics, any, colored_box, container, icons, inflexible,
+    row, safe_area, scroll_view, text, use_context,
 };
 use frust_glyph::{RailItem, glyph_rail, rail_item};
 
 use super::super::controller::ConnectMode;
+use super::badge::SUBTITLE;
+use super::cta::connect_block;
 use super::getting_started::getting_started_row;
 use super::keyring_dock::mono;
 use super::layout::{clamp, gapped};
 use super::mark::workbench_mark;
+use super::qr_affordance::qr_block;
 use super::saved::workbench_saved_card;
-use super::workbench_form::{card_actions, remember_check, token_group, trust_group, url_group};
+use super::trust::certificate_row;
+use super::workbench_form::{remember_check, token_group, url_group};
 use super::{Live, block_column, centered_row, h_gap, v_gap};
 use crate::AppState;
 use crate::features::connect::domain::entities::{SavedServer, epoch_millis};
@@ -39,7 +43,6 @@ pub const HEADLINE_LEAD: &str = "Your terminal sessions,";
 pub const BODY: &str = "Attach to zellij, herdr, tmux and rex sessions through muxrd on your own machine, and watch the agents running in them.";
 pub const CARD_TITLE: &str = "Connect to server";
 pub const CARD_TITLE_ADD: &str = "Connect to another server";
-pub const QR_HINT: &str = "or pair with a QR code";
 pub const URL_HINT: &str =
     "host:port. A bare host uses :443 under Public domain (CA) and :50051 under Trust anyway.";
 pub const BIOMETRIC_CAPTION: &str = if cfg!(target_os = "ios") {
@@ -68,7 +71,8 @@ const HEADLINE_LINE: f32 = 36.0;
 const BODY_TEXT: f32 = 12.5;
 const BODY_LINE: f32 = 20.0;
 const TITLE_TEXT: f32 = 16.0;
-const HINT_TEXT: f32 = 11.0;
+const HINT_TEXT: f32 = 12.0;
+const ACTION_HEIGHT: f64 = 48.0;
 const DOT_ALPHA: f32 = 0.06;
 const SIDE_PAD: f64 = 48.0;
 const RAIL_PAD: f64 = 8.0;
@@ -92,15 +96,14 @@ pub fn workbench_connect_on(tablet: bool) -> bool {
 /// The amber run of the headline; it names no device, since none can be told apart.
 pub const HEADLINE_RUN: &str = "on this device.";
 
-pub fn workbench_screen<S: 'static, Q: View<S>>(
+pub fn workbench_screen<S: 'static>(
     theme: &Theme,
     wiring: &Wiring,
     saved: &[SavedServer],
     mode: ConnectMode,
     full: bool,
-    qr: Q,
-) -> impl View<S> + use<S, Q> {
-    let pieces = workbench_pieces(theme, wiring, saved, mode, qr);
+) -> impl View<S> + use<S> {
+    let pieces = workbench_pieces(theme, wiring, saved, mode);
     Stack(vec![
         any(page_backdrop::<S>()),
         workbench_layout(theme, full, pieces),
@@ -110,12 +113,11 @@ pub fn workbench_screen<S: 'static, Q: View<S>>(
 pub const PIECE_COUNT: usize = 5;
 
 /// Strip, headline, saved servers, getting started, connect card: the splash's stagger order.
-pub fn workbench_pieces<S: 'static, Q: View<S>>(
+pub fn workbench_pieces<S: 'static>(
     theme: &Theme,
     wiring: &Wiring,
     saved: &[SavedServer],
     mode: ConnectMode,
-    qr: Q,
 ) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
 {
     let colors = Palette::from_theme(theme);
@@ -124,7 +126,7 @@ pub fn workbench_pieces<S: 'static, Q: View<S>>(
         any(headline_block(theme, &colors)),
         any(workbench_saved_card(theme, &colors, saved, wiring.live)),
         any(getting_started_row(theme, &colors, wiring.overlays)),
-        any(connect_card(theme, &colors, wiring.live, mode, qr)),
+        any(connect_card(theme, &colors, wiring.live, mode)),
     ]
 }
 
@@ -326,32 +328,36 @@ fn headline_block<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S> +
     ))
 }
 
-fn connect_card<S: 'static, Q: View<S>>(
+fn connect_card<S: 'static>(
     theme: &Theme,
     colors: &Palette,
     live: Option<&Live>,
     mode: ConnectMode,
-    qr: Q,
-) -> impl View<S> + use<S, Q> {
+) -> impl View<S> + use<S> {
     let title = if mode == ConnectMode::Add {
         CARD_TITLE_ADD
     } else {
         CARD_TITLE
     };
-    let title_row = centered_row::<S>(vec![
-        flexible(
-            1,
-            text(title).style(mono(theme, TITLE_TEXT, colors.fg).with_weight(FontWeight::BOLD)),
-        ),
-        inflexible(text(QR_HINT).style(mono(theme, HINT_TEXT, colors.fg_muted))),
-    ]);
+    let heading = block_column::<S, _>((
+        text(title).style(mono(theme, TITLE_TEXT, colors.fg).with_weight(FontWeight::BOLD)),
+        v_gap::<S>(spacing::XS),
+        text(SUBTITLE).style(mono(theme, HINT_TEXT, colors.fg_muted)),
+    ));
     let pieces: Vec<AnyView<S>> = vec![
-        any(title_row),
+        any(heading),
+        any(qr_block(theme, colors, live)),
         any(url_group(theme, colors, live)),
-        any(trust_group(theme, colors, live)),
         any(token_group(theme, colors, live)),
         any(remember_check(theme, colors, live)),
-        any(card_actions(theme, colors, live, qr)),
+        any(certificate_row(colors, live)),
+        any(connect_block(
+            theme,
+            colors,
+            live,
+            CONNECT_LABEL,
+            ACTION_HEIGHT,
+        )),
     ];
     container(Padding(EdgeInsets::all(CARD_PAD), gapped(pieces, CARD_GAP)))
         .fill(colors.surface)

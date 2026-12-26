@@ -6,29 +6,28 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use frust::authoring::Size;
 use frust::{
-    Align, Alignment, ButtonStyle, Either, SizedBox, Theme, View, button, container, icon, icons,
-    spawn_local,
+    Alignment, ButtonStyle, SizedBox, Theme, View, button, divider, flexible, inflexible,
+    spawn_local, text,
 };
 use frust_camera::{CameraError, PermissionStatus};
 
 use super::super::controller::ConnectController;
 use super::pro_gate::scan_blocked;
 use super::qr_sheet::{CAMERA_UNAVAILABLE, camera_backend_available, qr_sheet_body};
+use super::{Live, backed, block_column, centered_row, h_gap, v_gap};
 use crate::AppState;
 use crate::features::pro::presentation::controller::ProController;
-use crate::ui::paint::HAIRLINE;
-use crate::ui::palette::Palette;
+use crate::ui::palette::{Palette, inked};
 use crate::ui::sheet::show_sheet;
-use crate::ui::splash::spec::QR_SQUARE;
+use crate::ui::spacing;
 use crate::ui::toasts::app_toasts;
-use crate::ui::topbar::icon_button;
 
 /// Also what `tests/connect.rs` addresses the button by, and the QR sheet's title.
 pub const FAB_LABEL: &str = "Pair by QR code";
 
-const QR_MARK: f64 = 20.0;
+const QR_HEIGHT: f64 = 44.0;
+const OR_TYPE_IT_IN: &str = "or type it in";
 
 /// Transient, so a re-tap is the retry.
 const PERMISSION_PENDING: &str =
@@ -41,51 +40,38 @@ const PERMISSION_DENIED: &str = concat!(
 const PERMISSION_NEEDS_UI: &str =
     "The permission dialog needs muxr in the foreground — try again from here.";
 
-pub(crate) fn qr_square<S: 'static>(
-    colors: &Palette,
+/// The form's first action: a full-width QR button over the "or type it in" rule.
+pub(crate) fn qr_block<S: 'static>(
     theme: &Theme,
-    on_scan: Option<Rc<dyn Fn()>>,
-) -> impl View<S> {
-    let mark = match on_scan {
-        None => Either::Left(Align(
-            Alignment::CENTER,
-            icon(icons::SCAN_MARK).size(QR_MARK).color(colors.amber),
-        )),
-        Some(on_scan) => Either::Right(
-            icon_button(icons::SCAN_MARK, FAB_LABEL, move |_state: &mut S| on_scan())
-                .ink(colors.amber)
-                .icon_size(QR_MARK)
-                .box_size(Size::new(QR_SQUARE, QR_SQUARE))
-                .radius(theme.shape.small),
-        ),
-    };
-    SizedBox::<S>(Some(QR_SQUARE), Some(QR_SQUARE)).child(
-        container(mark)
-            .fill(colors.raised)
-            .radius(theme.shape.small)
-            .border(colors.outline, HAIRLINE),
+    colors: &Palette,
+    live: Option<&Live>,
+) -> impl View<S> + use<S> {
+    let rule = || divider(colors.hairline);
+    let or_type = centered_row::<S>(vec![
+        flexible(1, rule()),
+        inflexible(h_gap::<S>(spacing::MD)),
+        inflexible(text(OR_TYPE_IT_IN).style(inked(&theme.type_scale.label_small, colors.fg_dim))),
+        inflexible(h_gap::<S>(spacing::MD)),
+        flexible(1, rule()),
+    ]);
+    backed(
+        block_column::<S, _>((qr_button::<S>(live), v_gap::<S>(spacing::SHEET), or_type)),
+        colors,
     )
 }
 
-/// `frust::button` takes a text label only, so the mock's leading scan mark is not painted.
-pub(crate) fn qr_button<S: 'static>(
-    overlays: &frust::NavigatorController<AppState>,
-    controller: &Arc<ConnectController>,
-    pending: &Rc<Cell<bool>>,
-    pro: &Arc<ProController>,
-) -> impl View<S> {
-    let press = qr_scan_action(overlays, controller, pending, pro);
-    styled_qr_button(move |_state: &mut S| press())
-}
-
-pub(crate) fn splash_qr_button<S: 'static>() -> impl View<S> {
-    styled_qr_button(|_state: &mut S| {})
-}
-
-fn styled_qr_button<S: 'static>(on_press: impl Fn(&mut S) + 'static) -> impl View<S> {
-    button(FAB_LABEL, on_press)
+/// `frust::button` takes a text label only, so the design's leading scan mark is not painted.
+pub(super) fn qr_button<S: 'static>(live: Option<&Live>) -> impl View<S> + use<S> {
+    let on_scan = live.map(|live| Rc::clone(&live.on_scan));
+    SizedBox::<S>(None, Some(QR_HEIGHT)).child(
+        button(FAB_LABEL, move |_state: &mut S| {
+            if let Some(on_scan) = &on_scan {
+                on_scan();
+            }
+        })
         .style(ButtonStyle::Secondary)
-        .label_alignment(Alignment::CENTER)
+        .label_alignment(Alignment::CENTER),
+    )
 }
 
 /// Busy blocks the tap too: the offer dialog pops synchronously on accept, leaving the
@@ -200,10 +186,8 @@ fn permission_outcome_message(
 mod tests {
     use super::*;
     #[test]
-    fn the_square_clears_the_minimum_tap_target() {
-        const MIN_TAP_TARGET: f64 = 44.0;
-        const { assert!(QR_SQUARE >= MIN_TAP_TARGET) };
-        const { assert!(QR_MARK < QR_SQUARE) };
+    fn the_button_clears_the_minimum_tap_target() {
+        const { assert!(QR_HEIGHT >= 44.0) };
     }
 
     // The permission arm is target-gated, so these pin the outcome table and the latch headless.
