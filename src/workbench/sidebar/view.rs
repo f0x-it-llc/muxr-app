@@ -32,6 +32,7 @@ use crate::features::sessions::domain::entities::SessionBackend;
 use crate::features::terminal::di::{TerminalCommand, run_terminal_command};
 use crate::routes::Nav;
 use crate::ui::agent_marks::{status_glyph, status_tone};
+use crate::ui::backend_header::backend_header;
 use crate::ui::feedback;
 use crate::ui::list_row::list_row;
 use crate::ui::notice::{NoticeSpec, NoticeTone, notice};
@@ -125,12 +126,21 @@ pub fn sidebar<S: 'static>(
     ) {
         list.push(any(Padding(bottom(SECTION_GAP), waiting)));
     }
-    list.push(any(section_header(&colors)));
-    if model.sessions.is_empty() {
+    // Each group's header names its multiplexer; the section header stands only over no sessions.
+    if model.is_empty() {
+        list.push(any(section_header(&colors)));
         list.push(any(empty_line(model.loaded, &colors)));
     }
-    for entry in &model.sessions {
-        list.push(any(session_row(entry, actions, &colors)));
+    for group in &model.groups {
+        list.push(any(backend_header(
+            group.backend.into(),
+            HEADER_HEIGHT,
+            spacing::MD,
+            &colors,
+        )));
+        for entry in &group.entries {
+            list.push(any(session_row(entry, actions, &colors)));
+        }
     }
     if model.can_create {
         let on_new = Rc::clone(&actions.open_new_session);
@@ -331,8 +341,10 @@ pub(in crate::workbench) fn session_row<S: 'static>(
         marks.push(any(semantics(dot).label(BELL_LABEL)));
         marks.push(any(gap::<S>(spacing::SM)));
     }
-    let tag_style = inked(&theme.type_scale.label_small, colors.fg_dim).with_size(TAG_SIZE);
-    marks.push(any(text(entry.tag).style(tag_style)));
+    if let Some(tag) = entry.tag {
+        let tag_style = inked(&theme.type_scale.label_small, colors.fg_dim).with_size(TAG_SIZE);
+        marks.push(any(text(tag).style(tag_style)));
+    }
     let trailing = row::<S>()
         .children(marks)
         .cross_axis(CrossAxisAlignment::Center);
