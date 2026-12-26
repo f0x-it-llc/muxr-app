@@ -18,7 +18,7 @@ use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
 use muxr::features::connect::di::{expect_keyring, expect_saved_servers, mock_credentials};
 use muxr::features::connect::domain::entities::{SavedServer, epoch_millis};
 use muxr::features::connect::domain::keyring::Keyring;
-use muxr::features::connect::presentation::pages::ADD_SERVER_HEADING;
+use muxr::features::connect::presentation::pages::{ADD_SERVER_HEADING, ADD_SERVER_TITLE};
 use muxr::features::connect::presentation::widgets::cta::CONNECT_LABEL;
 use muxr::features::connect::presentation::widgets::getting_started::APP_SETTINGS_LABEL;
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
@@ -326,7 +326,7 @@ fn assert_terminal_bar(h: &mut Harness) -> String {
     h.park();
     assert!(h.has_bar(), "the shell bar is mounted");
     let labels = h.labels();
-    for gone in ["terminal", TERMINAL_MENU] {
+    for gone in ["Terminal", TERMINAL_MENU] {
         assert!(!labels.iter().any(|l| l == gone), "no {gone:?}: {labels:?}");
     }
     labels
@@ -1018,7 +1018,7 @@ fn on_add_server_page() -> Harness {
 }
 
 #[test]
-fn the_add_server_page_covers_the_placed_shell_without_a_bar_or_a_guard_bounce() {
+fn the_add_server_page_covers_the_placed_shell_with_its_own_bar_and_no_guard_bounce() {
     let _g = serial();
     let _ambient = setup();
     let h = on_add_server_page();
@@ -1034,10 +1034,11 @@ fn the_add_server_page_covers_the_placed_shell_without_a_bar_or_a_guard_bounce()
         "…with its own back chevron: {:?}",
         h.labels()
     );
+    assert_titled(&h, ADD_SERVER_TITLE);
     assert!(
-        !h.has_bar(),
+        !h.labels().iter().any(|l| l == &server_title(HOST)),
         "…and no shell bar over it: {:?}",
-        node_roles(&h.root)
+        h.labels()
     );
     assert!(connected(), "the live connection is untouched");
     assert_eq!(h.overlay_depth(), REST_DEPTH, "Pro: no paywall first");
@@ -1118,7 +1119,7 @@ const SAVED_HOST: &str = "saved.example";
 const SAVED_ENDPOINT: &str = "saved.example:50051";
 const SAVED_SERVERS_ROW: &str = "Saved servers";
 const SAVED_LABEL: &str = "Saved rig";
-const APP_SETTINGS_TITLE: &str = "app settings";
+const APP_SETTINGS_TITLE: &str = "App settings";
 const SAVED_TOKEN: &str = "saved-s3cr3t";
 const REMEMBER_LABEL: &str = "Remember for 4 weeks";
 

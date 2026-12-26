@@ -5556,9 +5556,15 @@ fn the_add_server_page_is_the_form_alone_with_the_cta_and_the_qr_square() {
     let _bio = Biometrics::available();
     let harness = Harness::mount_add_page(Tier::Pro, || {});
 
-    for copy in [ADD_SERVER_TITLE, ADD_SERVER_HEADING, ADD_SERVER_SUBTITLE] {
+    for copy in [ADD_SERVER_HEADING, ADD_SERVER_SUBTITLE] {
         assert!(harness.shows_value(copy), "{copy:?} is on the page");
     }
+    assert!(
+        node_labels(&harness.root)
+            .iter()
+            .any(|label| label == ADD_SERVER_TITLE),
+        "the page bar titles itself"
+    );
     assert!(
         !harness.shows_value("Connect to server"),
         "…in place of `/`'s own heading"
@@ -6255,7 +6261,7 @@ fn the_add_mode_uses_the_same_arrangement_with_no_strip() {
         );
         assert!(harness.shows_value("Connect to another server"), "{size:?}");
         assert!(
-            !harness.shows_value(ADD_SERVER_TITLE),
+            !wb_has_label(&harness, ADD_SERVER_TITLE),
             "{size:?}: no phone bar"
         );
         expect_connection_controller().disconnect();

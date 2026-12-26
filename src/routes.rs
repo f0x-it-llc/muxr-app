@@ -179,7 +179,7 @@ impl RouteMeta {
 }
 
 const DISCONNECTED_TITLE: &str = "muxrd";
-const SERVER_SETTINGS_TITLE: &str = "server settings";
+const SERVER_SETTINGS_TITLE: &str = "Server settings";
 
 /// `None` for a bar-less route; the bar-bearing routes are exactly the shell's children.
 pub fn route_meta(path: &str) -> Option<RouteMeta> {
@@ -191,7 +191,7 @@ pub fn route_meta(path: &str) -> Option<RouteMeta> {
             guarded: true,
         }),
         TERMINAL_ROUTE => Some(RouteMeta {
-            title: BarTitle::Fixed("terminal"),
+            title: BarTitle::Fixed("Terminal"),
             leading: BarLeading::Back,
             action: Some(BarAction::TerminalMenu),
             guarded: true,
@@ -203,25 +203,25 @@ pub fn route_meta(path: &str) -> Option<RouteMeta> {
             guarded: true,
         }),
         APP_SETTINGS_ROUTE => Some(RouteMeta {
-            title: BarTitle::Fixed("app settings"),
+            title: BarTitle::Fixed("App settings"),
             leading: BarLeading::Back,
             action: None,
             guarded: false,
         }),
         TOKENS_ROUTE => Some(RouteMeta {
-            title: BarTitle::Fixed("auth tokens"),
+            title: BarTitle::Fixed("Auth tokens"),
             leading: BarLeading::Back,
             action: Some(BarAction::NewToken),
             guarded: true,
         }),
         THEME_ROUTE => Some(RouteMeta {
-            title: BarTitle::Fixed("theme"),
+            title: BarTitle::Fixed("Theme"),
             leading: BarLeading::Back,
             action: None,
             guarded: false,
         }),
         THEME_CREDITS_ROUTE => Some(RouteMeta {
-            title: BarTitle::Fixed("theme credits"),
+            title: BarTitle::Fixed("Theme credits"),
             leading: BarLeading::Back,
             action: None,
             guarded: false,
@@ -233,31 +233,31 @@ pub fn route_meta(path: &str) -> Option<RouteMeta> {
             guarded: true,
         }),
         MONITOR_CPU_ROUTE => Some(RouteMeta {
-            title: BarTitle::Fixed("cpu"),
+            title: BarTitle::Fixed("CPU"),
             leading: BarLeading::Back,
             action: None,
             guarded: true,
         }),
         MONITOR_MEMORY_ROUTE => Some(RouteMeta {
-            title: BarTitle::Fixed("memory"),
+            title: BarTitle::Fixed("Memory"),
             leading: BarLeading::Back,
             action: None,
             guarded: true,
         }),
         MONITOR_DISKS_ROUTE => Some(RouteMeta {
-            title: BarTitle::Fixed("disks"),
+            title: BarTitle::Fixed("Disks"),
             leading: BarLeading::Back,
             action: None,
             guarded: true,
         }),
         MONITOR_NETWORK_ROUTE => Some(RouteMeta {
-            title: BarTitle::Fixed("network"),
+            title: BarTitle::Fixed("Network"),
             leading: BarLeading::Back,
             action: None,
             guarded: true,
         }),
         MONITOR_PROCESSES_ROUTE => Some(RouteMeta {
-            title: BarTitle::Fixed("processes"),
+            title: BarTitle::Fixed("Processes"),
             leading: BarLeading::Back,
             action: None,
             guarded: true,
@@ -1361,7 +1361,7 @@ mod tests {
     #[test]
     fn app_settings_is_titled_and_carries_no_bar_action() {
         let meta = route_meta(APP_SETTINGS_ROUTE).expect("a shell route");
-        assert_eq!(meta.title, BarTitle::Fixed("app settings"));
+        assert_eq!(meta.title, BarTitle::Fixed("App settings"));
         assert_eq!(meta.action, None);
         assert!(!meta.guarded);
     }
@@ -1369,7 +1369,7 @@ mod tests {
     #[test]
     fn the_tokens_page_is_titled_backed_guarded_and_carries_the_new_token_action() {
         let meta = route_meta(TOKENS_ROUTE).expect("a shell route");
-        assert_eq!(meta.title, BarTitle::Fixed("auth tokens"));
+        assert_eq!(meta.title, BarTitle::Fixed("Auth tokens"));
         assert_eq!(meta.leading, BarLeading::Back);
         assert_eq!(meta.action, Some(BarAction::NewToken));
         assert!(meta.guarded);
@@ -1381,11 +1381,11 @@ mod tests {
         assert_eq!(overview.title, BarTitle::ConnectedHost);
         assert_eq!(overview.action, Some(BarAction::MonitorMenu));
         for (view, title) in [
-            (MonitorView::Cpu, "cpu"),
-            (MonitorView::Memory, "memory"),
-            (MonitorView::Disks, "disks"),
-            (MonitorView::Network, "network"),
-            (MonitorView::Processes, "processes"),
+            (MonitorView::Cpu, "CPU"),
+            (MonitorView::Memory, "Memory"),
+            (MonitorView::Disks, "Disks"),
+            (MonitorView::Network, "Network"),
+            (MonitorView::Processes, "Processes"),
         ] {
             let meta = route_meta(monitor_location(view)).expect("a shell route");
             assert_eq!(meta.title, BarTitle::Fixed(title));

@@ -8,10 +8,11 @@ use std::sync::Arc;
 use clean_signals_frust::use_controller;
 use frust::authoring::text::TextAlign;
 use frust::{
-    Align, Alignment, AnyView, Component, CrossAxisAlignment, Either, EitherOf4, Get, GetUntracked,
-    SizedBox, Theme, View, WindowMetrics, any, column, component, icons, row, scroll_view, stack,
-    text, use_context,
+    Align, Alignment, AnyView, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf4, Get,
+    GetUntracked, Padding, SizedBox, Theme, View, WindowMetrics, any, column, component, icons,
+    safe_area, scaffold, scroll_view, stack, text, use_context,
 };
+use frust_glyph::{TitlePosition, app_bar};
 
 use super::controller::{ConnectController, ConnectMode, unlock_screen_at_launch};
 use super::widgets::connecting::connecting_screen;
@@ -21,8 +22,8 @@ use super::widgets::credential_dialogs::{
 use super::widgets::cta::connect_button;
 use super::widgets::fields::{server_url_field, token_field};
 use super::widgets::getting_started::open_getting_started;
-use super::widgets::layout::clamped_layout;
 pub use super::widgets::layout::connect_layout;
+use super::widgets::layout::{CONNECT_CLAMP_WIDTH, clamped_layout};
 use super::widgets::pro_gate::{gated_keyring_unlock, gated_saved_row_tap, server_limit_prompt};
 use super::widgets::qr_affordance::{qr_block, qr_scan_action};
 use super::widgets::tablet::{Wiring, tablet_layout, tablet_pieces, tablet_screen};
@@ -50,11 +51,9 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 use crate::ui::topbar::{BACK_LABEL, bar_icon};
 
-pub const ADD_SERVER_TITLE: &str = "add server";
+pub const ADD_SERVER_TITLE: &str = "Add a server";
 pub const ADD_SERVER_HEADING: &str = "Connect to another server";
 pub const ADD_SERVER_SUBTITLE: &str = "It joins the keyring and becomes the active server.";
-/// The bar icon's 40px hit target, balancing the back chevron so the title centres.
-const ADD_BAR_SLOT: f64 = 40.0;
 
 pub fn connect_page(overlays: frust::NavigatorController<AppState>) -> impl View<AppState> {
     component(ConnectScreen {
@@ -370,11 +369,11 @@ impl Component for ConnectScreen {
             )));
         }
         if mode == ConnectMode::Add && !rule.is_tablet() {
-            let content = clamped_layout(add_server_pieces(&theme, &live), rule.wide_clamp);
+            let content = add_server_layout(add_server_pieces(&theme, &live), rule.wide_clamp);
             return Either::Right(EitherOf4::A(
                 stack()
                     .child(page_backdrop::<ConnectState>())
-                    .child(scroll_view(content)),
+                    .child(scaffold(content).app_bar(add_server_bar())),
             ));
         }
         if rule.is_tablet() {
@@ -404,7 +403,6 @@ fn add_server_pieces(theme: &Theme, live: &Live) -> Vec<AnyView<ConnectState>> /
 {
     let colors = Palette::from_theme(theme);
     vec![
-        any(add_server_bar(theme, &colors)),
         any(add_server_heading(theme, &colors)),
         any(qr_block(theme, &colors, Some(live))),
         any(server_url_field(theme, &colors, Some(live))),
@@ -415,22 +413,44 @@ fn add_server_pieces(theme: &Theme, live: &Live) -> Vec<AnyView<ConnectState>> /
     ]
 }
 
-fn add_server_bar(theme: &Theme, colors: &Palette) -> impl View<ConnectState> + use<> {
-    row()
-        .child(bar_icon(
+/// The phone's page bar, as the shell draws it for its own routes.
+fn add_server_bar() -> impl View<ConnectState> + use<> {
+    app_bar::<ConnectState>(ADD_SERVER_TITLE)
+        .title_position(TitlePosition::Leading)
+        .leading(bar_icon(
             icons::CHEVRON_LEFT,
             BACK_LABEL,
             |state: &mut ConnectState| state.app_nav.pop(),
         ))
-        .flex(
-            1,
-            Align(
-                Alignment::CENTER,
-                text(ADD_SERVER_TITLE).style(inked(&theme.type_scale.title_small, colors.fg)),
-            ),
-        )
-        .child(SizedBox::<ConnectState>(Some(ADD_BAR_SLOT), None))
-        .cross_axis(CrossAxisAlignment::Center)
+}
+
+/// The form under [`add_server_bar`]. Not [`clamped_layout`]: the bar already covers the top
+/// inset, which a scaffold leaves in place for its body.
+fn add_server_layout(
+    pieces: Vec<AnyView<ConnectState>>, // erasure: keep accumulator into Vec<AnyView>
+    wide_clamp: bool,
+) -> impl View<ConnectState> {
+    let mut form = column().cross_axis(CrossAxisAlignment::Stretch);
+    for (index, piece) in pieces.into_iter().enumerate() {
+        if index > 0 {
+            form = form.child(SizedBox::<ConnectState>(None, Some(spacing::SHEET)));
+        }
+        form = form.child(piece);
+    }
+    let layer = safe_area(Padding(
+        EdgeInsets::symmetric(spacing::SHEET, spacing::SHEET),
+        form,
+    ))
+    .top(false);
+    let clamped = if wide_clamp {
+        Either::Right(Align(
+            Alignment { x: 0.0, y: -1.0 },
+            SizedBox::<ConnectState>(Some(CONNECT_CLAMP_WIDTH), None).child(layer),
+        ))
+    } else {
+        Either::Left(layer)
+    };
+    scroll_view(clamped)
 }
 
 fn add_server_heading(theme: &Theme, colors: &Palette) -> impl View<ConnectState> + use<> {

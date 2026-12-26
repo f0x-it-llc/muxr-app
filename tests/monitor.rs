@@ -309,7 +309,10 @@ impl Harness {
     /// A detail page's title, which the stage files under the monitor's.
     fn page_title(&self, name: &str) -> String {
         if self.phone() {
-            name.to_string()
+            match name {
+                "cpu" => "CPU".to_string(),
+                _ => name[..1].to_uppercase() + &name[1..],
+            }
         } else {
             format!("monitor \u{b7} {name}")
         }

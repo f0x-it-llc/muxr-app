@@ -6441,7 +6441,7 @@ mod workbench_settings {
         let mut wb = Wb::on_cred(Size::new(402.0, 874.0));
         wb.push(SETTINGS_ROUTE);
         assert!(wb.shows(CRED_LABEL), "{}", wb.digest());
-        assert!(!wb.shows("server settings"), "{}", wb.digest());
+        assert!(!wb.shows("Server settings"), "{}", wb.digest());
     }
 
     #[test]
