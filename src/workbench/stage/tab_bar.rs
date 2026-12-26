@@ -372,7 +372,6 @@ fn chips(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppState> + u
     let selected = chrome.tabs.iter().position(|chip| chip.active);
     let mut strip = tab_chips(items)
         .selected(selected)
-        .show_index(true)
         .height(BAR_HEIGHT)
         .on_select(move |_state: &mut AppState, at: usize| {
             if let Some(number) = numbers.get(at) {
