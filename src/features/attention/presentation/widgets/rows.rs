@@ -15,10 +15,12 @@ use crate::ui::list_row::list_row;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::spacing;
 
-const HEADER_HEIGHT: f64 = 30.0;
+const HEADER_HEIGHT: f64 = 28.0;
 const ROW_HEIGHT: f64 = 52.0;
-const TITLE_SIZE: f32 = 14.0;
+const TITLE_SIZE: f32 = 13.0;
+const PHONE_HEADER_HEIGHT: f64 = 30.0;
 const PHONE_ROW_HEIGHT: f64 = 60.0;
+const PHONE_TITLE_SIZE: f32 = 14.0;
 const PHONE_AGE_SIZE: f32 = 11.5;
 const FIRST_TINT_ALPHA: f32 = 0.09;
 const FIRST_TINT_RADIUS: f64 = 12.0;
@@ -58,6 +60,27 @@ enum Surface {
 }
 
 impl Surface {
+    fn header_height(self) -> f64 {
+        match self {
+            Surface::Sidebar => HEADER_HEIGHT,
+            Surface::Phone => PHONE_HEADER_HEIGHT,
+        }
+    }
+
+    fn title_weight(self) -> FontWeight {
+        match self {
+            Surface::Sidebar => FontWeight::MEDIUM,
+            Surface::Phone => FontWeight::REGULAR,
+        }
+    }
+
+    fn title_size(self) -> f32 {
+        match self {
+            Surface::Sidebar => TITLE_SIZE,
+            Surface::Phone => PHONE_TITLE_SIZE,
+        }
+    }
+
     fn row_height(self) -> f64 {
         match self {
             Surface::Sidebar => ROW_HEIGHT,
@@ -116,7 +139,7 @@ where
     O: Fn(&mut S, &WaitingAgent) + 'static,
     W: Fn(&mut S, &str) + 'static,
 {
-    let header = SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(Padding(
+    let header = SizedBox::<S>(None, Some(surface.header_height())).child(Padding(
         EdgeInsets::symmetric(spacing::MD, 0.0),
         column()
             .child(weighted_section_title(surface.header_weight()))
@@ -175,7 +198,8 @@ fn agent_row<S: 'static, O: Fn(&mut S, &WaitingAgent) + 'static>(
         .leading(status_dot(AgentStatus::Blocked))
         .sub(item.ask())
         .height(surface.row_height())
-        .title_size(TITLE_SIZE)
+        .title_size(surface.title_size())
+        .title_weight(surface.title_weight())
         .on_press(move |state: &mut S| on_open(state, &opened));
     if surface == Surface::Phone {
         row = row.meta_size(PHONE_AGE_SIZE);
@@ -205,7 +229,8 @@ fn server_row<S: 'static, W: Fn(&mut S, &str) + 'static>(
         .sub(server.line())
         .dim(true)
         .height(surface.row_height())
-        .title_size(TITLE_SIZE)
+        .title_size(surface.title_size())
+        .title_weight(surface.title_weight())
         .on_press(move |state: &mut S| on_switch(state, &endpoint));
     semantics(row)
         .button()

@@ -19,6 +19,7 @@ use frust_glyph::{GlyphDockMode, GlyphDockSide, glyph_docked};
 
 use crate::AppState;
 use crate::features::settings::domain::entities::Orientation;
+use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::Palette;
 
 use super::commands::{CommandId, Runner};
@@ -208,17 +209,20 @@ pub fn rail_column<V: View<AppState>>(
         child,
         full,
         fill: colors.surface,
+        rule: colors.hairline,
         orientation: Rc::clone(orientation),
     }
 }
 
 /// A tight width from the parent is the extent to show; otherwise the column is `full` wide. A zero
 /// extent hides it from paint, input and the accessibility tree. It stands at the leading edge, so
-/// its content starts below the top-leading window control.
+/// its content starts below the top-leading window control. A hairline rules its trailing edge,
+/// over the content's last pixel.
 pub struct RailColumnView<V> {
     child: V,
     full: f64,
     fill: Color,
+    rule: Color,
     /// Written at layout with the window's orientation, for the commands that act on the rail.
     orientation: Rc<Cell<Orientation>>,
 }
@@ -227,6 +231,7 @@ pub struct RailColumnWidget {
     child: ChildPod,
     full: f64,
     fill: Color,
+    rule: Color,
     shown: bool,
     orientation: Rc<Cell<Orientation>>,
 }
@@ -239,6 +244,7 @@ impl<State: 'static, V: View<State>> View<State> for RailColumnView<V> {
             child: build_child(&self.child, ctx),
             full: self.full,
             fill: self.fill,
+            rule: self.rule,
             shown: false,
             orientation: Rc::clone(&self.orientation),
         }
@@ -256,8 +262,9 @@ impl<State: 'static, V: View<State>> View<State> for RailColumnView<V> {
             element.full = self.full;
             flags |= ChangeFlags::LAYOUT;
         }
-        if prev.fill != self.fill {
+        if prev.fill != self.fill || prev.rule != self.rule {
             element.fill = self.fill;
+            element.rule = self.rule;
             flags |= ChangeFlags::PAINT;
         }
         flags
@@ -305,6 +312,9 @@ impl Widget for RailColumnWidget {
         let insets = ctx.window_insets().consuming(false, false, false, true);
         let child = &mut self.child;
         ctx.with_window_insets(insets, |ctx| child.paint_child(ctx, scene));
+        let size = ctx.size();
+        let edge = Point::new(ctx.origin().x + size.width - HAIRLINE, ctx.origin().y);
+        scene.fill_rect(edge, Size::new(HAIRLINE, size.height), self.rule);
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
