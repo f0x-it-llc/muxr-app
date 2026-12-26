@@ -525,7 +525,7 @@ fn sidebar_column(
     }
 }
 
-/// No app bar, FAB or card-switcher stage: the frame replaces all three.
+/// No app bar: the frame replaces it.
 pub(crate) fn workbench_page(
     inner: &NavigatorController<AppState>,
     nav: &Nav,
@@ -534,9 +534,6 @@ pub(crate) fn workbench_page(
     window: Option<WindowMetrics>,
 ) -> impl View<AppState> {
     let switcher = expect_servers_controller();
-    if switcher.open.get_untracked() {
-        switcher.close_stage();
-    }
     switcher.set_strip_mounted(true);
     let landing = nav.clone();
     let mut pages = navigator(inner, move || landing.landing_page())

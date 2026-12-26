@@ -72,11 +72,6 @@ pub enum ConnectionTrouble {
     Recovered,
 }
 
-/// Inert Sessions snapshots built in this process; a suite reads it to prove a closed stage builds none.
-pub fn snapshots_built_for_tests() -> usize {
-    super::widgets::snapshots_built()
-}
-
 /// Whose entries [`SessionsController::recency`] holds.
 #[derive(Default)]
 struct RecencyScope {

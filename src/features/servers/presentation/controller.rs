@@ -180,7 +180,6 @@ pub struct ServersSwitcherController {
     pro: Arc<ProController>,
     keyring_unlock: KeyringUnlock,
     last_seen: LastSeenHandle,
-    pub open: RwSignal<bool>,
     pub faces: RwSignal<Vec<ServerFace>>,
     pub busy: RwSignal<Option<String>>,
     pub failures: RwSignal<BTreeMap<String, String>>,
@@ -236,7 +235,6 @@ impl ServersSwitcherController {
             pro,
             keyring_unlock,
             last_seen,
-            open: RwSignal::new(false),
             faces: RwSignal::new(Vec::new()),
             busy: RwSignal::new(None),
             failures: RwSignal::new(BTreeMap::new()),
@@ -527,11 +525,6 @@ impl ServersSwitcherController {
 
     fn fence_switches(&self) {
         self.switch_epoch.fetch_add(1, Ordering::SeqCst);
-    }
-
-    pub(crate) fn close_stage(&self) {
-        self.fence_switches();
-        self.open.set(false);
     }
 
     /// Ignored while a switch is in flight; the rest runs on the UI executor since an unlock prompt may be pending.

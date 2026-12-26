@@ -51,11 +51,6 @@ pub(in crate::features::sessions::presentation) use server_sheet::{
     ServerSheetEnv, open_server_sheet,
 };
 
-/// Nothing builds a snapshot any more; `controllers` still asks for the count.
-pub(crate) fn snapshots_built() -> usize {
-    0
-}
-
 /// The window's responsive rule, read where context reads are sanctioned: a presentation file.
 pub fn shell_responsive() -> Responsive {
     Responsive::of(shell_window_metrics())
