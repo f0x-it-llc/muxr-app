@@ -33,8 +33,8 @@ use muxr::features::pro::presentation::widgets::upgrade_sheet::{
     ALL_THEMES_COPY, show_upgrade_sheet_for,
 };
 use muxr::features::pro::presentation::widgets::{
-    NOT_NOW_LABEL, NOTHING_TO_RESTORE_TOAST, PENDING_TOAST, RESTORE_LABEL, UNAVAILABLE_COPY,
-    UPGRADE_SHEET_TITLE,
+    NOT_NOW_LABEL, NOTHING_TO_RESTORE_TOAST, PENDING_TOAST, RESTORE_LABEL, TRY_AGAIN_LABEL,
+    UNAVAILABLE_COPY, UPGRADE_SHEET_TITLE,
 };
 use muxr::features::pro::presentation::{ServerLimitContext, UpgradeContext, show_upgrade_sheet};
 use muxr::ui::themes::{DEFAULT_THEME_ID, is_free};
@@ -766,6 +766,65 @@ fn the_sheet_prints_the_stores_own_price_and_the_free_tier_actions() {
 }
 
 #[test]
+fn the_sheet_lists_each_feature_over_its_sub_line_with_restore_beside_not_now() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut sheet = Sheet::mount();
+
+    sheet.open(Vec::new());
+
+    let values = sheet.values();
+    let position = |wanted: &str| {
+        values
+            .iter()
+            .position(|v| v == wanted)
+            .unwrap_or_else(|| panic!("{wanted:?} is not on the sheet: {values:?}"))
+    };
+    position("One-time purchase. Yours on this account for good.");
+    for (title, detail) in [
+        ("Multiple servers", "Save several and switch between them."),
+        (
+            "Server monitor",
+            "CPU, memory, disks, network and processes, live.",
+        ),
+        (ALL_THEMES_COPY, "The full set of colour schemes."),
+    ] {
+        assert!(position(title) < position(detail), "{values:?}");
+    }
+    let restore = node_center_by_label(&sheet.root, RESTORE_LABEL).expect("Restore");
+    let not_now = node_center_by_label(&sheet.root, NOT_NOW_LABEL).expect("Not now");
+    assert_eq!(restore.y, not_now.y, "the two share one line");
+    assert!(restore.x < not_now.x);
+    assert!(!sheet.labels().iter().any(|l| l == TRY_AGAIN_LABEL));
+}
+
+#[test]
+fn a_failed_offer_lookup_offers_try_again_and_the_second_lookup_prices_the_button() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut sheet = Sheet::mount();
+    sheet
+        .mock
+        .fail_next_offer(AppFailure::Network("store unreachable".to_string()));
+
+    sheet.open(Vec::new());
+
+    let values = sheet.values();
+    assert!(values.iter().any(|v| v == UNAVAILABLE_COPY), "{values:?}");
+    assert!(!sheet.offers_upgrade(), "{:?}", sheet.labels());
+
+    sheet.tap_label(TRY_AGAIN_LABEL);
+
+    let labels = sheet.labels();
+    assert!(labels.iter().any(|l| l == SEEDED_UPGRADE), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == TRY_AGAIN_LABEL), "{labels:?}");
+    let values = sheet.values();
+    assert!(!values.iter().any(|v| v == UNAVAILABLE_COPY), "{values:?}");
+    assert_eq!(sheet.depth(), 2, "retrying keeps the sheet up");
+    assert_eq!(sheet.mock.purchase_calls(), 0);
+}
+
+#[test]
 fn a_landed_purchase_closes_the_sheet_and_unlocks_exactly_once() {
     let _g = serial();
     let _ambient = setup();
@@ -835,6 +894,11 @@ fn a_store_that_cannot_sell_here_says_so_instead_of_offering_a_price() {
     let values = sheet.values();
     assert!(values.iter().any(|v| v == UNAVAILABLE_COPY), "{values:?}");
     assert!(!sheet.offers_upgrade(), "{:?}", sheet.labels());
+    assert!(
+        sheet.labels().iter().any(|l| l == TRY_AGAIN_LABEL),
+        "{:?}",
+        sheet.labels()
+    );
     assert!(
         sheet.labels().iter().any(|l| l == RESTORE_LABEL),
         "a purchase made elsewhere can still be restored: {:?}",
@@ -1115,7 +1179,7 @@ fn opened_for_the_monitor_the_sheet_lists_it_before_multiple_servers() {
     assert!(
         values
             .iter()
-            .any(|v| v == "cpu, memory, disks, network and processes, live"),
+            .any(|v| v == "CPU, memory, disks, network and processes, live."),
         "{values:?}"
     );
     let labels = sheet.labels();
@@ -1196,7 +1260,7 @@ fn opened_for_themes_the_sheet_lists_all_three_benefits_with_all_themes_first() 
     assert!(
         values
             .iter()
-            .any(|v| v == "every colour scheme, dark and light"),
+            .any(|v| v == "The full set of colour schemes."),
         "{values:?}"
     );
 }

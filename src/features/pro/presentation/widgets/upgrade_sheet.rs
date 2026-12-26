@@ -6,11 +6,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use frust::authoring::text::TextStyle;
-use frust::icons::{LINK, PALETTE, PANE_MARK};
 use frust::{
     AnyView, Axis, ButtonStyle, CrossAxisAlignment, EitherOf3, FlexChild, FlexView, Get,
-    GetUntracked, IconSource, NavigatorController, SizedBox, Theme, View, any, button, column,
-    icon, inflexible, row, spawn_local, text,
+    GetUntracked, NavigatorController, SizedBox, Theme, View, any, button, column, flexible,
+    inflexible, row, spawn_local, text,
 };
 use frust_glyph::{dots_loader, skeleton};
 
@@ -26,6 +25,7 @@ use crate::ui::toasts::app_toasts;
 pub const UPGRADE_SHEET_TITLE: &str = "Muxr Pro";
 pub const RESTORE_LABEL: &str = "Restore purchases";
 pub const NOT_NOW_LABEL: &str = "Not now";
+pub const TRY_AGAIN_LABEL: &str = "Try again";
 pub const UNAVAILABLE_COPY: &str = "Purchases aren't available on this device.";
 /// Purchase taken but not settled: the sheet closes, but nothing is unlocked yet.
 pub const PENDING_TOAST: &str = "Purchase pending — you'll be upgraded once it completes.";
@@ -34,17 +34,21 @@ pub const NOTHING_TO_RESTORE_TOAST: &str = "No Muxr Pro purchase found for this 
 
 const SUBTITLE_COPY: &str = "One-time purchase. Yours on this account for good.";
 const MULTIPLE_SERVERS_COPY: &str = "Multiple servers";
+const MULTIPLE_SERVERS_DETAIL_COPY: &str = "Save several and switch between them.";
 const SERVER_MONITOR_COPY: &str = "Server monitor";
-const SERVER_MONITOR_DETAIL_COPY: &str = "cpu, memory, disks, network and processes, live";
+const SERVER_MONITOR_DETAIL_COPY: &str = "CPU, memory, disks, network and processes, live.";
 pub const ALL_THEMES_COPY: &str = "All themes";
-const ALL_THEMES_DETAIL_COPY: &str = "every colour scheme, dark and light";
+const ALL_THEMES_DETAIL_COPY: &str = "The full set of colour schemes.";
 const ALREADY_PRO_COPY: &str = "You're on Muxr Pro.";
 
-const TITLE_GAP: f64 = spacing::XS;
-const SECTION_GAP: f64 = spacing::XXL;
+const TITLE_SIZE: f32 = 20.0;
+const TITLE_GAP: f64 = spacing::SM;
+const SECTION_GAP: f64 = spacing::XL;
 const ROW_GAP: f64 = spacing::SM;
-const BENEFIT_MARK: f64 = spacing::XL;
-const BENEFIT_MARK_GAP: f64 = spacing::BASE;
+const FEATURE_LINE_GAP: f64 = spacing::TIGHT;
+/// Unequal so the longer label keeps one line on a narrow phone.
+const RESTORE_FLEX: u32 = 3;
+const NOT_NOW_FLEX: u32 = 2;
 /// Button-sized so the sheet does not jump when the offer lands.
 const OFFER_SKELETON_WIDTH: f64 = 180.0;
 const OFFER_SKELETON_HEIGHT: f64 = 44.0;
@@ -113,22 +117,24 @@ fn upgrade_sheet_body(
 
     // erasure: keep accumulator into Vec<AnyView>
     let mut children = vec![
-        any(text(UPGRADE_SHEET_TITLE).style(inked(&theme.type_scale.title_medium, colors.fg))),
+        any(text(UPGRADE_SHEET_TITLE).style(
+            inked(&theme.type_scale.title_large_emphasized, colors.fg).with_size(TITLE_SIZE),
+        )),
         any(gap(TITLE_GAP)),
         any(text(SUBTITLE_COPY).style(inked(&theme.type_scale.body_small, colors.fg_dim))),
         any(gap(SECTION_GAP)),
     ];
     for benefit in benefit_order(feature) {
         children.push(any(benefit_view(benefit, &theme, &colors)));
-        children.push(any(gap(ROW_GAP)));
+        children.push(any(gap(SECTION_GAP)));
     }
-    children.push(any(gap(SECTION_GAP - ROW_GAP)));
 
     if entitled {
         children.push(any(
             text(ALREADY_PRO_COPY).style(inked(&theme.type_scale.body_medium, colors.success))
         ));
         children.push(any(gap(SECTION_GAP)));
+        children.push(any(not_now_action(sheet)));
     } else {
         children.push(any(offer_action(
             pro,
@@ -137,14 +143,18 @@ fn upgrade_sheet_body(
             inked(&theme.type_scale.body_small, colors.fg_dim),
         )));
         children.push(any(gap(ROW_GAP)));
-        children.push(any(restore_action(pro, sheet, context)));
-        children.push(any(gap(ROW_GAP)));
         if let Some(limit) = &context.server_limit {
             children.push(any(forget_and_connect_action(sheet, limit)));
             children.push(any(gap(ROW_GAP)));
         }
+        let actions = vec![
+            flexible(RESTORE_FLEX, restore_action(pro, sheet, context)),
+            flexible(NOT_NOW_FLEX, not_now_action(sheet)),
+        ];
+        children.push(any(FlexView::new(Axis::Horizontal, actions)
+            .cross_axis(CrossAxisAlignment::Center)
+            .gap(ROW_GAP)));
     }
-    children.push(any(not_now_action(sheet)));
     stretch_column(children)
 }
 
@@ -168,47 +178,17 @@ fn benefit_order(feature: ProFeature) -> [ProFeature; 3] {
     }
 }
 
-fn benefit_view(benefit: ProFeature, theme: &Theme, colors: &Palette) -> AnyView<AppState> {
-    match benefit {
-        ProFeature::MultipleServers => any(benefit_row(
-            MULTIPLE_SERVERS_COPY,
-            LINK,
-            &theme.type_scale.body_medium,
-            colors,
-        )),
-        ProFeature::ServerMonitor => any(detailed_benefit_row(
-            SERVER_MONITOR_COPY,
-            SERVER_MONITOR_DETAIL_COPY,
-            PANE_MARK,
-            theme,
-            colors,
-        )),
-        ProFeature::Themes => any(detailed_benefit_row(
-            ALL_THEMES_COPY,
-            ALL_THEMES_DETAIL_COPY,
-            PALETTE,
-            theme,
-            colors,
-        )),
-    }
-}
-
-fn detailed_benefit_row(
-    label: &'static str,
-    detail: &'static str,
-    mark: IconSource,
-    theme: &Theme,
-    colors: &Palette,
-) -> impl View<AppState> {
-    row()
-        .child(icon(mark).size(BENEFIT_MARK).color(colors.amber))
-        .child(SizedBox::<AppState>(Some(BENEFIT_MARK_GAP), None))
-        .child(
-            column()
-                .child(text(label).style(inked(&theme.type_scale.body_medium, colors.fg)))
-                .child(text(detail).style(inked(&theme.type_scale.body_small, colors.fg_dim))),
-        )
-        .cross_axis(CrossAxisAlignment::Center)
+fn benefit_view(benefit: ProFeature, theme: &Theme, colors: &Palette) -> impl View<AppState> {
+    let (label, detail) = match benefit {
+        ProFeature::MultipleServers => (MULTIPLE_SERVERS_COPY, MULTIPLE_SERVERS_DETAIL_COPY),
+        ProFeature::ServerMonitor => (SERVER_MONITOR_COPY, SERVER_MONITOR_DETAIL_COPY),
+        ProFeature::Themes => (ALL_THEMES_COPY, ALL_THEMES_DETAIL_COPY),
+    };
+    column()
+        .child(text(label).style(inked(&theme.type_scale.label_large_emphasized, colors.fg)))
+        .child(text(detail).style(inked(&theme.type_scale.body_small, colors.fg_dim)))
+        .cross_axis(CrossAxisAlignment::Stretch)
+        .gap(FEATURE_LINE_GAP)
 }
 
 fn offer_action(
@@ -227,8 +207,23 @@ fn offer_action(
                 .child(dots_loader())
                 .cross_axis(CrossAxisAlignment::Center),
         ),
-        (None, true) => EitherOf3::C(text(UNAVAILABLE_COPY).style(unavailable_style)),
+        (None, true) => EitherOf3::C(
+            column()
+                .child(text(UNAVAILABLE_COPY).style(unavailable_style))
+                .child(try_again_action(pro))
+                .cross_axis(CrossAxisAlignment::Stretch)
+                .gap(ROW_GAP),
+        ),
     }
+}
+
+fn try_again_action(pro: &Arc<ProController>) -> impl View<AppState> + use<> {
+    let pro = Arc::clone(pro);
+    button(TRY_AGAIN_LABEL, move |_app: &mut AppState| {
+        let pro = Arc::clone(&pro);
+        spawn_local(async move { pro.load_offer().await });
+    })
+    .style(ButtonStyle::Ghost)
 }
 
 /// `busy` is mirrored as both halves of disabled: lower-emphasis style and an inert handler.
@@ -326,19 +321,6 @@ fn not_now_action(sheet: &SheetHandle) -> impl View<AppState> {
         sheet.close();
     })
     .style(ButtonStyle::Ghost)
-}
-
-fn benefit_row(
-    label: &str,
-    mark: IconSource,
-    style: &TextStyle,
-    colors: &Palette,
-) -> impl View<AppState> {
-    row()
-        .child(icon(mark).size(BENEFIT_MARK).color(colors.amber))
-        .child(SizedBox::<AppState>(Some(BENEFIT_MARK_GAP), None))
-        .child(text(label.to_string()).style(inked(style, colors.fg)))
-        .cross_axis(CrossAxisAlignment::Center)
 }
 
 fn gap(height: f64) -> impl View<AppState> {

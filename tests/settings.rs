@@ -3696,6 +3696,8 @@ fn the_add_server_row_closes_the_group_and_pushes_the_add_page() {
     );
 }
 
+const PRO_UPSELL: &str = "Every theme, more servers and the server monitor. One-time purchase.";
+
 #[test]
 fn the_pro_group_prints_free_and_its_plan_row_opens_the_paywall() {
     let _g = serial();
@@ -3712,6 +3714,19 @@ fn the_pro_group_prints_free_and_its_plan_row_opens_the_paywall() {
     assert!(
         !labels.iter().any(|l| l == "Restore purchases"),
         "…both of them: {labels:?}"
+    );
+
+    assert!(values.iter().any(|v| v == PRO_UPSELL), "{values:?}");
+    assert!(
+        position_of(&values, PLAN_LABEL) < position_of(&values, PRO_UPSELL)
+            && position_of(&values, PRO_UPSELL) < position_of(&values, RESTORE_LABEL),
+        "plan, then the upsell, then restore: {values:?}"
+    );
+    assert!(
+        values
+            .iter()
+            .any(|v| v == "for a purchase made on another device"),
+        "{values:?}"
     );
 
     h.tap_value(PLAN_LABEL);
@@ -3732,6 +3747,12 @@ fn the_pro_group_prints_free_and_its_plan_row_opens_the_paywall() {
     h.flush();
 
     assert_eq!(h.depth(), 1, "Not now dismisses the sheet");
+
+    h.tap_label("Upgrade");
+    h.settle();
+
+    assert_eq!(h.depth(), 2, "the section's button opens the same paywall");
+    assert!(node_center_by_label(&h.root, NOT_NOW_LABEL).is_some());
 }
 
 #[test]
@@ -3752,7 +3773,10 @@ fn a_pro_entitlement_prints_pro_and_the_plan_row_leads_nowhere() {
     h.settle();
 
     assert_eq!(h.depth(), 1, "an entitled plan row opens nothing");
+    let values = node_values(&h.root);
+    assert!(!values.iter().any(|v| v == PRO_UPSELL), "{values:?}");
     let labels = node_labels(&h.root);
+    assert!(!labels.iter().any(|l| l == "Upgrade"), "{labels:?}");
     assert!(
         !labels.iter().any(|l| l == "Upgrade to Pro"),
         "an entitled install offers nothing to buy: {labels:?}"
