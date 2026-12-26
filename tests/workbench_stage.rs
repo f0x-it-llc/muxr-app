@@ -705,7 +705,8 @@ fn the_session_switcher_lists_the_sidebars_sessions_and_a_row_attaches() {
     h.tap_label(&format!("Session dev on {SERVER}. Switch session"));
 
     let source = NavigatorSource::current().expect("the frame owns a source");
-    let entries = live_model(&source).expect("a model").sessions;
+    let model = live_model(&source).expect("a model");
+    let entries: Vec<_> = model.sessions().cloned().collect();
     assert!(entries.len() > 2, "{entries:?}");
     h.pump_until("the rows", |h| h.shown(&entries[0].name));
     let tops: Vec<f64> = entries
