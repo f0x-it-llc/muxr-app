@@ -1,4 +1,4 @@
-//! The workbench saved-server card, closed by the unlock dock. A row tap does nothing unless the
+//! The tablet's saved-server card, closed by the unlock dock. A row tap does nothing unless the
 //! device has no biometric gate; then each row keeps its own tap-to-unlock.
 
 use std::rc::Rc;
@@ -87,17 +87,16 @@ const STAGE_MARK: f64 = 13.0;
 pub const KEYRING_LOCKED: &str = "locked";
 pub const KEYRING_UNLOCKED: &str = "unlocked";
 
-/// The workbench's saved-servers card: one compact row per server, the unlock button while a
+/// The tablet's saved-servers card: one compact row per server, the unlock button while a
 /// row holds a credential, and the reset link.
-pub fn workbench_saved_card<S: 'static>(
+pub fn tablet_saved_card<S: 'static>(
     theme: &Theme,
     colors: &Palette,
     servers: &[SavedServer],
     live: Option<&Live>,
 ) -> impl View<S> + use<S> {
-    let mut children: Vec<AnyView<S>> = vec![any(workbench_saved_header::<S>(
-        theme, colors, servers, live,
-    ))];
+    let mut children: Vec<AnyView<S>> =
+        vec![any(tablet_saved_header::<S>(theme, colors, servers, live))];
     if servers.is_empty() {
         children.push(any(text(NO_SAVED_SERVERS).style(mono(
             theme,
@@ -106,7 +105,7 @@ pub fn workbench_saved_card<S: 'static>(
         ))));
     }
     for (index, server) in servers.iter().enumerate() {
-        children.push(any(workbench_saved_row(
+        children.push(any(tablet_saved_row(
             theme, colors, server, servers, index, live,
         )));
     }
@@ -139,7 +138,7 @@ fn keyring_state(servers: &[SavedServer], live: Option<&Live>) -> Option<&'stati
     })
 }
 
-fn workbench_saved_header<S: 'static>(
+fn tablet_saved_header<S: 'static>(
     theme: &Theme,
     colors: &Palette,
     servers: &[SavedServer],
@@ -162,7 +161,7 @@ fn workbench_saved_header<S: 'static>(
 
 /// The tap target lies under the row's content, so the delete button above it keeps its own
 /// press and the chips keep their semantics.
-fn workbench_saved_row<S: 'static>(
+fn tablet_saved_row<S: 'static>(
     theme: &Theme,
     colors: &Palette,
     server: &SavedServer,

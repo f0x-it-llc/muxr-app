@@ -1,4 +1,4 @@
-//! Connect under the tablet workbench: a connect-mode strip, the saved servers and orientation
+//! Connect on a tablet: a connect-mode strip, the saved servers and orientation
 //! on the left, the connect card on the right. Pieces are generic over the state so the splash
 //! assembles the same arrangement; `Wiring` is empty there and every piece only paints.
 
@@ -21,9 +21,9 @@ use super::keyring_dock::mono;
 use super::layout::{clamp, gapped};
 use super::mark::workbench_mark;
 use super::qr_affordance::qr_block;
-use super::saved::workbench_saved_card;
+use super::saved::tablet_saved_card;
+use super::tablet_form::{remember_check, token_group, url_group};
 use super::trust::certificate_row;
-use super::workbench_form::{remember_check, token_group, url_group};
 use super::{Live, block_column, centered_row, h_gap, v_gap};
 use crate::AppState;
 use crate::features::connect::domain::entities::{SavedServer, epoch_millis};
@@ -90,24 +90,24 @@ pub struct Wiring<'a> {
 /// The amber run of the headline; it names no device, since none can be told apart.
 pub const HEADLINE_RUN: &str = "on this device.";
 
-pub fn workbench_screen<S: 'static>(
+pub fn tablet_screen<S: 'static>(
     theme: &Theme,
     wiring: &Wiring,
     saved: &[SavedServer],
     mode: ConnectMode,
     full: bool,
 ) -> impl View<S> + use<S> {
-    let pieces = workbench_pieces(theme, wiring, saved, mode);
+    let pieces = tablet_pieces(theme, wiring, saved, mode);
     Stack(vec![
         any(page_backdrop::<S>()),
-        workbench_layout(theme, full, pieces),
+        tablet_layout(theme, full, pieces),
     ])
 }
 
 pub const PIECE_COUNT: usize = 5;
 
 /// Strip, headline, saved servers, getting started, connect card: the splash's stagger order.
-pub fn workbench_pieces<S: 'static>(
+pub fn tablet_pieces<S: 'static>(
     theme: &Theme,
     wiring: &Wiring,
     saved: &[SavedServer],
@@ -118,23 +118,19 @@ pub fn workbench_pieces<S: 'static>(
     vec![
         any(connect_strip(&colors, wiring, saved, mode)),
         any(headline_block(theme, &colors)),
-        any(workbench_saved_card(theme, &colors, saved, wiring.live)),
+        any(tablet_saved_card(theme, &colors, saved, wiring.live)),
         any(getting_started_row(theme, &colors, wiring.overlays)),
         any(connect_card(theme, &colors, wiring.live, mode)),
     ]
 }
 
-/// Lays the pieces out as [`workbench_screen`] does; the left column folds above the card when collapsed.
-pub fn workbench_layout<S: 'static>(
-    theme: &Theme,
-    full: bool,
-    pieces: Vec<AnyView<S>>,
-) -> AnyView<S> // erasure: keep stored view table/registry
+/// Lays the pieces out as [`tablet_screen`] does; the left column folds above the card when collapsed.
+pub fn tablet_layout<S: 'static>(theme: &Theme, full: bool, pieces: Vec<AnyView<S>>) -> AnyView<S> // erasure: keep stored view table/registry
 {
     let colors = Palette::from_theme(theme);
     let Ok([strip, headline, saved, guide, card]) = <[AnyView<S>; PIECE_COUNT]>::try_from(pieces)
     else {
-        unreachable!("`workbench_pieces` yields exactly `PIECE_COUNT` pieces");
+        unreachable!("`tablet_pieces` yields exactly `PIECE_COUNT` pieces");
     };
     let top = corner_top();
     let pair_width = if full { pair_width() } else { None };

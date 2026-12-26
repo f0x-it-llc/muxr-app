@@ -15,10 +15,10 @@ pub mod pro_gate;
 pub mod qr_affordance;
 pub mod qr_sheet;
 pub mod saved;
+pub mod tablet;
+pub mod tablet_form;
 pub mod trust;
 pub mod unlock;
-pub mod workbench;
-pub mod workbench_form;
 
 use std::rc::Rc;
 use std::sync::Arc;

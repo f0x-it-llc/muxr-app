@@ -25,11 +25,11 @@ use super::widgets::layout::clamped_layout;
 pub use super::widgets::layout::connect_layout;
 use super::widgets::pro_gate::{gated_keyring_unlock, gated_saved_row_tap, server_limit_prompt};
 use super::widgets::qr_affordance::{qr_block, qr_scan_action};
+use super::widgets::tablet::{Wiring, tablet_layout, tablet_pieces, tablet_screen};
 use super::widgets::trust::{certificate_row, open_certificate_sheet, remember_row};
 use super::widgets::unlock::{
     UnlockActions, UnlockGate, UnlockStatus, unlock_layout, unlock_pieces, unlock_screen,
 };
-use super::widgets::workbench::{Wiring, workbench_layout, workbench_pieces, workbench_screen};
 use super::widgets::{Live, connect_pieces, connect_pieces_with};
 use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller};
@@ -96,8 +96,8 @@ pub fn splash_assembly<S: 'static>(
         let full = rule.is_full();
         let assemble_theme = theme.clone();
         return (
-            workbench_pieces(theme, &Wiring::default(), saved, ConnectMode::Home),
-            Box::new(move |pieces| workbench_layout(&assemble_theme, full, pieces)),
+            tablet_pieces(theme, &Wiring::default(), saved, ConnectMode::Home),
+            Box::new(move |pieces| tablet_layout(&assemble_theme, full, pieces)),
         );
     }
     (connect_pieces(theme), Box::new(connect_layout::<S>))
@@ -379,7 +379,7 @@ impl Component for ConnectScreen {
                 nav: Some(&state.app_nav),
                 overlays: Some(&state.overlays),
             };
-            return Either::Right(EitherOf4::B(workbench_screen(
+            return Either::Right(EitherOf4::B(tablet_screen(
                 &theme,
                 &wiring,
                 &saved,

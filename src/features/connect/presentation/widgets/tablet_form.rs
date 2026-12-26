@@ -1,4 +1,4 @@
-//! The workbench connect card's form: the same controller wiring as the phone fields, drawn
+//! The tablet connect card's form: the same controller wiring as the phone fields, drawn
 //! straight onto the card surface. Under `None` for [`Live`] (the splash) it only paints.
 
 use std::rc::Rc;
@@ -15,7 +15,7 @@ use super::fields::{
     SCAN_TOKEN_LABEL, SERVER_URL_PLACEHOLDER, TOKEN_PLACEHOLDER, field_text_style,
 };
 use super::keyring_dock::{mono, press_target};
-use super::workbench::{BIOMETRIC_CAPTION, URL_HINT};
+use super::tablet::{BIOMETRIC_CAPTION, URL_HINT};
 use super::{Live, block_column, centered_row, v_gap};
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::Palette;

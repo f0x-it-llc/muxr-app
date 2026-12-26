@@ -1,4 +1,4 @@
-//! The workbench stage's monitor chrome: the status row, the process table page, and the page
+//! The tablet stage's monitor chrome: the status row, the process table page, and the page
 //! bar's range and pause controls. Page-agnostic: borrowed vitals and rows in, `Rc` callbacks out.
 
 use std::rc::Rc;
