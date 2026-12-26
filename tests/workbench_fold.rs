@@ -956,6 +956,7 @@ fn an_open_new_session_sheet_leaves_on_unfold() {
     let page = page_controller();
     let rest = h.state.overlays.depth();
     h.pump_until("the New session row", |h| h.shown("New session"));
+    h.settle();
     h.tap_label("New session");
     assert!(h.shown(CREATE));
     type_name(&mut h, MADE);
@@ -975,6 +976,7 @@ fn a_create_answered_after_an_unfold_makes_the_session_and_attaches_nothing() {
     let mut h = Harness::at(PHONE, &["/sessions"]);
     let page = page_controller();
     h.pump_until("the New session row", |h| h.shown("New session"));
+    h.settle();
     h.tap_label("New session");
     type_name(&mut h, MADE);
     let release = expect_mock_sessions_repository().hold_next_create_for_tests();
