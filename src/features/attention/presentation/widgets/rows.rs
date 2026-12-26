@@ -1,4 +1,3 @@
-use std::marker::PhantomData;
 use std::rc::Rc;
 
 use frust::authoring::text::FontWeight;
@@ -41,13 +40,13 @@ where
     if items.is_empty() && elsewhere.is_empty() {
         return None;
     }
+    let (on_open, on_switch) = (Rc::new(on_open), Rc::new(on_switch));
     Some(NeedsYouRows {
+        view: section(items, elsewhere, Surface::Sidebar, &on_open, &on_switch),
         items: items.to_vec(),
         elsewhere: elsewhere.to_vec(),
-        on_open: Rc::new(on_open),
-        on_switch: Rc::new(on_switch),
-        surface: Surface::Sidebar,
-        state: PhantomData,
+        on_open,
+        on_switch,
     })
 }
 
@@ -75,13 +74,15 @@ impl Surface {
 }
 
 /// [`needs_you_rows`] as a view, at the tablet sidebar's metrics until [`NeedsYouRows::phone`].
-pub struct NeedsYouRows<S, O, W> {
+///
+/// The section is composed when this is made, so a later rebuild compares against the colours
+/// the previous one was drawn with.
+pub struct NeedsYouRows<S: 'static, O, W> {
+    view: AnyView<S>,
     items: Vec<WaitingAgent>,
     elsewhere: Vec<WaitingElsewhere>,
     on_open: Rc<O>,
     on_switch: Rc<W>,
-    surface: Surface,
-    state: PhantomData<fn(&mut S)>,
 }
 
 impl<S, O, W> NeedsYouRows<S, O, W>
@@ -92,34 +93,49 @@ where
 {
     /// The phone home's look: taller rows, the first agent's tinted, a regular-weight header.
     pub fn phone(mut self) -> Self {
-        self.surface = Surface::Phone;
+        self.view = section(
+            &self.items,
+            &self.elsewhere,
+            Surface::Phone,
+            &self.on_open,
+            &self.on_switch,
+        );
         self
     }
+}
 
-    fn section(&self) -> AnyView<S> {
-        let header = SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(Padding(
-            EdgeInsets::symmetric(spacing::MD, 0.0),
-            column()
-                .child(weighted_section_title(self.surface.header_weight()))
-                .main_axis(MainAxisAlignment::Center),
-        ));
-        let waiting: Vec<_> = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(at, item)| agent_row(item, self.surface, at == 0, &self.on_open))
-            .collect();
-        let others: Vec<_> = self
-            .elsewhere
-            .iter()
-            .map(|server| server_row(server, self.surface, &self.on_switch))
-            .collect();
-        any(column()
-            .child(header)
-            .children(waiting)
-            .children(others)
-            .cross_axis(CrossAxisAlignment::Stretch))
-    }
+fn section<S, O, W>(
+    items: &[WaitingAgent],
+    elsewhere: &[WaitingElsewhere],
+    surface: Surface,
+    on_open: &Rc<O>,
+    on_switch: &Rc<W>,
+) -> AnyView<S>
+where
+    S: 'static,
+    O: Fn(&mut S, &WaitingAgent) + 'static,
+    W: Fn(&mut S, &str) + 'static,
+{
+    let header = SizedBox::<S>(None, Some(HEADER_HEIGHT)).child(Padding(
+        EdgeInsets::symmetric(spacing::MD, 0.0),
+        column()
+            .child(weighted_section_title(surface.header_weight()))
+            .main_axis(MainAxisAlignment::Center),
+    ));
+    let waiting: Vec<_> = items
+        .iter()
+        .enumerate()
+        .map(|(at, item)| agent_row(item, surface, at == 0, on_open))
+        .collect();
+    let others: Vec<_> = elsewhere
+        .iter()
+        .map(|server| server_row(server, surface, on_switch))
+        .collect();
+    any(column()
+        .child(header)
+        .children(waiting)
+        .children(others)
+        .cross_axis(CrossAxisAlignment::Stretch))
 }
 
 impl<S, O, W> View<S> for NeedsYouRows<S, O, W>
@@ -131,7 +147,7 @@ where
     type Element = <AnyView<S> as View<S>>::Element;
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> Self::Element {
-        self.section().build(ctx)
+        self.view.build(ctx)
     }
 
     fn rebuild(
@@ -140,11 +156,11 @@ where
         element: &mut Self::Element,
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
-        self.section().rebuild(&prev.section(), element, ctx)
+        self.view.rebuild(&prev.view, element, ctx)
     }
 
     fn teardown(&self, element: &mut Self::Element, ctx: &mut BuildCtx<'_>) {
-        self.section().teardown(element, ctx);
+        self.view.teardown(element, ctx);
     }
 }
 
