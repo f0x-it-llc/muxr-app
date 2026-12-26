@@ -30,6 +30,7 @@ use crate::ui::dot_grid::dot_grid;
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::Palette;
 use crate::ui::spacing;
+use crate::ui::topbar::BACK_LABEL;
 
 pub const SETTINGS_LABEL: &str = "Settings";
 pub const HEADLINE_LEAD: &str = "Your terminal sessions,";
@@ -107,7 +108,7 @@ pub fn tablet_pieces<S: 'static>(
         any(headline_block(theme, &colors)),
         any(tablet_saved_card(theme, &colors, saved, wiring.live)),
         any(getting_started_row(theme, &colors, wiring.overlays)),
-        any(settings_link(wiring.live)),
+        any(foot_link(wiring.live, mode)),
         any(connect_card(theme, &colors, wiring.live, mode)),
     ]
 }
@@ -179,13 +180,22 @@ fn corner_top() -> f64 {
         .map_or(0.0, |corner| corner.height)
 }
 
-/// The one route to app settings from a tablet with no server connected.
-fn settings_link<S: 'static>(live: Option<&Live>) -> impl View<S> + use<S> {
-    let on_press = live.map(|live| Rc::clone(&live.on_app_settings));
+/// The one route to app settings from a tablet with no server connected; on the add-server page,
+/// reached from a connected frame that has its own settings, the way back instead.
+fn foot_link<S: 'static>(live: Option<&Live>, mode: ConnectMode) -> impl View<S> + use<S> {
+    let adding = mode == ConnectMode::Add;
+    let on_press = live.map(|live| {
+        if adding {
+            Rc::clone(&live.on_back)
+        } else {
+            Rc::clone(&live.on_app_settings)
+        }
+    });
+    let label = if adding { BACK_LABEL } else { SETTINGS_LABEL };
     Align(
         Alignment::CENTER,
         SizedBox::<S>(None, Some(SETTINGS_HEIGHT)).child(
-            button(SETTINGS_LABEL, move |_state: &mut S| {
+            button(label, move |_state: &mut S| {
                 if let Some(on_press) = &on_press {
                     on_press();
                 }

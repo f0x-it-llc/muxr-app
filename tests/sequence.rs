@@ -712,13 +712,7 @@ fn a_second_launch_decision_in_the_same_process_never_replays_the_splash() {
 }
 
 const WORKBENCH_BANDS: [Size; 2] = [Size::new(1194.0, 834.0), Size::new(834.0, 1194.0)];
-const PARITY_LABELS: [&str; 5] = [
-    "Add server",
-    "Settings",
-    "Connect \u{2192}",
-    "Getting started",
-    "Pair by QR code",
-];
+const PARITY_LABELS: [&str; 4] = ["Settings", "Connect", "Getting started", "Pair by QR code"];
 const PARITY_VALUES: [&str; 3] = ["SAVED SERVERS", "SERVER URL", "Connect to server"];
 
 fn parity_boxes<S: 'static, V: View<S>>(root: &RenderRoot<S, V>) -> Vec<(String, [f64; 4])> {
@@ -761,7 +755,7 @@ fn the_workbench_splash_assembly_lands_on_the_routes_first_frame() {
             assert_eq!(
                 pieces.len(),
                 5,
-                "{size:?}: strip, headline, saved, guide, card"
+                "{size:?}: headline, saved, guide, settings, card"
             );
             AnyView::new(Stack(vec![assemble(pieces)]))
         };
@@ -933,7 +927,7 @@ fn the_splash_lands_on_the_form_when_there_is_nothing_to_unlock() {
     for (size, tablet) in HANDOFF_SIZES {
         let [splash, route] = handoff_boxes(&mut state, size);
         let connect = if tablet {
-            "Connect \u{2192}"
+            "Connect"
         } else {
             "\u{2192} connect"
         };

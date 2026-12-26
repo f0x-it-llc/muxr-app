@@ -1384,6 +1384,7 @@ impl Form {
             on_certificate: Rc::new(|| {}),
             on_getting_started: Rc::new(|| {}),
             on_app_settings: Rc::new(|| {}),
+            on_back: Rc::new(|| {}),
         };
         let logic: FormLogic = Box::new(move |_state: &mut ()| {
             connect_layout(connect_pieces_with::<()>(&theme, Some(&live)))
@@ -6245,9 +6246,13 @@ fn the_add_mode_uses_the_same_arrangement_with_no_strip() {
         });
 
         assert_no_strip(&harness, size);
-        for label in [WB_SETTINGS_LABEL, WB_CONNECT_LABEL, QR_LABEL, INFO_LABEL] {
+        for label in ["Back", WB_CONNECT_LABEL, QR_LABEL, INFO_LABEL] {
             assert!(wb_has_label(&harness, label), "{size:?}: {label:?}");
         }
+        assert!(
+            !wb_has_label(&harness, WB_SETTINGS_LABEL),
+            "{size:?}: the frame under this page holds Settings; here the slot is the way back"
+        );
         assert!(harness.shows_value("Connect to another server"), "{size:?}");
         assert!(
             !harness.shows_value(ADD_SERVER_TITLE),

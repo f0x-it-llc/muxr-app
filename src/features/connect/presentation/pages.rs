@@ -321,6 +321,10 @@ impl Component for ConnectScreen {
                 let nav = state.app_nav.clone();
                 Rc::new(move || nav.push(APP_SETTINGS_ROUTE))
             },
+            on_back: {
+                let nav = state.app_nav.clone();
+                Rc::new(move || nav.pop())
+            },
         };
 
         // Ahead of the list read: it re-reads a list that moved behind this page.
