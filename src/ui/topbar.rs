@@ -32,6 +32,8 @@ const BRAND_LINE_HEIGHT: f32 = 18.0;
 /// `.ab-icon{width:40px;height:40px}`.
 const BAR_ICON_SLOT: f64 = 40.0;
 const BAR_ICON_SIZE: f64 = 20.0;
+const HOME_ICON_SLOT: f64 = 44.0;
+const HOME_ICON_SIZE: f64 = 18.0;
 const ICON_DESIGN_BOX: f64 = 24.0;
 
 const BRAND: &str = "muxr";
@@ -41,7 +43,7 @@ const BAR_PAD_X: f64 = 6.0;
 const TITLE_HEIGHT: f64 = 44.0;
 const TITLE_SIZE: f32 = 17.0;
 const TITLE_MARK_SLOT: f64 = 8.0;
-const TITLE_CHEVRON: f64 = 16.0;
+const TITLE_CHEVRON: f64 = 12.0;
 const TITLE_GAP: f64 = spacing::SM;
 const SPLIT_TITLE_SIZE: f32 = 15.0;
 const SPLIT_TITLE_CHEVRON: f64 = 12.0;
@@ -82,6 +84,19 @@ pub fn bar_icon<State: 'static, F: Fn(&mut State) + 'static>(
         .icon_size(BAR_ICON_SIZE)
         .box_size(Size::new(BAR_ICON_SLOT, BAR_ICON_SLOT))
         .radius(theme.shape.small)
+}
+
+/// [`bar_icon`] as the phone home's bar wears it: a quieter, smaller mark in a larger box.
+pub fn home_bar_icon<State: 'static, F: Fn(&mut State) + 'static>(
+    mark: impl Into<IconData>,
+    label: impl Into<String>,
+    on_press: F,
+) -> IconButtonView<State> {
+    let theme = active_theme();
+    bar_icon(mark, label, on_press)
+        .ink(Palette::from_theme(&theme).fg_muted)
+        .icon_size(HOME_ICON_SIZE)
+        .box_size(Size::new(HOME_ICON_SLOT, HOME_ICON_SLOT))
 }
 
 /// A bar title that is one button, `mark` before it and a chevron after. It sits in the bar's

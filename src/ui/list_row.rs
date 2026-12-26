@@ -48,6 +48,11 @@ pub struct ListRowView<S: 'static> {
     divider: bool,
     height: Option<f64>,
     title_size: Option<f32>,
+    sub_size: f32,
+    sub_gap: f64,
+    meta_size: f32,
+    fill: Option<Color>,
+    radius: Option<f64>,
     title_ink: Option<Color>,
     on_press: Option<OnPress<S>>,
     on_long_press: Option<OnPress<S>>,
@@ -67,6 +72,11 @@ pub fn list_row<S: 'static>(title: impl Into<String>) -> ListRowView<S> {
         divider: false,
         height: None,
         title_size: None,
+        sub_size: SUB_SIZE,
+        sub_gap: SUB_GAP,
+        meta_size: META_SIZE,
+        fill: None,
+        radius: None,
         title_ink: None,
         on_press: None,
         on_long_press: None,
@@ -130,6 +140,34 @@ impl<S: 'static> ListRowView<S> {
         self
     }
 
+    pub fn sub_size(mut self, size: f32) -> Self {
+        self.sub_size = size;
+        self
+    }
+
+    /// The space between the title and the sub line.
+    pub fn sub_gap(mut self, gap: f64) -> Self {
+        self.sub_gap = gap;
+        self
+    }
+
+    pub fn meta_size(mut self, size: f32) -> Self {
+        self.meta_size = size;
+        self
+    }
+
+    /// The resting fill of an unselected row.
+    pub fn fill(mut self, fill: Color) -> Self {
+        self.fill = Some(fill);
+        self
+    }
+
+    /// The corner radius of the fill and the press wash.
+    pub fn radius(mut self, radius: f64) -> Self {
+        self.radius = Some(radius);
+        self
+    }
+
     /// Overrides the title colour whatever the selection.
     pub fn title_ink(mut self, ink: Color) -> Self {
         self.title_ink = Some(ink);
@@ -164,6 +202,7 @@ struct Metrics {
     radius: f64,
     min_height: f64,
     gap: f64,
+    sub_gap: f64,
 }
 
 struct Looks {
@@ -181,7 +220,7 @@ impl<S: 'static> ListRowView<S> {
         let (fill, mut ink) = if on {
             (Some(colors.selected), colors.on_selected)
         } else {
-            (None, if self.dim { colors.fg_dim } else { colors.fg })
+            (self.fill, if self.dim { colors.fg_dim } else { colors.fg })
         };
         if let Some(own) = self.title_ink {
             ink = own;
@@ -198,7 +237,9 @@ impl<S: 'static> ListRowView<S> {
                 wash: colors.hairline_strong,
                 rule: colors.hairline,
                 divider: self.divider,
-                radius: if self.nested { NESTED_RADIUS } else { RADIUS },
+                radius: self
+                    .radius
+                    .unwrap_or(if self.nested { NESTED_RADIUS } else { RADIUS }),
                 min_height: self
                     .height
                     .unwrap_or(if self.nested { NESTED_HEIGHT } else { HEIGHT }),
@@ -207,10 +248,11 @@ impl<S: 'static> ListRowView<S> {
                 } else {
                     spacing::MD
                 },
+                sub_gap: self.sub_gap,
             },
             title: inked(&scale.body_medium, ink).with_size(size),
-            sub: inked(&scale.label_small, colors.fg_dim).with_size(SUB_SIZE),
-            meta: inked(&scale.label_small, colors.fg_dim).with_size(META_SIZE),
+            sub: inked(&scale.label_small, colors.fg_dim).with_size(self.sub_size),
+            meta: inked(&scale.label_small, colors.fg_dim).with_size(self.meta_size),
         }
     }
 }
@@ -578,7 +620,7 @@ impl Widget for ListRowWidget {
         let text_bc = BoxConstraints::loose(Size::new(text_max, f64::INFINITY));
         let title = self.title.layout_child(ctx, &text_bc);
         let sub = self.sub.as_mut().map(|pod| pod.layout_child(ctx, &text_bc));
-        let column = title.height + sub.map_or(0.0, |size| size.height + SUB_GAP);
+        let column = title.height + sub.map_or(0.0, |size| size.height + self.metrics.sub_gap);
         let content = column
             .max(leading.map_or(0.0, |size| size.height))
             .max(trailing.map_or(0.0, |size| size.height));
@@ -602,7 +644,10 @@ impl Widget for ListRowWidget {
         let top = (size.height - column) / 2.0;
         self.title.set_origin(Point::new(text_x, top));
         if let (Some(pod), Some(_)) = (self.sub.as_mut(), sub) {
-            pod.set_origin(Point::new(text_x, top + title.height + SUB_GAP));
+            pod.set_origin(Point::new(
+                text_x,
+                top + title.height + self.metrics.sub_gap,
+            ));
         }
         size
     }

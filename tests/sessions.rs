@@ -520,7 +520,7 @@ fn the_phone_groups_the_sessions_under_their_multiplexer_headers() {
         [
             ("dev", "4 tabs \u{b7} open on this device"),
             ("jumping-peach", "saved"),
-            ("herdr", "2 tabs"),
+            ("herdr", "2 tabs \u{b7} 4 agents"),
             ("ops", "2 tabs"),
             ("api server", "1 tab"),
         ]
@@ -618,6 +618,23 @@ fn a_home_row_counts_its_working_agents_only_while_none_waits() {
     });
     h.frame();
     assert!(has_label(&h, "2 agents working"), "{:?}", texts(&h));
+}
+
+#[test]
+fn a_herdr_row_with_agents_ends_its_line_with_their_count() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = connected_with(|repo| {
+        repo.seed_agents_for_tests(SEEDED_HERDR_ID, Some(summary(0, 0, 1, 0, &["claude"])));
+    });
+    h.frame();
+    let rows = home_rows(&h.root);
+    let line = rows.iter().find(|(name, _)| name == "herdr");
+    assert_eq!(
+        line.map(|(_, line)| line.as_str()),
+        Some("2 tabs \u{b7} 1 agent"),
+        "{rows:?}"
+    );
 }
 
 /// Until the waiting agent's own rows are in.

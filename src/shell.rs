@@ -25,7 +25,7 @@ use crate::routes::{
     route_transition,
 };
 use crate::ui::palette::{Palette, active_theme};
-use crate::ui::topbar::{BACK_LABEL, bar_icon, brand_leading};
+use crate::ui::topbar::{BACK_LABEL, bar_icon, brand_leading, home_bar_icon};
 use crate::workbench::presentation::workbench_prefs;
 use crate::workbench::shell::{Arrangement, WorkbenchUi, workbench_page};
 
@@ -136,7 +136,7 @@ fn shell_bar(
                 .title_direction(direction)
                 .title_position(TitlePosition::Center)
                 .leading(server_title(overlays, nav, host))
-                .actions(vec![bar_icon(
+                .actions(vec![home_bar_icon(
                     icons::SEARCH,
                     GOTO_LABEL,
                     |_: &mut AppState| request_goto(),

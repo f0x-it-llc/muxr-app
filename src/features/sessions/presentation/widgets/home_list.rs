@@ -36,7 +36,9 @@ const HEADER_HEIGHT: f64 = 30.0;
 const HEADER_SIZE: f32 = 10.0;
 const HEADER_TRACKING: f32 = 1.2;
 const ROW_HEIGHT: f64 = 60.0;
-const TITLE_SIZE: f32 = 14.0;
+const TITLE_SIZE: f32 = 15.0;
+const SUB_SIZE: f32 = 11.5;
+const SUB_GAP: f64 = 4.0;
 const PLUS_SIZE: f64 = 16.0;
 const BELL_DOT: f64 = 6.0;
 const SKELETON_ROWS: usize = 4;
@@ -82,7 +84,7 @@ pub(in crate::features::sessions::presentation) fn home_pieces(
         },
         |state: &mut SessionsState, endpoint: &str| pages::switch_server(state, endpoint),
     );
-    let needs_you = match needs_you {
+    let needs_you = match needs_you.map(|rows| rows.phone()) {
         Some(rows) => Either::Left(Padding(
             EdgeInsets {
                 left: 0.0,
@@ -182,7 +184,7 @@ fn section_header(colors: &Palette) -> impl View<SessionsState> + use<> {
     let theme = active_theme();
     let title = text(SECTION_TITLE)
         .style(inked(&theme.type_scale.label_small, colors.fg_dim).with_size(HEADER_SIZE))
-        .weight(FontWeight::MEDIUM)
+        .weight(FontWeight::REGULAR)
         .letter_spacing(HEADER_TRACKING)
         .heading(2);
     SizedBox::<SessionsState>(None, Some(HEADER_HEIGHT)).child(Padding(
@@ -203,6 +205,19 @@ pub(super) fn session_sub_line(session: &Session) -> String {
         .unwrap_or_default()
 }
 
+/// The row's line with its agent count; empty when it has neither.
+fn agents_line(group_line: &str, agents: Option<&AgentSummary>) -> String {
+    let mut line = row_sub_line(group_line);
+    let total = agents.map_or(0, |agents| agents.total);
+    if total > 0 {
+        if !line.is_empty() {
+            line.push_str(" \u{b7} ");
+        }
+        line.push_str(&agent_count(total));
+    }
+    line
+}
+
 fn home_row(row: HomeRow, colors: &Palette) -> ListRowView<SessionsState> {
     let (tap_id, press_id) = (row.id.clone(), row.id.clone());
     let mut view = list_row(row.name)
@@ -215,8 +230,9 @@ fn home_row(row: HomeRow, colors: &Palette) -> ListRowView<SessionsState> {
         })
         .on_long_press(move |state: &mut SessionsState| pages::open_manage_sheet(state, &press_id));
     // Without a line the row holds its name alone, centred.
-    if !row.group_line.is_empty() {
-        view = view.sub(row_sub_line(&row.group_line));
+    let line = agents_line(&row.group_line, row.agents.as_ref());
+    if !line.is_empty() {
+        view = view.sub(line).sub_size(SUB_SIZE).sub_gap(SUB_GAP);
     }
     let working = row.agents.as_ref().map_or(0, shown_working);
     let mut marks = Vec::new();
@@ -245,9 +261,13 @@ fn shown_working(agents: &AgentSummary) -> u32 {
     }
 }
 
-fn working_label(count: u32) -> String {
+fn agent_count(count: u32) -> String {
     let noun = if count == 1 { "agent" } else { "agents" };
-    format!("{count} {noun} working")
+    format!("{count} {noun}")
+}
+
+fn working_label(count: u32) -> String {
+    format!("{} working", agent_count(count))
 }
 
 fn working_mark(count: u32, colors: &Palette) -> impl View<SessionsState> + use<> {
@@ -296,5 +316,20 @@ mod tests {
         assert_eq!(shown_working(&waiting), 0);
         assert_eq!(working_label(1), "1 agent working");
         assert_eq!(working_label(2), "2 agents working");
+    }
+
+    #[test]
+    fn a_rows_line_ends_with_its_agent_count() {
+        let one = AgentSummary {
+            total: 1,
+            ..AgentSummary::default()
+        };
+        assert_eq!(agents_line("2 tabs", Some(&one)), "2 tabs \u{b7} 1 agent");
+        assert_eq!(agents_line("", Some(&one)), "1 agent");
+        assert_eq!(
+            agents_line("2 tabs", Some(&AgentSummary::default())),
+            "2 tabs"
+        );
+        assert_eq!(agents_line("saved", None), "saved");
     }
 }
