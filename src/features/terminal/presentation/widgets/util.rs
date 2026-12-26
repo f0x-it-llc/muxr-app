@@ -1,10 +1,6 @@
 use frust::authoring::Color;
 use frust::authoring::text::{FontStyle, LineHeight, TextStyle};
-use frust::{
-    AnyView, Axis, CrossAxisAlignment, FlexChild, FlexView, SizedBox, Theme, View, inflexible,
-};
-
-use frust_glyph::{BadgeVariant, badge};
+use frust::{AnyView, Axis, CrossAxisAlignment, FlexView, Theme, inflexible};
 
 use crate::ui::palette::inked;
 
@@ -16,25 +12,6 @@ pub(crate) fn sized(style: &TextStyle, size: f32, color: Color) -> TextStyle {
     let mut style = inked(style, color);
     style.size = size;
     style
-}
-
-/// The one place the chip's word and variant live, so the status row and rail cannot drift apart.
-pub(crate) fn read_only_badge<State: 'static>() -> impl View<State> {
-    badge(READ_ONLY_CHIP, BadgeVariant::Info)
-}
-
-const READ_ONLY_CHIP: &str = "read-only";
-
-pub(crate) fn h_gap<State: 'static>(gap: f64) -> FlexChild<State> {
-    inflexible(SizedBox::<State>(Some(gap), None))
-}
-
-pub(crate) fn v_gap<State: 'static>(gap: f64) -> impl View<State> {
-    SizedBox::<State>(None, Some(gap))
-}
-
-pub(crate) fn centered_row<State: 'static>(children: Vec<FlexChild<State>>) -> FlexView<State> {
-    FlexView::new(Axis::Horizontal, children).cross_axis(CrossAxisAlignment::Center)
 }
 
 pub(crate) fn stretch_column<State: 'static>(children: Vec<AnyView<State>>) -> FlexView<State> {

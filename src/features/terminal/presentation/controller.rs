@@ -63,11 +63,6 @@ pub struct TerminalController {
     pub tabs: RwSignal<Vec<TabEntry>>,
     pub active_tab: RwSignal<String>,
     list_space_tabs: ListSpaceTabs,
-    /// Id-keyed, never index-keyed: the poll may republish [`tabs`](Self::tabs) mid-open.
-    pub expanded_space: RwSignal<Option<String>>,
-    pub expanded_tab: RwSignal<Option<String>>,
-    /// A browsed non-selected space's tabs; never a copy of the selected space's [`tabs`](Self::tabs).
-    pub browsed_space_tabs: RwSignal<Option<(String, Vec<TabEntry>)>>,
     pub lines: RwSignal<Vec<TermLine>>,
     pub agents: RwSignal<Vec<AgentEntry>>,
     /// Ahead of [`agents`](Self::agents) while a move claim holds the published rows still.
@@ -408,9 +403,6 @@ impl TerminalController {
             spaces: RwSignal::new(Vec::new()),
             tabs: RwSignal::new(Vec::new()),
             active_tab: RwSignal::new(String::new()),
-            expanded_space: RwSignal::new(None),
-            expanded_tab: RwSignal::new(None),
-            browsed_space_tabs: RwSignal::new(None),
             lines: RwSignal::new(Vec::new()),
             agents: RwSignal::new(Vec::new()),
             agents_stale: RwSignal::new(false),
@@ -527,9 +519,6 @@ impl TerminalController {
         self.session_name.set(session_name);
         self.loaded.set(true);
         self.replay_reveal();
-        if self.is_docked() {
-            self.settle_rest();
-        }
         self.apply_attach_target().await;
         self.refresh_agents().await;
     }
@@ -608,16 +597,15 @@ impl TerminalController {
         let Some((tab, pane_id)) = resolve_attach_target(&tabs, &active, &target) else {
             return;
         };
-        let landed = match pane_id {
+        match pane_id {
             Some(pane_id) => {
                 self.commit_pane_unclaimed(tab.key.clone(), pane_id, false)
-                    .await
+                    .await;
             }
-            None if tab.key != active => self.switch_tab(tab.key.clone()).await,
-            None => true,
-        };
-        if landed && self.is_docked() {
-            self.settle_rest();
+            None if tab.key != active => {
+                self.switch_tab(tab.key.clone()).await;
+            }
+            None => {}
         }
     }
 
@@ -647,10 +635,7 @@ impl TerminalController {
             return;
         };
         let (tab_key, pane) = (tab.key.clone(), pane_id.map(|id| (id, false)));
-        let landed = self.land_in_space(space_id, tabs, tab_key, pane).await;
-        if landed && self.is_docked() {
-            self.settle_rest();
-        }
+        self.land_in_space(space_id, tabs, tab_key, pane).await;
     }
 
     /// On a live mount only a fetch opened after the handshake settled counts, since an earlier
@@ -669,63 +654,10 @@ impl TerminalController {
             && self.tabs.try_with_untracked(|tabs| !tabs.is_empty()) == Some(true)
     }
 
-    /// Never `switch_space`: browsing must not move this connection's selection. The answer
-    /// publishes only if [`expanded_space`](Self::expanded_space) still names `id`; a failure
-    /// toasts once and collapses the row.
-    pub async fn expand_space(&self, id: String) {
-        // Reached a pump after the press; the screen may be gone and a disposed read panics.
-        let Some(expanded) = self.expanded_space.try_get_untracked() else {
-            return;
-        };
-        if expanded.as_deref() != Some(id.as_str()) {
-            self.expanded_tab.set(None);
-        }
-        self.expanded_space.set(Some(id.clone()));
-        if self.selected_space_id().as_deref() == Some(id.as_str()) {
-            return;
-        }
-        match self
-            .core
-            .run(&self.list_space_tabs, id.clone(), RunOptions::default())
-            .await
-        {
-            Ok(tabs) => {
-                if self.expanded_space.try_get_untracked() == Some(Some(id.clone())) {
-                    self.browsed_space_tabs.set(Some((id, tabs)));
-                }
-            }
-            Err(_) => {
-                if self.expanded_space.try_get_untracked() == Some(Some(id)) {
-                    self.expanded_space.set(None);
-                }
-            }
-        }
-    }
-
-    pub fn collapse_space(&self) {
-        self.expanded_space.set(None);
-        self.expanded_tab.set(None);
-    }
-
-    pub fn expand_tab(&self, key: String) {
-        self.expanded_tab.set(Some(key));
-    }
-
-    pub fn collapse_tab(&self) {
-        self.expanded_tab.set(None);
-    }
-
-    pub fn seed_expansion(&self) {
-        if self.has_spaces() {
-            self.expanded_space.set(self.selected_space_id());
-        }
-        self.expanded_tab.set(Some(self.active_tab.get_untracked()));
-    }
-
     /// Called from the page's `init` and `build`, the moments its contexts are ambient.
-    pub fn set_docked(&self, docked: bool) -> bool {
+    pub fn set_docked(&self, docked: bool) {
         self.capture_mirror_host();
-        self.docked.swap(docked, Ordering::Relaxed) != docked
+        self.docked.store(docked, Ordering::Relaxed);
     }
 
     fn capture_mirror_host(&self) {
@@ -789,33 +721,6 @@ impl TerminalController {
 
     pub fn is_docked(&self) -> bool {
         self.docked.load(Ordering::Relaxed)
-    }
-
-    /// A landed load, a landed commit and a closed foreign browse all rest here; a no-op on a disposed mount.
-    pub fn settle_rest(&self) {
-        let Some(tabs) = self.tabs.try_get_untracked() else {
-            return;
-        };
-        let key = rest_tab_key(&tabs).or_else(|| self.active_tab.try_get_untracked());
-        if self.has_spaces() {
-            self.expanded_space.set(self.selected_space_id());
-        }
-        self.expanded_tab.set(key);
-        self.browsed_space_tabs.set(None);
-    }
-
-    pub fn close_space(&self, id: &str) {
-        if self.is_docked() && self.selected_space_id().as_deref() != Some(id) {
-            self.settle_rest();
-        } else {
-            self.collapse_space();
-        }
-    }
-
-    pub fn reset_browse(&self) {
-        self.expanded_space.set(None);
-        self.expanded_tab.set(None);
-        self.browsed_space_tabs.set(None);
     }
 
     /// The stream stays open: herdr re-points this connection's relay in place.
@@ -961,53 +866,18 @@ impl TerminalController {
             app_toasts().show(NO_PANE_TOAST);
             return false;
         };
-        let revived = self
-            .commit_pane_in_space_with(space_id.clone(), tabs.clone(), tab_key, pane_id, is_plugin)
-            .await;
+        let revived = {
+            let Some(_claim) = self.claim_user_move() else {
+                return false;
+            };
+            let space = Some(space_id.clone());
+            self.revive_at(space, &tab_key, Some(&tabs), pane_id, is_plugin)
+        };
         if revived && self.is_pane_gone() {
             self.select_space_locally(&space_id);
-            self.promote_browsed_tabs(tabs);
+            self.promote_space_tabs(tabs);
         }
         revived
-    }
-
-    /// Fail-closed on a lost cache: the browsed tabs are read before the first await, and with none
-    /// cached for `space_id` nothing is sent. The selection follows the switch, since the tree keys
-    /// its per-space tab world off [`spaces`](Self::spaces).
-    pub async fn commit_pane_in_space(
-        &self,
-        space_id: String,
-        tab_key: String,
-        pane_id: u32,
-        is_plugin: bool,
-    ) -> bool {
-        if self.selected_space_id().as_deref() == Some(space_id.as_str()) {
-            return self.commit_pane(tab_key, pane_id, is_plugin).await;
-        }
-        let Some(cached_tabs) = self.browsed_tabs_for(&space_id) else {
-            return false;
-        };
-        self.commit_pane_in_space_with(space_id, cached_tabs, tab_key, pane_id, is_plugin)
-            .await
-    }
-
-    async fn commit_pane_in_space_with(
-        &self,
-        space_id: String,
-        cached_tabs: Vec<TabEntry>,
-        tab_key: String,
-        pane_id: u32,
-        is_plugin: bool,
-    ) -> bool {
-        let Some(_claim) = self.claim_user_move() else {
-            return false;
-        };
-        if self.is_pane_gone() {
-            let tabs = Some(cached_tabs.as_slice());
-            return self.revive_at(Some(space_id), &tab_key, tabs, pane_id, is_plugin);
-        }
-        self.land_in_space(space_id, cached_tabs, tab_key, Some((pane_id, is_plugin)))
-            .await
     }
 
     async fn land_in_space(
@@ -1016,46 +886,40 @@ impl TerminalController {
         tabs: Vec<TabEntry>,
         tab_key: String,
         pane: Option<(u32, bool)>,
-    ) -> bool {
+    ) {
         if !self
             .tell_move(self.terminal.switch_space(space_id.clone()))
             .await
         {
-            return false;
+            return;
         }
         self.point_attach(None);
         if self.has_spaces() {
             self.resume.remember_space(space_id.clone());
         }
         self.select_space_locally(&space_id);
-        self.promote_browsed_tabs(tabs);
-        let landed = match pane {
+        self.promote_space_tabs(tabs);
+        match pane {
             Some((pane_id, is_plugin)) => {
                 self.commit_pane_unclaimed(tab_key, pane_id, is_plugin)
-                    .await
+                    .await;
             }
             None => {
                 let Some(active) = self.active_tab.try_get_untracked() else {
-                    return false;
+                    return;
                 };
-                tab_key == active || self.switch_tab(tab_key).await
+                if tab_key != active {
+                    self.switch_tab(tab_key).await;
+                }
             }
-        };
+        }
         // Behind the pane steps: a user waiting on focus never waits on this read.
         self.publish_space_switch(&space_id).await;
-        landed
-    }
-
-    fn browsed_tabs_for(&self, space_id: &str) -> Option<Vec<TabEntry>> {
-        match self.browsed_space_tabs.try_get_untracked()? {
-            Some((cached_space, cached_tabs)) if cached_space == space_id => Some(cached_tabs),
-            _ => None,
-        }
     }
 
     /// Fenced: the promotion outdates every fetch in flight, or a poll issued before the switch
     /// heals the tabs back to the space just left.
-    fn promote_browsed_tabs(&self, tabs: Vec<TabEntry>) {
+    fn promote_space_tabs(&self, tabs: Vec<TabEntry>) {
         self.begin_layout_fetch();
         let active_key = tabs
             .iter()
@@ -1485,9 +1349,6 @@ impl TerminalController {
         if let Some(pane_id) = pane_id {
             self.focus_pane_locally(tab_key, pane_id, false);
             self.remember_resume_pane(tab_key, pane_id);
-        }
-        if self.is_docked() {
-            self.settle_rest();
         }
     }
 
@@ -1932,46 +1793,6 @@ impl TerminalController {
         })
     }
 
-    /// An agent in an unbrowsed space is peeked first: the cross-space commit trusts only a cached browse.
-    pub async fn commit_agent(&self, agent: &AgentEntry) -> bool {
-        if agent.tab_key.is_empty() {
-            return false;
-        }
-        let selected = self.selected_space_id();
-        let Some(space_id) = agent.space_id.clone().or_else(|| selected.clone()) else {
-            return self
-                .commit_pane(agent.tab_key.clone(), agent.pane_id, false)
-                .await;
-        };
-        if selected.as_deref() == Some(space_id.as_str()) {
-            return self
-                .commit_pane_in_space(space_id, agent.tab_key.clone(), agent.pane_id, false)
-                .await;
-        }
-        let cached = self.browsed_tabs_for(&space_id);
-        let tabs = if let Some(tabs) = cached {
-            tabs
-        } else {
-            let Ok(tabs) = self
-                .core
-                .run(
-                    &self.list_space_tabs,
-                    space_id.clone(),
-                    RunOptions::default(),
-                )
-                .await
-            else {
-                return false;
-            };
-            if !self.signals_alive() {
-                return false;
-            }
-            tabs
-        };
-        self.commit_pane_in_space_with(space_id, tabs, agent.tab_key.clone(), agent.pane_id, false)
-            .await
-    }
-
     pub fn take_layout_poll_tick(&self) -> bool {
         self.loaded.get_untracked() && !self.layout_poll_in_flight.swap(true, Ordering::SeqCst)
     }
@@ -2010,13 +1831,10 @@ impl TerminalController {
     /// the mount's life, so an unconditional `set` rebuilds forever on an idle session.
     fn publish_tabs(&self, tabs: Vec<TabEntry>, seed: Seed) {
         self.settle_fullscreen_expectation(&tabs);
-        let Some((unchanged, resting, rung)) = self.tabs.try_with_untracked(|current| {
-            (
-                *current == tabs,
-                rest_tab_key(current),
-                newly_rung(current, &tabs),
-            )
-        }) else {
+        let Some((unchanged, rung)) = self
+            .tabs
+            .try_with_untracked(|current| (*current == tabs, newly_rung(current, &tabs)))
+        else {
             return;
         };
         let mut wrote = false;
@@ -2041,30 +1859,16 @@ impl TerminalController {
         if self.bell_armed.swap(true, Ordering::SeqCst) && rung.iter().any(|key| *key != active) {
             feedback::bell();
         }
-        let moved = rest_tab_key(&tabs);
         if !unchanged {
             self.tabs.set(tabs);
             wrote = true;
-        }
-        // Docked, the rail follows another client's focus only while resting: a browse is the user's.
-        if self.is_docked()
-            && moved != resting
-            && self.expanded_tab.get_untracked() == resting
-            && self.expansion_on_selected_space()
-        {
-            self.expanded_tab.set(moved);
         }
         if wrote {
             self.layout_writes.fetch_add(1, Ordering::Relaxed);
         }
     }
 
-    /// Tab keys are unique only within one layout, so a same-keyed tab under a browsed space is not the resting one.
-    fn expansion_on_selected_space(&self) -> bool {
-        !self.has_spaces() || self.expanded_space.get_untracked() == self.selected_space_id()
-    }
-
-    /// Public: the tree sheet, a root overlay page, can outlive the screen. One owner answers for every signal.
+    /// Public: the session sheet, a root overlay page, can outlive the screen. One owner answers for every signal.
     pub fn signals_alive(&self) -> bool {
         self.tabs.try_with_untracked(|_| ()).is_some()
     }
@@ -2266,7 +2070,7 @@ impl TerminalController {
     }
 
     /// The tab the stage's bars name: the one the tab bar marks active, which is what the server
-    /// reports, rather than the screen's own browse selection. Tracked.
+    /// reports, rather than the screen's own selection. Tracked.
     pub fn stage_tab(&self) -> Option<TabEntry> {
         let key = self.active_tab.get();
         let tabs = self.tabs.get();
@@ -2280,7 +2084,7 @@ impl TerminalController {
         front_index(&self.stage_tab()?).map(|at| at + 1)
     }
 
-    /// [`crumb_labels`](Self::crumb_labels) with its tab taken from [`stage_tab`](Self::stage_tab).
+    /// The session, the selected space and [`stage_tab`](Self::stage_tab), for the stage's crumbs.
     pub fn stage_crumb_labels(&self) -> Vec<String> {
         let space = self
             .spaces
@@ -2289,26 +2093,6 @@ impl TerminalController {
             .find(|space| space.selected)
             .map(|space| space.name);
         let tab = self.stage_tab().map(|tab| tab.label);
-        [self.session_name.get(), space, tab]
-            .into_iter()
-            .flatten()
-            .collect()
-    }
-
-    pub fn crumb_labels(&self) -> Vec<String> {
-        let space = self
-            .spaces
-            .get()
-            .into_iter()
-            .find(|space| space.selected)
-            .map(|space| space.name);
-        let key = self.active_tab.get();
-        let tab = self
-            .tabs
-            .get()
-            .into_iter()
-            .find(|tab| tab.key == key)
-            .map(|tab| tab.label);
         [self.session_name.get(), space, tab]
             .into_iter()
             .flatten()
@@ -2421,7 +2205,7 @@ impl TerminalController {
     }
 
     /// The settle's catch-up: after a fresh attach the zellij focus first, then a full reload,
-    /// since the relay may sit in another space than the one the tree last showed.
+    /// since the relay may sit in another space than the one the sheet last showed.
     pub async fn settle_attach(&self) {
         if !self.revived.swap(false, Ordering::SeqCst) {
             self.reload_tabs_quiet().await;
@@ -2832,12 +2616,6 @@ fn created_pane_of(tab: &TabEntry) -> Option<u32> {
         .find(|pane| pane.focused && !pane.is_plugin)
         .or_else(|| tab.panes.iter().find(|pane| !pane.is_plugin))
         .map(|pane| pane.id)
-}
-
-fn rest_tab_key(tabs: &[TabEntry]) -> Option<String> {
-    tabs.iter()
-        .find(|tab| tab.active)
-        .map(|tab| tab.key.clone())
 }
 
 /// Keys of the tabs whose bell came on; a tab `before` did not hold has no earlier state.
@@ -3868,10 +3646,6 @@ mod tests {
             (on_start, release)
         }
 
-        fn report_active(&self, key: &str) {
-            *self.active.lock().unwrap_or_else(PoisonError::into_inner) = Some(key.to_string());
-        }
-
         async fn park(&self) {
             let delay = self
                 .delays
@@ -4165,68 +3939,6 @@ mod tests {
             .map(|pane| pane.id)
     }
 
-    fn docked(session_id: &str) -> (Arc<TerminalController>, Arc<RecordingRepository>) {
-        let (c, repository) = recorded(session_id);
-        assert!(c.set_docked(true));
-        assert!(!c.set_docked(true), "only a real flip reports a change");
-        block_on(c.load());
-        (c, repository)
-    }
-
-    #[test]
-    fn a_docked_load_rests_on_the_selected_space_and_the_active_tab() {
-        let (c, _repository) = docked("herdr:work");
-        assert_eq!(c.expanded_space.get_untracked().as_deref(), Some("ws-1"));
-        assert_eq!(c.expanded_tab.get_untracked().as_deref(), Some("alpha"));
-    }
-
-    #[test]
-    fn a_docked_rail_follows_another_clients_focus_only_while_resting() {
-        let (c, repository) = docked(SEEDED_DEV_ID);
-        repository.report_active("beta");
-        block_on(c.reload_tabs());
-        assert_eq!(c.expanded_tab.get_untracked().as_deref(), Some("beta"));
-
-        c.collapse_tab();
-        repository.report_active("alpha");
-        block_on(c.reload_tabs());
-        assert_eq!(
-            c.expanded_tab.get_untracked(),
-            None,
-            "a browse is the user's"
-        );
-    }
-
-    #[test]
-    fn the_sheet_never_follows_a_moved_focus() {
-        let (c, repository) = recorded(SEEDED_DEV_ID);
-        c.seed_expansion();
-        repository.report_active("beta");
-        block_on(c.reload_tabs());
-        assert_eq!(c.expanded_tab.get_untracked().as_deref(), Some("alpha"));
-    }
-
-    #[test]
-    fn closing_a_browsed_space_docked_hands_the_rail_back_to_rest() {
-        let (c, _repository) = docked("herdr:work");
-        c.expanded_space.set(Some("ws-2".to_string()));
-        c.expanded_tab.set(None);
-        c.browsed_space_tabs
-            .set(Some(("ws-2".to_string(), Vec::new())));
-
-        c.close_space("ws-2");
-        assert_eq!(c.expanded_space.get_untracked().as_deref(), Some("ws-1"));
-        assert_eq!(c.expanded_tab.get_untracked().as_deref(), Some("alpha"));
-        assert_eq!(c.browsed_space_tabs.get_untracked(), None);
-
-        c.close_space("ws-1");
-        assert_eq!(
-            c.expanded_space.get_untracked(),
-            None,
-            "the rest space collapses"
-        );
-    }
-
     #[test]
     fn a_zellij_commit_inside_the_active_tab_focuses_the_pane_and_nothing_else() {
         let (c, repository) = recorded(SEEDED_DEV_ID);
@@ -4471,250 +4183,18 @@ mod tests {
     }
 
     #[test]
-    fn expanding_the_selected_space_performs_no_rpc_at_all() {
+    fn a_cross_space_link_switches_space_then_moves_the_tab_then_the_pane() {
         let (c, repository) = recorded("herdr:work");
-        let after_load = repository.calls();
+        let after_load = repository.calls().len();
 
-        block_on(c.expand_space("ws-1".to_string()));
+        c.set_attach_target_in_space(Some("ws-2".to_string()), Some(1), Some(21));
+        block_on(c.apply_attach_target());
 
-        assert_eq!(c.expanded_space.get_untracked(), Some("ws-1".to_string()));
+        let since_load: Vec<String> = repository.calls().into_iter().skip(after_load).collect();
         assert_eq!(
-            repository.calls(),
-            after_load,
-            "the selected space's tabs already live in `tabs`"
-        );
-    }
-
-    #[test]
-    fn expanding_another_space_fetches_its_tabs_without_switching_selection() {
-        let c = controller(Some("herdr:work"));
-        block_on(c.load());
-        let selected_before: Vec<String> = c
-            .spaces
-            .get_untracked()
-            .into_iter()
-            .filter(|s| s.selected)
-            .map(|s| s.id)
-            .collect();
-
-        block_on(c.expand_space("zelli_mobile".to_string()));
-
-        assert_eq!(
-            c.expanded_space.get_untracked(),
-            Some("zelli_mobile".to_string())
-        );
-        let (cached_id, cached_tabs) = c
-            .browsed_space_tabs
-            .get_untracked()
-            .expect("the peek landed");
-        assert_eq!(cached_id, "zelli_mobile");
-        let keys: Vec<String> = cached_tabs.into_iter().map(|tab| tab.key).collect();
-        assert_eq!(keys, ["logs", "worker"]);
-        let selected_after: Vec<String> = c
-            .spaces
-            .get_untracked()
-            .into_iter()
-            .filter(|s| s.selected)
-            .map(|s| s.id)
-            .collect();
-        assert_eq!(
-            selected_after, selected_before,
-            "browsing another space in the tree sheet must not switch to it"
-        );
-    }
-
-    #[test]
-    fn a_peek_that_lands_after_a_newer_expand_publishes_nothing() {
-        let (c, repository) = recorded("herdr:work");
-        repository.delay_calls([Duration::from_millis(60), Duration::ZERO]);
-
-        block_on(async {
-            tokio::join!(
-                c.expand_space("ws-2".to_string()),
-                c.expand_space("quill".to_string()),
-            );
-        });
-
-        assert_eq!(
-            c.expanded_space.get_untracked(),
-            Some("quill".to_string()),
-            "the later expand stands"
-        );
-        assert_eq!(
-            c.browsed_space_tabs.get_untracked().map(|(id, _)| id),
-            Some("quill".to_string()),
-            "the earlier, now-stale peek's answer must not overwrite it"
-        );
-    }
-
-    #[test]
-    fn a_failed_peek_toasts_once_and_collapses_the_expanded_space() {
-        let (c, repository) = recorded("herdr:work");
-        repository.refuse("list_tabs");
-        let failures = Arc::new(Mutex::new(0u32));
-        let counted = Arc::clone(&failures);
-        c.core()
-            .failures()
-            .subscribe(move |_: &AppFailure| {
-                *counted.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-            })
-            .forget();
-
-        block_on(c.expand_space("ws-2".to_string()));
-
-        assert_eq!(
-            *failures.lock().unwrap_or_else(PoisonError::into_inner),
-            1,
-            "exactly one toast"
-        );
-        assert_eq!(
-            c.expanded_space.get_untracked(),
-            None,
-            "the row collapses back rather than showing a broken expansion"
-        );
-    }
-
-    #[test]
-    fn collapse_space_also_collapses_the_tab_expanded_under_it() {
-        let c = controller(Some("herdr:work"));
-        block_on(c.load());
-        block_on(c.expand_space("zelli_mobile".to_string()));
-        c.expand_tab("logs".to_string());
-
-        c.collapse_space();
-
-        assert_eq!(c.expanded_space.get_untracked(), None);
-        assert_eq!(c.expanded_tab.get_untracked(), None);
-    }
-
-    #[test]
-    fn collapse_tab_leaves_the_expanded_space_alone() {
-        let c = controller(Some("herdr:work"));
-        block_on(c.load());
-        block_on(c.expand_space("zelli_mobile".to_string()));
-        c.expand_tab("logs".to_string());
-
-        c.collapse_tab();
-
-        assert_eq!(
-            c.expanded_space.get_untracked(),
-            Some("zelli_mobile".to_string())
-        );
-        assert_eq!(c.expanded_tab.get_untracked(), None);
-    }
-
-    #[test]
-    fn expanding_a_different_space_collapses_the_tab_expanded_under_the_last_one() {
-        let c = controller(Some("herdr:work"));
-        block_on(c.load());
-        block_on(c.expand_space("zelli_mobile".to_string()));
-        c.expand_tab("logs".to_string());
-
-        block_on(c.expand_space("quill".to_string()));
-
-        assert_eq!(c.expanded_space.get_untracked(), Some("quill".to_string()));
-        assert_eq!(
-            c.expanded_tab.get_untracked(),
-            None,
-            "a tab from the space just left is out of scope for the new one"
-        );
-    }
-
-    #[test]
-    fn seed_expansion_opens_the_selected_space_and_active_tab_on_herdr() {
-        let c = controller(Some("herdr:work"));
-        block_on(c.load());
-
-        c.seed_expansion();
-
-        assert_eq!(
-            c.expanded_space.get_untracked(),
-            Some("forgekit".to_string()),
-            "the resting state opens on the session's own space"
-        );
-        assert_eq!(c.expanded_tab.get_untracked(), Some("devbox".to_string()));
-    }
-
-    #[test]
-    fn seed_expansion_opens_only_the_active_tab_on_zellij() {
-        let c = controller(Some(SEEDED_DEV_ID));
-        block_on(c.load());
-
-        c.seed_expansion();
-
-        assert_eq!(
-            c.expanded_space.get_untracked(),
-            None,
-            "zellij has no spaces — the top level is tabs"
-        );
-        assert_eq!(c.expanded_tab.get_untracked(), Some("devbox".to_string()));
-    }
-
-    #[test]
-    fn reset_browse_clears_expansion_and_the_browsed_space_cache() {
-        let c = controller(Some("herdr:work"));
-        block_on(c.load());
-        block_on(c.expand_space("zelli_mobile".to_string()));
-        c.expand_tab("logs".to_string());
-
-        c.reset_browse();
-
-        assert_eq!(c.expanded_space.get_untracked(), None);
-        assert_eq!(c.expanded_tab.get_untracked(), None);
-        assert_eq!(c.browsed_space_tabs.get_untracked(), None);
-    }
-
-    #[test]
-    fn expansion_survives_a_layout_poll_republish() {
-        let (c, _repository) = recorded("herdr:work");
-        block_on(c.expand_space("ws-2".to_string()));
-        c.expand_tab("beta".to_string());
-
-        block_on(c.refresh_layout_from_poll());
-
-        assert_eq!(c.expanded_space.get_untracked(), Some("ws-2".to_string()));
-        assert_eq!(c.expanded_tab.get_untracked(), Some("beta".to_string()));
-    }
-
-    #[test]
-    fn a_same_space_commit_via_the_cross_space_entry_takes_commit_panes_own_path() {
-        let (c, repository) = recorded("herdr:work");
-        c.attach_live();
-
-        assert!(block_on(c.commit_pane_in_space(
-            "ws-1".to_string(),
-            "beta".to_string(),
-            21,
-            false
-        )));
-
-        assert_eq!(
-            repository.actions(),
-            ["go_to_tab(2)", "focus_pane(21,false)"],
-            "the selected space needs no switch_space — this is commit_pane's own path"
-        );
-        assert_eq!(c.active_tab.get_untracked(), "beta");
-        assert_eq!(focused_pane(&c, "beta"), Some(21));
-    }
-
-    #[test]
-    fn a_cross_space_commit_switches_space_then_moves_the_tab_then_the_pane() {
-        let (c, repository) = recorded("herdr:work");
-        c.attach_live();
-        block_on(c.expand_space("ws-2".to_string()));
-        let after_expand = repository.calls().len();
-
-        assert!(block_on(c.commit_pane_in_space(
-            "ws-2".to_string(),
-            "beta".to_string(),
-            21,
-            false
-        )));
-
-        let since_expand: Vec<String> = repository.calls().into_iter().skip(after_expand).collect();
-        assert_eq!(
-            since_expand,
+            since_load,
             [
+                "list_tabs",
                 "switch_space(ws-2)",
                 "go_to_tab(2)",
                 "tab_lines(beta)",
@@ -4738,17 +4218,11 @@ mod tests {
     }
 
     #[test]
-    fn a_cross_space_commit_moves_the_selected_flag_with_the_connection() {
+    fn a_cross_space_link_moves_the_selected_flag_with_the_connection() {
         let (c, repository) = recorded("herdr:work");
-        c.attach_live();
-        block_on(c.expand_space("ws-2".to_string()));
 
-        assert!(block_on(c.commit_pane_in_space(
-            "ws-2".to_string(),
-            "beta".to_string(),
-            21,
-            false
-        )));
+        c.set_attach_target_in_space(Some("ws-2".to_string()), Some(1), Some(21));
+        block_on(c.apply_attach_target());
 
         assert_eq!(
             c.selected_space_id().as_deref(),
@@ -4756,73 +4230,33 @@ mod tests {
             "the sheet's own space list must name the space the connection is \
              now on — every later open seeds its card from this flag"
         );
-        c.seed_expansion();
-        assert_eq!(c.expanded_space.get_untracked(), Some("ws-2".to_string()));
 
         let after_first = repository.calls().len();
-        assert!(block_on(c.commit_pane_in_space(
-            "ws-2".to_string(),
-            "alpha".to_string(),
-            11,
-            false
-        )));
+        c.set_attach_target_in_space(Some("ws-2".to_string()), Some(0), Some(11));
+        block_on(c.apply_attach_target());
+        assert_eq!(focused_pane(&c, "alpha"), Some(11));
         let since_first: Vec<String> = repository.calls().into_iter().skip(after_first).collect();
         assert!(
             !since_first
                 .iter()
                 .any(|call| call.starts_with("switch_space")),
-            "the second commit is inside the selected space: {since_first:?}"
-        );
-    }
-
-    #[test]
-    fn a_browse_reset_racing_a_cross_space_commit_fails_it_closed() {
-        let (c, repository) = recorded("herdr:work");
-        c.attach_live();
-        block_on(c.expand_space("ws-2".to_string()));
-        let after_expand = repository.calls().len();
-        c.reset_browse();
-
-        assert!(!block_on(c.commit_pane_in_space(
-            "ws-2".to_string(),
-            "beta".to_string(),
-            21,
-            false
-        )));
-
-        let since_expand: Vec<String> = repository.calls().into_iter().skip(after_expand).collect();
-        assert!(
-            since_expand.is_empty(),
-            "no switch_space went out at all — a half-landed switch would strand \
-             the session in a space whose tabs this commit can no longer resolve \
-             against: {since_expand:?}"
-        );
-        assert_eq!(
-            c.selected_space_id().as_deref(),
-            Some("ws-1"),
-            "…and the connection stayed where it was"
+            "the second link is inside the selected space: {since_first:?}"
         );
     }
 
     #[test]
     fn a_refused_cross_space_switch_never_moves_the_tab_or_pane() {
         let (c, repository) = recorded("herdr:work");
-        c.attach_live();
         repository.refuse("switch_space");
-        block_on(c.expand_space("ws-2".to_string()));
-        let after_expand = repository.calls().len();
+        let after_load = repository.calls().len();
 
-        assert!(!block_on(c.commit_pane_in_space(
-            "ws-2".to_string(),
-            "beta".to_string(),
-            21,
-            false
-        )));
+        c.set_attach_target_in_space(Some("ws-2".to_string()), Some(1), Some(21));
+        block_on(c.apply_attach_target());
 
-        let since_expand: Vec<String> = repository.calls().into_iter().skip(after_expand).collect();
+        let since_load: Vec<String> = repository.calls().into_iter().skip(after_load).collect();
         assert_eq!(
-            since_expand,
-            ["switch_space(ws-2)"],
+            since_load,
+            ["list_tabs", "switch_space(ws-2)"],
             "nothing past the refusal"
         );
         assert_eq!(
@@ -4833,24 +4267,20 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_fetch_issued_before_a_cross_space_commit_cannot_revert_its_tab_world() {
+    fn a_layout_fetch_issued_before_a_cross_space_link_cannot_revert_its_tab_world() {
         let (c, repository) = recorded("herdr:work");
-        c.attach_live();
         repository.stamp_lists();
-        block_on(c.expand_space("ws-2".to_string()));
+        c.set_attach_target_in_space(Some("ws-2".to_string()), Some(1), Some(21));
         repository.delay_calls([Duration::from_millis(60)]);
 
         block_on(async {
-            tokio::join!(
-                c.refresh_layout_from_poll(),
-                c.commit_pane_in_space("ws-2".to_string(), "beta".to_string(), 21, false),
-            );
+            tokio::join!(c.refresh_layout_from_poll(), c.apply_attach_target(),);
         });
 
         assert_eq!(
             labels(&c),
-            ["alpha#2", "beta#2"],
-            "the browse's own promoted answer stands — the stamp names the round \
+            ["alpha#3", "beta#3"],
+            "the peek's own promoted answer stands — the stamp names the round \
              trip that published, and the poll's later one is outdated by the \
              promotion rather than healing the tabs back to the space just left"
         );
@@ -6258,27 +5688,26 @@ mod tests {
     }
 
     #[test]
-    fn an_add_tab_row_under_a_browsed_space_switches_to_it_before_creating() {
+    fn an_add_tab_row_under_another_space_switches_to_it_before_creating() {
         let (c, repository) = recorded("herdr:work");
-        block_on(c.expand_space("ws-2".to_string()));
-        let after_expand = repository.calls().len();
+        let after_load = repository.calls().len();
 
         assert!(block_on(c.adopt_space("ws-2".to_string())));
         block_on(c.new_tab("logs".to_string()));
 
-        let since_expand: Vec<String> = repository.calls().into_iter().skip(after_expand).collect();
-        let switched = since_expand
+        let since_load: Vec<String> = repository.calls().into_iter().skip(after_load).collect();
+        let switched = since_load
             .iter()
             .position(|call| call == "switch_space(ws-2)")
-            .expect("the browsed space was switched to");
-        let created = since_expand
+            .expect("the other space was switched to");
+        let created = since_load
             .iter()
             .position(|call| call == "new_tab(logs)")
             .expect("…and the tab was created");
         assert!(
             switched < created,
             "the switch has to precede the create or the tab lands in the space \
-             the user was only looking away from: {since_expand:?}"
+             the user was only looking away from: {since_load:?}"
         );
         assert_eq!(c.selected_space_id().as_deref(), Some("ws-2"));
     }
@@ -6300,13 +5729,12 @@ mod tests {
     #[test]
     fn an_add_pane_row_moves_to_its_own_space_and_tab_before_creating() {
         let (c, repository) = recorded("herdr:work");
-        block_on(c.expand_space("ws-2".to_string()));
-        let after_expand = repository.calls().len();
+        let after_load = repository.calls().len();
 
         block_on(c.new_pane_in(Some("ws-2".to_string()), "beta".to_string(), false));
 
-        let since_expand: Vec<String> = repository.calls().into_iter().skip(after_expand).collect();
-        let moves: Vec<&String> = since_expand
+        let since_load: Vec<String> = repository.calls().into_iter().skip(after_load).collect();
+        let moves: Vec<&String> = since_load
             .iter()
             .filter(|call| {
                 call.starts_with("switch_space")
@@ -6344,9 +5772,8 @@ mod tests {
     fn a_second_add_pane_tap_racing_the_first_ones_switch_sends_nothing_at_all() {
         let _override = SettleOverride::install(Duration::ZERO);
         let (c, repository) = recorded("herdr:work");
-        block_on(c.expand_space("ws-2".to_string()));
         repository.delay_calls([Duration::from_millis(60)]);
-        let after_expand = repository.calls().len();
+        let after_load = repository.calls().len();
 
         block_on(async {
             tokio::join!(
@@ -6355,8 +5782,8 @@ mod tests {
             );
         });
 
-        let since_expand: Vec<String> = repository.calls().into_iter().skip(after_expand).collect();
-        let moves: Vec<&String> = since_expand
+        let since_load: Vec<String> = repository.calls().into_iter().skip(after_load).collect();
+        let moves: Vec<&String> = since_load
             .iter()
             .filter(|call| call.starts_with("switch_space") || call.starts_with("new_pane"))
             .collect();
@@ -6366,7 +5793,7 @@ mod tests {
             "exactly one row drove the session: the tap that lost the claim \
              created nothing AND switched nothing — a switch of its own would \
              have moved the session out from under the pane the winner opened, \
-             with no toast to say so: {since_expand:?}"
+             with no toast to say so: {since_load:?}"
         );
         assert_eq!(
             c.selected_space_id().as_deref(),
@@ -6378,15 +5805,14 @@ mod tests {
     #[test]
     fn a_refused_switch_under_an_add_pane_row_creates_nothing() {
         let (c, repository) = recorded("herdr:work");
-        block_on(c.expand_space("ws-2".to_string()));
         repository.refuse("switch_space");
-        let after_expand = repository.calls().len();
+        let after_load = repository.calls().len();
 
         block_on(c.new_pane_in(Some("ws-2".to_string()), "beta".to_string(), false));
 
-        let since_expand: Vec<String> = repository.calls().into_iter().skip(after_expand).collect();
+        let since_load: Vec<String> = repository.calls().into_iter().skip(after_load).collect();
         assert_eq!(
-            since_expand,
+            since_load,
             ["switch_space(ws-2)"],
             "a pane must never land in the space the switch failed to leave"
         );
@@ -7245,41 +6671,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_agent_in_an_unbrowsed_space_is_peeked_then_committed_like_a_pane_row() {
-        let (c, repository) = recorded("herdr:work");
-        c.attach_live();
-        let before = repository.calls().len();
-        let target = agent(21, "beta", "ws-2", AgentStatus::Blocked, 1);
-
-        assert!(block_on(c.commit_agent(&target)));
-
-        let since: Vec<String> = repository.calls().into_iter().skip(before).collect();
-        assert_eq!(
-            since,
-            [
-                "list_tabs",
-                "switch_space(ws-2)",
-                "go_to_tab(2)",
-                "tab_lines(beta)",
-                "focus_pane(21,false)",
-                "list_spaces",
-            ],
-            "a read-only peek, then commit_pane_in_space's own steps"
-        );
-        assert_eq!(focused_pane(&c, "beta"), Some(21));
-    }
-
-    #[test]
-    fn an_agent_whose_tab_is_off_the_layout_moves_nothing() {
-        let (c, repository) = recorded("herdr:work");
-        let before = repository.actions().len();
-        let mut target = agent(21, "beta", "ws-1", AgentStatus::Done, 1);
-        target.tab_key.clear();
-        assert!(!block_on(c.commit_agent(&target)));
-        assert_eq!(repository.actions().len(), before);
-    }
-
     fn gone_pane(session_id: &str) -> (Arc<TerminalController>, Arc<RecordingRepository>) {
         let (c, repository) = recorded(session_id);
         c.attach_live();
@@ -7631,10 +7022,9 @@ mod tests {
             named(3, "logs", false),
         ]);
         assert_eq!(c.stage_crumb_labels(), ["api", "main", "shell"]);
-        assert_eq!(c.crumb_labels(), ["api", "main", "editor"]);
 
         c.active_tab.set("t2".to_string());
-        assert_eq!(c.stage_crumb_labels(), c.crumb_labels());
+        assert_eq!(c.stage_crumb_labels(), ["api", "main", "shell"]);
         c.tabs.set(Vec::new());
         assert_eq!(c.stage_crumb_labels(), ["api", "main"]);
     }

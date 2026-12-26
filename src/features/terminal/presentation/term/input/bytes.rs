@@ -1,4 +1,4 @@
-//! What each key and paste sends, and the key bar's keys. Typed text is rewritten only `\n` to
+//! What each key and paste sends, and the on-screen keys. Typed text is rewritten only `\n` to
 //! CR; a paste goes through `paste_bytes`' sanitising instead.
 
 use frust::authoring::{Modifiers, NamedKey};
@@ -199,7 +199,7 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     out
 }
 
-/// `Ctrl`/`Alt`/`Shift` and `Fn` send nothing: they toggle the latch or the Tablet F-key row.
+/// `Ctrl`/`Alt`/`Shift` send nothing and toggle the latch; `Fn` sends nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarKey {
     Ctrl,
@@ -222,51 +222,6 @@ pub enum BarKey {
 }
 
 impl BarKey {
-    pub const ORDER: [BarKey; 12] = [
-        BarKey::Ctrl,
-        BarKey::Alt,
-        BarKey::Shift,
-        BarKey::Esc,
-        BarKey::Tab,
-        BarKey::Up,
-        BarKey::Down,
-        BarKey::Left,
-        BarKey::Right,
-        BarKey::PageUp,
-        BarKey::PageDown,
-        BarKey::Del,
-    ];
-
-    /// Its arrows are an inverted-T cluster laid out apart.
-    pub const TABLET_ORDER: [BarKey; 11] = [
-        BarKey::Ctrl,
-        BarKey::Alt,
-        BarKey::Shift,
-        BarKey::Esc,
-        BarKey::Tab,
-        BarKey::Home,
-        BarKey::End,
-        BarKey::PageUp,
-        BarKey::PageDown,
-        BarKey::Del,
-        BarKey::Fn,
-    ];
-
-    pub const FN_ROW: [BarKey; 12] = [
-        BarKey::F(1),
-        BarKey::F(2),
-        BarKey::F(3),
-        BarKey::F(4),
-        BarKey::F(5),
-        BarKey::F(6),
-        BarKey::F(7),
-        BarKey::F(8),
-        BarKey::F(9),
-        BarKey::F(10),
-        BarKey::F(11),
-        BarKey::F(12),
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             BarKey::Ctrl => "Ctrl",
@@ -325,32 +280,6 @@ impl BarKey {
             BarKey::PageUp => Some(PAGE_UP),
             BarKey::PageDown => Some(PAGE_DOWN),
             BarKey::Del => Some(FORWARD_DELETE),
-        }
-    }
-
-    pub fn is_latch(self) -> bool {
-        matches!(self, BarKey::Ctrl | BarKey::Alt | BarKey::Shift)
-    }
-
-    pub fn is_danger(self) -> bool {
-        matches!(self, BarKey::Del)
-    }
-
-    pub fn separator_before(self) -> bool {
-        matches!(self, BarKey::Tab | BarKey::PageUp | BarKey::Del)
-    }
-
-    pub fn tablet_separator_before(self) -> bool {
-        matches!(self, BarKey::Tab | BarKey::Fn)
-    }
-
-    /// Once or Locked alike.
-    pub fn armed(self, latch: ModifierLatch) -> bool {
-        match self {
-            BarKey::Ctrl => latch.ctrl.armed(),
-            BarKey::Alt => latch.alt.armed(),
-            BarKey::Shift => latch.shift,
-            _ => false,
         }
     }
 }
@@ -718,52 +647,8 @@ mod tests {
             assert!(emission.bytes.is_empty(), "{key:?}");
             assert_eq!(emission.class, super::super::source::InputClass::None);
             assert!(!source.latch().armed());
-            assert!(!key.is_latch());
         }
         assert_eq!(BarKey::F(13).label(), "");
-    }
-
-    #[test]
-    fn the_tablet_row_and_the_fn_row_keep_their_own_order() {
-        assert_eq!(
-            BarKey::TABLET_ORDER.map(BarKey::label),
-            [
-                "Ctrl", "Alt", "Shift", "Esc", "Tab", "Home", "End", "PgUp", "PgDn", "Del", "Fn"
-            ]
-        );
-        let rules: Vec<&str> = BarKey::TABLET_ORDER
-            .iter()
-            .filter(|key| key.tablet_separator_before())
-            .map(|key| key.label())
-            .collect();
-        assert_eq!(rules, ["Tab", "Fn"]);
-        assert_eq!(BarKey::FN_ROW.map(BarKey::label), F_LABELS);
-        assert_eq!(BarKey::ORDER.len(), 12, "the Compact row is untouched");
-    }
-
-    #[test]
-    fn the_bar_order_and_grouping_match_the_incumbent() {
-        assert_eq!(
-            BarKey::ORDER.map(BarKey::label),
-            [
-                "Ctrl", "Alt", "Shift", "Esc", "Tab", "\u{2191}", "\u{2193}", "\u{2190}",
-                "\u{2192}", "PgUp", "PgDn", "Del"
-            ]
-        );
-        let separators: Vec<&str> = BarKey::ORDER
-            .iter()
-            .filter(|key| key.separator_before())
-            .map(|key| key.label())
-            .collect();
-        assert_eq!(separators, ["Tab", "PgUp", "Del"], "three group rules");
-        let latches: Vec<&str> = BarKey::ORDER
-            .iter()
-            .filter(|key| key.is_latch())
-            .map(|key| key.label())
-            .collect();
-        assert_eq!(latches, ["Ctrl", "Alt", "Shift"], "three latch keys, first");
-        assert!(BarKey::Del.is_danger());
-        assert!(!BarKey::Esc.is_danger());
     }
 
     #[test]

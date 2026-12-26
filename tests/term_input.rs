@@ -1,5 +1,5 @@
 //! Headless end-to-end coverage for the terminal keystroke source: the grid as an IME client,
-//! the last-known-state diff, the Ctrl/Alt/Shift latch, the key rail and the tablet bar,
+//! the last-known-state diff, the Ctrl/Alt/Shift latch, the key rail and the workbench bar,
 //! asserted on the bytes that reach the session through `DemoFeed`'s echo.
 
 use std::cell::RefCell;
@@ -10,8 +10,8 @@ use frust::authoring::{
     EditCommand, EditingState, ImeEvent, ImeHints, InputEvent, Key, KeyEvent, Modifiers, NamedKey,
 };
 use frust::{
-    AnyView, Axis, Component, Either, FlexView, Get, GetUntracked, RwSignal, Set, View, any,
-    component, flexible, inflexible, provide_context,
+    AnyView, Axis, Component, FlexView, Get, GetUntracked, RwSignal, Set, View, any, component,
+    flexible, inflexible, provide_context,
 };
 use frust_core::accesskit::{Action, Toggled};
 use frust_core::{PointerPhase, RenderRoot};
@@ -20,9 +20,6 @@ use kurbo::{Point, Rect, Size, Vec2};
 
 use muxr::features::terminal::data::feeds::demo_feed::DemoFeed;
 use muxr::features::terminal::domain::feed::TerminalFeed;
-use muxr::features::terminal::presentation::keybar::{
-    ARROW_CAP_HEIGHT, TABLET_CAP_HEIGHT, tablet_key_bar,
-};
 use muxr::features::terminal::presentation::keyrail::{
     CHIP_HEIGHT, CHORD_CHIP_MIN_WIDTH, DEAD_ZONE, ECHO_TIMEOUT, EDITOR_CHIP_MIN_WIDTH, FAR_REACH,
     FIRST_REPEAT, GROUP_HEIGHT, KEY_SIZE, KeyRail, NUB_HINT, NUB_SLOT, PILL_HEIGHT, PILL_LIFT,
@@ -36,7 +33,6 @@ use muxr::features::terminal::presentation::term::{
 use muxr::features::terminal::presentation::workbench_keybar::{
     BAR_HEIGHT, BarSpec, workbench_key_bar,
 };
-use muxr::responsive::WidthBand;
 use muxr::ui::feedback::{
     recorded_feedback_for_tests, set_feedback, use_recording_feedback_for_tests,
 };
@@ -51,8 +47,6 @@ use support::{
 const FONT_SIZE: f32 = 13.0;
 
 const PHONE: Size = Size::new(392.7, 872.7);
-
-const TABLET: Size = Size::new(1024.0, 720.0);
 
 const LABEL: &str = "dev \u{b7} zsh";
 
@@ -70,15 +64,7 @@ struct TermScreen {
     read_only: bool,
     /// Mounts the bar over a read-only grid, a shape no real screen has, to prove the seam's gate.
     force_bar: bool,
-    tablet: Option<TabletBar>,
     rail: KeyRail,
-}
-
-#[derive(Clone, Copy)]
-struct TabletBar {
-    band: WidthBand,
-    shown: RwSignal<bool>,
-    fn_row: RwSignal<bool>,
 }
 
 impl Component for TermScreen {
@@ -99,18 +85,7 @@ impl Component for TermScreen {
         .input(self.seam.clone())
         .read_only(self.read_only);
 
-        let bar = match self.tablet {
-            Some(tablet) => {
-                let shown = tablet.shown.get() && (!self.read_only || self.force_bar);
-                Either::Left(tablet_key_bar::<Self::State>(
-                    shown,
-                    tablet.band,
-                    tablet.fn_row,
-                    &self.seam,
-                ))
-            }
-            None => Either::Right(key_rail::<Self::State>(active, &self.seam, &self.rail)),
-        };
+        let bar = key_rail::<Self::State>(active, &self.seam, &self.rail);
         any(FlexView::new(
             Axis::Vertical,
             vec![flexible(1, grid), inflexible(bar)],
@@ -131,7 +106,6 @@ struct Mounted {
     generation: RwSignal<u64>,
     seam: InputSeam,
     bar_active: RwSignal<bool>,
-    tablet: Option<TabletBar>,
     rail: KeyRail,
     surface: Size,
     mounted: Rc<std::cell::Cell<bool>>,
@@ -150,24 +124,7 @@ impl Mounted {
         Self::mount(true, true)
     }
 
-    fn tablet(band: WidthBand) -> Self {
-        Self::mount_tier(false, false, Some(band))
-    }
-
-    fn read_only_tablet(force_bar: bool) -> Self {
-        Self::mount_tier(true, force_bar, Some(WidthBand::Full))
-    }
-
     fn mount(read_only: bool, force_bar: bool) -> Self {
-        Self::mount_tier(read_only, force_bar, None)
-    }
-
-    fn mount_tier(read_only: bool, force_bar: bool, band: Option<WidthBand>) -> Self {
-        let tablet = band.map(|band| TabletBar {
-            band,
-            shown: RwSignal::new(true),
-            fn_row: RwSignal::new(false),
-        });
         let feed = Rc::new(RefCell::new(DemoFeed::manual()));
         let emulator: SharedEmulator = Rc::new(RefCell::new(TerminalEmulator::with_defaults()));
         let seam = InputSeam::new(Rc::clone(&feed) as SharedFeed);
@@ -191,7 +148,6 @@ impl Mounted {
                 bar_active,
                 read_only,
                 force_bar,
-                tablet,
                 rail: screen_rail.clone(),
             }))
         });
@@ -209,9 +165,8 @@ impl Mounted {
             generation,
             seam,
             bar_active,
-            tablet,
             rail,
-            surface: if band.is_some() { TABLET } else { PHONE },
+            surface: PHONE,
             mounted,
         };
         mounted.frame();
@@ -1354,170 +1309,8 @@ fn a_sideways_swipe_on_the_mux_key_sends_no_byte() {
     assert!(mounted.root.ime_state().is_some_and(|ime| ime.active));
 }
 
-/// The Collapsed band's row budget: without `Home`/`End`, the row fits it.
-const COLLAPSED_ROW_W: f64 = 580.0;
-
 fn shows(mounted: &Mounted, label: &str) -> bool {
     node_labels(&mounted.root).iter().any(|l| l == label)
-}
-
-#[test]
-fn the_tablet_tier_is_up_with_no_keyboard_and_sends_home_end_and_the_arrows() {
-    let _serial = serial();
-    let _owner = setup();
-    let mut mounted = Mounted::tablet(WidthBand::Full);
-    mounted.tap(IN_GRID);
-    mounted.drain();
-
-    for name in [
-        "Control",
-        "Escape",
-        "Home",
-        "End",
-        "Page up",
-        "Delete",
-        "Function keys",
-        "Up arrow",
-        "Left arrow",
-        "Down arrow",
-        "Right arrow",
-    ] {
-        assert!(shows(&mounted, name), "{name} missing with no keyboard up");
-    }
-    assert!(!shows(&mounted, "F1"), "the Fn row starts closed");
-
-    mounted.tap_cap("Home");
-    assert_eq!(mounted.drain_hex(), "1b5b48");
-    mounted.tap_cap("End");
-    assert_eq!(mounted.drain_hex(), "1b5b46");
-    mounted.tap_cap("Up arrow");
-    assert_eq!(mounted.drain_hex(), "1b5b41");
-    mounted.tap_cap("Right arrow");
-    assert_eq!(mounted.drain_hex(), "1b5b43");
-    mounted.tap_cap("Shift");
-    mounted.tap_cap("Home");
-    assert_eq!(mounted.drain_hex(), "1b5b48", "Home has no shifted form");
-
-    let ime = mounted
-        .root
-        .ime_state()
-        .expect("a Tablet cap hands focus off like a Compact one");
-    assert!(ime.active);
-}
-
-#[test]
-fn the_fn_cap_opens_the_f_key_row_and_each_f_key_takes_one_modifier() {
-    let _serial = serial();
-    let _owner = setup();
-    let mut mounted = Mounted::tablet(WidthBand::Full);
-    mounted.tap(IN_GRID);
-    mounted.drain();
-
-    mounted.tap_cap("Function keys");
-    assert!(mounted.drain().is_empty(), "Fn sends nothing of its own");
-    assert_eq!(mounted.toggled("Function keys"), Some(Toggled::True));
-    assert!(shows(&mounted, "F1") && shows(&mounted, "F12"));
-
-    mounted.tap_cap("F1");
-    assert_eq!(mounted.drain_hex(), "1b4f50");
-    mounted.tap_cap("F12");
-    assert_eq!(mounted.drain_hex(), "1b5b32347e");
-    mounted.tap_cap("Shift");
-    mounted.tap_cap("F5");
-    assert_eq!(mounted.drain_hex(), "1b5b31353b327e", "CSI 15;2~");
-    mounted.tap_cap("Control");
-    mounted.tap_cap("F5");
-    assert_eq!(mounted.drain_hex(), "1b5b31353b357e", "CSI 15;5~");
-    mounted.frame();
-    assert_eq!(
-        mounted.toggled("Control"),
-        Some(Toggled::False),
-        "the F-key spent Ctrl"
-    );
-    mounted.tap_cap("Alt");
-    mounted.tap_cap("F1");
-    assert_eq!(mounted.drain_hex(), "1b5b313b3350", "CSI 1;3P");
-
-    // One parameter per key: Shift wins, Ctrl stays armed for what follows.
-    mounted.tap_cap("Control");
-    mounted.tap_cap("Shift");
-    mounted.tap_cap("F6");
-    assert_eq!(mounted.drain_hex(), "1b5b31373b327e");
-    mounted.frame();
-    assert_eq!(mounted.toggled("Control"), Some(Toggled::True));
-
-    mounted.tap_cap("Function keys");
-    assert!(!shows(&mounted, "F1"), "a second tap closes the row");
-    assert_eq!(mounted.toggled("Function keys"), Some(Toggled::False));
-}
-
-#[test]
-fn the_collapsed_tablet_tier_drops_home_and_end_and_fits_its_row_budget() {
-    let _serial = serial();
-    let _owner = setup();
-    let mut mounted = Mounted::tablet(WidthBand::Collapsed);
-    mounted.surface = Size::new(COLLAPSED_ROW_W, TABLET.height);
-    mounted.frame();
-    assert!(!shows(&mounted, "Home") && !shows(&mounted, "End"));
-    assert!(shows(&mounted, "Page up") && shows(&mounted, "Function keys"));
-
-    let scene = mounted.frame_at_width(COLLAPSED_ROW_W);
-    let caps_of = |height: f64| {
-        let mut caps: Vec<(Point, Size)> = Vec::new();
-        for (origin, size, _, _) in &scene.rounded_fills {
-            let seen = |(at, _): &(Point, Size)| {
-                (at.x - origin.x).abs() < EPSILON && (at.y - origin.y).abs() < EPSILON
-            };
-            if (size.height - height).abs() < EPSILON && !caps.iter().any(seen) {
-                caps.push((*origin, *size));
-            }
-        }
-        caps
-    };
-    let row = caps_of(TABLET_CAP_HEIGHT);
-    assert_eq!(row.len(), BarKey::TABLET_ORDER.len() - 2, "{row:?}");
-    let arrows = caps_of(ARROW_CAP_HEIGHT);
-    assert_eq!(arrows.len(), 4, "the inverted-T's four cells: {arrows:?}");
-    for (origin, size) in row.iter().chain(&arrows) {
-        assert!(
-            origin.x + size.width <= COLLAPSED_ROW_W + EPSILON,
-            "a cap runs past {COLLAPSED_ROW_W}: {origin:?} {size:?}"
-        );
-    }
-    let top = arrows
-        .iter()
-        .map(|(o, _)| o.y)
-        .fold(f64::INFINITY, f64::min);
-    let upper = arrows.iter().filter(|(o, _)| (o.y - top).abs() < EPSILON);
-    assert_eq!(upper.count(), 1, "one cell on top, three under it");
-}
-
-#[test]
-fn hiding_the_tablet_tier_unmounts_every_cap() {
-    let _serial = serial();
-    let _owner = setup();
-    let mut mounted = Mounted::tablet(WidthBand::Full);
-    assert!(shows(&mounted, "Escape"));
-    mounted.tablet.expect("a Tablet mount").shown.set(false);
-    mounted.frame();
-    assert!(!shows(&mounted, "Escape") && !shows(&mounted, "Home"));
-}
-
-#[test]
-fn a_read_only_session_never_shows_the_tablet_tier() {
-    let _serial = serial();
-    let _owner = setup();
-    let mounted = Mounted::read_only_tablet(false);
-    assert!(
-        !shows(&mounted, "Escape"),
-        "the screen's own read-only gate"
-    );
-
-    // The bar is up on the first frame, before the grid publishes read-only; the seam hides it.
-    let mut mounted = Mounted::read_only_tablet(true);
-    assert!(shows(&mounted, "Escape"), "the forced first frame");
-    mounted.frame();
-    assert!(!shows(&mounted, "Escape"), "the seam's read-only gate");
 }
 
 #[test]
@@ -2073,21 +1866,6 @@ fn the_alternate_screen_reads_through_the_seam() {
     mounted.emulator.borrow_mut().feed(b"\x1b[?1049l");
     mounted.frame();
     assert!(!mounted.seam.alternate_screen());
-}
-
-#[test]
-fn the_tablet_bar_shows_a_locked_ctrl_armed_and_its_tap_releases_it() {
-    let _serial = serial();
-    let _owner = setup();
-    let mut mounted = Mounted::tablet(WidthBand::Full);
-
-    lock(&mounted, Modifier::Ctrl);
-    mounted.frame();
-    assert_eq!(mounted.toggled("Control"), Some(Toggled::True));
-
-    mounted.tap_cap("Control");
-    assert_eq!(mounted.seam.latch().ctrl, LatchState::Off);
-    assert_eq!(mounted.toggled("Control"), Some(Toggled::False));
 }
 
 #[test]
@@ -3179,6 +2957,15 @@ impl WbMounted {
         self.frame();
     }
 
+    fn toggled(&self, label: &str) -> Option<Toggled> {
+        self.root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .and_then(|(_, node)| node.toggled())
+    }
+
     fn drain_hex(&mut self) -> String {
         self.drain().iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -3295,6 +3082,51 @@ fn the_workbench_bar_docks_above_the_keyboard_inset() {
         "inside the band above the keyboard: {key:?}"
     );
     assert!(bar.bounds("Hide keyboard").is_some());
+}
+
+#[test]
+fn each_workbench_f_key_takes_one_modifier() {
+    let _serial = serial();
+    let _owner = setup();
+    let mut bar = WbMounted::new(WIDE, true, false);
+    bar.tap_key("More keys");
+    bar.tap_key("Function keys");
+    assert!(bar.drain().is_empty(), "Fn sends nothing of its own");
+
+    bar.tap_key("F1");
+    assert_eq!(bar.drain_hex(), "1b4f50");
+    bar.tap_key("F12");
+    assert_eq!(bar.drain_hex(), "1b5b32347e");
+    bar.tap_key("Shift");
+    bar.tap_key("F5");
+    assert_eq!(bar.drain_hex(), "1b5b31353b327e", "CSI 15;2~");
+
+    let control = |bar: &mut WbMounted| {
+        bar.tap_key("Back to main keys");
+        bar.tap_key("Control");
+        bar.tap_key("More keys");
+    };
+    control(&mut bar);
+    bar.tap_key("F5");
+    assert_eq!(bar.drain_hex(), "1b5b31353b357e", "CSI 15;5~");
+    bar.tap_key("Back to main keys");
+    assert_eq!(
+        bar.toggled("Control"),
+        Some(Toggled::False),
+        "the F-key spent Ctrl"
+    );
+    bar.tap_key("Alt");
+    bar.tap_key("More keys");
+    bar.tap_key("F1");
+    assert_eq!(bar.drain_hex(), "1b5b313b3350", "CSI 1;3P");
+
+    // One parameter per key: Shift wins, Ctrl stays armed for what follows.
+    control(&mut bar);
+    bar.tap_key("Shift");
+    bar.tap_key("F6");
+    assert_eq!(bar.drain_hex(), "1b5b31373b327e");
+    bar.tap_key("Back to main keys");
+    assert_eq!(bar.toggled("Control"), Some(Toggled::True));
 }
 
 #[test]

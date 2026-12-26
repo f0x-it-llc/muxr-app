@@ -14,9 +14,7 @@ use crate::features::terminal::domain::feed::{LinkStatus, Reconnect};
 use crate::routes::{SESSIONS_ROUTE, SETTINGS_ROUTE};
 use crate::ui::palette::{Palette, active_theme, inked};
 
-use super::super::chrome::status_strip;
 use super::super::pages::TerminalState;
-use super::card::CardInk;
 
 const LINK_RECONNECTING: &str = "reconnecting\u{2026}";
 const LINK_DISCONNECTED: &str = "disconnected";
@@ -48,35 +46,6 @@ const NO_PANE_TITLE: &str = "No pane open";
 const NO_PANE_LINE: &str = "Pick a pane to continue.";
 const EMPTY_STAGE_TITLE: &str = "No tab open";
 const EMPTY_STAGE_LINE: &str = "Select a tab to open it.";
-
-/// Reconnecting offers no button, since one would invite interrupting it; disconnected offers the
-/// retry, and a server-ended session the way back to the list. A gone pane is no link problem.
-pub(crate) fn link_strip(
-    link: Option<LinkStatus>,
-    colors: &Palette,
-    ink: &CardInk,
-) -> Option<impl View<TerminalState>> {
-    let (message, action) = match link? {
-        LinkStatus::Idle | LinkStatus::Connected | LinkStatus::PaneGone => return None,
-        LinkStatus::Reconnecting => (LINK_RECONNECTING, None),
-        LinkStatus::Disconnected => (
-            LINK_DISCONNECTED,
-            Some(button(LINK_RETRY, |state: &mut TerminalState| {
-                if let Some(session) = state.live.as_ref() {
-                    session.retry();
-                }
-            })),
-        ),
-        LinkStatus::Closed => (
-            LINK_CLOSED,
-            Some(button(LINK_LEAVE, |state: &mut TerminalState| {
-                state.actions.app_nav.pop();
-            })),
-        ),
-    };
-    let style = inked(&active_theme().type_scale.label_medium, colors.fg_muted);
-    Some(status_strip(message, style, ink.head, action))
-}
 
 /// An edge-to-edge band: the title in `tone`, one detail line and at most one button.
 fn tone_band(
@@ -314,8 +283,8 @@ pub(crate) fn empty_stage_body() -> impl View<TerminalState> {
     )
 }
 
-/// The phone's only way to the tree is the sheet, so it gets the button; a docked rail or the
-/// workbench's navigator is the tree.
+/// The phone's only way to the tree is the sheet, so it gets the button; the workbench's navigator
+/// is the tree.
 pub(crate) fn no_pane_body(open_tree: bool) -> impl View<TerminalState> {
     let mut state = empty_state(NO_PANE_TITLE, NO_PANE_LINE);
     if open_tree {

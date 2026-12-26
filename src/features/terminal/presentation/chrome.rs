@@ -1,5 +1,5 @@
-//! Hand-rolled Terminal primitives: the link notice strip, the expand button, the card stage, the
-//! card body's text run, and the phone's dim wrapper and immersive controls.
+//! Hand-rolled Terminal primitives: the expand button, the card body's text run, and the phone's
+//! dim wrapper and immersive controls.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -9,19 +9,17 @@ use frust::authoring::text::{TextContext, TextLayout, TextStyle};
 use frust::authoring::{
     Action, Affine, BezPath, BoxConstraints, Brush, BuildCtx, ChangeFlags, ChildPod, Color,
     ErasedCallback, EventCtx, EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, Point,
-    PointerPhase, Rect, Role, RoundedRect, SemanticsCtx, Shape, Size, Vec2, View, Widget,
-    build_child, erase_callback, rebuild_child, route_event_single, teardown_child,
+    PointerPhase, Role, RoundedRect, SemanticsCtx, Shape, Size, Vec2, View, Widget, build_child,
+    erase_callback, rebuild_child, route_event_single, teardown_child,
 };
 use frust::icons;
 use frust::{
-    Align, Alignment, AnimationController, Axis, CrossAxisAlignment, Curve, EdgeInsets, Either,
-    FlexView, FrameTime, GestureDetector, IconData, Padding, SizedBox, Theme, container, flexible,
-    icon, inflexible, row, stack, text,
+    Align, Alignment, AnimationController, Curve, EdgeInsets, Either, FrameTime, GestureDetector,
+    IconData, Padding, SizedBox, Theme, container, icon, row, stack,
 };
 
 use crate::features::terminal::domain::entities::{TermLine, TermLineKind};
 use crate::ui::palette::{Palette, active_theme};
-use crate::ui::topbar::BAR_HEIGHT;
 
 use super::widgets::card::CardInk;
 use super::widgets::status::PANES_LABEL;
@@ -33,10 +31,6 @@ const BORDER_TOLERANCE: f64 = 0.1;
 
 fn effective_radius(radius: f64, size: Size) -> f64 {
     radius.min(size.width / 2.0).min(size.height / 2.0).max(0.0)
-}
-
-fn finite_or_zero(v: f64) -> f64 {
-    if v.is_finite() { v } else { 0.0 }
 }
 
 fn stroke_border(scene: &mut dyn PaintScene, origin: Point, size: Size, radius: f64, color: Color) {
@@ -54,36 +48,6 @@ fn stroke_border(scene: &mut dyn PaintScene, origin: Point, size: Size, radius: 
 
 fn inside(pos: Point, size: Size) -> bool {
     pos.x >= 0.0 && pos.y >= 0.0 && pos.x < size.width && pos.y < size.height
-}
-
-/// Must equal the status row's 18px lead in `widgets`: the card has one left edge.
-const STRIP_PAD_LEFT: f64 = 18.0;
-const STRIP_PAD_RIGHT: f64 = 14.0;
-const STRIP_PAD_Y: f64 = 10.0;
-const STRIP_GAP: f64 = 8.0;
-
-/// A band rather than an overlay: a reconnecting session's output stays readable.
-pub(super) fn status_strip<State: 'static>(
-    message: impl Into<String>,
-    style: TextStyle,
-    fill: Color,
-    action: Option<impl View<State>>,
-) -> impl View<State> {
-    let mut children = vec![flexible(1, text(message.into()).style(style))];
-    if let Some(action) = action {
-        children.push(inflexible(frust::SizedBox::<State>(Some(STRIP_GAP), None)));
-        children.push(inflexible(action));
-    }
-    container(Padding(
-        EdgeInsets {
-            left: STRIP_PAD_LEFT,
-            top: STRIP_PAD_Y,
-            right: STRIP_PAD_RIGHT,
-            bottom: STRIP_PAD_Y,
-        },
-        FlexView::new(Axis::Horizontal, children).cross_axis(CrossAxisAlignment::Center),
-    ))
-    .fill(fill)
 }
 
 struct GlyphLabel {
@@ -126,7 +90,7 @@ impl GlyphLabel {
 }
 
 /// `.expand-btn{width:28px;height:28px}`.
-pub(super) const EXPAND_SIZE: f64 = 28.0;
+const EXPAND_SIZE: f64 = 28.0;
 /// Not from the mock: a Material-weight outline at the mock's 12px reads too thin.
 const EXPAND_ICON_SIZE: f64 = 15.0;
 /// `.expand-btn:active{transform:scale(0.9)}`.
@@ -139,7 +103,6 @@ pub(super) struct ExpandButtonView<State: 'static> {
     fill: Color,
     ink: Color,
     border: Color,
-    on: bool,
     on_press: Rc<dyn Fn(&mut State)>,
 }
 
@@ -154,7 +117,6 @@ pub(super) fn expand_button<State: 'static, F: Fn(&mut State) + 'static>(
         fill: Color::TRANSPARENT,
         ink: CardInk::from_theme(&active_theme()).out,
         border: Color::TRANSPARENT,
-        on: false,
         on_press: Rc::new(on_press),
     }
 }
@@ -164,12 +126,6 @@ impl<State: 'static> ExpandButtonView<State> {
         self.fill = fill;
         self.ink = ink;
         self.border = border;
-        self
-    }
-
-    /// Semantics only; the caller passes the active colours through [`tones`](Self::tones).
-    pub(super) fn on(mut self, on: bool) -> Self {
-        self.on = on;
         self
     }
 
@@ -186,7 +142,6 @@ pub(super) struct ExpandButtonWidget {
     fill: Color,
     ink: Color,
     border: Color,
-    on: bool,
     pressed: bool,
     /// Set on `Down` with pointer capture; gates `Move`/`Up` so a hover never latches or fires.
     captured: bool,
@@ -203,7 +158,6 @@ impl<State: 'static> View<State> for ExpandButtonView<State> {
             fill: self.fill,
             ink: self.ink,
             border: self.border,
-            on: self.on,
             pressed: false,
             captured: false,
             on_press: erase_callback(&self.on_press),
@@ -222,15 +176,13 @@ impl<State: 'static> View<State> for ExpandButtonView<State> {
         if prev.fill != self.fill
             || prev.ink != self.ink
             || prev.border != self.border
-            || prev.on != self.on
             || prev.label != self.label
         {
             element.fill = self.fill;
             element.ink = self.ink;
             element.border = self.border;
-            element.on = self.on;
             element.label = self.label.clone();
-            // Semantics are recomputed on paint, so a label or state change needs PAINT.
+            // Semantics are recomputed on paint, so a label change needs PAINT.
             flags |= ChangeFlags::PAINT;
         }
         flags
@@ -321,9 +273,6 @@ impl Widget for ExpandButtonWidget {
         ctx.push_node(Role::Button, |node| {
             node.set_label(self.label.as_str());
             node.add_action(Action::Click);
-            if self.on {
-                node.set_toggled(frust::accesskit::Toggled::True);
-            }
         });
     }
 }
@@ -490,263 +439,6 @@ fn floating_button<State: 'static>(
             .on_tap(move |state: &mut State| on_press(state)),
         )
         .child(target.child(Align(Alignment::CENTER, button)))
-}
-
-/// `.term-wrap{padding:14px}`; fullscreen animates it to zero.
-pub(super) const WRAP_PAD: f64 = 14.0;
-/// `--radius-xl` (22px): the Glyph shape scale has no token above `large`.
-pub(super) const CARD_RADIUS: f64 = 22.0;
-/// `.term-card{box-shadow:0 20px 50px rgba(0,0,0,0.4)}`; CSS blur radius is 2σ.
-const SHADOW_DY: f64 = 20.0;
-const SHADOW_STD_DEV: f64 = 25.0;
-const SHADOW_ALPHA: f32 = 0.4;
-
-/// The app bar's band above this box. The shell mounts no bar for exactly as long as the
-/// screen is fullscreen, flipped in the same rebuild as `fullscreen`.
-fn chrome_band(fullscreen: bool, inset_top: f64) -> f64 {
-    if fullscreen {
-        0.0
-    } else {
-        inset_top + BAR_HEIGHT
-    }
-}
-
-/// Both ends keep the status-bar inset: the pane title never sits under a notch.
-fn card_top(p: f64, inset_top: f64, gutter_top: f64) -> f64 {
-    inset_top + (BAR_HEIGHT + gutter_top) * (1.0 - p)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct StageBox {
-    /// Local; negative through a collapse, while the card still covers the remounted bar's band.
-    top: f64,
-    left: f64,
-    right: f64,
-    bottom: f64,
-}
-
-/// Placed in window space, then localized: the box's top jumps by the bar band the frame the
-/// bar unmounts, so a box-local path would jump with it.
-fn stage_box(
-    p: f64,
-    inset_top: f64,
-    inset_bottom: f64,
-    gutters: EdgeInsets,
-    fullscreen: bool,
-) -> StageBox {
-    let rest = 1.0 - p;
-    StageBox {
-        top: card_top(p, inset_top, gutters.top) - chrome_band(fullscreen, inset_top),
-        left: (WRAP_PAD + gutters.left) * rest,
-        right: (WRAP_PAD + gutters.right) * rest,
-        bottom: (WRAP_PAD + gutters.bottom) * rest + inset_bottom,
-    }
-}
-
-/// Eases the driver's progress before mapping onto `from..to`: `spatial` overshoots, so easing
-/// the position stalls a collapse at `1.0`. Timings are the theme's, not the mock's.
-struct FullscreenStage {
-    driver: AnimationController,
-    from: f64,
-    to: f64,
-    curve: Curve,
-}
-
-/// Glyph's `durations.slow`.
-const FALLBACK_SLOW: Duration = Duration::from_millis(340);
-/// Glyph's `spatial` easing.
-const FALLBACK_SPATIAL: Curve = Curve::Cubic(0.34, 1.35, 0.64, 1.0);
-
-impl FullscreenStage {
-    /// `from` must be the last painted progress, never a raw driver `t`, or an interruption jumps.
-    fn start(from: f64, to: f64, theme: Option<&Theme>) -> Self {
-        let duration = theme.map_or(FALLBACK_SLOW, |theme| {
-            Duration::from_secs_f64(theme.motion.durations.slow / 1000.0)
-        });
-        let mut driver = AnimationController::new(duration);
-        driver.forward();
-        FullscreenStage {
-            driver,
-            from,
-            to,
-            curve: theme.map_or(FALLBACK_SPATIAL, |theme| theme.motion.easing.spatial),
-        }
-    }
-
-    /// Clamped once, at the end: `spatial` overshoots and a negative wrap padding pushes the card off screen.
-    fn value(&self) -> f64 {
-        let eased = self.curve.transform(self.driver.value_clamped());
-        (self.from + (self.to - self.from) * eased).clamp(0.0, 1.0)
-    }
-}
-
-/// One widget because padding, radius and clearance animate off one progress and an animated
-/// padding is a layout fact; `gutters` is an input for the same reason.
-pub(super) struct TerminalStageView<V> {
-    child: V,
-    fullscreen: bool,
-    gutters: EdgeInsets,
-    card: Color,
-    border: Color,
-}
-
-pub(super) fn terminal_stage<V>(
-    child: V,
-    fullscreen: bool,
-    gutters: EdgeInsets,
-    card: Color,
-    border: Color,
-) -> TerminalStageView<V> {
-    TerminalStageView {
-        child,
-        fullscreen,
-        gutters,
-        card,
-        border,
-    }
-}
-
-pub(super) struct TerminalStageWidget {
-    child: ChildPod,
-    fullscreen: bool,
-    gutters: EdgeInsets,
-    card: Color,
-    border: Color,
-    /// `0.0` windowed, `1.0` fullscreen; read by layout, written by paint.
-    progress: f64,
-    /// Created on the first paint after a flip: a `BuildCtx` carries no theme for `reduce_motion`.
-    stage: Option<FullscreenStage>,
-    pending: bool,
-    card_rect: Rect,
-    card_radius: f64,
-}
-
-impl<State: 'static, V: View<State>> View<State> for TerminalStageView<V> {
-    type Element = TerminalStageWidget;
-
-    fn build(&self, ctx: &mut BuildCtx<'_>) -> TerminalStageWidget {
-        TerminalStageWidget {
-            child: build_child(&self.child, ctx),
-            fullscreen: self.fullscreen,
-            gutters: self.gutters,
-            card: self.card,
-            border: self.border,
-            progress: if self.fullscreen { 1.0 } else { 0.0 },
-            stage: None,
-            pending: false,
-            card_rect: Rect::ZERO,
-            card_radius: if self.fullscreen { 0.0 } else { CARD_RADIUS },
-        }
-    }
-
-    fn rebuild(
-        &self,
-        prev: &Self,
-        element: &mut TerminalStageWidget,
-        ctx: &mut BuildCtx<'_>,
-    ) -> ChangeFlags {
-        let mut flags = rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
-        if prev.fullscreen != self.fullscreen {
-            element.fullscreen = self.fullscreen;
-            element.pending = true;
-            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
-        }
-        if prev.gutters != self.gutters {
-            element.gutters = self.gutters;
-            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
-        }
-        if prev.card != self.card || prev.border != self.border {
-            element.card = self.card;
-            element.border = self.border;
-            flags |= ChangeFlags::PAINT;
-        }
-        flags
-    }
-
-    fn teardown(&self, element: &mut TerminalStageWidget, ctx: &mut BuildCtx<'_>) {
-        teardown_child(&self.child, &mut element.child, ctx);
-    }
-}
-
-impl Widget for TerminalStageWidget {
-    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let insets = ctx.window_insets().padding();
-        let width = finite_or_zero(bc.max().width);
-        let height = finite_or_zero(bc.max().height);
-        let p = self.progress.clamp(0.0, 1.0);
-
-        let card = stage_box(p, insets.top, insets.bottom, self.gutters, self.fullscreen);
-        let card_w = (width - card.left - card.right).max(0.0);
-        let card_h = (height - card.top - card.bottom).max(0.0);
-        self.child
-            .layout_child(ctx, &BoxConstraints::tight(Size::new(card_w, card_h)));
-        self.child.set_origin(Point::new(card.left, card.top));
-        self.card_rect = Rect::new(card.left, card.top, card.left + card_w, card.top + card_h);
-        // Taken from the layout `p`: paint has already advanced the driver one frame ahead.
-        self.card_radius = CARD_RADIUS * (1.0 - p);
-
-        bc.constrain(Size::new(width, height))
-    }
-
-    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
-        let theme = Theme::from_paint_ctx(ctx);
-        // `reduce_motion` snaps both directions.
-        if self.pending {
-            self.pending = false;
-            let target = if self.fullscreen { 1.0 } else { 0.0 };
-            if theme.is_some_and(|theme| theme.motion.reduce_motion) {
-                self.progress = target;
-                self.stage = None;
-                // The staging pass laid out the old progress, so the snap needs its own layout.
-                ctx.request_layout();
-            } else {
-                self.stage = Some(FullscreenStage::start(self.progress, target, theme));
-            }
-        }
-        if let Some(stage) = self.stage.as_mut() {
-            let animating = stage.driver.advance(ctx.frame_time());
-            self.progress = stage.value();
-            // `progress` is a layout input: a bare `request_frame` freezes the geometry.
-            if animating {
-                ctx.request_layout();
-            } else {
-                self.progress = if self.fullscreen { 1.0 } else { 0.0 };
-                self.stage = None;
-                // One more pass so the settled geometry is the one on screen.
-                ctx.request_layout();
-            }
-        }
-
-        let origin = Point::new(
-            ctx.origin().x + self.card_rect.x0,
-            ctx.origin().y + self.card_rect.y0,
-        );
-        let size = Size::new(self.card_rect.width(), self.card_rect.height());
-        let radius = effective_radius(self.card_radius, size);
-
-        scene.draw_shadow(
-            Point::new(origin.x, origin.y + SHADOW_DY),
-            size,
-            radius,
-            SHADOW_STD_DEV,
-            Color::BLACK.with_alpha(SHADOW_ALPHA),
-        );
-        scene.fill_rounded_rect(origin, size, radius, self.card);
-        stroke_border(scene, origin, size, radius, self.border);
-
-        // Without this clip the status row's square band corners poke through the rounding.
-        scene.push_clip_rounded(origin, size, radius);
-        self.child.paint_child(ctx, scene);
-        scene.pop_clip();
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        route_event_single(&mut self.child, ctx, event)
-    }
-
-    fn semantics(&self, ctx: &mut SemanticsCtx) {
-        self.child.semantics_child(ctx);
-    }
 }
 
 /// `.term-line` stagger step (`setTimeout(.., i*140 + 60)`).
@@ -1065,22 +757,15 @@ mod tests {
     }
 
     #[test]
-    fn a_full_radius_collapses_to_a_pill_rather_than_overshooting() {
-        let pill = Size::new(60.0, 18.0);
-        assert_eq!(effective_radius(RADIUS_FULL, pill), 9.0);
-        assert_eq!(effective_radius(CARD_RADIUS, Size::new(340.0, 600.0)), 22.0);
+    fn the_expand_button_is_the_mocks_28px() {
+        assert_eq!(EXPAND_SIZE, 28.0);
     }
 
     #[test]
-    fn a_wrapped_row_keeps_an_unbounded_height_unbounded() {
-        let unbounded = BoxConstraints::loose(Size::new(600.0, f64::INFINITY));
-        let child_bc = BoxConstraints::loose(Size::new(
-            finite_or_zero(unbounded.max().width),
-            unbounded.max().height,
-        ));
-        assert_eq!(child_bc.max().width, 600.0);
-        assert!(child_bc.max().height.is_infinite());
-        assert_eq!(finite_or_zero(f64::INFINITY), 0.0);
+    fn a_full_radius_collapses_to_a_pill_rather_than_overshooting() {
+        let pill = Size::new(60.0, 18.0);
+        assert_eq!(effective_radius(RADIUS_FULL, pill), 9.0);
+        assert_eq!(effective_radius(22.0, Size::new(340.0, 600.0)), 22.0);
     }
 
     #[test]
@@ -1115,218 +800,8 @@ mod tests {
     }
 
     #[test]
-    fn the_fullscreen_stage_ends_flush_at_both_ends() {
-        let theme = frust_glyph::baseline();
-        let entering = FullscreenStage::start(0.0, 1.0, Some(&theme));
-        assert_eq!(entering.value(), 0.0);
-        let leaving = FullscreenStage::start(1.0, 0.0, Some(&theme));
-        assert_eq!(leaving.value(), 1.0);
-    }
-
-    fn painted_mid_entrance(theme: &Theme) -> f64 {
-        let mut entering = FullscreenStage::start(0.0, 1.0, Some(theme));
-        // The first `advance` only seeds the clock; the second elapses 60ms.
-        entering.driver.advance(FrameTime::from_nanos(0));
-        entering.driver.advance(FrameTime::from_nanos(60_000_000));
-        entering.value()
-    }
-
-    #[test]
-    fn collapsing_leaves_1_0_well_before_half_the_duration_rather_than_stalling() {
-        let theme = frust_glyph::baseline();
-        let mut collapsing = FullscreenStage::start(1.0, 0.0, Some(&theme));
-        collapsing.driver.advance(FrameTime::from_nanos(0));
-        collapsing.driver.advance(FrameTime::from_nanos(80_000_000));
-        let value = collapsing.value();
-        assert!(
-            value < 0.9,
-            "80ms in, the collapse should already have left 1.0: {value}"
-        );
-    }
-
-    #[test]
-    fn an_interrupted_stage_starts_exactly_at_the_painted_value_it_seeds_from() {
-        let theme = frust_glyph::baseline();
-        let seed = painted_mid_entrance(&theme);
-        assert!((0.0..1.0).contains(&seed), "60ms in, mid-flight: {seed}");
-
-        let interrupted = FullscreenStage::start(seed, 0.0, Some(&theme));
-        assert_eq!(
-            interrupted.value(),
-            seed,
-            "a freshly-seeded stage must read exactly what was last painted, \
-             not that value curved a second time"
-        );
-    }
-
-    #[test]
-    fn an_interrupted_collapse_never_lets_its_value_climb_back_toward_the_seed() {
-        let theme = frust_glyph::baseline();
-        let seed = painted_mid_entrance(&theme);
-        let mut collapsing = FullscreenStage::start(seed, 0.0, Some(&theme));
-        assert_eq!(collapsing.value(), seed);
-
-        let mut last = seed;
-        for cumulative_ms in [0u64, 10, 30, 50, 80, 120, 170, 250, 340, 500] {
-            collapsing
-                .driver
-                .advance(FrameTime::from_nanos(cumulative_ms * 1_000_000));
-            let value = collapsing.value();
-            assert!((0.0..=1.0).contains(&value), "{value}");
-            assert!(
-                value <= last + 1e-9,
-                "value climbed back from {last} to {value} at {cumulative_ms}ms \
-                 after the interrupt"
-            );
-            last = value;
-        }
-        assert!(last.abs() < 1e-6, "settles flush at the target: {last}");
-    }
-
-    #[test]
-    fn the_stages_geometry_never_overshoots_its_own_screen() {
-        let theme = frust_glyph::baseline();
-        let stage = FullscreenStage::start(0.0, 1.0, Some(&theme));
-        for raw in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            let eased = stage.curve.transform(raw).clamp(0.0, 1.0);
-            assert!((0.0..=1.0).contains(&eased), "{eased}");
-            assert!(WRAP_PAD * (1.0 - eased) >= 0.0);
-        }
-    }
-
-    const INSET_TOP: f64 = 44.0;
-    const INSET_BOTTOM: f64 = 34.0;
-    const GUTTER_TOP: f64 = 8.0;
-    const WIDE_GUTTER: f64 = 8.0;
-
-    fn portrait_gutters() -> EdgeInsets {
-        EdgeInsets {
-            left: 0.0,
-            top: GUTTER_TOP,
-            right: 0.0,
-            bottom: 0.0,
-        }
-    }
-
-    /// Transcribes the scaffold's body origin rather than reading [`chrome_band`], so drift fails.
-    fn on_screen_top(p: f64, fullscreen: bool) -> f64 {
-        let body_top = if fullscreen {
-            0.0
-        } else {
-            INSET_TOP + BAR_HEIGHT
-        };
-        body_top + stage_box(p, INSET_TOP, INSET_BOTTOM, portrait_gutters(), fullscreen).top
-    }
-
-    const WINDOWED_TOP: f64 = INSET_TOP + BAR_HEIGHT + GUTTER_TOP;
-    const FULLSCREEN_TOP: f64 = INSET_TOP;
-
-    fn painted_tops(fullscreen: bool, theme: &Theme) -> Vec<f64> {
-        let (from, to) = if fullscreen { (0.0, 1.0) } else { (1.0, 0.0) };
-        let mut stage = FullscreenStage::start(from, to, Some(theme));
-        let mut tops = vec![on_screen_top(from, fullscreen)];
-        for frame in 0..30u64 {
-            stage
-                .driver
-                .advance(FrameTime::from_nanos(frame * 16_000_000));
-            tops.push(on_screen_top(stage.value(), fullscreen));
-        }
-        tops
-    }
-
-    #[test]
-    fn the_bar_leaving_moves_the_box_but_never_the_card() {
-        assert_eq!(on_screen_top(0.0, false), on_screen_top(0.0, true));
-        assert_eq!(on_screen_top(1.0, true), on_screen_top(1.0, false));
-        assert_eq!(on_screen_top(0.0, false), WINDOWED_TOP);
-        assert_eq!(on_screen_top(1.0, true), FULLSCREEN_TOP);
-        let inset_of = |fullscreen| {
-            stage_box(0.0, INSET_TOP, INSET_BOTTOM, portrait_gutters(), fullscreen).bottom
-        };
-        assert_eq!(inset_of(false), inset_of(true));
-    }
-
-    #[test]
-    fn entering_fullscreen_walks_the_card_up_without_a_step_back() {
-        let tops = painted_tops(true, &frust_glyph::baseline());
-        assert_eq!(tops[0], WINDOWED_TOP, "the flip frame has not moved yet");
-        for pair in tops.windows(2) {
-            assert!(
-                pair[1] <= pair[0] + 1e-9,
-                "the card dropped back down: {pair:?}"
-            );
-            assert!(
-                (FULLSCREEN_TOP..=WINDOWED_TOP).contains(&pair[1]),
-                "{pair:?}"
-            );
-        }
-        assert!(
-            tops.iter()
-                .any(|top| (FULLSCREEN_TOP..WINDOWED_TOP).contains(top)),
-            "…and it travelled rather than snapped: {tops:?}"
-        );
-        assert_eq!(tops.last().copied(), Some(FULLSCREEN_TOP));
-    }
-
-    #[test]
-    fn leaving_fullscreen_walks_it_back_down_the_same_way() {
-        let tops = painted_tops(false, &frust_glyph::baseline());
-        assert_eq!(tops[0], FULLSCREEN_TOP, "the flip frame has not moved yet");
-        for pair in tops.windows(2) {
-            assert!(
-                pair[1] >= pair[0] - 1e-9,
-                "the card climbed back up: {pair:?}"
-            );
-            assert!(
-                (FULLSCREEN_TOP..=WINDOWED_TOP).contains(&pair[1]),
-                "{pair:?}"
-            );
-        }
-        assert_eq!(tops.last().copied(), Some(WINDOWED_TOP));
-    }
-
-    #[test]
-    fn a_reduced_motion_flip_lands_on_the_endpoint_the_animation_walks_to() {
-        let theme = frust_glyph::baseline();
-        assert_eq!(
-            on_screen_top(1.0, true),
-            painted_tops(true, &theme).last().copied().expect("stepped")
-        );
-        assert_eq!(
-            on_screen_top(0.0, false),
-            painted_tops(false, &theme)
-                .last()
-                .copied()
-                .expect("stepped")
-        );
-    }
-
-    #[test]
-    fn the_gutters_ride_the_same_progress_the_card_does() {
-        let windowed = stage_box(0.0, INSET_TOP, INSET_BOTTOM, portrait_gutters(), false);
-        assert_eq!(windowed.left, WRAP_PAD);
-        assert_eq!(windowed.bottom, WRAP_PAD + INSET_BOTTOM);
-        let full = stage_box(1.0, INSET_TOP, INSET_BOTTOM, portrait_gutters(), true);
-        assert_eq!((full.left, full.right), (0.0, 0.0));
-        // Edge to edge never puts the last output line under the home bar.
-        assert_eq!(full.bottom, INSET_BOTTOM);
-
-        let wide = EdgeInsets::all(WIDE_GUTTER);
-        assert_eq!(
-            stage_box(0.0, INSET_TOP, INSET_BOTTOM, wide, false).left,
-            WRAP_PAD + WIDE_GUTTER
-        );
-        assert_eq!(
-            stage_box(1.0, INSET_TOP, INSET_BOTTOM, wide, true).left,
-            0.0
-        );
-    }
-
-    #[test]
     fn the_unthemed_fallbacks_are_the_glyph_tokens_they_stand_in_for() {
         let motion = frust_glyph::baseline().motion;
-        assert_eq!(FALLBACK_SLOW.as_millis() as f64, motion.durations.slow);
-        assert_eq!(FALLBACK_SPATIAL, motion.easing.spatial);
         assert_eq!(FALLBACK_EFFECTS, motion.easing.effects);
     }
 }

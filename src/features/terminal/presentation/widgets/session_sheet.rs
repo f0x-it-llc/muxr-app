@@ -31,7 +31,6 @@ use crate::ui::spacing;
 use super::super::keyrail::MUX_PANES;
 use super::super::pages::Actions;
 use super::session_sheet_more::{clients_page, more_page};
-use super::side_sheet_tree::TabPath;
 use super::util::{sized, stretch_column};
 
 const CHIP_HEIGHT: f64 = 44.0;
@@ -273,7 +272,7 @@ fn sheet_page(actions: &Actions, view: &SheetView) -> AnyView<AppState> {
     if !actions.controller.signals_alive() {
         return any(stretch_column(Vec::new()));
     }
-    // The other window class has the docked tree instead.
+    // The other window class has the workbench frame instead.
     if Responsive::of(use_context::<WindowMetrics>()).is_tablet() {
         view.sheet.close();
     }
@@ -495,10 +494,7 @@ fn action_cells(
     if !facts.can_split
         && let Some(tab_key) = facts.current_tab.and_then(|at| facts.tab_keys.get(at))
     {
-        let path = TabPath {
-            space_id: None,
-            tab_key: tab_key.clone(),
-        };
+        let tab_key = tab_key.clone();
         cells.push(cell(
             NEW_PANE_WORD,
             MUX_PANES,
@@ -507,7 +503,7 @@ fn action_cells(
             view,
             move |actions, view| {
                 view.sheet.close();
-                actions.new_tree_pane(&path);
+                actions.new_pane_in_tab(&tab_key);
             },
         ));
     }

@@ -13,13 +13,10 @@ use crate::connection::{ConnectionController, ServerBackend, expect_connection_c
 use crate::failure::AppFailure;
 use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::sessions::data::repositories::{
-    GrpcSessionsRepository, MockGroupCollapseRepository, MockRecencyRepository,
-    MockSessionsRepository, PrefsGroupCollapseRepository, PrefsRecencyRepository,
+    GrpcSessionsRepository, MockRecencyRepository, MockSessionsRepository, PrefsRecencyRepository,
 };
 use crate::features::sessions::domain::entities::SessionBackend;
-use crate::features::sessions::domain::repositories::{
-    GroupCollapseRepository, RecencyRepository, SessionsRepository,
-};
+use crate::features::sessions::domain::repositories::{RecencyRepository, SessionsRepository};
 use crate::features::sessions::domain::use_cases::{KillSession, ListSessions};
 pub use crate::features::sessions::presentation::controllers::SessionsController;
 use crate::features::sessions::presentation::controllers::forget_killed;
@@ -30,8 +27,6 @@ use crate::ui::SheetHandle;
 
 pub type SharedSessionsRepository = Arc<dyn SessionsRepository + Send + Sync>;
 
-pub type SharedGroupCollapseRepository = Arc<dyn GroupCollapseRepository>;
-
 pub type SharedRecencyRepository = Arc<dyn RecencyRepository>;
 
 static USE_MOCK_SESSIONS_FOR_TESTS: AtomicBool = AtomicBool::new(false);
@@ -39,13 +34,6 @@ static USE_MOCK_SESSIONS_FOR_TESTS: AtomicBool = AtomicBool::new(false);
 /// Must run before `provide`; there is no `cfg(test)` branch because `tests/*.rs` links the normal build.
 pub fn use_mock_sessions_for_tests() {
     USE_MOCK_SESSIONS_FOR_TESTS.store(true, Ordering::Relaxed);
-}
-
-static USE_MOCK_GROUP_COLLAPSE_FOR_TESTS: AtomicBool = AtomicBool::new(false);
-
-/// Must run before `provide`; every harness then starts with nothing collapsed and nothing persisted.
-pub fn use_mock_group_collapse_for_tests() {
-    USE_MOCK_GROUP_COLLAPSE_FOR_TESTS.store(true, Ordering::Relaxed);
 }
 
 static USE_MOCK_RECENCY_FOR_TESTS: AtomicBool = AtomicBool::new(false);
@@ -57,7 +45,6 @@ pub fn use_mock_recency_for_tests() {
 
 pub fn provide() {
     provide_context(platform_sessions_repository());
-    provide_context(platform_group_collapse_repository());
     let recency = platform_recency_repository();
     RECENCY.with(|cell| *cell.borrow_mut() = Some(recency));
 }
@@ -168,28 +155,6 @@ pub fn expect_mock_recency_repository() -> Arc<MockRecencyRepository> {
     use_context::<Arc<MockRecencyRepository>>().expect(
         "expect_mock_recency_repository: provide() must run on the mock \
          (use_mock_recency_for_tests)",
-    )
-}
-
-fn platform_group_collapse_repository() -> SharedGroupCollapseRepository {
-    if USE_MOCK_GROUP_COLLAPSE_FOR_TESTS.load(Ordering::Relaxed) {
-        return Arc::new(MockGroupCollapseRepository::new());
-    }
-    match PrefsGroupCollapseRepository::standard() {
-        Ok(repository) => Arc::new(repository),
-        Err(err) => {
-            // Falls back to in-memory, so nothing persists.
-            log::warn!("cockpit: falling back to the in-memory collapse store: {err}");
-            Arc::new(MockGroupCollapseRepository::new())
-        }
-    }
-}
-
-/// Panics before `provide` has run.
-pub fn expect_group_collapse_repository() -> SharedGroupCollapseRepository {
-    use_context::<SharedGroupCollapseRepository>().expect(
-        "expect_group_collapse_repository: features::sessions::di::provide() must run first \
-         (MuxrApp::init calls it)",
     )
 }
 

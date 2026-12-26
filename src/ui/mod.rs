@@ -19,7 +19,6 @@ pub mod palette;
 pub mod popover;
 pub mod recency;
 pub mod sheet;
-pub mod side_sheet;
 pub mod skeleton;
 pub mod spacing;
 pub mod splash;

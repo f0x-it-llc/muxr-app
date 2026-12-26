@@ -412,7 +412,6 @@ pub fn setup() -> Owner {
     muxr::features::settings::di::use_mock_preferences_for_tests();
     muxr::connection::use_mock_connection_for_tests();
     muxr::features::sessions::di::use_mock_sessions_for_tests();
-    muxr::features::sessions::di::use_mock_group_collapse_for_tests();
     muxr::features::sessions::di::use_mock_recency_for_tests();
     muxr::features::sessions::presentation::pages::set_loading_rain_for_tests(false);
     muxr::features::settings::di::use_mock_auth_tokens_for_tests();
@@ -540,20 +539,6 @@ pub fn named_key(key: NamedKey) -> InputEvent {
         modifiers: Modifiers::default(),
         repeat: false,
     })
-}
-
-/// The switcher's gap between cards (private in the framework; transcribed).
-pub const STRIP_GAP: f64 = 16.0;
-
-/// Where strip card `card` sits when `centred` is in the middle: strip order is the live page first,
-/// then peers in `faces` order.
-pub fn strip_card_rect(window: Size, card_scale: f64, card: usize, centred: usize) -> Rect {
-    let stride = window.width * card_scale + STRIP_GAP;
-    let centre = Point::new(
-        window.width / 2.0 + (card as f64 - centred as f64) * stride,
-        window.height / 2.0,
-    );
-    Rect::from_center_size(centre, window * card_scale)
 }
 
 /// The centre of the part of `rect` on screen, `None` when none of it is.

@@ -2914,8 +2914,8 @@ fn a_herdr_pick_with_no_pane_aims_the_fresh_attach_and_sends_nothing_on_the_ende
 
     rt.block_on(async {
         c.reload_tabs().await;
-        c.expand_space("zelli_mobile".to_string()).await;
     });
+    assert!(rt.block_on(c.revive_in_space("zelli_mobile".to_string())));
     assert_eq!(
         wire.take(),
         [
@@ -2925,17 +2925,10 @@ fn a_herdr_pick_with_no_pane_aims_the_fresh_attach_and_sends_nothing_on_the_ende
         "with no relay every tab read names its space"
     );
 
-    assert!(rt.block_on(c.commit_pane_in_space(
-        "zelli_mobile".to_string(),
-        "worker".to_string(),
-        21,
-        false
-    )));
-    assert!(wire.take().is_empty(), "the pick itself reaches no server");
     let target = c.resume_slot().target();
     assert_eq!(
         (target.space_id.as_deref(), target.tab_id, target.pane_id),
-        (Some("zelli_mobile"), Some(102), Some(21))
+        (Some("zelli_mobile"), Some(101), Some(10))
     );
     assert_eq!(c.revive_requests.get_untracked(), 1);
 

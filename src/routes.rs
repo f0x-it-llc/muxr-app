@@ -844,7 +844,7 @@ impl Nav {
         }
     }
 
-    /// Read tracked, so a navigation shows or drops the switcher FAB and the phone's server title.
+    /// Read tracked, so a navigation shows or drops the phone's server title.
     pub fn on_sessions(&self) -> bool {
         self.routes.path() == SESSIONS_ROUTE
     }
@@ -984,7 +984,7 @@ pub fn open_map() {
     app_nav().switch_leaf(SESSIONS_ROUTE);
 }
 
-/// On a Tablet window the sessions page shows the map in place of its master-detail.
+/// On a Tablet window the sessions page draws the map.
 fn install_map_body() {
     install_body_slot(Rc::new(|input: &BodyInput| {
         if !input.rule.is_tablet() {

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use frust::{
-    AnyView, Component, GetUntracked, NavigatorController, PopResult, Set, SizedBox, Stack, Theme,
+    AnyView, Component, GetUntracked, NavigatorController, Set, SizedBox, Stack, Theme,
     WindowMetrics, any, navigator, provide_context,
 };
 use frust_core::{FrameTime, NamedKey, PointerPhase, RenderRoot};
@@ -49,10 +49,10 @@ use muxr::features::terminal::presentation::controller::{
 };
 use muxr::features::terminal::presentation::keyrail::CHORD_CHIP_MIN_WIDTH;
 use muxr::features::terminal::presentation::pages::{
-    debug_controller, debug_grid_hooks, debug_live_probe, open_session_sheet, open_terminal_menu,
-    run_terminal_command, terminal_page,
+    debug_controller, debug_grid_hooks, debug_live_probe, open_session_sheet, run_terminal_command,
+    terminal_page,
 };
-use muxr::routes::{BarAction, app_nav, install_app_router, route_meta};
+use muxr::routes::{app_nav, install_app_router};
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
@@ -739,24 +739,6 @@ fn immersive_is_entered_from_the_sheet_and_left_from_the_status_row() {
 }
 
 #[test]
-fn the_terminal_menu_opens_nothing_on_a_phone() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = Harness::mount();
-
-    assert_eq!(
-        route_meta("/terminal").and_then(|meta| meta.action),
-        Some(BarAction::TerminalMenu),
-        "the Tablet shell's bar is what mounts the menu button"
-    );
-
-    open_terminal_menu(&mut h.state);
-    h.settle();
-
-    assert_eq!(h.depth(), REST_DEPTH);
-}
-
-#[test]
 fn a_landed_herdr_commit_closes_the_sheet_on_the_documented_beat() {
     let _g = serial();
     let _ambient = setup();
@@ -840,13 +822,13 @@ fn a_scrim_dismissal_inside_the_close_beat_leaves_the_route_alone() {
 }
 
 #[test]
-fn the_tablet_menus_rename_round_trips_into_the_sessions_repository() {
+fn the_tablet_rename_command_round_trips_into_the_sessions_repository() {
     let _g = serial();
     let _ambient = setup();
     let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
     let before = h.frame();
-    h.choose_terminal_menu(MENU_RENAME);
+    h.command(TerminalCommand::RenameSession);
     let after = h.settle();
     assert_eq!(h.depth(), REST_DEPTH + 1, "the rename dialog is up");
 
@@ -894,7 +876,7 @@ fn a_read_only_credential_refuses_the_rename_dialog_and_says_why() {
     app_toasts().clear();
     make_read_only(&mut h);
 
-    h.choose_terminal_menu(MENU_RENAME);
+    h.command(TerminalCommand::RenameSession);
     h.flush();
 
     assert_eq!(
@@ -907,7 +889,7 @@ fn a_read_only_credential_refuses_the_rename_dialog_and_says_why() {
             .pending_untracked()
             .iter()
             .any(|message| message == READ_ONLY_TOAST),
-        "the entry stays on screen and says why: {:?}",
+        "the refusal says why: {:?}",
         app_toasts().pending_untracked()
     );
 }
@@ -936,7 +918,7 @@ fn the_screen_reads_the_attached_session_off_the_route_it_was_pushed_with() {
 
     // The rename dialog seeds the current name, which the screen only knows from `?session=`.
     let before = h.frame();
-    h.choose_terminal_menu(MENU_RENAME);
+    h.command(TerminalCommand::RenameSession);
     let after = h.settle();
     assert_eq!(
         h.depth(),
@@ -1018,83 +1000,46 @@ fn mount_tablet(session: &str, (width, height): (f64, f64)) -> Harness {
     support::mount_with_metrics(metrics, || Harness::mount_session(session))
 }
 
-fn expanded(
-    controller: &muxr::features::terminal::presentation::controller::TerminalController,
-) -> (Option<String>, Option<String>) {
-    (
-        controller.expanded_space.get_untracked(),
-        controller.expanded_tab.get_untracked(),
-    )
-}
-
-/// The kebab menu: Rename, Immersive, Show key bar, a separator, Detach.
-const MENU_RENAME: usize = 0;
-const MENU_IMMERSIVE: usize = 1;
-const MENU_KEY_BAR: usize = 2;
-const MENU_DETACH: usize = 4;
-
 impl Harness {
-    fn choose_terminal_menu(&mut self, index: usize) {
-        open_terminal_menu(&mut self.state);
-        self.settle();
-        assert_eq!(self.depth(), REST_DEPTH + 1, "the Glyph menu is up");
-        self.nav.pop_with_result(PopResult::of(index));
+    fn command(&mut self, command: TerminalCommand) {
+        assert!(run_terminal_command(command), "a terminal is mounted");
         self.flush();
         self.settle();
     }
 }
 
 #[test]
-fn the_tablet_kebab_opens_a_glyph_menu_and_no_sheet() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
-
-    open_terminal_menu(&mut h.state);
-    h.settle();
-    assert_eq!(h.depth(), REST_DEPTH + 1, "one page: the menu");
-    assert!(!h.labelled(MORE_ROW), "not the session sheet");
-    h.nav.pop_with_result(PopResult::of(MENU_IMMERSIVE));
-    h.flush();
-    h.settle();
-    assert!(
-        app_nav().bar().fullscreen,
-        "…and it was the terminal's menu"
-    );
-}
-
-#[test]
-fn the_tablet_menu_toggles_the_key_bar_signal() {
+fn the_tablet_command_toggles_the_key_bar_signal() {
     let _g = serial();
     let _ambient = setup();
     let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     let controller = debug_controller().expect("mounted");
     assert!(controller.key_bar_visible.get_untracked(), "on by default");
 
-    h.choose_terminal_menu(MENU_KEY_BAR);
+    h.command(TerminalCommand::ToggleKeyBar);
     assert!(!controller.key_bar_visible.get_untracked());
-    h.choose_terminal_menu(MENU_KEY_BAR);
+    h.command(TerminalCommand::ToggleKeyBar);
     assert!(controller.key_bar_visible.get_untracked());
 }
 
 #[test]
-fn the_tablet_menu_toggles_immersive_mode() {
+fn the_tablet_command_toggles_immersive_mode() {
     let _g = serial();
     let _ambient = setup();
     let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
 
-    h.choose_terminal_menu(MENU_IMMERSIVE);
+    h.command(TerminalCommand::ToggleImmersive);
     assert!(app_nav().bar().fullscreen);
 }
 
 #[test]
-fn the_tablet_menus_detach_pops_and_toasts() {
+fn the_tablet_detach_command_pops_and_toasts() {
     let _g = serial();
     let _ambient = setup();
     let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
     app_toasts().clear();
 
-    h.choose_terminal_menu(MENU_DETACH);
+    h.command(TerminalCommand::Detach);
     let deadline = Instant::now() + PUMP_DEADLINE;
     while app_toasts().pending_untracked().is_empty() {
         assert!(
@@ -1130,82 +1075,11 @@ fn a_read_only_credential_shows_the_band_on_a_phone() {
     assert!(!node_labels(&h.root).iter().any(|l| l == "read-only"));
 }
 
-/// Tab keys are unique per layout only; the mock's poll always reports `devbox` active.
-#[test]
-fn a_docked_poll_follows_focus_only_while_resting_never_into_a_same_keyed_browse() {
-    let _g = serial();
-    let _ambient = setup();
-    let _h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
-    let c = debug_controller().expect("mounted");
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .expect("a current-thread runtime");
-    let at = |space: &str, tab: &str| (Some(space.to_string()), Some(tab.to_string()));
-    let rest_on_btop = || {
-        assert!(rt.block_on(c.switch_tab("btop".to_string())));
-        c.settle_rest();
-        assert_eq!(expanded(&c), at("forgekit", "btop"));
-    };
-    let poll = || {
-        assert!(c.take_layout_poll_tick());
-        rt.block_on(c.refresh_layout_from_poll());
-    };
-
-    rest_on_btop();
-    rt.block_on(c.expand_space("zelli_mobile".to_string()));
-    let (space, mut tabs) = c.browsed_space_tabs.get_untracked().expect("browsed");
-    tabs[0].key = "btop".to_string();
-    c.browsed_space_tabs.set(Some((space, tabs)));
-    c.expand_tab("btop".to_string());
-    poll();
-    assert_eq!(
-        expanded(&c),
-        at("zelli_mobile", "btop"),
-        "a browse is the user's"
-    );
-
-    rest_on_btop();
-    poll();
-    assert_eq!(
-        expanded(&c),
-        at("forgekit", "devbox"),
-        "nothing browsed: it follows"
-    );
-}
-
 fn current_thread() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
         .expect("a current-thread runtime")
-}
-
-/// Re-expanding the selected space puts the rail at rest, so another client's focus is followed.
-#[test]
-fn a_docked_poll_follows_focus_after_browsing_b_then_re_expanding_a() {
-    let _g = serial();
-    let _ambient = setup();
-    let _h = mount_tablet(HERDR_SESSION_ID, TABLET_FULL);
-    let c = debug_controller().expect("mounted");
-    let rt = current_thread();
-    let at = |space: &str, tab: &str| (Some(space.to_string()), Some(tab.to_string()));
-    assert!(rt.block_on(c.switch_tab("btop".to_string())));
-    c.settle_rest();
-
-    rt.block_on(c.expand_space("zelli_mobile".to_string()));
-    assert!(c.browsed_space_tabs.get_untracked().is_some(), "B browsed");
-    rt.block_on(c.expand_space("forgekit".to_string()));
-    c.expand_tab("btop".to_string());
-    assert_eq!(expanded(&c), at("forgekit", "btop"));
-
-    assert!(c.take_layout_poll_tick());
-    rt.block_on(c.refresh_layout_from_poll());
-    assert_eq!(
-        expanded(&c),
-        at("forgekit", "devbox"),
-        "back at rest on A: the rail follows the poll's focus"
-    );
 }
 
 /// A failed space switch, tree commit or grid tap leaves the deep link pending.
@@ -1343,38 +1217,6 @@ fn a_sheet_over_the_terminal_hides_the_chord_chips_until_it_closes() {
     assert!(chord_chips(&back) > 0);
 }
 
-#[test]
-fn every_kebab_index_decodes_to_the_entry_its_table_declares() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = mount_tablet(SESSION_ID, TABLET_FULL);
-    let controller = debug_controller().expect("mounted");
-
-    open_terminal_menu(&mut h.state);
-    h.settle();
-    let labels = node_labels(&h.root);
-    for entry in [
-        "Rename session",
-        "Immersive mode",
-        "Show key bar",
-        "Detach session",
-    ] {
-        assert!(labels.iter().any(|l| l == entry), "{entry}: {labels:?}");
-    }
-    h.nav.pop_with_result(PopResult::of(3_usize));
-    h.flush();
-    h.settle();
-    assert_eq!(h.depth(), REST_DEPTH, "the separator picks nothing");
-    assert!(controller.key_bar_visible.get_untracked());
-    assert!(!app_nav().bar().fullscreen);
-
-    h.choose_terminal_menu(5);
-    assert_eq!(h.depth(), REST_DEPTH, "past the table picks nothing");
-
-    h.choose_terminal_menu(0);
-    assert_eq!(h.depth(), REST_DEPTH + 1, "entry 0 is the rename dialog");
-}
-
 /// The mock's agent store outlives every mount, so it is cleared on drop, pass or panic.
 struct SeededAgents;
 
@@ -1425,15 +1267,6 @@ fn await_agents(h: &mut Harness, count: usize) {
             .len()
             == count
     });
-}
-
-fn park_on_zelli(h: &mut Harness) {
-    await_agents(h, 1);
-    let c = debug_controller().expect("mounted");
-    assert!(current_thread().block_on(c.select_space("zelli_mobile".to_string())));
-    h.frame();
-    app_toasts().clear();
-    clear_verb_log_for_tests();
 }
 
 fn attention_dots(scene: &RecScene) -> usize {
@@ -1491,62 +1324,6 @@ fn the_immersive_panes_button_has_no_dot_while_nothing_is_blocked() {
     let scene = h.settle_motion(0.0);
     assert!(node_labels(&h.root).iter().any(|l| l == PANES));
     assert_eq!(attention_dots(&scene), 0, "nothing blocked, no dot");
-}
-
-/// A blocked agent in a space the mock does not have, so its peek fails.
-fn ghost_agent() -> AgentEntry {
-    agent(
-        "ghost",
-        (Some("nowhere"), "btop", 1, 11),
-        AgentStatus::Blocked,
-        1,
-    )
-}
-
-#[test]
-fn a_cross_space_agent_whose_peek_fails_moves_nothing_and_keeps_the_browse_cache() {
-    let _g = serial();
-    let _ambient = setup();
-    let _agents = seed(vec![ghost_agent()]);
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
-    park_on_zelli(&mut h);
-    let c = debug_controller().expect("mounted");
-    let rt = current_thread();
-    let browsed_before = c.browsed_space_tabs.get_untracked();
-    let active_before = c.active_tab.get_untracked();
-    let agent = c.agents.get_untracked().remove(0);
-
-    assert!(!rt.block_on(c.commit_agent(&agent)));
-
-    assert_eq!(c.browsed_space_tabs.get_untracked(), browsed_before);
-    assert_eq!(c.active_tab.get_untracked(), active_before);
-    assert!(
-        verb_log_for_tests().is_empty(),
-        "{:?}",
-        verb_log_for_tests()
-    );
-}
-
-#[test]
-fn a_cross_space_agent_whose_pane_commit_fails_leaves_the_browse_cache_as_it_was() {
-    let _g = serial();
-    let _ambient = setup();
-    let _agents = seed(vec![agent(
-        "lost",
-        (Some("forgekit"), "btop", 1, 99),
-        AgentStatus::Blocked,
-        1,
-    )]);
-    let mut h = Harness::mount_session(HERDR_SESSION_ID);
-    park_on_zelli(&mut h);
-    let c = debug_controller().expect("mounted");
-    let rt = current_thread();
-    let browsed_before = c.browsed_space_tabs.get_untracked();
-    let agent = c.agents.get_untracked().remove(0);
-
-    assert!(!rt.block_on(c.commit_agent(&agent)), "pane 99 is not there");
-
-    assert_eq!(c.browsed_space_tabs.get_untracked(), browsed_before);
 }
 
 #[test]
