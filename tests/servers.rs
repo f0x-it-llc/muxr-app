@@ -2063,7 +2063,7 @@ fn the_settings_rows_close_the_sheet_and_open_their_pages() {
     h.tap_sheet_row("App settings");
     h.settle();
     sheet_gone(&h);
-    assert!(bar_shows(&h, "app settings"), "{:?}", h.labels());
+    assert!(bar_shows(&h, "App settings"), "{:?}", h.labels());
 }
 
 #[test]

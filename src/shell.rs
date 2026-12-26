@@ -190,7 +190,7 @@ fn shell_bar(
     let mut bar = app_bar::<AppState>(title)
         .banner(banner)
         .title_direction(direction)
-        .title_position(TitlePosition::Center);
+        .title_position(TitlePosition::Leading);
     bar = match meta.leading {
         BarLeading::Brand => bar.leading(brand_leading()),
         BarLeading::Back => {

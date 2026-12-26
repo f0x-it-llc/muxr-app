@@ -550,7 +550,7 @@ fn a_compact_mount_registers_none_of_the_shortcuts() {
 
     assert_eq!(verb_log_for_tests(), Vec::<String>::new());
     assert!(!app_nav().on_sessions());
-    assert_eq!(title_of_route(), Some(BarTitle::Fixed("terminal")));
+    assert_eq!(title_of_route(), Some(BarTitle::Fixed("Terminal")));
 }
 
 fn entitle(h: &mut Harness, entitlement: Entitlement) {

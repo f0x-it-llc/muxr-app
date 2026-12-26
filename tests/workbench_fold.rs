@@ -524,7 +524,7 @@ fn a_terminal_folds_to_the_phone_tree_and_back_with_its_selection() {
 
     assert_eq!(selection().as_ref(), Some(&before));
     assert_eq!(paths(), [SESSIONS_ROUTE, TERMINAL_ROUTE]);
-    assert_eq!(title(), Some(BarTitle::Fixed("terminal")));
+    assert_eq!(title(), Some(BarTitle::Fixed("Terminal")));
     assert!(h.shown(BACK_LABEL), "the phone app bar is mounted");
     assert!(!h.workbench_mounted());
     assert_eq!(app_nav().outer_generation_for_tests(), outer, "no outer op");
