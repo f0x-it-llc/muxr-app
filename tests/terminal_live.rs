@@ -78,10 +78,6 @@ const SESSION_ID: &str = "s-1";
 
 /// A heading only the session sheet draws.
 const SHEET_SECTION: &str = "Tabs";
-const TABLET: (f64, f64) = (1024.0, 720.0);
-/// The docked rail's width plus its hairline.
-const RAIL_EDGE: f64 = 265.0;
-
 const COLLAPSE: &str = "Exit fullscreen";
 
 type Logic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
@@ -1421,101 +1417,6 @@ fn herdr_keeps_tap_to_keyboard_while_its_scroll_raises_nothing() {
         "…but a tap does, with nothing to ask about it"
     );
     assert!(h.root.ime_state().expect("a surface is published").active);
-}
-
-/// `side_sheet_tree`'s private mid-level tab radius: herdr's nested tab rect.
-const TREE_TAB_RADIUS: f64 = 7.0;
-
-/// A pill records half its shorter side; wide enough to be a row, not the mark box or focused dot.
-fn tree_pane_rows(scene: &RecScene) -> Vec<(Point, Size)> {
-    let mut candidates: Vec<(Point, Size)> = scene
-        .rounded_fills
-        .iter()
-        .filter(|(origin, size, r, color)| {
-            (*r - size.width.min(size.height) / 2.0).abs() < EPSILON
-                && *color != peniko::Color::TRANSPARENT
-                && origin.x + size.width <= RAIL_EDGE
-        })
-        .map(|(origin, size, _, _)| (*origin, *size))
-        .collect();
-    let widest = candidates
-        .iter()
-        .map(|(_, size)| size.width)
-        .fold(0.0_f64, f64::max);
-    candidates.retain(|(_, size)| size.width > widest * 0.5);
-    candidates.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
-    candidates
-}
-
-fn mount_tablet(session: &str) -> Harness {
-    let metrics = Some(support::metrics_at(TABLET.0, TABLET.1));
-    support::mount_with_metrics(metrics, || Harness::mount_session(session))
-}
-
-#[test]
-fn a_pane_commit_moves_the_session_without_disturbing_the_live_pane() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = mount_tablet(SESSION_ID);
-    h.enter_demo();
-    let emulator = Rc::clone(&debug_live_probe().expect("a live pane is mounted").emulator);
-    let feed = demo_feed();
-
-    await_workspace(&mut h);
-    let rows = tree_pane_rows(&h.frame());
-    assert_eq!(rows.len(), 2, "devbox's own panes, pre-expanded: {rows:?}");
-    clear_verb_log_for_tests();
-    h.tap(center(rows[1]));
-    h.pump_until("the commit", |_| !verb_log_for_tests().is_empty());
-    h.pump_for(Duration::from_millis(100));
-
-    let probe = debug_live_probe().expect("the live pane survived the commit");
-    assert!(
-        Rc::ptr_eq(&probe.emulator, &emulator),
-        "the very same emulator, so the grid was never rebuilt"
-    );
-    assert!(
-        Rc::ptr_eq(&demo_feed(), &feed),
-        "…and the very same feed, so nothing re-attached behind the rail"
-    );
-    assert_eq!(
-        h.session(),
-        (false, false),
-        "committing from the rail summons no keyboard"
-    );
-}
-
-#[test]
-fn the_trees_nested_tab_rect_follows_the_attached_sessions_own_backend() {
-    let _g = serial();
-    let _ambient = setup();
-
-    let mut zellij = mount_tablet(SESSION_ID);
-    await_workspace(&mut zellij);
-    let scene = zellij.frame();
-    assert!(
-        scene
-            .rounded_fills
-            .iter()
-            .filter(|(origin, size, r, _)| {
-                (*r - TREE_TAB_RADIUS).abs() < EPSILON && origin.x + size.width <= RAIL_EDGE
-            })
-            .count()
-            == 0,
-        "zellij has no spaces, so its tabs are promoted to the card shape \
-         instead of the nested tab rect"
-    );
-    drop(zellij);
-
-    let mut herdr = mount_tablet("herdr:work");
-    await_workspace(&mut herdr);
-    let scene = herdr.frame();
-    assert!(
-        scene.rounded_fills.iter().any(|(origin, size, r, _)| {
-            (*r - TREE_TAB_RADIUS).abs() < EPSILON && origin.x + size.width <= RAIL_EDGE
-        }),
-        "herdr has spaces, so its tabs wear the nested tab rect"
-    );
 }
 
 #[test]

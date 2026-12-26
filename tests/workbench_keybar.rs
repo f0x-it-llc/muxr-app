@@ -46,8 +46,8 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     drag, frame_at_sized, frame_sized, ime_bottom_inset, metrics_at, ms, node_center_by_label,
-    node_labels, node_values, pointer, pump_frames, reprovide_metrics, serial, set_workbench,
-    settle_sized, setup, tap,
+    node_labels, node_values, pointer, pump_frames, reprovide_metrics, serial, settle_sized, setup,
+    tap,
 };
 
 /// Wide enough that the whole row is on screen.
@@ -673,7 +673,7 @@ type AppLogic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
 const DEADLINE: Duration = Duration::from_secs(5);
 const HERDR: &str = "herdr:herdr";
 
-/// The whole app on a tablet with the workbench on, attached to the mock herdr session, whose
+/// The whole app on a tablet, attached to the mock herdr session, whose
 /// pane 40 of tab 3 is the one in front.
 struct App {
     root: RenderRoot<AppState, AnyView<AppState>>,
@@ -706,7 +706,6 @@ impl App {
             tcx: TextContext::new(),
             size,
         };
-        set_workbench(true);
         app.frame();
         expect_connection_controller().connect(ConnectTarget {
             host: "mock.example".to_string(),

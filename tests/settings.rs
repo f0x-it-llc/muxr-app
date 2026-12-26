@@ -98,8 +98,8 @@ mod support;
 use support::{
     EPSILON, RecScene, added, by_width, center, char_key, frame_sized, ime_bottom_inset, largest,
     named_key, node_center_by_label, node_center_by_role, node_centers_by_label,
-    node_centers_by_value, node_labels, node_roles, node_values, pointer, serial, settle_sized,
-    setup, smallest, tap,
+    node_centers_by_value, node_labels, node_values, pointer, serial, settle_sized, setup,
+    smallest, tap,
 };
 
 const SURFACE: Size = Size::new(800.0, 1700.0);
@@ -120,7 +120,6 @@ const ADD_SERVER_ROW: &str = "add server";
 const SEEDED_TOKENS: [&str; 2] = ["zelli-mobile-100-71-31-57-mr3g6w5g", "token_2"];
 const SERVER_GROUPS: [&str; 3] = ["ACCESS", "THIS SERVER", "APP"];
 const SEEDED_COUNT_VALUE: &str = "2 tokens \u{b7} 1 read-only";
-const TABLET_TOKENS_TITLE: &str = "AUTH TOKENS \u{b7} 2";
 const APP_GROUPS: [&str; 3] = ["TERMINAL", "APPEARANCE", "SIZE AND SPACING"];
 const APP_SETTINGS_ROW: &str = "app settings";
 
@@ -1146,7 +1145,7 @@ fn record_links() -> Arc<Mutex<Vec<String>>> {
 }
 
 #[test]
-fn the_update_row_opens_a_sheet_on_a_phone_and_a_dialog_on_a_tablet() {
+fn the_update_row_opens_a_sheet_on_a_phone() {
     let _g = serial();
     let _ambient = setup();
     let _reset = outdated();
@@ -1156,35 +1155,30 @@ fn the_update_row_opens_a_sheet_on_a_phone_and_a_dialog_on_a_tablet() {
         muxr::connection::MOCK_MUXRD_VERSION
     );
 
-    for metrics in [
-        Some(support::metrics_at(400.0, 800.0)),
-        Some(support::metrics_at(1024.0, 720.0)),
-    ] {
-        let mut h = connected_with_metrics(metrics);
-        h.frame();
-        h.tap_value("muxrd");
-        h.settle();
-        assert_eq!(h.depth(), 2, "the sheet is its own page");
-        let values = node_values(&h.root);
-        assert!(
-            values.iter().any(|v| v == "muxrd 9.9.9 is available"),
-            "{values:?}"
-        );
-        assert!(values.contains(&body), "{values:?}");
+    let mut h = connected_with_metrics(Some(support::metrics_at(400.0, 800.0)));
+    h.frame();
+    h.tap_value("muxrd");
+    h.settle();
+    assert_eq!(h.depth(), 2, "the sheet is its own page");
+    let values = node_values(&h.root);
+    assert!(
+        values.iter().any(|v| v == "muxrd 9.9.9 is available"),
+        "{values:?}"
+    );
+    assert!(values.contains(&body), "{values:?}");
 
-        opened.lock().expect("unpoisoned").clear();
-        h.tap_label(HOW_TO_UPDATE_LABEL);
-        h.settle();
-        assert_eq!(
-            *opened.lock().expect("unpoisoned"),
-            [DOCS_URL.to_string()],
-            "the documentation link"
-        );
+    opened.lock().expect("unpoisoned").clear();
+    h.tap_label(HOW_TO_UPDATE_LABEL);
+    h.settle();
+    assert_eq!(
+        *opened.lock().expect("unpoisoned"),
+        [DOCS_URL.to_string()],
+        "the documentation link"
+    );
 
-        h.tap_label(CLOSE_LABEL);
-        h.flush();
-        assert_eq!(h.depth(), 1, "closed");
-    }
+    h.tap_label(CLOSE_LABEL);
+    h.flush();
+    assert_eq!(h.depth(), 1, "closed");
 }
 
 #[test]
@@ -1503,23 +1497,6 @@ fn the_forget_row_shows_only_while_the_connected_server_has_a_saved_profile() {
         expect_connection_controller().connected.get_untracked(),
         "the connection outlives its forgotten profile"
     );
-}
-
-#[test]
-fn the_tablet_this_server_card_carries_the_forget_row_only_for_a_saved_server() {
-    let _g = serial();
-    let _ambient = setup();
-    let full = || Some(support::metrics_at(1024.0, 720.0));
-    let mut unsaved = connected_with_metrics(full());
-    unsaved.frame();
-    let values = node_values(&unsaved.root);
-    assert!(values.iter().any(|v| v == "THIS SERVER"), "{values:?}");
-    assert!(!shows_forget(&unsaved), "{values:?}");
-    drop(unsaved);
-
-    let mut saved = support::mount_with_metrics(full(), Harness::connected_saved);
-    saved.frame();
-    assert!(shows_forget(&saved), "{:?}", node_values(&saved.root));
 }
 
 #[test]
@@ -2267,7 +2244,7 @@ fn a_dead_space_down_blurs_the_focused_name_field_without_closing_the_dialog() {
     );
 }
 
-/// The tokens page in a tablet window, with the workbench preview off.
+/// The tokens page mounted by itself in a tablet window.
 fn tablet_tokens() -> Harness {
     support::mount_with_metrics(Some(support::metrics_at(1024.0, 720.0)), Harness::tokens)
 }
@@ -4814,122 +4791,8 @@ fn narrow_metrics_leave_the_groups_column_unclamped_like_no_metrics_at_all() {
     assert!((disconnect.x0 - ROW_PAD_X).abs() < 0.5, "{:?}", disconnect);
 }
 
-fn value_center(h: &Harness, value: &str) -> Point {
-    h.center_of(value)
-}
-
 fn connected_with_metrics(metrics: Option<WindowMetrics>) -> Harness {
     support::mount_with_metrics(metrics, Harness::connected)
-}
-
-#[test]
-fn a_full_band_tablet_packs_the_cards_into_two_columns() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = support::mount_with_metrics(
-        Some(support::metrics_at(1024.0, 720.0)),
-        Harness::connected_saved,
-    );
-    h.frame();
-
-    let values = node_values(&h.root);
-    for group in ["ACCESS", "THIS SERVER", TABLET_TOKENS_TITLE] {
-        assert!(values.iter().any(|v| v == group), "{group:?}: {values:?}");
-    }
-    assert!(
-        !values.iter().any(|v| v == "auth tokens"),
-        "the tokens card replaces the tokens row: {values:?}"
-    );
-    let identity = value_center(&h, "Certificate");
-    let access = value_center(&h, "ACCESS");
-    let this_server = value_center(&h, "THIS SERVER");
-    let tokens = value_center(&h, TABLET_TOKENS_TITLE);
-    assert!(
-        identity.y < access.y && access.y < this_server.y,
-        "the left column runs identity, access, this server: {identity:?} {access:?} {this_server:?}"
-    );
-    let app_row = value_center(&h, APP_SETTINGS_ROW);
-    assert!(
-        (identity.x - app_row.x).abs() < 20.0 && (access.x - this_server.x).abs() < 20.0,
-        "…in one column: {identity:?} {access:?} {this_server:?}"
-    );
-    assert!(tokens.x > access.x + 100.0, "side by side: {tokens:?}");
-    assert!(tokens.y < access.y, "the tokens card tops its column");
-    for left in [APP_SETTINGS_ROW, FORGET_SERVER_LABEL] {
-        let at = value_center(&h, left);
-        assert!(at.x < tokens.x - 100.0, "{left:?} sits left: {at:?}");
-    }
-    let lock = node_center_by_label(&h.root, LOCK_AND_DISCONNECT)
-        .expect("the this-server card holds the button");
-    assert!(
-        lock.x < tokens.x - 100.0 && lock.y > this_server.y,
-        "…under its title, in the left column: {lock:?}"
-    );
-    for name in SEEDED_TOKENS {
-        assert!(
-            value_center(&h, name).x > tokens.x - 100.0,
-            "the token list is in the right card: {values:?}"
-        );
-    }
-}
-
-#[test]
-fn the_full_band_tokens_card_carries_the_filter_segments_rows_and_new_token() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = connected_with_metrics(Some(support::metrics_at(1024.0, 720.0)));
-    h.frame();
-
-    let roles = node_roles(&h.root);
-    assert!(roles.contains(&Role::TextInput), "the filter: {roles:?}");
-    assert!(roles.contains(&Role::TabList), "the segments: {roles:?}");
-    assert_eq!(segment_labels(&h), ["All 2", "Read-write 1", "Read-only 1"]);
-    for name in SEEDED_TOKENS {
-        assert_eq!(actions_buttons(&h, name), 1, "{name:?} has its row");
-    }
-
-    filter_tokens(&mut h, "token");
-    let values = node_values(&h.root);
-    assert!(
-        !values.iter().any(|v| v == SEEDED_TOKENS[0]),
-        "the card filters like the page: {values:?}"
-    );
-    assert!(values.iter().any(|v| v == "1 of 2 tokens"), "{values:?}");
-
-    h.tap_value(NEW_TOKEN_ACTION);
-    h.settle();
-    assert_eq!(h.depth(), 2, "+ new token opens the create dialog");
-    assert!(node_labels(&h.root).iter().any(|l| l == "Save"));
-}
-
-#[test]
-fn a_collapsed_band_tablet_stacks_the_cards() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = connected_with_metrics(Some(support::metrics_at(720.0, 720.0)));
-    h.frame();
-
-    let identity = value_center(&h, "Certificate");
-    let access = value_center(&h, "ACCESS");
-    let this_server = value_center(&h, "THIS SERVER");
-    let tokens_row = value_center(&h, "auth tokens");
-    assert!(
-        (access.x - this_server.x).abs() < 20.0,
-        "one column (title centres differ only by text width): {access:?} {this_server:?}"
-    );
-    assert!(
-        identity.y < access.y && access.y < tokens_row.y && tokens_row.y < this_server.y,
-        "stacked in phone order, the tokens row in access: {identity:?} {access:?} {tokens_row:?} \
-         {this_server:?}"
-    );
-    let values = node_values(&h.root);
-    assert_eq!(value_after(&values, "auth tokens"), SEEDED_COUNT_VALUE);
-    assert!(
-        !values
-            .iter()
-            .any(|v| v.starts_with("AUTH TOKENS") || v == SEEDED_TOKENS[0]),
-        "the list is the page's, not a card's: {values:?}"
-    );
 }
 
 #[test]
@@ -6219,7 +6082,6 @@ mod workbench_settings {
                 tcx: TextContext::new(),
                 size,
             };
-            support::set_workbench(true);
             wb.settle();
             wb
         }
@@ -6472,6 +6334,38 @@ mod workbench_settings {
                 "{size:?}: the card {card:?} is too close under the header of {pane:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_update_row_opens_a_dialog_on_a_tablet() {
+        let _g = serial();
+        let _ambient = setup();
+        let _reset = outdated();
+        let opened = record_links();
+        let body = format!(
+            "mock.example runs {}. Updating happens on the server, not from this device.",
+            muxr::connection::MOCK_MUXRD_VERSION
+        );
+        let mut wb = Wb::connected(FULL);
+        wb.push(&server_at("connection"));
+        let depth = wb.state.overlays.depth();
+
+        wb.tap_label("muxrd");
+        assert_eq!(wb.state.overlays.depth(), depth + 1, "{}", wb.digest());
+        assert!(wb.shows("muxrd 9.9.9 is available"), "{}", wb.digest());
+        assert!(wb.shows(&body), "{}", wb.digest());
+
+        opened.lock().expect("unpoisoned").clear();
+        wb.tap_label(HOW_TO_UPDATE_LABEL);
+        assert_eq!(
+            *opened.lock().expect("unpoisoned"),
+            [DOCS_URL.to_string()],
+            "the documentation link"
+        );
+
+        wb.tap_label(CLOSE_LABEL);
+        wb.pump();
+        assert_eq!(wb.state.overlays.depth(), depth, "closed");
     }
 
     #[test]
@@ -7329,48 +7223,39 @@ mod workbench_settings {
     fn the_arrow_keys_walk_the_section_list() {
         let _g = serial();
         let _ambient = setup();
-        for workbench in [true, false] {
-            let mut wb = Wb::connected(FULL);
-            support::set_workbench(workbench);
-            wb.push(APP_ROUTE);
-            let depth = app_nav().inner_stack_for_tests().len();
-            let steps = [
-                (NamedKey::ArrowDown, "appearance"),
-                (NamedKey::ArrowDown, "size and spacing"),
-                (NamedKey::ArrowUp, "appearance"),
-                (
-                    NamedKey::End,
-                    if workbench { "auth tokens" } else { "about" },
-                ),
-                (NamedKey::Home, "terminal"),
-                (NamedKey::ArrowUp, "terminal"),
-            ];
-            for (key, wanted) in steps {
-                press(&mut wb, key);
-                wb.until(wanted, |wb| wb.selected_sections() == [wanted]);
-            }
-            assert_eq!(
-                app_nav().inner_stack_for_tests().len(),
-                depth,
-                "a section replaces the one before it"
-            );
+        let mut wb = Wb::connected(FULL);
+        wb.push(APP_ROUTE);
+        let depth = app_nav().inner_stack_for_tests().len();
+        let steps = [
+            (NamedKey::ArrowDown, "appearance"),
+            (NamedKey::ArrowDown, "size and spacing"),
+            (NamedKey::ArrowUp, "appearance"),
+            (NamedKey::End, "auth tokens"),
+            (NamedKey::Home, "terminal"),
+            (NamedKey::ArrowUp, "terminal"),
+        ];
+        for (key, wanted) in steps {
+            press(&mut wb, key);
+            wb.until(wanted, |wb| wb.selected_sections() == [wanted]);
         }
+        assert_eq!(
+            app_nav().inner_stack_for_tests().len(),
+            depth,
+            "a section replaces the one before it"
+        );
     }
 
     #[test]
     fn escape_returns_from_a_one_pane_detail_to_the_list() {
         let _g = serial();
         let _ambient = setup();
-        for workbench in [true, false] {
-            let mut wb = Wb::connected(PORTRAIT);
-            support::set_workbench(workbench);
-            wb.push(APP_ROUTE);
-            press(&mut wb, NamedKey::ArrowDown);
-            wb.until("the first detail", |wb| wb.shows("font family"));
-            assert!(!wb.listed("about"), "{}", wb.digest());
-            press(&mut wb, NamedKey::Escape);
-            wb.until("the list", |wb| wb.listed("about"));
-        }
+        let mut wb = Wb::connected(PORTRAIT);
+        wb.push(APP_ROUTE);
+        press(&mut wb, NamedKey::ArrowDown);
+        wb.until("the first detail", |wb| wb.shows("font family"));
+        assert!(!wb.listed("about"), "{}", wb.digest());
+        press(&mut wb, NamedKey::Escape);
+        wb.until("the list", |wb| wb.listed("about"));
     }
 
     #[test]

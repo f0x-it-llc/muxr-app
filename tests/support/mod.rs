@@ -438,16 +438,6 @@ pub fn setup() -> Owner {
     ambient
 }
 
-/// Switches the tablet workbench preference for the app the last `MuxrApp::init` built; call it with
-/// that init's owner ambient. Settled at once, so the store's own load never overwrites it.
-pub fn set_workbench(enabled: bool) {
-    let live = muxr::workbench::presentation::workbench_prefs_handle();
-    live.publish(muxr::features::settings::domain::entities::WorkbenchPrefs {
-        enabled,
-        ..live.get_untracked()
-    });
-}
-
 /// Asks the workbench for its navigator the way a user does outside a session: the reveal request,
 /// which the next frame build acts on. Settle frames after it.
 pub fn reveal_navigator() {

@@ -11,7 +11,7 @@ use frust::{
     any, component, spawn_local, use_context,
 };
 
-use super::workbench_prefs::{WorkbenchPrefsHandle, workbench_prefs, workbench_prefs_handle};
+use super::workbench_prefs::{WorkbenchPrefsHandle, workbench_prefs_handle};
 use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller};
 use crate::failure::AppFailure;
@@ -20,7 +20,7 @@ use crate::features::connect::di::{
 };
 use crate::features::connect::domain::entities::SavedServer;
 use crate::features::connect::presentation::open_getting_started;
-use crate::features::pro::di::{expect_pro_controller, is_develop_build};
+use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::{Entitlement, ServerLimitVerdict};
 use crate::features::pro::presentation::controller::{ProController, RestoreOutcome};
 use crate::features::pro::presentation::{
@@ -56,8 +56,6 @@ use super::widgets::{
 /// The themes block's cards per line, where the detail has the room.
 const THEME_GRID_COLUMNS: usize = 3;
 const STORE_BUSY_TOAST: &str = "A store operation is already running";
-const WORKBENCH_PREVIEW_LABEL: &str = "Workbench layout (preview)";
-const WORKBENCH_PREVIEW_VALUE: &str = "develop builds, tablet windows";
 pub const SHOW_ALL_PANES_LABEL: &str = "Show all panes";
 pub const SHOW_ALL_PANES_VALUE: &str = "herdr and rex tabs, on the tablet layout";
 
@@ -184,9 +182,8 @@ impl Component for AppSettingsScreen {
     fn build(&self, state: &mut AppSettingsState) -> impl View<AppSettingsState> {
         let responsive = Responsive::of(use_context::<WindowMetrics>());
         let colors = Palette::from_theme(&active_theme());
-        let staged = OnWorkbenchStage::of(use_context())
-            || (responsive.is_tablet() && workbench_prefs().enabled);
-        if staged || responsive.is_tablet() {
+        let staged = OnWorkbenchStage::of(use_context()) || responsive.is_tablet();
+        if staged {
             return Either::Left(self.two_pane(state, responsive, staged, &colors));
         }
         Either::Right(self.phone(state, responsive, &colors))
@@ -382,16 +379,6 @@ impl AppSettingsState {
                 let mut extra = Vec::new(); // erasure: keep accumulator into Vec<AnyView>
                 if tablet {
                     extra.push(Self::show_all_panes_row(read.workbench, colors));
-                    if is_develop_build() {
-                        extra.push(Self::switch_row(
-                            PANE_MARK,
-                            WORKBENCH_PREVIEW_LABEL,
-                            WORKBENCH_PREVIEW_VALUE,
-                            read.workbench.enabled,
-                            colors,
-                            |state: &mut AppSettingsState| state.actions.toggle_workbench(),
-                        ));
-                    }
                 }
                 widgets::behaviour_rows(&read.poll, extra, colors)
             }
@@ -686,15 +673,6 @@ impl AppActions {
             ..current
         };
         spawn_local(async move { controller.set_poll_prefs(next).await });
-    }
-
-    /// Flips only the switch, keeping the live rail memory; the shell follows once it is stored.
-    pub fn toggle_workbench(&self) {
-        let current = self.workbench.get_untracked();
-        self.store_workbench(WorkbenchPrefs {
-            enabled: !current.enabled,
-            ..current
-        });
     }
 
     /// The stage's mirrors follow once it is stored.

@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 mod support;
 use support::{
     RecScene, frame_sized, ms, node_center_by_label, node_centers_by_label, node_centers_by_value,
-    node_labels, node_values, pointer, serial, set_workbench, settle_sized, setup,
+    node_labels, node_values, pointer, serial, settle_sized, setup,
 };
 
 const LANDSCAPE: Size = Size::new(1194.0, 834.0);
@@ -86,7 +86,6 @@ impl Harness {
             scope: TrackedScope::new(),
         };
         support::reprovide_metrics(support::metrics_at(LANDSCAPE.width, LANDSCAPE.height));
-        set_workbench(true);
         h.frame();
         h
     }

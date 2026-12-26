@@ -747,17 +747,18 @@ impl TerminalController {
         capable: bool,
         now: Instant,
     ) {
-        let (feed, on_stage, prefs) = {
+        let (feed, on_stage, show_all_panes) = {
             let host = lock(&self.mirror_host);
             let Some(feed) = host.feed.clone() else {
                 return;
             };
-            let prefs = host.prefs.map(|prefs| prefs.get_untracked());
-            (feed, host.on_stage, prefs.unwrap_or_default())
+            let show_all_panes = host
+                .prefs
+                .is_some_and(|prefs| prefs.get_untracked().show_all_panes);
+            (feed, host.on_stage, show_all_panes)
         };
         // A narrow stage reads as a phone, so the stage marker counts beside the class.
-        let enabled =
-            capable && prefs.enabled && prefs.show_all_panes && (on_stage || self.is_docked());
+        let enabled = capable && show_all_panes && (on_stage || self.is_docked());
         let session = self.attached_session();
         let inputs = MirrorInputs {
             enabled,

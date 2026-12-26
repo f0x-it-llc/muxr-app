@@ -765,7 +765,6 @@ fn the_workbench_splash_assembly_lands_on_the_routes_first_frame() {
     let _g = serial();
     let _ambient = setup();
     let mut state = MuxrApp.init();
-    support::set_workbench(true);
     let saved = splash_saved_servers();
     let theme = frust_glyph::baseline();
 
@@ -826,8 +825,8 @@ fn the_workbench_splash_assembly_lands_on_the_routes_first_frame() {
 
 const HANDOFF_SIZES: [(Size, bool); 4] = [
     (Size::new(390.0, 844.0), false),
-    (Size::new(720.0, 720.0), false),
-    (Size::new(1194.0, 834.0), false),
+    (Size::new(720.0, 720.0), true),
+    (Size::new(1194.0, 834.0), true),
     (Size::new(834.0, 1194.0), true),
 ];
 
@@ -916,8 +915,7 @@ fn the_splash_lands_on_the_unlock_screen_when_the_route_paints_it() {
     row.has_credential = true;
     store.save(row).expect("mock store");
 
-    for (size, workbench) in HANDOFF_SIZES {
-        support::set_workbench(workbench);
+    for (size, _) in HANDOFF_SIZES {
         let [splash, route] = handoff_boxes(&mut state, size);
         let button = splash
             .iter()
@@ -947,10 +945,9 @@ fn the_splash_lands_on_the_form_when_there_is_nothing_to_unlock() {
     let mut state = MuxrApp.init();
     set_biometrics_available_for_tests(Some(true));
 
-    for (size, workbench) in HANDOFF_SIZES {
-        support::set_workbench(workbench);
+    for (size, tablet) in HANDOFF_SIZES {
         let [splash, route] = handoff_boxes(&mut state, size);
-        let connect = if workbench {
+        let connect = if tablet {
             "Connect \u{2192}"
         } else {
             "\u{2192} connect"

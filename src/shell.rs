@@ -42,7 +42,6 @@ use crate::routes::{
 };
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::topbar::{BACK_LABEL, bar_icon, brand_leading};
-use crate::workbench;
 use crate::workbench::presentation::workbench_prefs;
 use crate::workbench::shell::{Arrangement, WorkbenchUi, workbench_page};
 
@@ -82,14 +81,11 @@ pub(crate) fn shell_page(
     let nav = app_nav();
     // A phone window never reads the preference store.
     let prefs = rule.is_tablet().then(workbench_prefs);
-    let workbench_on =
-        prefs.is_some_and(|prefs| workbench::workbench_enabled(prefs.enabled, rule.is_tablet()));
+    let workbench_on = rule.is_tablet();
     carry_across_arrangements(&nav, rule, workbench_on);
     let switcher = expect_servers_controller();
     switcher.set_phone_shell(!rule.is_tablet());
-    if let Some(prefs) = prefs
-        && workbench_on
-    {
+    if let Some(prefs) = prefs {
         return any(workbench_page(
             inner,
             &nav,

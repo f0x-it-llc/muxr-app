@@ -395,6 +395,7 @@ impl ServersSwitcherController {
         self.drop_pending_if_forgotten(&saved);
         let active = self.active_endpoint();
         self.reconcile_memory(active.as_deref());
+        let mut forgotten = Vec::new();
         let order = {
             let mut order = self.strip_order.lock().expect("strip order lock");
             let present: Vec<String> = saved.iter().map(|row| row.endpoint()).collect();
@@ -402,6 +403,7 @@ impl ServersSwitcherController {
                 let kept = present.contains(e);
                 if !kept {
                     forget_server_recency(e);
+                    forgotten.push(e.clone());
                 }
                 kept
             });
@@ -412,6 +414,12 @@ impl ServersSwitcherController {
             }
             order.clone()
         };
+        // Here so that every layout prunes. Only a removed row's: a live server with no row keeps
+        // its snapshot and recorded opens. A plain map edit, so no build is re-triggered.
+        if !forgotten.is_empty() {
+            self.last_seen
+                .retain(|endpoint| !forgotten.iter().any(|gone| gone == endpoint));
+        }
         Some(faces_for(
             &saved,
             &order,
@@ -1415,6 +1423,23 @@ mod tests {
             paywalls,
             added,
         }
+    }
+
+    #[test]
+    fn a_refresh_drops_the_snapshot_of_a_forgotten_row() {
+        let rig = rig(vec![server("a", 20, true), server("b", 10, true)], true);
+        rig.last_seen.record("a:7777", Vec::new());
+        rig.last_seen.record("b:7777", Vec::new());
+        rig.last_seen.record("unsaved:7777", Vec::new());
+        rig.controller.refresh_faces();
+
+        rig.saved
+            .remove("b:7777")
+            .expect("the mock store never fails");
+        rig.controller.refresh_faces();
+
+        let kept: Vec<String> = rig.last_seen.snapshot().into_keys().collect();
+        assert_eq!(kept, ["a:7777", "unsaved:7777"]);
     }
 
     #[tokio::test]

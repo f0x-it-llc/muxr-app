@@ -23,7 +23,6 @@ use crate::features::monitor::presentation::pages::monitor_page;
 use crate::features::servers::di::expect_servers_controller;
 use crate::features::sessions::presentation::pages::{BodyInput, install_body_slot, sessions_page};
 use crate::features::sessions::presentation::widgets::host_of;
-use crate::features::settings::di::workbench_prefs;
 use crate::features::settings::presentation::app_pages::app_settings_page_at;
 use crate::features::settings::presentation::pages::settings_page_at;
 use crate::features::settings::presentation::theme_credits_page::theme_credits_page;
@@ -985,10 +984,10 @@ pub fn open_map() {
     app_nav().switch_leaf(SESSIONS_ROUTE);
 }
 
-/// With the workbench on, the sessions page shows the map in place of its master-detail.
+/// On a Tablet window the sessions page shows the map in place of its master-detail.
 fn install_map_body() {
     install_body_slot(Rc::new(|input: &BodyInput| {
-        if !(input.rule.is_tablet() && workbench_prefs().enabled) {
+        if !input.rule.is_tablet() {
             return None;
         }
         let actions = input.actions.clone();

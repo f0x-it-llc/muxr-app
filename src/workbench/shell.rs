@@ -237,13 +237,8 @@ impl WorkbenchUi {
                 self.close_overlay();
             }
             SizeClass::Tablet => {
-                // The popover takes the sheet's place; with the workbench off the phone's
-                // sheet stays as it is.
-                let closed = if workbench_prefs_handle().get_untracked().enabled {
-                    close_info_sheet()
-                } else {
-                    None
-                };
+                // The popover takes the sheet's place.
+                let closed = close_info_sheet();
                 // A sheet that was never opened is dropped: the popover takes its place.
                 let pending = take_info_sheet_reopen();
                 let session = match closed {
@@ -254,9 +249,7 @@ impl WorkbenchUi {
                 if let Some(session) = session {
                     self.open_session_info(session, InfoAnchor::Corner);
                 }
-                if workbench_prefs_handle().get_untracked().enabled
-                    && let Some(picked) = close_process_sheet()
-                {
+                if let Some(picked) = close_process_sheet() {
                     dock_monitor_pick(picked);
                 }
                 if self.reopen_as_sheet.get_untracked() == Some(SheetKind::Process) {
@@ -801,7 +794,7 @@ impl Component for StageHostSync {
 }
 
 /// Every chord of the registry, global, so a focused widget that handles the key still wins.
-/// Only this frame registers them: a phone, or the preference off, has none.
+/// Only this frame registers them: a phone has none.
 fn bind_commands<V: View<AppState>>(frame: V, runner: &Rc<Runner>) -> impl View<AppState> + use<V> {
     let mut bound = shortcuts(frame);
     for group in Group::ALL {

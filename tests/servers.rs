@@ -1,5 +1,5 @@
-//! Whole-app coverage of the server switcher over the mocks and three saved servers, driven by pointer: the
-//! phone's sheet and the tablet's stage. Peer cards have no accessibility nodes: faces are read from the controller and taps land at computed rects.
+//! Whole-app coverage of the server switcher over the mocks and three saved servers: the phone's
+//! sheet driven by pointer, and the controller behind the tablet's calm frame.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -32,12 +32,10 @@ use muxr::features::servers::di::{
 };
 use muxr::features::servers::domain::entities::{FaceKind, faces_for};
 use muxr::features::servers::presentation::controller::{
-    ReconnectBanner, ServersSwitcherController, SwitchGate, peer_endpoints,
-    set_retry_backoff_for_tests,
+    ReconnectBanner, ServersSwitcherController, SwitchGate, set_retry_backoff_for_tests,
 };
 use muxr::features::sessions::data::repositories::mock_sessions_repository::SEEDED_DEV_ID;
 use muxr::features::sessions::di::recency_repository;
-use muxr::features::sessions::presentation::controllers::snapshots_built_for_tests;
 use muxr::routes::app_nav;
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
@@ -46,13 +44,11 @@ use zeroize::Zeroizing;
 mod support;
 use support::{
     RecScene, frame_sized, ms, node_centers_by_label, node_centers_by_name, node_labels,
-    node_values, on_screen_centre, pointer, serial, settle_sized, setup, shown_names,
-    strip_card_rect,
+    node_values, pointer, serial, settle_sized, setup, shown_names,
 };
 
 const PHONE: Size = Size::new(400.0, 800.0);
 const TABLET: Size = Size::new(1024.0, 768.0);
-const CARD_SCALE: f64 = 0.58;
 const REST_DEPTH: usize = 1;
 /// One 60Hz frame of the parking loop, and its cap (ten seconds of frames).
 const FRAME_MS: f64 = 16.0;
@@ -182,6 +178,12 @@ impl Harness {
         shown_names(&self.root)
     }
 
+    /// The phone home or the calm frame's sidebar shows the seeded session.
+    fn lists_session(&self) -> bool {
+        let named = |text: &String| text == SESSION_NAME;
+        self.names().iter().any(named) || self.labels().iter().any(named)
+    }
+
     fn depth(&self) -> usize {
         self.state.nav.controller().depth()
     }
@@ -207,8 +209,9 @@ impl Harness {
         }
     }
 
-    fn open_stage(&mut self) {
-        switcher().open();
+    /// Has the switcher rebuild its faces, as the calm frame's server menu does.
+    fn refresh_faces(&mut self) {
+        switcher().refresh_faces();
         self.park();
     }
 
@@ -244,13 +247,6 @@ impl Harness {
     fn tap_sheet_row(&mut self, name: &str) {
         self.open_sheet();
         self.tap_label(&self.sheet_row(name));
-    }
-
-    fn tap_card(&mut self, card: usize, centred: usize) {
-        let rect = strip_card_rect(self.window, CARD_SCALE, card, centred);
-        let point = on_screen_centre(rect, self.window)
-            .unwrap_or_else(|| panic!("strip card {card} is wholly off screen: {rect:?}"));
-        self.tap_parked(point);
     }
 }
 
@@ -370,29 +366,12 @@ fn pro_phone(unlocked: bool) -> Harness {
     h
 }
 
-fn open_pro_stage(b_trust: TrustMode, unlocked: bool) -> Harness {
+/// A Pro install on a tablet window: the calm frame over the three saved servers.
+fn pro_tablet(b_trust: TrustMode, unlocked: bool) -> Harness {
     let mut h = three_servers_on(TABLET, b_trust, unlocked);
     set_entitlement(&mut h, Entitlement::Pro);
-    h.open_stage();
+    h.refresh_faces();
     h
-}
-
-fn strip_index(endpoint: &str) -> usize {
-    switcher()
-        .faces
-        .get_untracked()
-        .iter()
-        .position(|face| face.endpoint == endpoint)
-        .unwrap_or_else(|| panic!("{endpoint} has no card"))
-}
-
-fn live_strip_index() -> usize {
-    switcher()
-        .faces
-        .get_untracked()
-        .iter()
-        .position(|face| face.kind == FaceKind::Live)
-        .expect("a live card")
 }
 
 fn face_kind(endpoint: &str) -> FaceKind {
@@ -405,6 +384,13 @@ fn face_kind(endpoint: &str) -> FaceKind {
         .kind
 }
 
+/// Switch to `endpoint` through the controller and wait until it has landed and drawn.
+fn switch_to(h: &mut Harness, endpoint: &str) {
+    switch_via_controller(h, endpoint);
+    h.settle();
+    h.park();
+}
+
 /// Wait for the switch to `endpoint` to settle: connected there, stage down.
 fn settle_on(h: &mut Harness, endpoint: &str) {
     h.pump_until(|_| connected_endpoint().as_deref() == Some(endpoint) && !stage_is_open());
@@ -413,159 +399,12 @@ fn settle_on(h: &mut Harness, endpoint: &str) {
 }
 
 #[test]
-fn a_tap_on_a_peer_cards_rect_switches_the_server_and_the_stage_comes_down_on_it() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    assert_eq!(
-        peer_endpoints(&switcher().faces.get_untracked()),
-        [B_ENDPOINT, C_ENDPOINT],
-        "A is live, then the peers in the strip order"
-    );
-    let before = epoch();
-
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    settle_on(&mut h, B_ENDPOINT);
-
-    assert!(epoch() > before, "the connection epoch advanced");
-    assert!(!stage_is_open());
-    assert!(switcher().expanding.get_untracked().is_none());
-    assert!(switcher().busy.get_untracked().is_none());
-    assert_eq!(h.depth(), 2, "no navigation: still on the placed shell");
-    assert!(app_nav().on_sessions());
-    assert!(
-        h.labels().iter().any(|l| l == "Servers"),
-        "the new server's Sessions is up with its FAB: {:?}",
-        h.labels()
-    );
-}
-
-#[test]
-fn the_inner_page_is_inert_while_the_stage_is_open() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = three_servers_on(TABLET, TrustMode::System, true);
-    h.pump_until(|h| !node_centers_by_name(&h.root, SESSION_NAME).is_empty());
-    h.park();
-    let row_at = node_centers_by_name(&h.root, SESSION_NAME)
-        .first()
-        .copied()
-        .unwrap_or_else(|| panic!("no `{SESSION_NAME}` session on screen: {:?}", h.values()));
-    h.open_stage();
-    let (before, depth, overlays) = (epoch(), h.depth(), h.overlay_depth());
-
-    let stage_centre = Point::new(TABLET.width / 2.0, TABLET.height / 2.0);
-    let on_card = stage_centre + (row_at - stage_centre) * CARD_SCALE;
-    h.tap_parked(on_card);
-    h.settle();
-    h.park();
-
-    assert_eq!(h.depth(), depth, "no terminal was pushed");
-    assert!(app_nav().on_sessions(), "still on Sessions");
-    assert_eq!(h.overlay_depth(), overlays, "no menu or sheet opened");
-    assert_eq!(epoch(), before, "no reconnect");
-    assert_eq!(connected_endpoint().as_deref(), Some(A_ENDPOINT));
-    assert!(
-        !stage_is_open(),
-        "the stage's own rule: a tap on the centred live card closes it, and nothing more"
-    );
-}
-
-#[test]
-fn a_locked_keyring_costs_one_prompt_then_switches() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, false);
-    assert!(
-        !expect_keyring().is_unlocked(),
-        "connected without unlocking"
-    );
-    assert!(matches!(face_kind(B_ENDPOINT), FaceKind::Locked));
-    let credentials = mock_credentials().expect("mock credential service");
-    assert!(credentials.prompts().is_empty(), "nothing prompted yet");
-
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    settle_on(&mut h, B_ENDPOINT);
-
-    assert_eq!(
-        credentials.prompts().len(),
-        1,
-        "exactly one prompt: {:?}",
-        credentials.prompts()
-    );
-    assert!(
-        expect_keyring().is_unlocked(),
-        "the one prompt unlocked the vault"
-    );
-    assert!(!stage_is_open());
-}
-
-#[test]
-fn a_failed_dial_marks_the_face_keeps_the_stage_and_a_second_tap_retries() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    let b = strip_index(B_ENDPOINT);
-    fail_next_mock_dials_for_tests(1);
-
-    h.tap_card(b, live_strip_index());
-    h.pump_until(|_| matches!(face_kind(B_ENDPOINT), FaceKind::Failed { .. }));
-    h.park();
-
-    match face_kind(B_ENDPOINT) {
-        FaceKind::Failed { message } => {
-            assert_eq!(message, "Connection problem — please try again.");
-        }
-        other => panic!("B should read Failed, got {other:?}"),
-    }
-    assert!(stage_is_open(), "the stage stays up on a failure");
-    assert!(switcher().busy.get_untracked().is_none());
-    assert!(switcher().expanding.get_untracked().is_none());
-
-    let b_now = strip_index(B_ENDPOINT) + 1;
-    h.tap_card(b_now, b);
-    settle_on(&mut h, B_ENDPOINT);
-
-    assert!(
-        !stage_is_open(),
-        "the retry switched and took the stage down"
-    );
-    assert!(
-        switcher().failures.get_untracked().is_empty(),
-        "the failure mark cleared"
-    );
-}
-
-#[test]
-fn a_free_install_with_saved_rows_meets_the_paywall_and_dials_nothing() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = three_servers_on(TABLET, TrustMode::System, true);
-    set_entitlement(&mut h, Entitlement::Free);
-    h.open_stage();
-    let before = epoch();
-
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    h.pump_until(|h| h.overlay_depth() > REST_DEPTH);
-    h.settle();
-    h.park();
-
-    assert_eq!(h.overlay_depth(), REST_DEPTH + 1, "the paywall is up");
-    assert_eq!(connected_endpoint().as_deref(), Some(A_ENDPOINT));
-    assert_eq!(epoch(), before, "nothing was dialed");
-    assert!(switcher().busy.get_untracked().is_none());
-    assert!(switcher().expanding.get_untracked().is_none());
-    assert!(stage_is_open(), "the stage waits under the paywall");
-}
-
-#[test]
 fn a_saved_unverified_peer_dials_with_no_confirm() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::NoVerification, true);
+    let mut h = pro_tablet(TrustMode::NoVerification, true);
 
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    settle_on(&mut h, B_ENDPOINT);
+    switch_to(&mut h, B_ENDPOINT);
 
     assert_eq!(h.overlay_depth(), REST_DEPTH, "no confirm was raised");
     assert!(
@@ -575,36 +414,6 @@ fn a_saved_unverified_peer_dials_with_no_confirm() {
     );
     assert_eq!(connected_endpoint().as_deref(), Some(B_ENDPOINT));
     assert!(switcher().busy.get_untracked().is_none());
-}
-
-#[test]
-fn the_strip_keeps_its_order_after_a_switch_and_the_live_card_keeps_its_slot() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    let order = || {
-        switcher()
-            .faces
-            .get_untracked()
-            .into_iter()
-            .map(|f| f.endpoint)
-            .collect::<Vec<_>>()
-    };
-    let before = order();
-    assert_eq!(before, [A_ENDPOINT, B_ENDPOINT, C_ENDPOINT]);
-
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    settle_on(&mut h, B_ENDPOINT);
-    h.open_stage();
-
-    assert_eq!(order(), before, "connecting B did not reorder the cards");
-    assert_eq!(face_kind(B_ENDPOINT), FaceKind::Live);
-    assert_eq!(live_strip_index(), 1, "B's live card sits where B was");
-    assert_eq!(
-        peer_endpoints(&switcher().faces.get_untracked()),
-        [A_ENDPOINT, C_ENDPOINT],
-        "the peers are the others in strip order"
-    );
 }
 
 fn strip_a_of_its_credential() {
@@ -633,12 +442,11 @@ fn strip_has(endpoint: &str) -> bool {
 fn switching_away_from_a_credentialless_server_forgets_its_row_and_card() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
+    let mut h = pro_tablet(TrustMode::System, true);
     strip_a_of_its_credential();
 
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    settle_on(&mut h, B_ENDPOINT);
-    h.open_stage();
+    switch_to(&mut h, B_ENDPOINT);
+    h.refresh_faces();
 
     assert!(!saved_has(A_ENDPOINT), "A's row is gone from the list");
     assert!(!strip_has(A_ENDPOINT), "and from the strip");
@@ -649,11 +457,10 @@ fn switching_away_from_a_credentialless_server_forgets_its_row_and_card() {
 fn switching_away_from_a_credentialed_server_keeps_its_row() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
+    let mut h = pro_tablet(TrustMode::System, true);
 
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    settle_on(&mut h, B_ENDPOINT);
-    h.open_stage();
+    switch_to(&mut h, B_ENDPOINT);
+    h.refresh_faces();
 
     assert!(saved_has(A_ENDPOINT));
     assert!(strip_has(A_ENDPOINT));
@@ -663,11 +470,11 @@ fn switching_away_from_a_credentialed_server_keeps_its_row() {
 fn a_failed_switch_away_from_a_credentialless_server_keeps_its_row() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
+    let mut h = pro_tablet(TrustMode::System, true);
     strip_a_of_its_credential();
     fail_next_mock_dials_for_tests(1);
 
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
+    select(B_ENDPOINT);
     h.pump_until(|_| matches!(face_kind(B_ENDPOINT), FaceKind::Failed { .. }));
     h.park();
 
@@ -679,21 +486,19 @@ fn a_failed_switch_away_from_a_credentialless_server_keeps_its_row() {
 fn a_visited_server_reads_cached_with_its_last_seen_sessions_after_switching_back() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
+    let mut h = pro_tablet(TrustMode::System, true);
     assert!(
         matches!(face_kind(B_ENDPOINT), FaceKind::Never),
         "B has never been seen"
     );
 
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    settle_on(&mut h, B_ENDPOINT);
+    switch_to(&mut h, B_ENDPOINT);
     let last_seen = use_last_seen().expect("the app provides the last-seen handle");
     h.pump_until(|_| last_seen.snapshot().contains_key(B_ENDPOINT));
 
-    h.open_stage();
-    h.tap_card(strip_index(A_ENDPOINT), live_strip_index());
-    settle_on(&mut h, A_ENDPOINT);
-    h.open_stage();
+    h.refresh_faces();
+    switch_to(&mut h, A_ENDPOINT);
+    h.refresh_faces();
 
     match face_kind(B_ENDPOINT) {
         FaceKind::Cached { sessions, .. } => {
@@ -711,10 +516,9 @@ fn a_visited_server_reads_cached_with_its_last_seen_sessions_after_switching_bac
 fn a_relaunch_reads_a_visited_server_cached_from_the_stored_snapshot() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
+    let mut h = pro_tablet(TrustMode::System, true);
 
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    settle_on(&mut h, B_ENDPOINT);
+    switch_to(&mut h, B_ENDPOINT);
     let last_seen = use_last_seen().expect("the app provides the last-seen handle");
     h.pump_until(|_| last_seen.snapshot().contains_key(B_ENDPOINT));
     last_seen.flush();
@@ -753,57 +557,11 @@ fn a_relaunch_reads_a_visited_server_cached_from_the_stored_snapshot() {
 }
 
 fn visit_b_and_return_to_a(h: &mut Harness) {
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    settle_on(h, B_ENDPOINT);
+    switch_to(h, B_ENDPOINT);
     let last_seen = use_last_seen().expect("the app provides the last-seen handle");
     h.pump_until(|_| last_seen.snapshot().contains_key(B_ENDPOINT));
-    h.open_stage();
-    h.tap_card(strip_index(A_ENDPOINT), live_strip_index());
-    settle_on(h, A_ENDPOINT);
-}
-
-fn close_stage(h: &mut Harness) {
-    switcher().close_with(|_| {});
-    h.park();
-}
-
-#[test]
-fn a_cached_peer_card_renders_the_servers_last_sessions_page_through_the_snapshot_widget() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    visit_b_and_return_to_a(&mut h);
-
-    let before = snapshots_built_for_tests();
-    h.open_stage();
-    let with_snapshot = h.park().glyph_runs;
-    assert!(
-        snapshots_built_for_tests() > before,
-        "opening the stage built B's snapshot card"
-    );
-    match face_kind(B_ENDPOINT) {
-        FaceKind::Cached {
-            page: Some(page), ..
-        } => {
-            assert!(page.sessions.iter().any(|s| s.name == SESSION_NAME));
-            assert_eq!(
-                page.info.as_ref().map(|info| info.endpoint.as_str()),
-                Some(B_ENDPOINT),
-                "the header facts are B's"
-            );
-        }
-        other => panic!("B should read Cached with its page, got {other:?}"),
-    }
-
-    close_stage(&mut h);
-    let last_seen = use_last_seen().expect("the app provides the last-seen handle");
-    last_seen.record_at(B_ENDPOINT, Vec::new(), 1);
-    h.open_stage();
-    let without_snapshot = h.park().glyph_runs;
-    assert!(
-        with_snapshot > without_snapshot + 5,
-        "the snapshot card paints the real screen: {with_snapshot} vs {without_snapshot}"
-    );
+    h.refresh_faces();
+    switch_to(h, A_ENDPOINT);
 }
 
 fn pin_stage_clock() -> Instant {
@@ -829,152 +587,11 @@ fn the_stage_is_settled_only_once_closed_and_past_its_tail() {
     set_stage_clock_for_tests(None);
 }
 
-fn tap_without_settling(h: &mut Harness, card: usize) {
-    let rect = strip_card_rect(h.window, CARD_SCALE, card, live_strip_index());
-    let point = on_screen_centre(rect, h.window).expect("card on screen");
-    h.dispatch(&pointer(PointerPhase::Down, point));
-    h.dispatch(&pointer(PointerPhase::Up, point));
-}
-
-fn peer_count() -> usize {
-    switcher()
-        .faces
-        .get_untracked()
-        .iter()
-        .filter(|face| face.kind != FaceKind::Live)
-        .count()
-}
-
-#[test]
-fn a_select_in_flight_keeps_the_peer_snapshots_and_the_peers() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    visit_b_and_return_to_a(&mut h);
-    h.open_stage();
-    h.park();
-    let peers = peer_count();
-    let before = snapshots_built_for_tests();
-    tap_without_settling(&mut h, strip_index(B_ENDPOINT));
-    h.park();
-    assert!(
-        switcher().expanding.get_untracked().is_some(),
-        "select in flight"
-    );
-    assert!(
-        snapshots_built_for_tests() > before,
-        "the growing card stays the cached page, never the light face"
-    );
-    assert_eq!(peer_count(), peers);
-}
-
-#[test]
-fn the_repro_sequence_keeps_snapshot_peers_through_the_handshake_and_the_tail() {
-    let _g = serial();
-    let _ambient = setup();
-    let t0 = pin_stage_clock();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    visit_b_and_return_to_a(&mut h);
-    h.open_stage();
-    h.park();
-    tap_without_settling(&mut h, strip_index(B_ENDPOINT));
-    let before = snapshots_built_for_tests();
-    settle_on(&mut h, B_ENDPOINT);
-    set_stage_clock_for_tests(Some(t0 + PEER_TAIL / 2));
-    switcher().refresh_faces();
-    h.park();
-    assert!(snapshots_built_for_tests() > before);
-    set_stage_clock_for_tests(None);
-}
-
-#[test]
-fn a_stage_closed_past_its_tail_builds_no_peer_snapshots() {
-    let _g = serial();
-    let _ambient = setup();
-    let t0 = pin_stage_clock();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    visit_b_and_return_to_a(&mut h);
-    h.park();
-
-    set_stage_clock_for_tests(Some(t0 + PEER_TAIL + Duration::from_millis(100)));
-    let before = snapshots_built_for_tests();
-    switcher().refresh_faces();
-    h.park();
-    h.frame();
-    assert_eq!(
-        snapshots_built_for_tests(),
-        before,
-        "the first build after the tail builds no peer face"
-    );
-    set_stage_clock_for_tests(None);
-}
-
-#[test]
-fn closing_the_stage_keeps_building_the_peers_through_the_close_tail() {
-    let _g = serial();
-    let _ambient = setup();
-    let t0 = pin_stage_clock();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    visit_b_and_return_to_a(&mut h);
-
-    h.open_stage();
-    let live_open = live_strip_index();
-    let opened = snapshots_built_for_tests();
-    let peers_open = peer_count();
-    close_stage(&mut h);
-    assert!(
-        snapshots_built_for_tests() > opened,
-        "the close tail keeps the snapshot faces"
-    );
-    assert_eq!(peer_count(), peers_open, "the peers are still present");
-    assert_eq!(
-        live_strip_index(),
-        live_open,
-        "the strip keeps its live slot"
-    );
-
-    set_stage_clock_for_tests(Some(t0 + PEER_TAIL / 2));
-    let mid = snapshots_built_for_tests();
-    switcher().refresh_faces();
-    h.park();
-    assert!(snapshots_built_for_tests() > mid, "still inside the tail");
-    h.open_stage();
-    assert!(stage_is_open());
-    assert!(matches!(
-        face_kind(B_ENDPOINT),
-        FaceKind::Cached { page: Some(_), .. }
-    ));
-    close_stage(&mut h);
-
-    set_stage_clock_for_tests(Some(t0 + PEER_TAIL * 3));
-    let late = snapshots_built_for_tests();
-    switcher().refresh_faces();
-    h.park();
-    assert_eq!(snapshots_built_for_tests(), late);
-    set_stage_clock_for_tests(None);
-}
-
-#[test]
-fn a_tap_on_a_snapshot_card_selects_the_server_and_never_opens_a_session() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    visit_b_and_return_to_a(&mut h);
-    h.open_stage();
-    let depth = h.depth();
-
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    settle_on(&mut h, B_ENDPOINT);
-
-    assert_eq!(h.depth(), depth, "no terminal route was pushed");
-    assert_eq!(connected_endpoint().as_deref(), Some(B_ENDPOINT));
-}
-
 #[test]
 fn a_keyring_lock_drops_every_snapshot() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
+    let mut h = pro_tablet(TrustMode::System, true);
     visit_b_and_return_to_a(&mut h);
     let last_seen = use_last_seen().expect("the app provides the last-seen handle");
     assert!(last_seen.snapshot().contains_key(B_ENDPOINT));
@@ -992,7 +609,7 @@ fn a_keyring_lock_drops_every_snapshot() {
 fn forgetting_a_row_drops_its_snapshot() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
+    let mut h = pro_tablet(TrustMode::System, true);
     visit_b_and_return_to_a(&mut h);
     let last_seen = use_last_seen().expect("the app provides the last-seen handle");
     assert!(last_seen.snapshot().contains_key(B_ENDPOINT));
@@ -1000,7 +617,7 @@ fn forgetting_a_row_drops_its_snapshot() {
     expect_saved_servers()
         .remove(B_ENDPOINT)
         .expect("the mock store never fails");
-    h.open_stage();
+    h.refresh_faces();
     h.park();
 
     assert!(!strip_has(B_ENDPOINT));
@@ -1038,7 +655,7 @@ fn store_an_open_on_each_server() {
 fn a_lock_clears_the_session_opens_of_every_server() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
+    let mut h = pro_tablet(TrustMode::System, true);
     store_an_open_on_each_server();
 
     switcher().lock_with(|_| {});
@@ -1049,7 +666,7 @@ fn a_lock_clears_the_session_opens_of_every_server() {
 fn a_lock_from_elsewhere_clears_the_session_opens_at_the_next_strip() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
+    let mut h = pro_tablet(TrustMode::System, true);
     store_an_open_on_each_server();
 
     expect_keyring().lock();
@@ -1061,7 +678,7 @@ fn a_lock_from_elsewhere_clears_the_session_opens_at_the_next_strip() {
 fn forgetting_a_saved_server_clears_its_session_opens_alone() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
+    let mut h = pro_tablet(TrustMode::System, true);
     store_an_open_on_each_server();
 
     expect_saved_servers()
@@ -1071,9 +688,9 @@ fn forgetting_a_saved_server_clears_its_session_opens_alone() {
     h.pump_until(|_| servers_with_opens() == [A_ENDPOINT, C_ENDPOINT]);
 }
 
-fn tap_b_with_a_held_dial(h: &mut Harness) -> HeldDial {
+fn select_b_with_a_held_dial(h: &mut Harness) -> HeldDial {
     let held = hold_next_mock_dials_for_tests(1).remove(0);
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
+    select(B_ENDPOINT);
     h.pump_until(|_| switcher().busy.get_untracked().is_some());
     held
 }
@@ -1082,171 +699,29 @@ fn tap_b_with_a_held_dial(h: &mut Harness) -> HeldDial {
 fn a_dial_superseded_by_a_disconnect_does_not_leave_the_switcher_busy_for_good() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    let held = tap_b_with_a_held_dial(&mut h);
+    let mut h = pro_tablet(TrustMode::System, true);
+    let held = select_b_with_a_held_dial(&mut h);
 
-    switcher().close();
-    h.park();
     expect_connection_controller().disconnect();
     expect_connection_controller().connect(mock_target());
     held.release(true);
     h.pump_until(|_| connected_endpoint().as_deref() == Some(A_ENDPOINT));
-    h.open_stage();
+    h.refresh_faces();
     assert_eq!(connected_endpoint().as_deref(), Some(A_ENDPOINT));
 
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    settle_on(&mut h, B_ENDPOINT);
+    switch_to(&mut h, B_ENDPOINT);
 
-    assert!(!stage_is_open(), "the tap on a peer switched");
+    assert_eq!(
+        connected_endpoint().as_deref(),
+        Some(B_ENDPOINT),
+        "the second pick switched"
+    );
     assert!(switcher().busy.get_untracked().is_none());
     hold_next_mock_dials_for_tests(0);
 }
 
-#[test]
-fn a_late_settle_does_not_take_down_a_stage_reopened_meanwhile() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    let held = tap_b_with_a_held_dial(&mut h);
-
-    switcher().close();
-    h.park();
-    h.open_stage();
-    held.release(true);
-    h.pump_until(|_| {
-        switcher().busy.get_untracked().is_none()
-            && connected_endpoint().as_deref() == Some(B_ENDPOINT)
-    });
-
-    assert!(
-        stage_is_open(),
-        "the reopened stage is not the dial's to close"
-    );
-    hold_next_mock_dials_for_tests(0);
-}
-
-#[test]
-fn closing_the_stage_after_a_failed_switch_lands_on_connect() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    fail_next_mock_dials_for_tests(1);
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    h.pump_until(|_| matches!(face_kind(B_ENDPOINT), FaceKind::Failed { .. }));
-    h.park();
-    assert!(
-        connected_endpoint().is_none(),
-        "the failed switch tore A down"
-    );
-    assert_eq!(h.depth(), 2);
-
-    switcher().close();
-    h.settle();
-    h.park();
-
-    assert!(!stage_is_open());
-    assert_eq!(h.depth(), 1, "landing on Connect, not a dead Sessions");
-}
-
-const ADD_CHIP: &str = "add server";
 const NOT_NOW: &str = "Not now";
 const RESTORE: &str = "Restore purchases";
-
-/// A free install with saved rows, the stage open and the add chip tapped: the paywall is up.
-/// Also returns the route depth before the tap.
-fn free_stage_with_the_paywall_raised() -> (Harness, usize) {
-    let mut h = three_servers_on(TABLET, TrustMode::System, true);
-    set_entitlement(&mut h, Entitlement::Free);
-    h.open_stage();
-    let depth = h.depth();
-    let add = node_centers_by_label(&h.root, ADD_CHIP)
-        .first()
-        .copied()
-        .unwrap_or_else(|| panic!("no add chip: {:?}", h.labels()));
-    h.tap_parked(add);
-    h.pump_until(|h| h.overlay_depth() > REST_DEPTH);
-    h.settle();
-    h.park();
-    (h, depth)
-}
-
-#[test]
-fn the_add_chip_on_a_free_install_raises_the_paywall_in_place_and_dismissing_it_returns_to_the_stage()
- {
-    let _g = serial();
-    let _ambient = setup();
-    let (mut h, depth) = free_stage_with_the_paywall_raised();
-
-    assert_eq!(h.overlay_depth(), REST_DEPTH + 1, "the paywall is up");
-    assert_eq!(h.depth(), depth, "no add page was pushed");
-    assert!(stage_is_open(), "the stage waits under the paywall");
-
-    let not_now = node_centers_by_label(&h.root, NOT_NOW)
-        .first()
-        .copied()
-        .unwrap_or_else(|| panic!("no Not now: {:?}", h.labels()));
-    h.tap_parked(not_now);
-    h.settle();
-    h.park();
-    h.settle();
-    h.park();
-
-    assert_eq!(h.overlay_depth(), REST_DEPTH, "the paywall closed");
-    assert_eq!(h.depth(), depth, "still on Sessions");
-    assert!(stage_is_open(), "dismissing returns to the open stage");
-}
-
-#[test]
-fn unlocking_pro_from_the_add_chips_paywall_closes_the_stage_and_opens_the_add_page() {
-    let _g = serial();
-    let _ambient = setup();
-    let (mut h, depth) = free_stage_with_the_paywall_raised();
-    mock_entitlement()
-        .expect("tests/support opted this process into the mock")
-        .set_entitlement(Entitlement::Pro);
-
-    let restore = node_centers_by_label(&h.root, RESTORE)
-        .first()
-        .copied()
-        .unwrap_or_else(|| panic!("no Restore: {:?}", h.labels()));
-    h.tap_parked(restore);
-    let pro = expect_pro_controller();
-    h.pump_until(|_| pro.is_pro_untracked());
-    for _ in 0..4 {
-        h.settle();
-        h.park();
-    }
-
-    assert!(!stage_is_open(), "the unlocked add took the stage down");
-    assert_eq!(h.depth(), depth + 1, "the add page is pushed");
-    assert!(
-        h.values().iter().any(|v| v == ADD_SERVER_HEADING),
-        "the add form is up: {:?}",
-        h.values()
-    );
-}
-
-#[test]
-fn a_settle_close_keeps_its_peer_tail_and_the_faces_name_the_new_live_server() {
-    let _g = serial();
-    let _ambient = setup();
-    let _t0 = pin_stage_clock();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    settle_on(&mut h, B_ENDPOINT);
-    assert_eq!(
-        face_kind(B_ENDPOINT),
-        FaceKind::Live,
-        "settle refreshed the faces: B is live"
-    );
-    assert_ne!(face_kind(A_ENDPOINT), FaceKind::Live);
-    assert!(keep_peers(false), "a settle-close keeps the tail");
-    h.open_stage();
-    h.park();
-    close_stage(&mut h);
-    assert!(keep_peers(false), "a plain close keeps the tail");
-    set_stage_clock_for_tests(None);
-}
 
 /// A session name only the cache knows, so the cached rows are told from the live ones.
 const CACHED_ONLY: &str = "cachedonly";
@@ -1463,13 +938,18 @@ fn claims_a_reconnect(h: &Harness) -> bool {
     h.values().iter().any(|v| v.starts_with("Reconnecting to"))
 }
 
-fn switch_via_controller(h: &mut Harness, endpoint: &str) {
+/// Ask the controller for `endpoint` without waiting for the dial.
+fn select(endpoint: &str) {
     let gate = SwitchGate {
         paywall: Rc::new(|_| {}),
         add_server: Rc::new(|_| {}),
         home_here: None,
     };
     switcher().select_endpoint(endpoint.to_string(), &gate);
+}
+
+fn switch_via_controller(h: &mut Harness, endpoint: &str) {
+    select(endpoint);
     h.pump_until(|_| connected_endpoint().as_deref() == Some(endpoint) && !stage_is_open());
 }
 
@@ -1590,25 +1070,6 @@ fn a_failed_background_dial_keeps_the_cached_page_and_marks_the_face_failed() {
 }
 
 #[test]
-fn a_never_visited_server_keeps_the_stage_held_path() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    let held = hold_next_mock_dials_for_tests(1).remove(0);
-
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    h.pump_until(|_| switcher().busy.get_untracked().is_some());
-
-    assert!(stage_is_open(), "the stage holds the growing card");
-    assert!(switcher().seed.get_untracked().is_none());
-    assert_eq!(banner(), None);
-    held.release(true);
-    settle_on(&mut h, B_ENDPOINT);
-    assert_eq!(banner(), None, "no banner on the plain path");
-    reset_reconnect_rig();
-}
-
-#[test]
 fn a_second_switch_during_a_background_dial_supersedes_it() {
     let _g = serial();
     let _ambient = setup();
@@ -1641,30 +1102,6 @@ fn a_second_switch_during_a_background_dial_supersedes_it() {
     assert_eq!(banner(), Some(ReconnectBanner::Connected));
     h.pump_until(|_| banner().is_none());
     assert_eq!(face_kind(C_ENDPOINT), FaceKind::Live);
-    reset_reconnect_rig();
-}
-
-#[test]
-fn a_commit_close_keeps_its_peer_tail() {
-    let _g = serial();
-    let _ambient = setup();
-    let _t0 = pin_stage_clock();
-    set_banner_timings_for_tests(60, 60);
-    set_banner_connecting_delay_for_tests(60);
-    let mut h = open_pro_stage(TrustMode::System, true);
-    visit_b_and_return_to_a(&mut h);
-    h.open_stage();
-    let held = hold_next_mock_dials_for_tests(1).remove(0);
-    h.tap_card(strip_index(B_ENDPOINT), live_strip_index());
-    h.pump_until(|_| banner() == connecting_to(B_HOST));
-    assert!(!stage_is_open(), "a cached switch closes the stage at once");
-    h.park();
-
-    assert!(keep_peers(false), "a commit-close keeps its tail of peers");
-    held.release(true);
-    h.pump_until(|_| connected_endpoint().as_deref() == Some(B_ENDPOINT));
-    assert!(keep_peers(false));
-    set_stage_clock_for_tests(None);
     reset_reconnect_rig();
 }
 
@@ -1701,7 +1138,7 @@ fn listed_on_a_at(window: Size, unlocked: bool) -> Harness {
             .snapshot()
             .get(A_ENDPOINT)
             .is_some_and(|seen| seen.page.is_some())
-            && h.names().iter().any(|v| v == SESSION_NAME)
+            && h.lists_session()
     });
     h.park();
     app_toasts().clear();
@@ -1904,12 +1341,13 @@ fn a_retry_armed_under_a_disposed_owner_still_fires() {
     let _ambient = setup();
     let (mut h, before) = failed_renewal_on_a_at(TABLET, 300, false);
 
-    // With the stage open the retry defers one backoff step: it re-arms the
-    // timer from inside a child owner, which is then disposed before it fires.
-    h.open_stage();
+    // With the switcher marked open the retry defers one backoff step: it re-arms the
+    // timer from inside a child owner, which is then disposed before it fires. No
+    // frame runs while it is marked, since the calm frame clears the mark on a build.
+    switcher().open();
     let child = Owner::new();
     child.with(|| assert!(!switcher().retry_pending(), "deferred, not dialed"));
-    switcher().close();
+    switcher().close_with(|_| {});
     child.cleanup();
     drop(child);
 
@@ -2044,6 +1482,14 @@ fn bar_shows(h: &Harness, text: &str) -> bool {
     h.labels().iter().any(|label| label == text)
 }
 
+/// Whether `text` is drawn anywhere, as a label or a value.
+fn on_screen(h: &Harness, text: &str) -> bool {
+    h.labels()
+        .iter()
+        .chain(h.values().iter())
+        .any(|t| t == text)
+}
+
 fn connected_with_the_notice_up() -> Harness {
     let mut h = three_servers(TrustMode::System, true);
     h.pump_until(notice_shown);
@@ -2073,17 +1519,16 @@ fn a_tablet_shows_the_update_notice_in_the_bar_once_per_connect() {
     let _ambient = setup();
     let _rig = notice_rig(Some("9.9.9"));
     let mut h = three_servers_on(TABLET, TrustMode::System, true);
-    let in_bar = |h: &Harness| bar_shows(h, UPDATE_NOTICE);
+    let on_screen = |h: &Harness| on_screen(h, UPDATE_NOTICE);
 
-    h.pump_until(in_bar);
-    assert!(!notice_shown(&h), "no slot on a tablet: {:?}", h.values());
+    h.pump_until(on_screen);
     pump_for(&mut h, PAST_NOTICE_MS, || {});
-    assert!(!in_bar(&h), "{:?}", h.labels());
+    assert!(!on_screen(&h), "{:?} {:?}", h.labels(), h.values());
 
     expect_connection_controller().disconnect();
     h.pump_until(|_| connected_endpoint().is_none());
     expect_connection_controller().connect(mock_target());
-    h.pump_until(in_bar);
+    h.pump_until(on_screen);
 }
 
 #[test]
@@ -2093,7 +1538,7 @@ fn a_tablet_shows_the_reconnect_banner_in_the_bar() {
     let mut h = three_servers_on(TABLET, TrustMode::System, true);
 
     switcher().report_trouble(true);
-    h.pump_until(|h| bar_shows(h, "Couldn't reach mock.example"));
+    h.pump_until(|h| on_screen(h, "Couldn't reach mock.example"));
     let values = h.values();
     assert!(
         !values.iter().any(|v| v.starts_with("Reconnecting to")),
@@ -2688,22 +2133,4 @@ fn back_closes_the_sheet_first_then_asks_to_disconnect() {
     h.park();
     assert!(asks(&h), "{:?}", h.values());
     assert!(connected_endpoint().is_some());
-}
-
-#[test]
-fn a_stage_open_across_a_fold_closes_and_leaves_the_phone_at_rest() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = open_pro_stage(TrustMode::System, true);
-    assert!(stage_is_open());
-
-    h.window = PHONE;
-    support::reprovide_metrics(support::metrics_at(PHONE.width, PHONE.height));
-    h.settle();
-    h.park();
-
-    assert!(!stage_is_open());
-    h.pump_until(|_| stage_settled());
-    assert!(app_nav().on_sessions());
-    h.open_sheet();
 }

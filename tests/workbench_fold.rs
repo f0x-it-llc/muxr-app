@@ -67,7 +67,7 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, char_key, frame_sized, metrics_at, node_labels, node_values, pump_frames,
-    reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
+    reprovide_metrics, serial, settle_sized, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
@@ -93,13 +93,9 @@ fn mock_target() -> ConnectTarget {
     }
 }
 
-/// Saves the preference through the repository the app loads from, without publishing it.
-fn store_workbench_enabled() {
+/// Saves through the repository the app loads from, without publishing.
+fn save_workbench_prefs(prefs: WorkbenchPrefs) {
     let repository = expect_preferences_repository();
-    let prefs = WorkbenchPrefs {
-        enabled: true,
-        ..WorkbenchPrefs::default()
-    };
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -196,16 +192,11 @@ struct Harness {
 
 impl Harness {
     fn mount(size: Size, count_lists: bool) -> Self {
-        Harness::mount_with(size, count_lists, true)
-    }
-
-    /// With `published` false the workbench preference is left in the store, as a launch finds it.
-    fn mount_with(size: Size, count_lists: bool, published: bool) -> Self {
-        Harness::mount_seeded(size, count_lists, published, || {})
+        Harness::mount_seeded(size, count_lists, || {})
     }
 
     /// `seed` runs over the installed mocks, before Connect reads them in the first frame.
-    fn mount_seeded(size: Size, count_lists: bool, published: bool, seed: impl FnOnce()) -> Self {
+    fn mount_seeded(size: Size, count_lists: bool, seed: impl FnOnce()) -> Self {
         spend_cold_start();
         reprovide_metrics(metrics_at(size.width, size.height));
         let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
@@ -232,24 +223,12 @@ impl Harness {
             lists,
             scope: Rc::new(TrackedScope::new()),
         };
-        if published {
-            set_workbench(true);
-        } else {
-            store_workbench_enabled();
-        }
         seed();
         h.frame();
         h
     }
 
-    /// A launch whose stored preference is on and not yet read: `open` then connects and pushes.
-    fn at_stored(size: Size, locations: &[&str]) -> Self {
-        let mut h = Harness::mount_with(size, false, false);
-        h.open(locations);
-        h
-    }
-
-    /// The workbench on at `size`, connected, with each of `locations` pushed in turn.
+    /// The app at `size`, connected, with each of `locations` pushed in turn.
     fn at(size: Size, locations: &[&str]) -> Self {
         let mut h = Harness::mount(size, false);
         h.open(locations);
@@ -593,10 +572,10 @@ fn a_phone_terminal_unfolds_to_the_workbench_with_its_selection() {
 }
 
 #[test]
-fn a_phone_launch_with_the_stored_preference_unfolds_to_the_workbench() {
+fn a_phone_launch_unfolds_to_the_workbench() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::at_stored(PHONE, &["/sessions"]);
+    let mut h = Harness::at(PHONE, &["/sessions"]);
     assert!(!h.workbench_mounted());
     let outer = app_nav().outer_generation_for_tests();
 
@@ -611,13 +590,17 @@ fn a_phone_launch_with_the_stored_preference_unfolds_to_the_workbench() {
 fn a_phone_launch_loads_the_stored_preference_before_any_unfold() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::at_stored(PHONE, &["/sessions"]);
+    let stored = WorkbenchPrefs {
+        show_all_panes: false,
+        ..WorkbenchPrefs::default()
+    };
+    let mut h = Harness::mount_seeded(PHONE, false, || save_workbench_prefs(stored));
+    h.open(&["/sessions"]);
     h.pump_for(Duration::from_millis(100));
     assert!(!h.workbench_mounted());
-    assert!(
-        muxr::workbench::presentation::workbench_prefs_handle()
-            .get_untracked()
-            .enabled,
+    assert_eq!(
+        muxr::workbench::presentation::workbench_prefs_handle().get_untracked(),
+        stored,
         "the phone launch read the store"
     );
 }
@@ -626,7 +609,7 @@ fn a_phone_launch_loads_the_stored_preference_before_any_unfold() {
 fn a_phone_launch_unfolds_when_only_signal_writes_wake_the_frame() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::at_stored(PHONE, &["/sessions"]);
+    let mut h = Harness::at(PHONE, &["/sessions"]);
     assert!(!h.workbench_mounted());
     h.device_frame();
     ReactiveRuntime::get()
@@ -647,7 +630,7 @@ fn a_phone_launch_unfolds_when_only_signal_writes_wake_the_frame() {
 fn a_phone_launch_with_a_terminal_unfolds_when_only_signal_writes_wake_the_frame() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::at_stored(PHONE, &["/sessions", TERMINAL_AT]);
+    let mut h = Harness::at(PHONE, &["/sessions", TERMINAL_AT]);
     let before = selection().expect("a terminal is mounted");
     h.device_frame();
     ReactiveRuntime::get()
@@ -668,7 +651,7 @@ fn a_phone_launch_with_a_terminal_unfolds_when_only_signal_writes_wake_the_frame
 fn a_phone_launch_with_a_terminal_unfolds_to_the_workbench_with_its_selection() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::at_stored(PHONE, &["/sessions", TERMINAL_AT]);
+    let mut h = Harness::at(PHONE, &["/sessions", TERMINAL_AT]);
     assert!(!h.workbench_mounted());
     let before = selection().expect("a terminal is mounted");
     let outer = app_nav().outer_generation_for_tests();
@@ -1080,12 +1063,10 @@ fn a_tablet_popover_round_trip_opens_the_sheet_once_and_closes_it_again() {
 }
 
 #[test]
-fn crossing_the_line_navigates_nowhere_while_the_workbench_is_off() {
+fn crossing_the_line_on_the_server_settings_navigates_nowhere() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::at(TABLET, &["/sessions", SETTINGS_ROUTE]);
-    set_workbench(false);
-    h.settle();
     let outer = app_nav().outer_generation_for_tests();
     let before = stack();
     let drawn = |h: &Harness| h.texts().iter().any(|t| t == "Lock & disconnect");
@@ -1118,7 +1099,6 @@ fn is_pill(label: &str) -> bool {
 fn folded_sidebar_terminal() -> Harness {
     let mut h = Harness::at(TABLET, &[TERMINAL_AT]);
     workbench_prefs_handle().publish(WorkbenchPrefs {
-        enabled: true,
         rail: RailMemory::new(RailState::Hidden, RailState::Hidden),
         ..WorkbenchPrefs::default()
     });
@@ -1210,23 +1190,6 @@ fn an_open_all_agents_popover_leaves_on_fold() {
     let _g = serial();
     let _ambient = setup();
     assert_popover_leaves_with_the_frame(open_every_agent, fold, unfold);
-}
-
-#[test]
-fn an_open_session_switcher_leaves_when_the_workbench_is_turned_off() {
-    let _g = serial();
-    let _ambient = setup();
-    assert_popover_leaves_with_the_frame(
-        open_session_switcher,
-        |h| {
-            set_workbench(false);
-            h.settle();
-        },
-        |h| {
-            set_workbench(true);
-            h.settle();
-        },
-    );
 }
 
 fn focus_verbs() -> Vec<String> {
@@ -1509,7 +1472,7 @@ fn an_unlock_on_the_workbench_lands_on_the_empty_stage_beside_its_navigator() {
     let _g = serial();
     let _ambient = setup();
     set_biometrics_available_for_tests(Some(true));
-    let mut h = Harness::mount_seeded(TABLET, false, true, || {
+    let mut h = Harness::mount_seeded(TABLET, false, || {
         let saved = expect_saved_servers();
         for row in saved.list().expect("mock store") {
             saved.remove(&row.endpoint()).expect("mock store");

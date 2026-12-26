@@ -34,7 +34,6 @@ use crate::features::pro::domain::entities::ProFeature;
 use crate::features::pro::presentation::UpgradeContext;
 use crate::features::pro::presentation::controller::ProController;
 use crate::features::pro::presentation::widgets::upgrade_sheet::show_upgrade_sheet_for;
-use crate::features::settings::di::workbench_prefs;
 use crate::responsive::{OnWorkbenchStage, Responsive};
 use crate::routes::{MONITOR_ROUTE, MonitorView, Nav, SESSIONS_ROUTE, app_nav, monitor_location};
 use crate::ui::notice::{NoticeSpec, NoticeTone, notice};
@@ -382,9 +381,8 @@ impl Component for MonitorScreen {
     fn build(&self, state: &mut MonitorState) -> impl View<MonitorState> {
         let responsive = Responsive::of(use_context::<WindowMetrics>());
         let full = responsive.is_full();
-        // The workbench frame hosts the stage on a tablet-class window with the preference on.
-        let stage = OnWorkbenchStage::of(use_context())
-            || (responsive.is_tablet() && workbench_prefs().enabled);
+        // The workbench frame hosts the stage on a tablet-class window.
+        let stage = OnWorkbenchStage::of(use_context()) || responsive.is_tablet();
         if stage && !state.staged.swap(true, Ordering::SeqCst) {
             state.stages.fetch_add(1, Ordering::SeqCst);
         }

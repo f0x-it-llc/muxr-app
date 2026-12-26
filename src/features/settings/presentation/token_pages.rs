@@ -15,7 +15,6 @@ use crate::ui::palette::{Palette, active_theme};
 
 use super::pages::{Actions, SettingsState, connected_row};
 use super::widgets::{self, Section};
-use super::workbench_prefs::workbench_prefs;
 
 pub fn tokens_page(overlays: NavigatorController<AppState>) -> impl View<AppState> {
     component(TokensScreen { overlays })
@@ -67,8 +66,7 @@ impl Component for TokensScreen {
         let theme = active_theme();
         let colors = Palette::from_theme(&theme);
         let responsive = Responsive::of(use_context::<WindowMetrics>());
-        let stage = OnWorkbenchStage::of(use_context())
-            || (responsive.is_tablet() && workbench_prefs().enabled);
+        let stage = OnWorkbenchStage::of(use_context()) || responsive.is_tablet();
         state.actions.docked.set(stage);
         widgets::note_token_window(responsive.is_tablet());
         if stage {

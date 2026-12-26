@@ -29,7 +29,6 @@ use crate::ui::toasts::app_toasts;
 use super::app_pages::AppSettingsScreen;
 use super::controller::AppSettingsController;
 use super::widgets::{self, ROW_PAD_X, THEME_CREDITS_LABEL, ThemeRow};
-use super::workbench_prefs::workbench_prefs;
 
 /// The tablet page's swatch cards per line.
 const GRID_COLUMNS: usize = 3;
@@ -70,9 +69,7 @@ impl Component for ThemeRoute {
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
         let responsive = Responsive::of(use_context::<WindowMetrics>());
-        if OnWorkbenchStage::of(use_context())
-            || (responsive.is_tablet() && workbench_prefs().enabled)
-        {
+        if OnWorkbenchStage::of(use_context()) || responsive.is_tablet() {
             Either::Left(component(AppSettingsScreen::at_themes(
                 self.overlays.clone(),
                 self.brightness,

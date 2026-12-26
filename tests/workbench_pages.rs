@@ -19,7 +19,7 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, frame_sized, metrics_at, node_center_by_label, node_labels, node_values, pump_frames,
-    reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
+    reprovide_metrics, serial, settle_sized, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
@@ -38,7 +38,7 @@ struct Harness {
 }
 
 impl Harness {
-    /// The workbench on, Pro held, the seeded session attached on `/terminal`.
+    /// Pro held, the seeded session attached on `/terminal`.
     fn attached() -> Self {
         static SPENT: OnceLock<()> = OnceLock::new();
         SPENT.get_or_init(|| {
@@ -56,7 +56,6 @@ impl Harness {
             state,
             tcx: TextContext::new(),
         };
-        set_workbench(true);
         h.frame();
         mock_entitlement()
             .expect("mock entitlement")

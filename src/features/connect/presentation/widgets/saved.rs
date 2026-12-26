@@ -179,13 +179,7 @@ fn tablet_saved_row<S: 'static>(
     let content = centered_row::<S>(vec![
         flexible(1, tappable(centered_row::<S>(items), live, index)),
         inflexible(h_gap::<S>(spacing::MD)),
-        inflexible(delete_affordance(
-            colors,
-            server,
-            index,
-            live,
-            DeleteSize::LIST,
-        )),
+        inflexible(delete_affordance(colors, server, index, live, DELETE_MARK)),
     ]);
     let inset = EdgeInsets {
         left: spacing::BASE,
@@ -213,7 +207,6 @@ const LABEL_TEXT: f32 = 13.0;
 const META_TEXT: f32 = 10.5;
 const PILL_RADIUS: f64 = 4.0;
 const STAGE_MARK: f64 = 13.0;
-const STAGE_DELETE_WIDTH: f64 = 32.0;
 pub const KEYRING_LOCKED: &str = "locked";
 pub const KEYRING_UNLOCKED: &str = "unlocked";
 
@@ -351,11 +344,7 @@ fn workbench_saved_row<S: 'static>(
         ));
     }
     items.push(inflexible(delete_affordance(
-        colors,
-        server,
-        index,
-        live,
-        DeleteSize::STAGE,
+        colors, server, index, live, STAGE_MARK,
     )));
     stack()
         .child(background)
@@ -372,35 +361,19 @@ fn pro_pill<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S> + use<S
     press_target(face, PRO_TAG.to_string(), PILL_RADIUS, colors.amber, None).role(Role::Label)
 }
 
-#[derive(Clone, Copy)]
-struct DeleteSize {
-    width: f64,
-    mark: f64,
-}
-
-impl DeleteSize {
-    const LIST: DeleteSize = DeleteSize {
-        width: DELETE_TARGET,
-        mark: DELETE_MARK,
-    };
-    const STAGE: DeleteSize = DeleteSize {
-        width: STAGE_DELETE_WIDTH,
-        mark: STAGE_MARK,
-    };
-}
-
+/// The target is [`DELETE_TARGET`] square in every row; only the mark's size differs.
 fn delete_affordance<S: 'static>(
     colors: &Palette,
     server: &SavedServer,
     index: usize,
     live: Option<&Live>,
-    size: DeleteSize,
+    mark: f64,
 ) -> impl View<S> + use<S> {
     let Some(live) = live else {
         return Either::Left(
-            SizedBox::<S>(Some(size.width), Some(DELETE_TARGET)).child(Align(
+            SizedBox::<S>(Some(DELETE_TARGET), Some(DELETE_TARGET)).child(Align(
                 Alignment::CENTER,
-                icon(icons::DELETE).size(size.mark).color(colors.fg_dim),
+                icon(icons::DELETE).size(mark).color(colors.fg_dim),
             )),
         );
     };
@@ -413,9 +386,9 @@ fn delete_affordance<S: 'static>(
             move |_state: &mut S| on_delete(index),
         )
         .ink(colors.fg_dim)
-        .icon_size(size.mark)
-        .box_size(Size::new(size.width, DELETE_TARGET))
-        .radius(size.width / 2.0),
+        .icon_size(mark)
+        .box_size(Size::new(DELETE_TARGET, DELETE_TARGET))
+        .radius(DELETE_TARGET / 2.0),
     )
 }
 

@@ -567,9 +567,8 @@ impl Screen {
     }
 }
 
-fn workbench(enabled: bool, show_all_panes: bool) -> WorkbenchPrefs {
+fn mirrors(show_all_panes: bool) -> WorkbenchPrefs {
     WorkbenchPrefs {
-        enabled,
         show_all_panes,
         ..WorkbenchPrefs::default()
     }
@@ -579,7 +578,7 @@ fn workbench(enabled: bool, show_all_panes: bool) -> WorkbenchPrefs {
 fn a_tablet_workbench_on_herdr_or_rex_publishes_the_mirrors() {
     let _g = serial();
     for session in [SESSION, "rex:alpha"] {
-        let mut screen = Screen::new(session, workbench(true, true));
+        let mut screen = Screen::new(session, mirrors(true));
         screen.controller.set_docked(true);
         screen.tick(true);
         screen.feed.push(layout(1, &[1, 2], &[]));
@@ -588,7 +587,7 @@ fn a_tablet_workbench_on_herdr_or_rex_publishes_the_mirrors() {
         assert_eq!(screen.feed.watches()[0].session, session);
         assert_eq!(screen.published(), 2);
 
-        workbench_prefs_handle().publish(workbench(true, false));
+        workbench_prefs_handle().publish(mirrors(false));
         screen.tick(true);
         assert_eq!(screen.feed.open_streams(), 0);
         assert_eq!(screen.published(), 0);
@@ -598,7 +597,7 @@ fn a_tablet_workbench_on_herdr_or_rex_publishes_the_mirrors() {
 #[test]
 fn a_narrow_stage_counts_as_the_workbench() {
     let _g = serial();
-    let mut screen = Screen::new(SESSION, workbench(true, true));
+    let mut screen = Screen::new(SESSION, mirrors(true));
 
     screen.owner.child().with(|| {
         provide_context(OnWorkbenchStage);
@@ -612,7 +611,7 @@ fn a_narrow_stage_counts_as_the_workbench() {
 #[test]
 fn a_class_change_to_compact_stops_the_watch() {
     let _g = serial();
-    let mut screen = Screen::new(SESSION, workbench(true, true));
+    let mut screen = Screen::new(SESSION, mirrors(true));
     screen.controller.set_docked(true);
     screen.tick(true);
 
@@ -626,12 +625,11 @@ fn a_class_change_to_compact_stops_the_watch() {
 fn nothing_else_starts_a_watch() {
     let _g = serial();
     let cases = [
-        ("a phone", SESSION, workbench(true, true), false, true),
-        ("workbench off", SESSION, workbench(false, true), true, true),
-        ("panes off", SESSION, workbench(true, false), true, true),
-        ("no capability", SESSION, workbench(true, true), true, false),
-        ("zellij", "zellij:dev", workbench(true, true), true, true),
-        ("tmux", "tmux:dev", workbench(true, true), true, true),
+        ("a phone", SESSION, mirrors(true), false, true),
+        ("panes off", SESSION, mirrors(false), true, true),
+        ("no capability", SESSION, mirrors(true), true, false),
+        ("zellij", "zellij:dev", mirrors(true), true, true),
+        ("tmux", "tmux:dev", mirrors(true), true, true),
     ];
     for (case, session, prefs, docked, capable) in cases {
         let mut screen = Screen::new(session, prefs);

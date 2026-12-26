@@ -1,5 +1,5 @@
 //! Overview (the map), mounted through the whole app on a tablet window over the mocks: it is what
-//! `/sessions` shows with the workbench on under the page bar, and each tap on it takes the route
+//! `/sessions` shows there under the page bar, and each tap on it takes the route
 //! its target names.
 
 use std::any::Any;
@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 mod support;
 use support::{
     HELD_MS, RecScene, frame_at_sized, frame_sized, ms, node_center_by_label, node_labels,
-    node_values, pointer, serial, set_workbench, settle_sized, setup,
+    node_values, pointer, serial, settle_sized, setup,
 };
 
 const LANDSCAPE: Size = Size::new(1194.0, 834.0);
@@ -83,7 +83,6 @@ impl Harness {
             scope: TrackedScope::new(),
         };
         support::reprovide_metrics(support::metrics_at(LANDSCAPE.width, LANDSCAPE.height));
-        set_workbench(true);
         h.frame();
         h
     }
@@ -699,17 +698,6 @@ fn back_on_the_map_still_asks_before_disconnecting() {
         "{:?}",
         h.labels()
     );
-}
-
-#[test]
-fn with_the_preference_off_sessions_keeps_its_master_detail() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = workbench_with_three(true);
-    set_workbench(false);
-    h.settle();
-    h.park();
-    assert!(!h.has("Zoom in"), "{:?}", h.labels());
 }
 
 #[test]

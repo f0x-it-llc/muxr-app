@@ -27,7 +27,7 @@ use muxr::features::sessions::data::repositories::mock_sessions_repository::{
     SEEDED_DEV_ID, SEEDED_HERDR_ID, SEEDED_PEACH_ID, SEEDED_TMUX_ID,
 };
 use muxr::features::sessions::di::{
-    SharedSessionsRepository, ShellSessionsHolders, is_shared_sessions, join_shell_sessions,
+    SharedSessionsRepository, ShellSessionsHolders, is_shared_sessions, shell_sessions,
     shell_sessions_holders,
 };
 use muxr::features::sessions::domain::entities::{
@@ -57,8 +57,8 @@ use muxr::{AppState, MuxrApp};
 mod support;
 use support::{
     RecScene, frame_sized, long_press, metrics_at, node_by_label, node_center_by_label,
-    node_centers_by_label, node_centers_by_value, node_labels, node_values, pointer, pump_frames,
-    reprovide_metrics, serial, set_workbench, settle_sized, setup, tap,
+    node_centers_by_label, node_centers_by_name, node_centers_by_value, node_labels, node_values,
+    pointer, pump_frames, reprovide_metrics, serial, settle_sized, setup, tap,
 };
 
 const WINDOW_SIZE: Size = Size::new(1194.0, 834.0);
@@ -512,9 +512,7 @@ impl SessionsRepository for CountingSessions {
     }
 }
 
-struct FastPoll {
-    workbench: bool,
-}
+struct FastPoll;
 
 #[cfg_attr(not(target_arch = "wasm32"), clean_signals::async_trait)]
 #[cfg_attr(target_arch = "wasm32", clean_signals::async_trait(?Send))]
@@ -522,7 +520,6 @@ impl PreferencesRepository for FastPoll {
     async fn load_preferences(&self) -> Result<Preferences, AppFailure> {
         let mut prefs = Preferences::defaults();
         prefs.poll.layout_refresh_secs = 1;
-        prefs.workbench.enabled = self.workbench;
         Ok(prefs)
     }
 
@@ -541,7 +538,7 @@ impl PreferencesRepository for FastPoll {
 
 type LiveLogic = Box<dyn FnMut(&mut AppState) -> AnyView<AppState>>;
 
-/// The app with the workbench off, so `/sessions` is the page, beside the sidebar over the
+/// The app told it has a phone window, so `/sessions` is the page, beside the sidebar over the
 /// frame's shared source.
 struct Live {
     root: RenderRoot<AppState, AnyView<AppState>>,
@@ -555,15 +552,14 @@ impl Live {
     fn mount() -> Live {
         let mut throwaway = MuxrApp.init();
         let _ = MuxrApp.build(&mut throwaway);
-        reprovide_metrics(metrics_at(WINDOW_SIZE.width, WINDOW_SIZE.height));
+        reprovide_metrics(metrics_at(PHONE.width, PHONE.height));
         let mut root = RenderRoot::new();
         root.set_theme(Box::new(frust_glyph::baseline()));
         let state = MuxrApp.init();
         let repo = CountingSessions::new(false);
         provide_context(Arc::clone(&repo) as SharedSessionsRepository);
-        provide_context(Arc::new(FastPoll { workbench: false }) as SharedPreferencesRepository);
-        reprovide_metrics(metrics_at(WINDOW_SIZE.width, WINDOW_SIZE.height));
-        set_workbench(false);
+        provide_context(Arc::new(FastPoll) as SharedPreferencesRepository);
+        reprovide_metrics(metrics_at(PHONE.width, PHONE.height));
         expect_connection_controller().connect(mock_target());
         app_nav().push("/sessions");
         let builds = Cell::new(0_u32);
@@ -683,8 +679,8 @@ fn before_a_server_is_known_the_column_reads_loading_over_its_settings_row() {
 }
 
 const LANDSCAPE: Size = WINDOW_SIZE;
+const PHONE: Size = Size::new(390.0, 844.0);
 const SERVER_ROW: &str = "mock.example, connected. Switch server";
-const ATTACH: &str = "\u{2192} attach";
 const DEV: &str = "dev";
 /// One poll period is one second here, so this window holds three or four ticks of one poller.
 const POLL_WINDOW: Duration = Duration::from_millis(3_500);
@@ -712,23 +708,24 @@ fn spend_cold_start() {
     });
 }
 
-/// The whole app on a landscape tablet.
+/// The whole app, on a landscape tablet (the frame) or a phone (the page).
 struct App {
     root: RenderRoot<AppState, AnyView<AppState>>,
     logic: LiveLogic,
     state: AppState,
     tcx: TextContext,
     repo: Arc<CountingSessions>,
+    size: Size,
 }
 
 impl App {
-    fn on_sessions(workbench: bool) -> App {
-        App::mount(workbench, false)
+    fn on_sessions(size: Size) -> App {
+        App::mount(size, false)
     }
 
     /// Mounted with the first list reply withheld, so the page's first load is in flight.
-    fn first_load_in_flight(workbench: bool) -> App {
-        let mut h = App::boot(workbench, false, true);
+    fn first_load_in_flight(size: Size) -> App {
+        let mut h = App::boot(size, false, true);
         h.pump_until("the first load waiting", |h| {
             h.repo.waiting.load(Ordering::SeqCst) > 0
         });
@@ -737,32 +734,32 @@ impl App {
 
     /// `landed`: the connection and the route are set before the first frame, so the frame and
     /// the `/sessions` page mount in one build, as an unlock lands.
-    fn mount(workbench: bool, landed: bool) -> App {
-        let mut h = App::boot(workbench, landed, false);
+    fn mount(size: Size, landed: bool) -> App {
+        let mut h = App::boot(size, landed, false);
         h.pump_until("the first load", |h| {
-            h.repo.lists() >= 1 && h.dev_row_shown(workbench)
+            h.repo.lists() >= 1 && h.dev_row_shown()
         });
         h
     }
 
-    fn boot(workbench: bool, landed: bool, held: bool) -> App {
+    fn boot(size: Size, landed: bool, held: bool) -> App {
         spend_cold_start();
-        reprovide_metrics(metrics_at(LANDSCAPE.width, LANDSCAPE.height));
+        reprovide_metrics(metrics_at(size.width, size.height));
         let mut root: RenderRoot<AppState, AnyView<AppState>> = RenderRoot::new();
         root.set_theme(Box::new(frust_glyph::baseline()));
         let state = MuxrApp.init();
         let repo = CountingSessions::new(held);
         provide_context(Arc::clone(&repo) as SharedSessionsRepository);
-        provide_context(Arc::new(FastPoll { workbench }) as SharedPreferencesRepository);
-        reprovide_metrics(metrics_at(LANDSCAPE.width, LANDSCAPE.height));
+        provide_context(Arc::new(FastPoll) as SharedPreferencesRepository);
+        reprovide_metrics(metrics_at(size.width, size.height));
         let mut h = App {
             root,
             logic: Box::new(|state: &mut AppState| AnyView::new(MuxrApp.build(state))),
             state,
             tcx: TextContext::new(),
             repo,
+            size,
         };
-        set_workbench(workbench);
         if !landed {
             h.frame();
         }
@@ -772,6 +769,12 @@ impl App {
         h
     }
 
+    fn resize(&mut self, size: Size) {
+        self.size = size;
+        reprovide_metrics(metrics_at(size.width, size.height));
+        self.settle();
+    }
+
     /// The sidebar's row for `name`: the one in the column, not on the stage.
     fn row(&self, name: &str) -> Option<Point> {
         node_centers_by_label(&self.root, name)
@@ -779,13 +782,13 @@ impl App {
             .find(|at| at.x < 248.0)
     }
 
-    /// The dev row as this mode shows it: the sidebar's with the workbench on (the stage then
-    /// shows the map), the page's without.
-    fn dev_row_shown(&self, workbench: bool) -> bool {
-        if workbench {
-            self.row(DEV).is_some()
+    /// The dev row as this window shows it: the sidebar's on a tablet (the stage then shows
+    /// the map), the home list's on a phone.
+    fn dev_row_shown(&self) -> bool {
+        if self.size == PHONE {
+            !node_centers_by_name(&self.root, DEV).is_empty()
         } else {
-            !node_centers_by_value(&self.root, DEV).is_empty()
+            self.row(DEV).is_some()
         }
     }
 
@@ -803,7 +806,7 @@ impl App {
             &mut self.logic,
             &mut self.state,
             &mut self.tcx,
-            LANDSCAPE,
+            self.size,
         )
     }
 
@@ -813,7 +816,7 @@ impl App {
             &mut self.logic,
             &mut self.state,
             &mut self.tcx,
-            LANDSCAPE,
+            self.size,
         )
     }
 
@@ -856,22 +859,14 @@ impl App {
         self.settle();
     }
 
-    /// The real attach path: the sidebar's row attaches at once; without the workbench the row
-    /// is selected and the detail header's Attach follows.
+    /// The real attach path: the sidebar's row, or the home list's, attaches at once.
     fn attach_dev(&mut self) {
         let row = if NavigatorSource::current().is_some() {
             self.row(DEV)
         } else {
-            node_centers_by_value(&self.root, DEV).first().copied()
+            node_centers_by_name(&self.root, DEV).first().copied()
         };
         self.tap_at(row, "the dev row");
-        if app_nav().on_sessions() {
-            self.pump_until("the detail's attach", |h| {
-                !node_centers_by_label(&h.root, ATTACH).is_empty()
-            });
-            let attach = node_centers_by_label(&self.root, ATTACH).first().copied();
-            self.tap_at(attach, ATTACH);
-        }
         assert!(!app_nav().on_sessions(), "Attach pushed the terminal");
         // The terminal reads the session list once as it loads; a window measured after that
         // read counts only the list poll.
@@ -891,10 +886,10 @@ impl App {
 }
 
 #[test]
-fn with_the_workbench_on_one_list_poll_runs_on_sessions_and_keeps_running_under_the_terminal() {
+fn on_a_tablet_one_list_poll_runs_on_sessions_and_keeps_running_under_the_terminal() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = App::on_sessions(true);
+    let mut h = App::on_sessions(LANDSCAPE);
     assert!(
         NavigatorSource::current().is_some(),
         "the frame owns a source"
@@ -919,34 +914,12 @@ fn with_the_workbench_on_one_list_poll_runs_on_sessions_and_keeps_running_under_
 }
 
 #[test]
-fn with_the_workbench_off_the_page_polls_alone_and_pauses_under_the_terminal() {
+fn unfolding_over_a_mounted_page_polls_through_that_page() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = App::on_sessions(false);
-    assert!(NavigatorSource::current().is_none(), "no frame, no source");
-    assert!(
-        join_shell_sessions().is_none(),
-        "nothing for a page to join"
-    );
+    let mut h = App::on_sessions(PHONE);
 
-    let on_sessions = h.lists_over_window();
-    assert!(
-        ONE_POLLER.contains(&on_sessions),
-        "the page's own poller: {on_sessions}"
-    );
-
-    h.attach_dev();
-    assert_eq!(h.lists_over_window(), 0, "covered, the page's poll pauses");
-}
-
-#[test]
-fn switching_the_workbench_on_over_a_mounted_page_polls_through_that_page() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut h = App::on_sessions(false);
-
-    set_workbench(true);
-    h.settle();
+    h.resize(LANDSCAPE);
     assert!(NavigatorSource::current().is_some());
     let lists = h.lists_over_window();
     assert!(
@@ -954,21 +927,19 @@ fn switching_the_workbench_on_over_a_mounted_page_polls_through_that_page() {
         "the frame adopts the page's poller instead of starting one: {lists}"
     );
 
-    set_workbench(false);
-    h.settle();
+    h.resize(PHONE);
     assert!(NavigatorSource::current().is_none());
     let lists = h.lists_over_window();
     assert!(ONE_POLLER.contains(&lists), "the page polls on: {lists}");
 }
 
 #[test]
-fn switching_the_workbench_off_leaves_the_page_a_live_poller() {
+fn folding_leaves_the_page_a_live_poller() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = App::on_sessions(true);
+    let mut h = App::on_sessions(LANDSCAPE);
 
-    set_workbench(false);
-    h.settle();
+    h.resize(PHONE);
     assert!(NavigatorSource::current().is_none());
     let lists = h.lists_over_window();
     assert!(
@@ -977,16 +948,14 @@ fn switching_the_workbench_off_leaves_the_page_a_live_poller() {
     );
 }
 
-/// Switching the workbench on over a mounted `/sessions`: the frame enters and polls through the
+/// Unfolding over a mounted `/sessions`: the frame enters and polls through the
 /// page's own controller, then that page unmounts under it (the stage re-mounts inside the frame).
 /// The frame must take the list over without a gap.
 #[test]
 fn the_page_that_lent_its_poller_leaving_hands_the_list_to_the_frame() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = App::on_sessions(false);
-    let row = node_centers_by_value(&h.root, DEV).first().copied();
-    h.tap_at(row, "the dev row");
+    let mut h = App::on_sessions(PHONE);
     assert_eq!(
         shell_sessions_holders(),
         Some(ShellSessionsHolders {
@@ -996,14 +965,15 @@ fn the_page_that_lent_its_poller_leaving_hands_the_list_to_the_frame() {
         }),
         "the page polls its own controller"
     );
+    let page = shell_sessions().expect("the page's controller").controller;
+    page.select(SEEDED_DEV_ID);
     let before = h.lists_over_window();
     assert!(
         ONE_POLLER.contains(&before),
         "the page's own poller: {before}"
     );
 
-    set_workbench(true);
-    h.settle();
+    h.resize(LANDSCAPE);
     let source = NavigatorSource::current().expect("the frame owns a source");
     let controller = source.sessions().controller;
     assert!(
@@ -1020,7 +990,8 @@ fn the_page_that_lent_its_poller_leaving_hands_the_list_to_the_frame() {
         "the frame took the poller over and the re-mounted page joined it"
     );
     assert!(
-        controller.loaded.get_untracked() && controller.selected.get_untracked().is_some(),
+        controller.loaded.get_untracked()
+            && controller.selected.get_untracked().as_deref() == Some(SEEDED_DEV_ID),
         "the list and the selection carried over from the page's controller"
     );
 
@@ -1041,9 +1012,8 @@ fn the_page_that_lent_its_poller_leaving_hands_the_list_to_the_frame() {
 fn the_frame_leaving_while_the_page_stays_leaves_the_page_polling() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = App::on_sessions(false);
-    set_workbench(true);
-    h.settle();
+    let mut h = App::on_sessions(PHONE);
+    h.resize(LANDSCAPE);
     let source = NavigatorSource::current().expect("the frame owns a source");
     let controller = source.sessions().controller;
     let before = h.lists_over_window();
@@ -1052,8 +1022,7 @@ fn the_frame_leaving_while_the_page_stays_leaves_the_page_polling() {
         "one poller while the frame holds the list: {before}"
     );
 
-    set_workbench(false);
-    h.settle();
+    h.resize(PHONE);
     assert!(NavigatorSource::current().is_none(), "the frame left");
     assert_eq!(
         shell_sessions_holders(),
@@ -1081,9 +1050,8 @@ fn the_frame_leaving_while_the_page_stays_leaves_the_page_polling() {
 fn a_page_that_mounted_first_leaving_for_the_frame_mid_load_drops_its_reply() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = App::first_load_in_flight(false);
-    set_workbench(true);
-    h.settle();
+    let mut h = App::first_load_in_flight(PHONE);
+    h.resize(LANDSCAPE);
     assert!(
         NavigatorSource::current().is_some(),
         "the frame took over from the page"
@@ -1094,14 +1062,14 @@ fn a_page_that_mounted_first_leaving_for_the_frame_mid_load_drops_its_reply() {
     h.pump_until("the reply landing", |h| {
         h.repo.waiting.load(Ordering::SeqCst) == 0
     });
-    h.pump_until("the frame's list", |h| h.dev_row_shown(true));
+    h.pump_until("the frame's list", |h| h.dev_row_shown());
 }
 
 #[test]
 fn the_frame_mounts_the_sidebar_and_a_row_attaches_selects_and_fetches_its_agents() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = App::mount(true, true);
+    let mut h = App::mount(LANDSCAPE, true);
     assert!(h.has_label(SIDEBAR_LABEL) && h.has_label(SERVER_ROW));
     assert!(!h.selected(DEV), "nothing is attached");
 
@@ -1154,7 +1122,7 @@ fn the_frame_mounts_the_sidebar_and_a_row_attaches_selects_and_fetches_its_agent
 fn attaching_a_second_session_leaves_one_terminal_publishing_the_attached_view() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = App::on_sessions(true);
+    let mut h = App::on_sessions(LANDSCAPE);
     let source = h.attach_dev_and_follow();
     let first = debug_controller().expect("the first terminal");
 
@@ -1194,7 +1162,7 @@ fn attaching_a_second_session_leaves_one_terminal_publishing_the_attached_view()
 fn a_long_press_on_a_row_opens_its_session_info_beside_it() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = App::on_sessions(true);
+    let mut h = App::on_sessions(LANDSCAPE);
     let at = h.row("ops").expect("the ops row");
 
     long_press(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, at);
@@ -1215,7 +1183,7 @@ fn a_long_press_on_a_row_opens_its_session_info_beside_it() {
 fn a_gone_pane_brings_the_folded_sidebar_out() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = App::on_sessions(true);
+    let mut h = App::on_sessions(LANDSCAPE);
     h.attach_dev_and_follow();
     let prefs = muxr::workbench::presentation::workbench_prefs_handle();
     prefs.publish(WorkbenchPrefs {
@@ -1245,7 +1213,7 @@ fn a_gone_pane_brings_the_folded_sidebar_out() {
 fn a_read_only_credential_leaves_the_frame_no_new_session_row() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = App::on_sessions(true);
+    let mut h = App::on_sessions(LANDSCAPE);
     assert!(h.has_label("New session"));
 
     expect_connection_controller().server_info.update(|info| {
@@ -1267,7 +1235,7 @@ fn a_community_theme_sidebar_rows_paint_no_fill_at_rest() {
         "dracula",
         frust_glyph::baseline(),
     ));
-    let mut h = App::on_sessions(true);
+    let mut h = App::on_sessions(LANDSCAPE);
     let scene = h.settle();
     let rows: Vec<frust_core::accesskit::Rect> = h
         .root
@@ -1345,7 +1313,7 @@ impl App {
 fn the_server_row_opens_the_server_menu_below_itself() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = App::on_sessions(true);
+    let mut h = App::on_sessions(LANDSCAPE);
     let row = node_by_label(&h.root, SERVER_ROW)
         .and_then(|node| node.bounds())
         .expect("the server row");
@@ -1364,7 +1332,7 @@ fn the_server_row_opens_the_server_menu_below_itself() {
 fn the_menus_pages_and_the_settings_foot_switch_the_stage_alone() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = App::on_sessions(true);
+    let mut h = App::on_sessions(LANDSCAPE);
     h.grant_pro();
     let generation = app_nav().outer_generation_for_tests();
     let top = || app_nav().inner_stack_for_tests().pop().unwrap_or_default();

@@ -15,7 +15,6 @@ use frust::{
 };
 use frust_glyph::show_glyph_menu;
 
-use super::workbench_prefs::workbench_prefs;
 use crate::AppState;
 use crate::connection::{ConnectionController, ServerBackend, expect_connection_controller};
 use crate::failure::AppFailure;
@@ -169,8 +168,7 @@ impl Component for SettingsScreen {
         let colors = Palette::from_theme(&theme);
 
         let responsive = Responsive::of(use_context::<WindowMetrics>());
-        let stage = OnWorkbenchStage::of(use_context())
-            || (responsive.is_tablet() && workbench_prefs().enabled);
+        let stage = OnWorkbenchStage::of(use_context()) || responsive.is_tablet();
         state.actions.docked.set(stage);
         state.actions.tablet.set(responsive.is_tablet());
         state.actions.full.set(responsive.is_full());
