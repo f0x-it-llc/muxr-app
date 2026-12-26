@@ -160,25 +160,43 @@ impl Mounted {
             .y0
     }
 
-    /// Each session row as `(name, tag)`, top to bottom: the pass lists a row's text before the
-    /// row's own node.
-    fn session_rows(&self) -> Vec<(String, String)> {
-        let nodes = self.root.semantics().nodes;
-        let tags = ["zellij", "herdr", "tmux", "rex", "saved"];
-        let mut rows = Vec::new();
-        let mut tag = None;
-        for (_, node) in &nodes {
+    /// The grouped list top to bottom: each multiplexer header, then its rows as `name` or
+    /// `name (saved)`. The pass lists a row's text before the row's own node.
+    fn session_list(&self) -> Vec<String> {
+        const HEADERS: [&str; 4] = ["ZELLIJ", "HERDR", "TMUX", "REX"];
+        let mut list: Vec<String> = Vec::new();
+        let mut saved = false;
+        for (_, node) in &self.root.semantics().nodes {
             if node.role() == Role::Button {
-                if let (Some(name), Some(tag)) = (node.label(), tag.take()) {
-                    rows.push((name.to_string(), tag));
+                let tag = if std::mem::take(&mut saved) {
+                    " (saved)"
+                } else {
+                    ""
+                };
+                match node.label() {
+                    Some("New session" | "Settings") => {}
+                    Some(name) if !list.is_empty() => list.push(format!("{name}{tag}")),
+                    _ => {}
                 }
-            } else if let Some(value) = node.value()
-                && tags.contains(&value)
-            {
-                tag = Some(value.to_string());
+            } else if let Some(text) = node.value().or_else(|| node.label()) {
+                if HEADERS.contains(&text) {
+                    list.push(text.to_string());
+                }
+                saved |= text == "saved";
             }
         }
-        rows
+        list
+    }
+
+    /// The names among `names` whose row reads as selected.
+    fn selected<'a>(&self, names: &[&'a str]) -> Vec<&'a str> {
+        names
+            .iter()
+            .copied()
+            .filter(|name| {
+                node_by_label(&self.root, name).and_then(|n| n.is_selected()) == Some(true)
+            })
+            .collect()
     }
 }
 
@@ -299,32 +317,27 @@ fn mounted(scene: Scene) -> Mounted {
 }
 
 #[test]
-fn rows_follow_the_home_order_with_their_tags_and_the_attached_one_is_selected() {
+fn rows_sit_under_their_multiplexer_and_the_attached_one_is_selected() {
     let _g = serial();
     let _ambient = setup();
     let h = mounted(Scene::default());
 
-    let rows = h.session_rows();
-    let rows: Vec<(&str, &str)> = rows
-        .iter()
-        .map(|(name, tag)| (name.as_str(), tag.as_str()))
-        .collect();
     assert_eq!(
-        rows,
+        h.session_list(),
         [
-            ("dev", "zellij"),
-            ("agents", "herdr"),
-            ("work", "tmux"),
-            ("peach", "saved"),
+            "ZELLIJ",
+            "dev",
+            "peach (saved)",
+            "HERDR",
+            "agents",
+            "TMUX",
+            "work",
         ]
     );
-    let selected: Vec<&str> = ["dev", "agents", "work", "peach"]
-        .into_iter()
-        .filter(|name| node_by_label(&h.root, name).and_then(|n| n.is_selected()) == Some(true))
-        .collect();
-    assert_eq!(selected, ["dev"]);
+    assert_eq!(h.selected(&["dev", "agents", "work", "peach"]), ["dev"]);
     assert!(h.shows("2 agents working") && h.shows("Bell"));
-    assert!(h.shows("SESSIONS"));
+    assert!(!h.shows("SESSIONS"), "the groups head the list");
+    assert!(!h.shows("zellij") && !h.shows("herdr") && !h.shows("tmux"));
     assert!(!h.shows("NEEDS YOU"), "nothing waits");
     assert!(h.top(SERVER) < h.top("dev"));
     assert!(h.top("New session") < h.top("Settings"));
@@ -332,6 +345,76 @@ fn rows_follow_the_home_order_with_their_tags_and_the_attached_one_is_selected()
         h.top("Settings") > WINDOW_SIZE.height - 70.0,
         "the foot sits at the bottom"
     );
+}
+
+fn listed(sessions: Vec<Session>) -> Mounted {
+    Mounted::new(move || {
+        SidebarModel::build(SidebarInputs {
+            label: "precision",
+            connected: true,
+            banner: None,
+            offline: None,
+            reconnecting: false,
+            trust: Some(TrustMode::System),
+            read_only: false,
+            health: None,
+            update: None,
+            backends: &[SessionBackend::Zellij, SessionBackend::Herdr],
+            sessions: &sessions,
+            loaded: true,
+            recency: &HashMap::new(),
+            attached: Some("id-logs"),
+            needs_you: Vec::new(),
+            elsewhere: Vec::new(),
+        })
+    })
+}
+
+#[test]
+fn groups_keep_the_fixed_order_and_an_unused_multiplexer_has_no_header() {
+    let _g = serial();
+    let _ambient = setup();
+    let running = |name, backend| session(name, backend, SessionStatus::Running);
+    let saved = |name, backend| session(name, backend, SessionStatus::Resurrectible);
+    let mixed = vec![
+        running("shell", SessionBackend::Rex),
+        running("logs", SessionBackend::Tmux),
+        running("agents", SessionBackend::Herdr),
+        saved("peach", SessionBackend::Zellij),
+        running("dev", SessionBackend::Zellij),
+    ];
+
+    let h = listed(mixed.clone());
+    assert_eq!(
+        h.session_list(),
+        [
+            "ZELLIJ",
+            "dev",
+            "peach (saved)",
+            "HERDR",
+            "agents",
+            "TMUX",
+            "logs",
+            "REX",
+            "shell",
+        ]
+    );
+    assert_eq!(
+        h.selected(&["dev", "peach", "agents", "logs", "shell"]),
+        ["logs"]
+    );
+    assert!(!h.shows("SESSIONS"));
+
+    let without_tmux = mixed
+        .into_iter()
+        .filter(|session| session.backend != SessionBackend::Tmux)
+        .collect();
+    let h = listed(without_tmux);
+    assert!(h.shows("REX") && !h.shows("TMUX"), "{:?}", h.session_list());
+
+    let h = listed(Vec::new());
+    assert!(h.shows("SESSIONS") && h.shows("None yet."));
+    assert!(h.session_list().is_empty());
 }
 
 #[test]

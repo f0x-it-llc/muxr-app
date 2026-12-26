@@ -1,5 +1,6 @@
 //! What the tablet sidebar shows, built from plain data: the server row, at most one notice, the
-//! waiting agents and one entry per session in the phone home's order. Framework-free.
+//! waiting agents and the sessions grouped by multiplexer, each group in the phone home's order.
+//! Framework-free.
 
 use std::collections::HashMap;
 
@@ -8,7 +9,7 @@ use crate::features::attention::di::{WaitingAgent, WaitingElsewhere};
 use crate::features::monitor::di::{LoadTone, VitalsSummary, load_tone, whole_percent};
 use crate::features::servers::di::{ReconnectBanner, update_notice_text};
 use crate::features::sessions::domain::entities::{Session, SessionBackend};
-use crate::features::sessions::domain::home::{HomeStatus, build_home};
+use crate::features::sessions::domain::home::{HomeRow, HomeStatus, build_home_groups};
 use crate::features::sessions::domain::{can_create, served_backends};
 
 pub const SAVED_TAG: &str = "saved";
@@ -97,13 +98,20 @@ impl SidebarNotice {
 pub struct SessionEntry {
     pub id: String,
     pub name: String,
-    /// The multiplexer, or [`SAVED_TAG`].
-    pub tag: &'static str,
+    /// [`SAVED_TAG`] for a saved session; a live row's multiplexer is named by its group.
+    pub tag: Option<&'static str>,
     pub saved: bool,
     /// The working agents to count; zero while one waits.
     pub working: u32,
     pub bell: bool,
     pub selected: bool,
+}
+
+/// The sessions of one multiplexer; never empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionGroup {
+    pub backend: SessionBackend,
+    pub entries: Vec<SessionEntry>,
 }
 
 pub struct SidebarInputs<'a> {
@@ -136,7 +144,7 @@ pub struct SidebarModel {
     pub notice: Option<SidebarNotice>,
     pub needs_you: Vec<WaitingAgent>,
     pub elsewhere: Vec<WaitingElsewhere>,
-    pub sessions: Vec<SessionEntry>,
+    pub groups: Vec<SessionGroup>,
     pub loaded: bool,
     /// Whether a new session can be asked for.
     pub can_create: bool,
@@ -161,48 +169,59 @@ impl SidebarModel {
                 link,
             },
             notice: notice(&inputs),
-            sessions: entries(inputs.sessions, inputs.recency, inputs.attached),
+            groups: groups(inputs.sessions, inputs.recency, inputs.attached),
             needs_you: inputs.needs_you,
             elsewhere: inputs.elsewhere,
             loaded: inputs.loaded,
             can_create: creatable,
         }
     }
+
+    /// Every entry, top to bottom across the groups.
+    pub fn sessions(&self) -> impl Iterator<Item = &SessionEntry> {
+        self.groups.iter().flat_map(|group| &group.entries)
+    }
+
+    /// Whether there is no session to list.
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
 }
 
-fn entries(
+fn groups(
     sessions: &[Session],
     recency: &HashMap<String, u64>,
     attached: Option<&str>,
-) -> Vec<SessionEntry> {
-    let backends: HashMap<&str, SessionBackend> = sessions
-        .iter()
-        .map(|session| (session.id.as_str(), session.backend))
-        .collect();
-    build_home(sessions, recency)
+) -> Vec<SessionGroup> {
+    build_home_groups(sessions, recency)
         .into_iter()
-        .map(|row| {
-            let saved = row.status == HomeStatus::Saved;
-            let tag = match backends.get(row.id.as_str()) {
-                Some(backend) if !saved => backend.label(),
-                _ => SAVED_TAG,
-            };
-            let working = row
-                .agents
-                .as_ref()
-                .filter(|agents| !agents.has_blocked())
-                .map_or(0, |agents| agents.working);
-            SessionEntry {
-                selected: attached == Some(row.id.as_str()),
-                id: row.id,
-                name: row.name,
-                tag,
-                saved,
-                working,
-                bell: row.has_bell,
-            }
+        .map(|group| SessionGroup {
+            backend: group.backend,
+            entries: group
+                .rows
+                .into_iter()
+                .map(|row| entry(row, attached))
+                .collect(),
         })
         .collect()
+}
+
+fn entry(row: HomeRow, attached: Option<&str>) -> SessionEntry {
+    let saved = row.status == HomeStatus::Saved;
+    let working = row
+        .agents
+        .as_ref()
+        .filter(|agents| !agents.has_blocked())
+        .map_or(0, |agents| agents.working);
+    SessionEntry {
+        selected: attached == Some(row.id.as_str()),
+        id: row.id,
+        name: row.name,
+        tag: saved.then_some(SAVED_TAG),
+        saved,
+        working,
+        bell: row.has_bell,
+    }
 }
 
 /// The phone's priority: the link, security, access, health, then an update.
@@ -337,7 +356,7 @@ mod tests {
             model.server.accessibility_label(),
             "precision, connected. Switch server"
         );
-        assert!(model.sessions.is_empty() && model.notice.is_none());
+        assert!(model.is_empty() && model.notice.is_none());
         assert!(model.needs_you.is_empty() && model.elsewhere.is_empty());
         assert!(model.can_create, "the server's multiplexer takes a session");
     }
@@ -358,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn many_sessions_keep_the_home_order_with_their_tags_and_marks() {
+    fn many_sessions_group_by_multiplexer_keeping_their_tags_and_marks() {
         let working = |blocked| AgentSummary {
             total: 2 + blocked,
             working: 2,
@@ -381,10 +400,12 @@ mod tests {
             ..inputs(&sessions, &recency)
         });
         let shown: Vec<_> = model
-            .sessions
+            .groups
             .iter()
-            .map(|entry| {
+            .flat_map(|group| group.entries.iter().map(|entry| (group.backend, entry)))
+            .map(|(backend, entry)| {
                 (
+                    backend,
                     entry.name.as_str(),
                     entry.tag,
                     entry.working,
@@ -395,14 +416,15 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("here", "rex", 0, false),
-                ("stuck", "tmux", 0, false),
-                ("work", "herdr", 2, true),
-                ("old", SAVED_TAG, 0, false),
+                (SessionBackend::Zellij, "old", Some(SAVED_TAG), 0, false),
+                (SessionBackend::Herdr, "work", None, 2, true),
+                (SessionBackend::Tmux, "stuck", None, 0, false),
+                (SessionBackend::Rex, "here", None, 0, false),
             ]
         );
-        assert!(model.sessions[1].bell);
-        assert!(model.sessions[3].saved);
+        let entries: Vec<_> = model.sessions().collect();
+        assert!(entries[0].saved);
+        assert!(entries[2].bell);
     }
 
     #[test]
