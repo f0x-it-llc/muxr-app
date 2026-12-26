@@ -53,6 +53,8 @@ use super::widgets::{
     ThemesDetail,
 };
 
+/// The themes block's cards per line, where the detail has the room.
+const THEME_GRID_COLUMNS: usize = 3;
 const STORE_BUSY_TOAST: &str = "A store operation is already running";
 const WORKBENCH_PREVIEW_LABEL: &str = "Workbench layout (preview)";
 const WORKBENCH_PREVIEW_VALUE: &str = "develop builds, tablet windows";
@@ -269,7 +271,8 @@ impl AppSettingsScreen {
                         .collect(),
                     locked: state.theme_access != Access::Unlocked,
                     pro: read.entitlement.is_pro(),
-                    grid_columns: widgets::grid_columns(window_width, responsive.is_full()),
+                    grid_columns: widgets::grid_columns(window_width, responsive.is_full())
+                        .min(THEME_GRID_COLUMNS),
                 },
                 colors,
             )

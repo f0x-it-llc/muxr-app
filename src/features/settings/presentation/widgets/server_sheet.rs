@@ -4,10 +4,10 @@
 use std::rc::Rc;
 
 use frust::authoring::text::TextOverflow;
-use frust::icons::{CHEVRON_RIGHT, CLOSE, LOCK};
+use frust::icons::CHEVRON_RIGHT;
 use frust::{
     AnyView, Axis, ButtonStyle, CrossAxisAlignment, EdgeInsets, Either, FlexView, GestureDetector,
-    IconSource, Padding, SizedBox, View, any, button, divider, flexible, icon, inflexible, text,
+    Padding, SizedBox, View, any, button, divider, flexible, icon, inflexible, text,
 };
 
 use crate::AppState;
@@ -17,12 +17,9 @@ use crate::ui::spacing;
 
 use super::groups::tls_posture;
 use super::rows::{ROW_GAP, ROW_LINE_GAP, ROW_PAD_Y, centered_row, stretch_column};
-use super::saved_servers::status_dot;
 
 const HEADER_GAP: f64 = spacing::SM;
 const SECTION_GAP: f64 = spacing::XL;
-const MARK_SLOT: f64 = 28.0;
-const MARK_ICON: f64 = spacing::LG;
 const CHEVRON: f64 = 13.0;
 
 pub const SWITCH_LABEL: &str = "Switch to this server";
@@ -64,17 +61,10 @@ pub(in super::super) fn server_sheet(
             text(SHEET_FOOTNOTE).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
         );
     };
-    let header = centered_row(vec![
-        inflexible(status_dot::<AppState>(false, colors)),
-        flexible(
-            1,
-            text(server.label.clone())
-                .style(inked(&theme.type_scale.title_small_emphasized, colors.fg))
-                .max_lines(1)
-                .overflow(TextOverflow::Ellipsis),
-        ),
-    ])
-    .gap(ROW_GAP);
+    let header = text(server.label.clone())
+        .style(inked(&theme.type_scale.title_small_emphasized, colors.fg))
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis);
 
     let on_switch = Rc::clone(&actions.on_switch);
     let switch = button(SWITCH_LABEL, move |state: &mut AppState| on_switch(state))
@@ -86,7 +76,6 @@ pub(in super::super) fn server_sheet(
             .style(ButtonStyle::Danger)
             .small();
         Some(action_row(
-            LOCK,
             SAVED_CREDENTIAL_LABEL,
             SAVED_CREDENTIAL_VALUE,
             false,
@@ -100,7 +89,6 @@ pub(in super::super) fn server_sheet(
     let chevron = icon(CHEVRON_RIGHT).size(CHEVRON).color(colors.fg_faintest);
     let on_forget = Rc::clone(&actions.on_forget);
     let forget = GestureDetector(action_row(
-        CLOSE,
         FORGET_SERVER_LABEL,
         FORGET_SERVER_VALUE,
         true,
@@ -135,7 +123,6 @@ pub(in super::super) fn server_sheet(
 }
 
 fn action_row(
-    mark: IconSource,
     label: &'static str,
     value: &'static str,
     danger: bool,
@@ -143,11 +130,6 @@ fn action_row(
     colors: &Palette,
 ) -> impl View<AppState> + use<> {
     let theme = active_theme();
-    let tone = if danger {
-        colors.error
-    } else {
-        colors.fg_muted
-    };
     let label_ink = if danger { colors.error } else { colors.fg };
     let body = stretch_column((
         text(label).style(inked(&theme.type_scale.label_large, label_ink)),
@@ -157,15 +139,7 @@ fn action_row(
     stretch_column((
         Padding(
             EdgeInsets::symmetric(0.0, ROW_PAD_Y),
-            centered_row(vec![
-                inflexible(
-                    SizedBox::<AppState>(Some(MARK_SLOT), None)
-                        .child(icon(mark).size(MARK_ICON).color(tone)),
-                ),
-                flexible(1, body),
-                inflexible(trailing),
-            ])
-            .gap(ROW_GAP),
+            centered_row(vec![flexible(1, body), inflexible(trailing)]).gap(ROW_GAP),
         ),
         divider(colors.rule),
     ))

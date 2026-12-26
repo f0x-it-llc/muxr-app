@@ -70,6 +70,7 @@ impl Component for TokensScreen {
         let stage = OnWorkbenchStage::of(use_context())
             || (responsive.is_tablet() && workbench_prefs().enabled);
         state.actions.docked.set(stage);
+        widgets::note_token_window(responsive.is_tablet());
         if stage {
             return Either::Left(state.stage(Section::Tokens, true, responsive, &colors));
         }
