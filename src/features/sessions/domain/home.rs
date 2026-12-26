@@ -7,7 +7,8 @@ use std::collections::HashMap;
 
 use crate::agents::AgentSummary;
 
-use super::entities::{Session, SessionStatus};
+use super::BACKEND_ORDER;
+use super::entities::{Session, SessionBackend, SessionStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HomeStatus {
@@ -19,13 +20,23 @@ pub enum HomeStatus {
 pub struct HomeRow {
     pub id: String,
     pub name: String,
+    pub backend: SessionBackend,
     /// Plain text; the view swaps "phone" for the device's own word.
     pub sub_line: String,
+    /// `sub_line` without the backend word, for a row under its group header; may be empty.
+    pub group_line: String,
     pub status: HomeStatus,
     pub attached_here: bool,
     /// `None` for a saved session.
     pub agents: Option<AgentSummary>,
     pub has_bell: bool,
+}
+
+/// The rows of one multiplexer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeGroup {
+    pub backend: SessionBackend,
+    pub rows: Vec<HomeRow>,
 }
 
 /// `recency` maps a session id to when this device last opened it, in milliseconds.
@@ -38,6 +49,23 @@ pub fn build_home(sessions: &[Session], recency: &HashMap<String, u64>) -> Vec<H
         SessionStatus::Resurrectible => (2, Reverse(None)),
     });
     ordered.into_iter().map(row).collect()
+}
+
+/// `build_home`'s rows split by backend, in the fixed backend order; a backend without rows
+/// yields no group.
+pub fn build_home_groups(sessions: &[Session], recency: &HashMap<String, u64>) -> Vec<HomeGroup> {
+    let rows = build_home(sessions, recency);
+    BACKEND_ORDER
+        .into_iter()
+        .filter_map(|backend| {
+            let rows: Vec<HomeRow> = rows
+                .iter()
+                .filter(|row| row.backend == backend)
+                .cloned()
+                .collect();
+            (!rows.is_empty()).then_some(HomeGroup { backend, rows })
+        })
+        .collect()
 }
 
 /// `(running, saved)`.
@@ -57,7 +85,9 @@ fn row(session: &Session) -> HomeRow {
     HomeRow {
         id: session.id.clone(),
         name: session.name.clone(),
+        backend: session.backend,
         sub_line: sub_line(session),
+        group_line: group_line(session),
         status,
         attached_here: session.is_current,
         agents: session.agents.clone().filter(|_| session.status.is_live()),
@@ -67,19 +97,27 @@ fn row(session: &Session) -> HomeRow {
 
 fn sub_line(session: &Session) -> String {
     let backend = session.backend.label();
-    if !session.status.is_live() {
-        return format!("{backend} \u{b7} saved");
+    let rest = group_line(session);
+    if rest.is_empty() {
+        return backend.to_string();
     }
-    let mut line = backend.to_string();
+    format!("{backend} \u{b7} {rest}")
+}
+
+fn group_line(session: &Session) -> String {
+    if !session.status.is_live() {
+        return "saved".to_string();
+    }
+    let mut parts = Vec::new();
     match session.layout.tabs {
         0 => {}
-        1 => line.push_str(" \u{b7} 1 tab"),
-        n => line.push_str(&format!(" \u{b7} {n} tabs")),
+        1 => parts.push("1 tab".to_string()),
+        n => parts.push(format!("{n} tabs")),
     }
     if session.is_current {
-        line.push_str(" \u{b7} open on this phone");
+        parts.push("open on this phone".to_string());
     }
-    line
+    parts.join(" \u{b7} ")
 }
 
 #[cfg(test)]
@@ -238,6 +276,82 @@ mod tests {
         let rows = build_home(&[old], &HashMap::new());
         assert_eq!(rows[0].status, HomeStatus::Saved);
         assert_eq!(rows[0].agents, None);
+    }
+
+    fn on(backend: SessionBackend, session: Session) -> Session {
+        Session { backend, ..session }
+    }
+
+    fn groups(groups: &[HomeGroup]) -> Vec<(SessionBackend, Vec<&str>)> {
+        groups.iter().map(|g| (g.backend, ids(&g.rows))).collect()
+    }
+
+    #[test]
+    fn groups_follow_the_fixed_order_whatever_the_input_order() {
+        let sessions = [
+            on(SessionBackend::Rex, attached("r")),
+            on(SessionBackend::Tmux, running("t")),
+            on(SessionBackend::Herdr, running("h")),
+            on(SessionBackend::Zellij, saved("z")),
+        ];
+        assert_eq!(
+            groups(&build_home_groups(&sessions, &HashMap::new())),
+            [
+                (SessionBackend::Zellij, vec!["z"]),
+                (SessionBackend::Herdr, vec!["h"]),
+                (SessionBackend::Tmux, vec!["t"]),
+                (SessionBackend::Rex, vec!["r"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_backend_without_sessions_has_no_group() {
+        assert!(build_home_groups(&[], &HashMap::new()).is_empty());
+        let sessions = [on(SessionBackend::Tmux, running("t"))];
+        assert_eq!(
+            groups(&build_home_groups(&sessions, &HashMap::new())),
+            [(SessionBackend::Tmux, vec!["t"])]
+        );
+    }
+
+    #[test]
+    fn a_group_leads_with_the_attached_row_then_recency_then_saved() {
+        let sessions = [
+            saved("s"),
+            running("old"),
+            on(SessionBackend::Tmux, running("t")),
+            running("new"),
+            attached("here"),
+        ];
+        let recency = recency(&[("old", 10), ("new", 20), ("t", 30)]);
+        assert_eq!(
+            groups(&build_home_groups(&sessions, &recency)),
+            [
+                (SessionBackend::Zellij, vec!["here", "new", "old", "s"]),
+                (SessionBackend::Tmux, vec!["t"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_group_line_omits_the_backend_word() {
+        let group_line =
+            |session: Session| build_home(&[session], &HashMap::new()).remove(0).group_line;
+        let mut one = running("a");
+        one.layout.tabs = 1;
+        assert_eq!(group_line(one), "1 tab");
+        assert_eq!(group_line(running("b")), "2 tabs");
+        assert_eq!(
+            group_line(attached("c")),
+            "2 tabs \u{b7} open on this phone"
+        );
+        let mut bare = running("d");
+        bare.layout.tabs = 0;
+        assert_eq!(group_line(bare.clone()), "");
+        bare.is_current = true;
+        assert_eq!(group_line(bare), "open on this phone");
+        assert_eq!(group_line(saved("e")), "saved");
     }
 
     #[test]
