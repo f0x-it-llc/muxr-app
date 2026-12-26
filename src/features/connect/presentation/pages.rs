@@ -30,9 +30,7 @@ use super::widgets::trust::{certificate_row, open_certificate_sheet, remember_ro
 use super::widgets::unlock::{
     UnlockActions, UnlockGate, UnlockStatus, unlock_layout, unlock_pieces, unlock_screen,
 };
-use super::widgets::workbench::{
-    Wiring, workbench_connect_on, workbench_layout, workbench_pieces, workbench_screen,
-};
+use super::widgets::workbench::{Wiring, workbench_layout, workbench_pieces, workbench_screen};
 use super::widgets::{Live, connect_pieces, connect_pieces_with};
 use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller};
@@ -95,7 +93,7 @@ pub fn splash_assembly<S: 'static>(
             Box::new(move |pieces| unlock_layout(pieces, tablet, wide_clamp)),
         );
     }
-    if workbench_connect_on(rule.is_tablet()) {
+    if rule.is_tablet() {
         let full = rule.is_full();
         let assemble_theme = theme.clone();
         return (
@@ -338,7 +336,7 @@ impl Component for ConnectScreen {
         let dock = state.controller.dock_state();
         // The one tracked read of the list, so the splash can hand the builder its own snapshot.
         let saved = state.controller.saved.get();
-        let workbench = workbench_connect_on(rule.is_tablet());
+        let workbench = rule.is_tablet();
         // Asked every build, so the gate's answer tracks the controller under the connecting screen.
         let unlock = mode == ConnectMode::Home
             && state

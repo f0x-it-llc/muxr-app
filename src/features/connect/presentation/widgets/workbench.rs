@@ -29,7 +29,6 @@ use crate::AppState;
 use crate::features::connect::domain::entities::{SavedServer, epoch_millis};
 use crate::features::servers::di::{STRIP_WIDTH, connect_strip_faces, strip_tile};
 use crate::features::servers::domain::entities::FaceKind;
-use crate::features::settings::di::{SharedPreferencesRepository, workbench_prefs};
 use crate::routes::{APP_SETTINGS_ROUTE, Nav};
 use crate::ui::backdrop::page_backdrop;
 use crate::ui::dot_grid::dot_grid;
@@ -86,11 +85,6 @@ pub struct Wiring<'a> {
     pub live: Option<&'a Live>,
     pub nav: Option<&'a Nav>,
     pub overlays: Option<&'a NavigatorController<AppState>>,
-}
-
-/// The Connect arrangement follows the workbench preference on a Tablet window.
-pub fn workbench_connect_on(tablet: bool) -> bool {
-    tablet && use_context::<SharedPreferencesRepository>().is_some() && workbench_prefs().enabled
 }
 
 /// The amber run of the headline; it names no device, since none can be told apart.

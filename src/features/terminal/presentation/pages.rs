@@ -26,7 +26,7 @@ use crate::features::attention::di::{AttentionController, expect_attention_contr
 use crate::features::sessions::di::{
     SharedSessionsRepository, all_agents_opener, expect_sessions_repository,
 };
-use crate::features::settings::di::{expect_preferences_repository, workbench_prefs};
+use crate::features::settings::di::expect_preferences_repository;
 use crate::features::terminal::data::feeds::demo_feed::DemoFeed;
 use crate::features::terminal::di::{
     self, Holding, adopt_terminal, arrangement_swap_announced, expect_terminal_repository,
@@ -732,8 +732,7 @@ impl Component for TerminalScreen {
             let fullscreen_blocked =
                 controller.is_pane_attached() || state.actions.read_only_untracked();
             let map_pinch = OnWorkbenchStage::of(use_context())
-                || (Responsive::of(use_context::<WindowMetrics>()).is_tablet()
-                    && workbench_prefs().enabled);
+                || Responsive::of(use_context::<WindowMetrics>()).is_tablet();
             let on_pinch: Option<term::PinchSink> = if fullscreen_blocked && !map_pinch {
                 None
             } else {
@@ -818,11 +817,11 @@ impl Component for TerminalScreen {
 
         // The gutters go to the stage, which animates them to zero itself.
         let responsive = Responsive::of(use_context::<WindowMetrics>());
-        // The workbench frame mounts only for the preference on a tablet-class window, but its
+        // The workbench frame mounts only on a tablet-class window, but its
         // stage can be narrow enough to read as a phone.
         let on_stage = OnWorkbenchStage::of(use_context());
         let tablet = on_stage || responsive.is_tablet();
-        let workbench = on_stage || (tablet && workbench_prefs().enabled);
+        let workbench = tablet;
         let empty_stage = on_stage && controller.session_id().is_none();
         state.actions.tablet.set(tablet);
         close_dialogs_off_compact(&state.actions, tablet);

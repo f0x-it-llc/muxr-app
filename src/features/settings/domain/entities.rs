@@ -199,10 +199,9 @@ pub fn refresh_label(secs: u32) -> String {
     format!("every {secs}s")
 }
 
-/// The tablet workbench switch and the rail state it remembers per orientation.
+/// The tablet workbench's rail state per orientation and its pane mirrors switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkbenchPrefs {
-    pub enabled: bool,
     pub rail: RailMemory,
     /// Mirror the tab's other panes beside the attached one.
     pub show_all_panes: bool,
@@ -211,7 +210,6 @@ pub struct WorkbenchPrefs {
 impl Default for WorkbenchPrefs {
     fn default() -> Self {
         WorkbenchPrefs {
-            enabled: false,
             rail: RailMemory::default(),
             show_all_panes: true,
         }
@@ -223,9 +221,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_workbench_is_off_by_default_with_the_default_rails() {
+    fn the_workbench_defaults_to_the_default_rails_with_mirrors_on() {
         let defaults = Preferences::defaults().workbench;
-        assert!(!defaults.enabled);
         assert_eq!(defaults.rail, RailMemory::default());
         assert!(defaults.show_all_panes);
     }

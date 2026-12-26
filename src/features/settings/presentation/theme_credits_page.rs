@@ -15,7 +15,6 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::themes::{self, ThemeInfo};
 
 use super::widgets::{self, ROW_PAD_X};
-use super::workbench_prefs::workbench_prefs;
 
 const BACK_LABEL: &str = "\u{2039} Back";
 
@@ -145,9 +144,7 @@ impl Component for ThemeCreditsScreen {
             widgets::phone_scroller(body, responsive.wide_clamp),
             &colors,
         );
-        if OnWorkbenchStage::of(use_context())
-            || (responsive.is_tablet() && workbench_prefs().enabled)
-        {
+        if OnWorkbenchStage::of(use_context()) || responsive.is_tablet() {
             Either::Left(
                 column::<()>()
                     .cross_axis(CrossAxisAlignment::Stretch)
