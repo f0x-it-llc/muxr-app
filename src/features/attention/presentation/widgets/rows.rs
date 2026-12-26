@@ -67,6 +67,13 @@ impl Surface {
         }
     }
 
+    fn title_weight(self) -> FontWeight {
+        match self {
+            Surface::Sidebar => FontWeight::MEDIUM,
+            Surface::Phone => FontWeight::REGULAR,
+        }
+    }
+
     fn title_size(self) -> f32 {
         match self {
             Surface::Sidebar => TITLE_SIZE,
@@ -192,6 +199,7 @@ fn agent_row<S: 'static, O: Fn(&mut S, &WaitingAgent) + 'static>(
         .sub(item.ask())
         .height(surface.row_height())
         .title_size(surface.title_size())
+        .title_weight(surface.title_weight())
         .on_press(move |state: &mut S| on_open(state, &opened));
     if surface == Surface::Phone {
         row = row.meta_size(PHONE_AGE_SIZE);
@@ -222,6 +230,7 @@ fn server_row<S: 'static, W: Fn(&mut S, &str) + 'static>(
         .dim(true)
         .height(surface.row_height())
         .title_size(surface.title_size())
+        .title_weight(surface.title_weight())
         .on_press(move |state: &mut S| on_switch(state, &endpoint));
     semantics(row)
         .button()

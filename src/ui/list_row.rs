@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use frust::authoring::text::{TextOverflow, TextStyle};
+use frust::authoring::text::{FontWeight, TextOverflow, TextStyle};
 use frust::authoring::{
     Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color, ErasedArgCallback,
     ErasedCallback, EventCtx, EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, Point,
@@ -48,6 +48,7 @@ pub struct ListRowView<S: 'static> {
     divider: bool,
     height: Option<f64>,
     title_size: Option<f32>,
+    title_weight: Option<FontWeight>,
     sub_size: f32,
     sub_gap: f64,
     meta_size: f32,
@@ -72,6 +73,7 @@ pub fn list_row<S: 'static>(title: impl Into<String>) -> ListRowView<S> {
         divider: false,
         height: None,
         title_size: None,
+        title_weight: None,
         sub_size: SUB_SIZE,
         sub_gap: SUB_GAP,
         meta_size: META_SIZE,
@@ -137,6 +139,12 @@ impl<S: 'static> ListRowView<S> {
 
     pub fn title_size(mut self, size: f32) -> Self {
         self.title_size = Some(size);
+        self
+    }
+
+    /// The title's weight; the type scale's own when unset.
+    pub fn title_weight(mut self, weight: FontWeight) -> Self {
+        self.title_weight = Some(weight);
         self
     }
 
@@ -250,7 +258,13 @@ impl<S: 'static> ListRowView<S> {
                 },
                 sub_gap: self.sub_gap,
             },
-            title: inked(&scale.body_medium, ink).with_size(size),
+            title: {
+                let title = inked(&scale.body_medium, ink).with_size(size);
+                match self.title_weight {
+                    Some(weight) => title.with_weight(weight),
+                    None => title,
+                }
+            },
             sub: inked(&scale.label_small, colors.fg_dim).with_size(self.sub_size),
             meta: inked(&scale.label_small, colors.fg_dim).with_size(self.meta_size),
         }
