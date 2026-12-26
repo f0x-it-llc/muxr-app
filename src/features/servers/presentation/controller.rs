@@ -1,8 +1,7 @@
 //! [`ServersSwitcherController`]: the app-scoped server switcher view model, built once by [`crate::features::servers::di`].
-//! The strip keeps a stable per-process order; the component's peers are the faces that are not [`FaceKind::Live`], in order ([`peer_endpoints`]).
+//! The faces keep a stable per-process order.
 //! No `Nav`, overlay or other `Rc` handle is stored: callers lend them per call, which keeps the controller `Send + Sync`.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,9 +21,7 @@ use crate::features::pro::domain::entities::ServerLimitVerdict;
 use crate::features::pro::presentation::controller::ProController;
 use crate::features::pro::presentation::{UpgradeContext, show_upgrade_sheet};
 use crate::features::servers::di::LastSeenHandle;
-use crate::features::servers::domain::entities::{
-    FaceKind, PageSnapshot, SeenServer, ServerFace, faces_for,
-};
+use crate::features::servers::domain::entities::{PageSnapshot, SeenServer, ServerFace, faces_for};
 use crate::features::sessions::di::forget_server_recency;
 use crate::routes::{ADD_SERVER_LOCATION, Nav, add_server_location};
 use crate::ui::toasts::app_toasts;
@@ -55,17 +52,6 @@ pub fn set_retry_backoff_for_tests(ms: Option<u64>) {
     RETRY_BACKOFF_OVERRIDE_MS.store(ms.unwrap_or(0), Ordering::Relaxed);
 }
 
-type Landing = Rc<dyn Fn(&str)>;
-
-thread_local! {
-    /// Installed by `di::provide_controller`; unset without the shell, where a close simply closes.
-    static LANDING: RefCell<Option<Landing>> = const { RefCell::new(None) };
-}
-
-pub fn install_landing(go: Landing) {
-    LANDING.with(|cell| *cell.borrow_mut() = Some(go));
-}
-
 pub type Retry = Rc<dyn Fn()>;
 
 #[derive(Clone)]
@@ -73,7 +59,7 @@ pub struct SwitchGate {
     pub paywall: Rc<dyn Fn(Retry)>,
     pub add_server: Rc<dyn Fn(String)>,
     /// Set by a gate the phone home raises: whether its route is still the one on screen.
-    /// `None` belongs to the tablet's stage or the workbench strip.
+    /// `None` belongs to the workbench frame.
     pub home_here: Option<Rc<dyn Fn() -> bool>>,
 }
 
@@ -101,14 +87,6 @@ impl SwitchGate {
             home_here: None,
         }
     }
-}
-
-pub fn peer_endpoints(faces: &[ServerFace]) -> Vec<String> {
-    faces
-        .iter()
-        .filter(|face| face.kind != FaceKind::Live)
-        .map(|face| face.endpoint.clone())
-        .collect()
 }
 
 /// `generation` is unique per commit, so the page applies each seed once.
@@ -204,11 +182,10 @@ pub struct ServersSwitcherController {
     last_seen: LastSeenHandle,
     pub open: RwSignal<bool>,
     pub faces: RwSignal<Vec<ServerFace>>,
-    pub expanding: RwSignal<Option<usize>>,
     pub busy: RwSignal<Option<String>>,
     pub failures: RwSignal<BTreeMap<String, String>>,
-    /// Bumped by every close and lock: a switch captures it and abandons silently when it moved, so a dismissed stage never dials.
-    stage_epoch: AtomicU64,
+    /// Bumped by every lock, disconnect, add and cached commit: a switch captures it and abandons silently when it moved.
+    switch_epoch: AtomicU64,
     /// The dial generation the in-flight claim started under. The connection drops a superseded dial's `on_done`, so [`Self::release_if_stale`] releases such a claim.
     dial_claim: Mutex<Option<u64>>,
     /// Keyring `lock_epoch` last reconciled; a move means a lock happened somewhere.
@@ -228,7 +205,7 @@ pub struct ServersSwitcherController {
     /// Counts the switches that failed with no saved page to show for them.
     pub held_failures: RwSignal<u64>,
     trouble: AtomicBool,
-    /// The workbench strip is mounted: a paywall raised from it is retried although no stage is open.
+    /// The workbench frame is mounted: a paywall raised from it may be retried.
     strip_mounted: AtomicBool,
     /// The window is a phone's: a paywall raised from its home may be retried.
     phone_shell: AtomicBool,
@@ -261,10 +238,9 @@ impl ServersSwitcherController {
             last_seen,
             open: RwSignal::new(false),
             faces: RwSignal::new(Vec::new()),
-            expanding: RwSignal::new(None),
             busy: RwSignal::new(None),
             failures: RwSignal::new(BTreeMap::new()),
-            stage_epoch: AtomicU64::new(0),
+            switch_epoch: AtomicU64::new(0),
             dial_claim: Mutex::new(None),
             seen_lock_epoch,
             strip_order: Mutex::new(Vec::new()),
@@ -338,7 +314,7 @@ impl ServersSwitcherController {
         }
     }
 
-    /// The faces as of now, for the workbench strip, which has no stage to open and refresh them.
+    /// The faces as of now, for a strip that does not refresh them itself.
     /// Tracked on the connection, the strip's own signals and the last refresh; writes none of them.
     pub fn strip_faces(&self) -> Vec<ServerFace> {
         self.connection.connected.get();
@@ -359,23 +335,19 @@ impl ServersSwitcherController {
         self.phone_shell.store(phone, Ordering::SeqCst);
     }
 
-    fn stage_live(&self) -> bool {
-        self.open.get_untracked() || self.strip_mounted.load(Ordering::SeqCst)
-    }
-
     /// Whether an unlock may still run the retry of the paywall `gate` raised at `epoch`: only
     /// while the surface that raised it is on screen.
     fn may_retry(&self, gate: &SwitchGate, epoch: u64) -> bool {
-        self.stage_epoch.load(Ordering::SeqCst) == epoch
+        self.switch_epoch.load(Ordering::SeqCst) == epoch
             && match &gate.home_here {
                 Some(here) => self.phone_shell.load(Ordering::SeqCst) && here(),
-                None => self.stage_live(),
+                None => self.strip_mounted.load(Ordering::SeqCst),
             }
     }
 
     /// Ends the live connection but keeps the keyring unlocked, then lands on Connect.
     pub fn disconnect_live(&self, nav: &Nav) {
-        self.stage_epoch.fetch_add(1, Ordering::SeqCst);
+        self.fence_switches();
         *self.bg() = None;
         self.cancel_pending();
         self.trouble.store(false, Ordering::SeqCst);
@@ -383,7 +355,6 @@ impl ServersSwitcherController {
         self.seed.set(None);
         self.connection.disconnect();
         self.release_claim();
-        self.close_stage();
         self.refresh_faces();
         nav.go(LOCKED_LOCATION);
     }
@@ -469,7 +440,6 @@ impl ServersSwitcherController {
     fn release_claim(&self) {
         *self.claim() = None;
         self.busy.set(None);
-        self.expanding.set(None);
     }
 
     /// Releases a claim whose dial cannot report because a teardown or newer dial moved the generation.
@@ -555,83 +525,29 @@ impl ServersSwitcherController {
             .map(|info| info.endpoint)
     }
 
-    pub fn open(&self) {
-        self.refresh_faces();
-        self.open.set(true);
-    }
-
-    /// With no connection live or dialing (a failed switch tore the old one down) lands on Connect rather than a disconnected Sessions.
-    pub fn close(&self) {
-        self.close_with(|location| {
-            if let Some(go) = LANDING.with(|cell| cell.borrow().clone()) {
-                go(location);
-            }
-        });
-    }
-
-    pub fn close_with(&self, go: impl FnOnce(&str)) {
-        let was_open = self.open.get_untracked();
-        self.close_stage();
-        if was_open
-            && !self.connection.connected.get_untracked()
-            && !self.connection.connecting.get_untracked()
-        {
-            go(LOCKED_LOCATION);
-        }
+    fn fence_switches(&self) {
+        self.switch_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
     pub(crate) fn close_stage(&self) {
-        self.stage_epoch.fetch_add(1, Ordering::SeqCst);
-        self.expanding.set(None);
+        self.fence_switches();
         self.open.set(false);
     }
 
-    /// Ignored while a switch is in flight.
-    pub fn select(self: &Arc<Self>, peer_index: usize, gate: &SwitchGate) {
-        self.release_if_stale();
-        if self.busy.get_untracked().is_some() {
-            return;
-        }
-        if let Some(endpoint) = self.endpoint_of_peer(peer_index) {
-            self.select_endpoint(endpoint, gate);
-        }
-    }
-
-    /// Marks the card `expanding` at once; the rest runs on the UI executor since an unlock prompt may be pending.
+    /// Ignored while a switch is in flight; the rest runs on the UI executor since an unlock prompt may be pending.
     pub fn select_endpoint(self: &Arc<Self>, endpoint: String, gate: &SwitchGate) {
         self.release_if_stale();
         if self.busy.get_untracked().is_some() {
             return;
         }
-        // The stage this tap belongs to: the task abandons if it moved.
-        let epoch = self.stage_epoch.load(Ordering::SeqCst);
-        self.expanding.set(self.peer_index_of(&endpoint));
+        // The epoch this tap belongs to: the task abandons if it moved.
+        let epoch = self.switch_epoch.load(Ordering::SeqCst);
         let controller = Arc::clone(self);
         let gate = gate.clone();
         spawn_local(async move { controller.run_select_endpoint(endpoint, gate, epoch).await });
     }
 
-    fn endpoint_of_peer(&self, peer_index: usize) -> Option<String> {
-        peer_endpoints(&self.faces.get_untracked())
-            .get(peer_index)
-            .cloned()
-    }
-
-    fn peer_index_of(&self, endpoint: &str) -> Option<usize> {
-        peer_endpoints(&self.faces.get_untracked())
-            .iter()
-            .position(|peer| peer == endpoint)
-    }
-
-    #[cfg(test)]
-    pub async fn run_select(self: &Arc<Self>, peer_index: usize, gate: SwitchGate) {
-        if let Some(endpoint) = self.endpoint_of_peer(peer_index) {
-            let epoch = self.stage_epoch.load(Ordering::SeqCst);
-            self.run_select_endpoint(endpoint, gate, epoch).await;
-        }
-    }
-
-    /// A stage dismissed since the tap's `epoch` abandons the switch.
+    /// A fence since the tap's `epoch` abandons the switch.
     pub async fn run_select_endpoint(
         self: &Arc<Self>,
         endpoint: String,
@@ -639,27 +555,24 @@ impl ServersSwitcherController {
         epoch: u64,
     ) {
         self.release_if_stale();
-        if self.busy.get_untracked().is_some() || self.stage_epoch.load(Ordering::SeqCst) != epoch {
+        if self.busy.get_untracked().is_some() || self.switch_epoch.load(Ordering::SeqCst) != epoch
+        {
             return;
         }
-        self.expanding.set(self.peer_index_of(&endpoint));
         let Some(row) = self.saved_row(&endpoint) else {
-            self.expanding.set(None);
             self.refresh_faces();
             return;
         };
         if !row.has_credential {
-            self.expanding.set(None);
             (gate.add_server)(endpoint);
             return;
         }
         let saved = self.saved_servers.list().unwrap_or_default();
         if let ServerLimitVerdict::Blocked { .. } = self.pro.verdict_for(&saved, &endpoint) {
-            self.expanding.set(None);
             let controller = Arc::clone(self);
             let retry_gate = gate.clone();
             let retry_endpoint = endpoint.clone();
-            // The retry belongs to the stage that raised the paywall.
+            // The retry belongs to the surface that raised the paywall.
             (gate.paywall)(Rc::new(move || {
                 if controller.may_retry(&retry_gate, epoch) {
                     controller.select_endpoint(retry_endpoint.clone(), &retry_gate);
@@ -668,7 +581,6 @@ impl ServersSwitcherController {
             return;
         }
         if self.connection.connecting.get_untracked() && !self.supersede_bg() {
-            self.expanding.set(None);
             return;
         }
         self.busy.set(Some(endpoint.clone()));
@@ -677,7 +589,7 @@ impl ServersSwitcherController {
             if !unlocked {
                 return;
             }
-            if self.stage_epoch.load(Ordering::SeqCst) != epoch {
+            if self.switch_epoch.load(Ordering::SeqCst) != epoch {
                 self.abandon();
                 return;
             }
@@ -702,12 +614,12 @@ impl ServersSwitcherController {
         }
         self.drop_reports();
         if let Some(page) = self.cached_page(&endpoint)
-            && self.stage_epoch.load(Ordering::SeqCst) == epoch
+            && self.switch_epoch.load(Ordering::SeqCst) == epoch
         {
             self.commit_cached(&endpoint, page);
             return;
         }
-        self.dial(&endpoint, epoch);
+        self.dial(&endpoint);
     }
 
     /// Tears the connection down so the next switch can dial; `false` when the dial in flight is not a background one.
@@ -724,18 +636,16 @@ impl ServersSwitcherController {
         self.last_seen.snapshot().get(endpoint)?.page.clone()
     }
 
-    /// Seeds the page, closes the stage at once and dials in the background; `busy` is released here.
+    /// Seeds the page and dials in the background; `busy` is released here.
     fn commit_cached(self: &Arc<Self>, endpoint: &str, page: Arc<PageSnapshot>) {
-        let epoch = self.stage_epoch.load(Ordering::SeqCst);
         let Some((token, row)) = self.credential_for(endpoint) else {
-            self.fail(endpoint, epoch, NO_CREDENTIAL_MESSAGE.to_string());
+            self.fail(endpoint, NO_CREDENTIAL_MESSAGE.to_string());
             return;
         };
         let id = self.arm_bg(endpoint, row.host.clone(), page, false);
         self.release_claim();
-        // Faces first, so the target is the live card when the stage closes.
         self.refresh_faces();
-        self.close_stage();
+        self.fence_switches();
         self.dial_bg(endpoint, &row, token, id);
     }
 
@@ -967,7 +877,7 @@ impl ServersSwitcherController {
         });
     }
 
-    /// A dial in flight starts nothing; a connection up cancels; an open stage or a connect underway defers one backoff step; a keyring without the token drops it.
+    /// A dial in flight starts nothing; a connection up cancels; a connect underway defers one backoff step; a keyring without the token drops it.
     pub fn retry_pending(self: &Arc<Self>) -> bool {
         self.release_bg_if_stale();
         let Some(pending) = self.pending().clone() else {
@@ -986,7 +896,7 @@ impl ServersSwitcherController {
             }
             return false;
         }
-        if self.connection.connecting.get_untracked() || self.open.get_untracked() {
+        if self.connection.connecting.get_untracked() {
             self.schedule_retry(pending.attempt);
             return false;
         }
@@ -1089,19 +999,19 @@ impl ServersSwitcherController {
             .find(|row| row.endpoint() == endpoint)
     }
 
-    fn dial(self: &Arc<Self>, endpoint: &str, epoch: u64) {
+    fn dial(self: &Arc<Self>, endpoint: &str) {
         let Some((token, row)) = self.credential_for(endpoint) else {
-            self.fail(endpoint, epoch, NO_CREDENTIAL_MESSAGE.to_string());
+            self.fail(endpoint, NO_CREDENTIAL_MESSAGE.to_string());
             return;
         };
         let controller = Arc::clone(self);
         let dialed = endpoint.to_string();
         self.keyring_unlock
             .switch_to_saved(&row, token, move |outcome| match outcome {
-                Ok(()) => controller.settle(&dialed, epoch),
+                Ok(()) => controller.settle(&dialed),
                 Err(failure) => {
                     use clean_signals::Failure;
-                    controller.fail(&dialed, epoch, failure.user_message());
+                    controller.fail(&dialed, failure.user_message());
                 }
             });
         // A dial that settled in place already released the claim; one still pending is tied to the generation it started under.
@@ -1141,26 +1051,16 @@ impl ServersSwitcherController {
         self.refresh_faces();
     }
 
-    /// Stage down and card grown together (both writes synchronous, so no frame sits between). A dial from a stage since dismissed only releases its claim.
-    fn settle(&self, endpoint: &str, epoch: u64) {
+    fn settle(&self, endpoint: &str) {
         let mut failures = self.failures.get_untracked();
         failures.remove(endpoint);
         self.failures.set(failures);
-        let current = self.stage_epoch.load(Ordering::SeqCst) == epoch;
         *self.claim() = None;
         self.busy.set(None);
-        if current {
-            // Faces first, so `live_index` names the new live server as the stage closes.
-            self.refresh_faces();
-            self.expanding.set(None);
-            self.open.set(false);
-        } else {
-            self.refresh_faces();
-        }
+        self.refresh_faces();
     }
 
-    /// A dial from a stage since dismissed leaves the current stage's ramp alone.
-    fn fail(&self, endpoint: &str, epoch: u64, message: String) {
+    fn fail(&self, endpoint: &str, message: String) {
         let mut failures = self.failures.get_untracked();
         failures.insert(endpoint.to_string(), message);
         self.failures.set(failures);
@@ -1168,9 +1068,6 @@ impl ServersSwitcherController {
             .set(self.held_failures.get_untracked() + 1);
         *self.claim() = None;
         self.busy.set(None);
-        if self.stage_epoch.load(Ordering::SeqCst) == epoch {
-            self.expanding.set(None);
-        }
         self.refresh_faces();
     }
 
@@ -1179,7 +1076,7 @@ impl ServersSwitcherController {
     }
 
     pub fn lock_with(&self, go: impl FnOnce(&str)) {
-        self.stage_epoch.fetch_add(1, Ordering::SeqCst);
+        self.fence_switches();
         self.failures.set(BTreeMap::new());
         self.last_seen.clear();
         *self.bg() = None;
@@ -1190,11 +1087,10 @@ impl ServersSwitcherController {
         self.connection
             .lock_and_disconnect(self.keyring_unlock.keyring());
         self.release_claim();
-        self.close_stage();
         go(LOCKED_LOCATION);
     }
 
-    /// A blocked add raises the paywall in place and leaves the stage open; otherwise closes the stage and pushes.
+    /// A blocked add raises the paywall in place; otherwise pushes the add page.
     pub fn add(self: &Arc<Self>, gate: &SwitchGate, nav: &Nav) {
         let nav = nav.clone();
         self.add_with(gate, Rc::new(move |location| nav.push(location)));
@@ -1203,9 +1099,9 @@ impl ServersSwitcherController {
     pub fn add_with(self: &Arc<Self>, gate: &SwitchGate, push: Rc<dyn Fn(&str)>) {
         let saved = self.saved_servers.list().unwrap_or_default();
         if let ServerLimitVerdict::Blocked { .. } = self.pro.new_server_verdict(&saved) {
-            let epoch = self.stage_epoch.load(Ordering::SeqCst);
+            let epoch = self.switch_epoch.load(Ordering::SeqCst);
             let controller = Arc::clone(self);
-            // The retry belongs to the stage that raised the paywall.
+            // The retry belongs to the surface that raised the paywall.
             let retry_gate = gate.clone();
             (gate.paywall)(Rc::new(move || {
                 if controller.may_retry(&retry_gate, epoch) {
@@ -1218,8 +1114,7 @@ impl ServersSwitcherController {
     }
 
     fn open_add_page(&self, push: &dyn Fn(&str)) {
-        // The stage must not outlive the push (its open flag, poll pause and strip would persist under the add page and reappear on pop).
-        self.close_stage();
+        self.fence_switches();
         push(ADD_SERVER_LOCATION);
     }
 }
@@ -1239,7 +1134,7 @@ mod tests {
     };
     use crate::features::connect::domain::entities::SavedServer;
     use crate::features::pro::data::repositories::MockEntitlementRepository;
-    use crate::features::servers::domain::entities::SessionGlimpse;
+    use crate::features::servers::domain::entities::{FaceKind, SessionGlimpse};
 
     struct FlakyBackend {
         fail: Mutex<bool>,
@@ -1425,6 +1320,25 @@ mod tests {
         }
     }
 
+    /// The endpoints of the faces that are not live, in face order.
+    fn peers(rig: &Rig) -> Vec<String> {
+        let faces = rig.controller.faces.get_untracked();
+        let others = faces.iter().filter(|face| face.kind != FaceKind::Live);
+        others.map(|face| face.endpoint.clone()).collect()
+    }
+
+    /// The task a tap on `b` spawns, run here under the epoch of the tap.
+    async fn tap_b(rig: &Rig, gate: SwitchGate) {
+        let epoch = rig.controller.switch_epoch.load(Ordering::SeqCst);
+        rig.controller
+            .run_select_endpoint("b:7777".to_string(), gate, epoch)
+            .await;
+    }
+
+    fn add_elsewhere(rig: &Rig) {
+        rig.controller.add_with(&probe().gate, Rc::new(|_| {}));
+    }
+
     #[test]
     fn a_refresh_drops_the_snapshot_of_a_forgotten_row() {
         let rig = rig(vec![server("a", 20, true), server("b", 10, true)], true);
@@ -1443,25 +1357,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn select_on_pro_switches_and_settles_open_and_expanding() {
+    async fn select_on_pro_switches_and_releases_the_claim() {
         let rig = rig(vec![server("a", 20, true), server("b", 10, true)], true);
         connect_to(&rig, "a");
         unlocked(&rig, &[("a:7777", "ta"), ("b:7777", "tb")]);
-        rig.controller.open();
-        assert!(rig.controller.open.get_untracked());
+        rig.controller.refresh_faces();
         let epoch = rig.connection.connection_epoch.get_untracked();
-        assert_eq!(
-            peer_endpoints(&rig.controller.faces.get_untracked()),
-            ["b:7777"]
-        );
+        assert_eq!(peers(&rig), ["b:7777"]);
 
-        rig.controller.run_select(0, probe().gate).await;
+        tap_b(&rig, probe().gate).await;
 
         let info = rig.connection.server_info.get_untracked().expect("live");
         assert_eq!(info.endpoint, "b:7777");
         assert!(rig.connection.connection_epoch.get_untracked() > epoch);
-        assert!(!rig.controller.open.get_untracked());
-        assert_eq!(rig.controller.expanding.get_untracked(), None);
         assert_eq!(rig.controller.busy.get_untracked(), None);
     }
 
@@ -1470,15 +1378,14 @@ mod tests {
         let rig = rig(vec![server("a", 20, true), server("b", 10, true)], false);
         connect_to(&rig, "a");
         unlocked(&rig, &[("a:7777", "ta"), ("b:7777", "tb")]);
-        rig.controller.open();
+        rig.controller.refresh_faces();
         let epoch = rig.connection.connection_epoch.get_untracked();
         let probe = probe();
 
-        rig.controller.run_select(0, probe.gate.clone()).await;
+        tap_b(&rig, probe.gate.clone()).await;
 
         assert_eq!(probe.paywalls.get(), 1);
-        assert_eq!(rig.controller.expanding.get_untracked(), None);
-        assert!(rig.controller.open.get_untracked(), "the stage stays up");
+        assert_eq!(rig.controller.busy.get_untracked(), None);
         assert_eq!(rig.connection.connection_epoch.get_untracked(), epoch);
         let info = rig.connection.server_info.get_untracked().expect("live");
         assert_eq!(info.endpoint, "a:7777");
@@ -1490,19 +1397,18 @@ mod tests {
         connect_to(&rig, "a");
         rig.credentials
             .seed_vault(&[("a:7777", "ta"), ("b:7777", "tb")]);
-        rig.controller.open();
+        rig.controller.refresh_faces();
         assert_eq!(
             rig.controller.faces.get_untracked()[1].kind,
             FaceKind::Locked
         );
 
-        rig.controller.run_select(0, probe().gate).await;
+        tap_b(&rig, probe().gate).await;
 
         assert_eq!(rig.credentials.prompts().len(), 1);
         let info = rig.connection.server_info.get_untracked().expect("live");
         assert_eq!(info.endpoint, "b:7777");
         assert!(rig.keyring.is_unlocked());
-        assert!(!rig.controller.open.get_untracked());
     }
 
     #[tokio::test]
@@ -1517,36 +1423,26 @@ mod tests {
         );
         connect_to(&rig, "a");
         unlocked(&rig, &[("a:7777", "ta"), ("b:7777", "tb")]);
-        rig.controller.open();
+        rig.controller.refresh_faces();
         *backend.fail.lock().unwrap() = true;
 
-        rig.controller.run_select(0, probe().gate).await;
+        tap_b(&rig, probe().gate).await;
 
-        assert_eq!(rig.controller.expanding.get_untracked(), None);
         assert_eq!(rig.controller.busy.get_untracked(), None);
-        assert!(
-            rig.controller.open.get_untracked(),
-            "the stage stays open on failure"
-        );
         assert!(matches!(
             rig.controller.faces.get_untracked().last().map(|f| &f.kind),
             Some(FaceKind::Failed { .. })
         ));
 
-        // `switch_to` tears the old connection down before it dials, so after the failure no face is live and the strip's peers are every row.
+        // `switch_to` tears the old connection down before it dials, so after the failure no face is live and every row is a peer.
         assert!(!rig.connection.connected.get_untracked());
-        let peers = peer_endpoints(&rig.controller.faces.get_untracked());
-        let again = peers
-            .iter()
-            .position(|e| e == "b:7777")
-            .expect("b is a peer");
+        assert_eq!(peers(&rig), ["a:7777", "b:7777"]);
 
         *backend.fail.lock().unwrap() = false;
-        rig.controller.run_select(again, probe().gate).await;
+        tap_b(&rig, probe().gate).await;
 
         let info = rig.connection.server_info.get_untracked().expect("live");
         assert_eq!(info.endpoint, "b:7777");
-        assert!(!rig.controller.open.get_untracked());
         assert!(rig.controller.failures.get_untracked().is_empty());
     }
 
@@ -1555,29 +1451,22 @@ mod tests {
         let rig = rig(vec![server("a", 20, true), server("b", 10, false)], true);
         connect_to(&rig, "a");
         unlocked(&rig, &[("a:7777", "ta")]);
-        rig.controller.open();
+        rig.controller.refresh_faces();
         let probe = probe();
 
-        rig.controller.run_select(0, probe.gate.clone()).await;
+        tap_b(&rig, probe.gate.clone()).await;
 
         assert_eq!(*probe.added.borrow(), ["b:7777"]);
         assert_eq!(rig.credentials.prompts().len(), 0);
         let info = rig.connection.server_info.get_untracked().expect("live");
         assert_eq!(info.endpoint, "a:7777");
-        assert_eq!(rig.controller.expanding.get_untracked(), None);
     }
 
     #[test]
-    fn close_clears_expanding_and_lock_drops_the_connection() {
+    fn lock_drops_the_connection_and_a_pro_add_pushes_the_add_page() {
         let rig = rig(vec![server("a", 20, true)], true);
         connect_to(&rig, "a");
         unlocked(&rig, &[("a:7777", "ta")]);
-        rig.controller.open();
-        rig.controller.expanding.set(Some(0));
-        rig.controller.close();
-        assert_eq!(rig.controller.expanding.get_untracked(), None);
-        assert!(!rig.controller.open.get_untracked());
-
         let went = RefCell::new(None);
         rig.controller
             .lock_with(|to| *went.borrow_mut() = Some(to.to_string()));
@@ -1611,7 +1500,7 @@ mod tests {
             }],
             7,
         );
-        rig.controller.open();
+        rig.controller.refresh_faces();
         assert!(matches!(
             rig.controller.faces.get_untracked()[1].kind,
             FaceKind::Cached {
@@ -1627,7 +1516,7 @@ mod tests {
         let rig = rig(vec![server("a", 20, true), b], true);
         connect_to(&rig, "a");
         unlocked(&rig, &[("a:7777", "ta"), ("b:7777", "tb")]);
-        rig.controller.open();
+        rig.controller.refresh_faces();
         rig
     }
 
@@ -1636,18 +1525,17 @@ mod tests {
         let rig = unverified_rig();
         let probe = probe();
 
-        rig.controller.run_select(0, probe.gate.clone()).await;
+        tap_b(&rig, probe.gate.clone()).await;
 
         let info = rig.connection.server_info.get_untracked().expect("live");
         assert_eq!(info.endpoint, "b:7777");
-        assert!(!rig.controller.open.get_untracked());
         assert_eq!(rig.controller.busy.get_untracked(), None);
         assert_eq!(probe.paywalls.get(), 0);
         assert!(probe.added.borrow().is_empty());
     }
 
     #[tokio::test]
-    async fn closing_the_stage_while_the_unlock_is_pending_dials_nothing() {
+    async fn opening_the_add_page_while_the_unlock_is_pending_dials_nothing() {
         let release = Arc::new(tokio::sync::Notify::new());
         let gate_release = Arc::clone(&release);
         let rig = rig_over(
@@ -1663,14 +1551,13 @@ mod tests {
             },
         );
         connect_to(&rig, "a");
-        rig.controller.open();
         let epoch = rig.connection.connection_epoch.get_untracked();
         let probe = probe();
 
-        let select = rig.controller.run_select(0, probe.gate.clone());
+        let select = tap_b(&rig, probe.gate.clone());
         let dismiss = async {
             tokio::task::yield_now().await;
-            rig.controller.close();
+            add_elsewhere(&rig);
             release.notify_one();
         };
         tokio::join!(select, dismiss);
@@ -1679,20 +1566,21 @@ mod tests {
         let info = rig.connection.server_info.get_untracked().expect("live");
         assert_eq!(info.endpoint, "a:7777");
         assert_eq!(rig.controller.busy.get_untracked(), None);
-        assert_eq!(rig.controller.expanding.get_untracked(), None);
     }
 
     #[test]
-    fn a_tap_during_an_in_flight_switch_leaves_expanding_alone() {
+    fn a_tap_during_an_in_flight_switch_is_swallowed() {
         let rig = rig(vec![server("a", 20, true), server("b", 10, true)], true);
         connect_to(&rig, "a");
-        rig.controller.open();
-        rig.controller.busy.set(Some("b:7777".to_string()));
-        rig.controller.expanding.set(Some(3));
+        rig.controller.busy.set(Some("c:7777".to_string()));
 
-        rig.controller.select(0, &probe().gate);
+        rig.controller
+            .select_endpoint("b:7777".to_string(), &probe().gate);
 
-        assert_eq!(rig.controller.expanding.get_untracked(), Some(3));
+        assert_eq!(
+            rig.controller.busy.get_untracked().as_deref(),
+            Some("c:7777")
+        );
     }
 
     #[test]
@@ -1718,7 +1606,6 @@ mod tests {
             }) as Credentials
         });
         connect_to(&rig, "a");
-        rig.controller.open();
         (rig, release)
     }
 
@@ -1732,20 +1619,18 @@ mod tests {
         let rig = rig(vec![server("a", 20, true), server("b", 10, true)], true);
         connect_to(&rig, "a");
         unlocked(&rig, &[("a:7777", "ta"), ("b:7777", "tb")]);
-        rig.controller.open();
         claim_pending_dial(&rig);
         // The dial is still genuinely pending: taps are swallowed.
-        rig.controller.select(0, &probe().gate);
+        rig.controller
+            .select_endpoint("b:7777".to_string(), &probe().gate);
         assert!(rig.controller.busy.get_untracked().is_some());
 
         // A teardown drops the dial's `on_done`; the connection is then re-established elsewhere.
         rig.connection.disconnect();
         connect_to(&rig, "a");
-        rig.controller.expanding.set(Some(0));
-        rig.controller.open();
+        rig.controller.refresh_faces();
 
         assert_eq!(rig.controller.busy.get_untracked(), None, "released");
-        assert_eq!(rig.controller.expanding.get_untracked(), None);
     }
 
     #[tokio::test]
@@ -1753,13 +1638,11 @@ mod tests {
         let rig = rig(vec![server("a", 20, true), server("b", 10, true)], true);
         connect_to(&rig, "a");
         unlocked(&rig, &[("a:7777", "ta"), ("b:7777", "tb")]);
-        rig.controller.open();
         claim_pending_dial(&rig);
         rig.connection.disconnect();
         connect_to(&rig, "a");
-        rig.controller.open();
 
-        rig.controller.run_select(0, probe().gate).await;
+        tap_b(&rig, probe().gate).await;
 
         let info = rig.connection.server_info.get_untracked().expect("live");
         assert_eq!(info.endpoint, "b:7777");
@@ -1772,7 +1655,7 @@ mod tests {
         let epoch = rig.connection.connection_epoch.get_untracked();
         let probe = probe();
 
-        let select = rig.controller.run_select(0, probe.gate.clone());
+        let select = tap_b(&rig, probe.gate.clone());
         let meanwhile = async {
             tokio::task::yield_now().await;
             rig.connection.connecting.set(true);
@@ -1781,45 +1664,17 @@ mod tests {
         tokio::join!(select, meanwhile);
 
         assert_eq!(rig.controller.busy.get_untracked(), None);
-        assert_eq!(rig.controller.expanding.get_untracked(), None);
         assert_eq!(rig.connection.connection_epoch.get_untracked(), epoch);
     }
 
-    #[test]
-    fn a_late_settle_or_fail_of_a_dismissed_stage_leaves_a_reopened_stage_alone() {
-        let rig = rig(vec![server("a", 20, true), server("b", 10, true)], true);
-        connect_to(&rig, "a");
-        rig.controller.open();
-        let dialed_under = rig.controller.stage_epoch.load(Ordering::SeqCst);
-        rig.controller.close_stage();
-        rig.controller.open();
-        rig.controller.expanding.set(Some(0));
-        rig.controller.busy.set(Some("b:7777".to_string()));
-
-        rig.controller.settle("b:7777", dialed_under);
-
-        assert!(rig.controller.open.get_untracked(), "still up");
-        assert_eq!(rig.controller.expanding.get_untracked(), Some(0));
-        assert_eq!(rig.controller.busy.get_untracked(), None, "claim freed");
-
-        rig.controller.busy.set(Some("b:7777".to_string()));
-        rig.controller
-            .fail("b:7777", dialed_under, "down".to_string());
-
-        assert!(rig.controller.open.get_untracked());
-        assert_eq!(rig.controller.expanding.get_untracked(), Some(0));
-        assert_eq!(rig.controller.busy.get_untracked(), None);
-    }
-
     #[tokio::test]
-    async fn a_switch_whose_stage_was_dismissed_before_the_task_ran_dials_nothing() {
+    async fn a_switch_fenced_before_the_task_ran_dials_nothing() {
         let rig = rig(vec![server("a", 20, true), server("b", 10, true)], true);
         connect_to(&rig, "a");
         unlocked(&rig, &[("a:7777", "ta"), ("b:7777", "tb")]);
-        rig.controller.open();
-        let tapped_under = rig.controller.stage_epoch.load(Ordering::SeqCst);
+        let tapped_under = rig.controller.switch_epoch.load(Ordering::SeqCst);
         let connection_epoch = rig.connection.connection_epoch.get_untracked();
-        rig.controller.close_stage();
+        add_elsewhere(&rig);
 
         rig.controller
             .run_select_endpoint("b:7777".to_string(), probe().gate, tapped_under)
@@ -1830,37 +1685,38 @@ mod tests {
             connection_epoch
         );
         assert_eq!(rig.controller.busy.get_untracked(), None);
-        assert_eq!(rig.controller.expanding.get_untracked(), None);
     }
 
-    #[tokio::test]
-    async fn a_paywall_retry_from_a_dismissed_or_closed_stage_does_nothing() {
+    #[test]
+    fn a_paywall_retry_from_a_fenced_or_unmounted_surface_does_nothing() {
         let rig = rig(vec![server("a", 20, true), server("b", 10, true)], false);
         connect_to(&rig, "a");
-        unlocked(&rig, &[("a:7777", "ta"), ("b:7777", "tb")]);
-        rig.controller.open();
-        let retries: Rc<RefCell<Vec<Retry>>> = Rc::new(RefCell::new(Vec::new()));
-        let mut gate = probe().gate;
-        gate.paywall = {
-            let retries = Rc::clone(&retries);
-            Rc::new(move |retry| retries.borrow_mut().push(retry))
+        rig.controller.set_strip_mounted(true);
+        let pushes = Rc::new(Cell::new(0));
+        let raise = || {
+            let raised: Rc<RefCell<Option<Retry>>> = Rc::default();
+            let sink = Rc::clone(&raised);
+            let mut gate = probe().gate;
+            gate.paywall = Rc::new(move |retry| *sink.borrow_mut() = Some(retry));
+            let counted = Rc::clone(&pushes);
+            rig.controller
+                .add_with(&gate, Rc::new(move |_| counted.set(counted.get() + 1)));
+            raised.borrow_mut().take().expect("a paywall")
         };
-        rig.controller.run_select(0, gate.clone()).await;
-        assert_eq!(retries.borrow().len(), 1);
 
-        rig.controller.close_stage();
-        rig.controller.open();
-        retries.borrow()[0]();
-        assert_eq!(
-            rig.controller.expanding.get_untracked(),
-            None,
-            "a retry from another stage never starts a switch"
-        );
+        let fenced = raise();
+        rig.controller.lock_with(|_| {});
+        fenced();
+        assert_eq!(pushes.get(), 0, "a retry raised before a lock");
 
-        rig.controller.run_select(0, gate).await;
-        rig.controller.close_stage();
-        retries.borrow()[1]();
-        assert_eq!(rig.controller.expanding.get_untracked(), None);
+        let unmounted = raise();
+        rig.controller.set_strip_mounted(false);
+        unmounted();
+        assert_eq!(pushes.get(), 0, "the frame is gone");
+
+        rig.controller.set_strip_mounted(true);
+        unmounted();
+        assert_eq!(pushes.get(), 1);
     }
 
     #[test]
@@ -1945,7 +1801,7 @@ mod tests {
         let (rig, release) = gated_rig(vec![server("a", 20, true), server("b", 10, true)]);
         let probe = probe();
 
-        let select = rig.controller.run_select(0, probe.gate.clone());
+        let select = tap_b(&rig, probe.gate.clone());
         let meanwhile = async {
             tokio::task::yield_now().await;
             rig.saved.save(server("b", 10, false)).unwrap();
@@ -1965,7 +1821,7 @@ mod tests {
         let (rig, release) = gated_rig(vec![server("a", 20, true), server("b", 10, true)]);
         let probe = probe();
 
-        let select = rig.controller.run_select(0, probe.gate.clone());
+        let select = tap_b(&rig, probe.gate.clone());
         let meanwhile = async {
             tokio::task::yield_now().await;
             let mut b = server("b", 10, true);
@@ -1991,7 +1847,7 @@ mod tests {
 
         // A lock from Settings or the Sessions disconnect: not the chip.
         rig.keyring.lock();
-        rig.controller.open();
+        rig.controller.refresh_faces();
 
         assert!(rig.last_seen.snapshot().is_empty());
         assert!(rig.controller.failures.get_untracked().is_empty());
@@ -2006,36 +1862,11 @@ mod tests {
         ]));
         connect_to(&rig, "a");
 
-        rig.controller.open();
+        rig.controller.refresh_faces();
 
         let failures = rig.controller.failures.get_untracked();
         assert!(!failures.contains_key("a:7777"));
         assert!(failures.contains_key("b:7777"), "other faces keep theirs");
-    }
-
-    #[test]
-    fn closing_with_no_connection_live_or_dialing_lands_on_connect() {
-        let rig = rig(vec![server("a", 20, true)], true);
-        rig.controller.open();
-        let went = RefCell::new(None);
-        rig.controller
-            .close_with(|to| *went.borrow_mut() = Some(to.to_string()));
-        assert_eq!(went.borrow().as_deref(), Some("/"));
-
-        connect_to(&rig, "a");
-        rig.controller.open();
-        let again = RefCell::new(None);
-        rig.controller
-            .close_with(|to| *again.borrow_mut() = Some(to.to_string()));
-        assert_eq!(*again.borrow(), None, "a live connection stays put");
-
-        rig.connection.disconnect();
-        rig.connection.connecting.set(true);
-        rig.controller.open();
-        let dialing = RefCell::new(None);
-        rig.controller
-            .close_with(|to| *dialing.borrow_mut() = Some(to.to_string()));
-        assert_eq!(*dialing.borrow(), None, "a dial in flight stays put");
     }
 
     #[test]
@@ -2123,16 +1954,5 @@ mod tests {
         assert_eq!(notice.version.as_deref(), Some("9.9.9"));
         assert!(notice.expire(second));
         assert!(!notice.expire(second), "already cleared");
-    }
-
-    #[test]
-    fn add_closes_the_stage_itself() {
-        let rig = rig(vec![server("a", 20, true)], true);
-        connect_to(&rig, "a");
-        rig.controller.open();
-        let mut gate = probe().gate;
-        gate.paywall = Rc::new(|_| panic!("a Pro add never meets the paywall"));
-        rig.controller.add_with(&gate, Rc::new(|_| {}));
-        assert!(!rig.controller.open.get_untracked());
     }
 }

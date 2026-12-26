@@ -31,7 +31,7 @@ use crate::features::monitor::di::{VitalsSummaryController, expect_vitals_summar
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::pro::domain::entities::ProFeature;
 use crate::features::pro::presentation::controller::ProController;
-use crate::features::servers::di::{SwitchGate, phone_gate, stage_settled, use_servers_controller};
+use crate::features::servers::di::{SwitchGate, phone_gate, use_servers_controller};
 use crate::features::servers::domain::entities::PageSnapshot;
 use crate::features::servers::presentation::controller::ServersSwitcherController;
 use crate::features::sessions::di::{
@@ -55,7 +55,6 @@ use crate::ui::splash::loading::loading_sequence;
 use crate::ui::toasts::app_toasts;
 
 use super::controllers::{ConnectionTrouble, POLL_PERIOD_SECS, SessionsController, each_wake};
-use super::heartbeat::{self, HeartbeatState};
 use super::widgets::{self, Access, HomeList, LoadPhase, NeedsYou};
 
 /// The route this screen attaches into; the session id rides as a query param.
@@ -69,15 +68,6 @@ const DISCONNECT_UNKNOWN_HOST: &str = "this server";
 const LOADING_RAIN_SEED: u64 = 0x6D75_7872;
 
 static LOADING_RAIN: AtomicBool = AtomicBool::new(true);
-
-/// How often a deferred rain arm re-checks that the switcher stage has settled.
-const RAIN_SETTLE_POLL: Duration = Duration::from_millis(50);
-
-static RAIN_ARMS: AtomicUsize = AtomicUsize::new(0);
-
-pub fn deferred_rain_arms_for_tests() -> usize {
-    RAIN_ARMS.load(Ordering::SeqCst)
-}
 
 static RAIN_BUILDS: AtomicUsize = AtomicUsize::new(0);
 
@@ -161,8 +151,7 @@ pub struct SessionsScreen {
 pub struct SessionsState {
     pub actions: Actions,
     pub connection: Arc<ConnectionController>,
-    /// The server switcher, when the shell provided one: the poll pauses while the Tablet's stage is
-    /// open (it covers this screen without moving a navigator).
+    /// The server switcher, when the shell provided one.
     pub(super) switcher: Option<Arc<ServersSwitcherController>>,
     switch_gate: SwitchGate,
     /// What the notice's Servers action opens; `None` without a switcher.
@@ -172,7 +161,6 @@ pub struct SessionsState {
     goto_seen: u64,
     goto_switch: widgets::GotoSwitch,
     attention: Arc<AttentionController>,
-    pub(super) heartbeat: HeartbeatState,
     pub(super) back: BackConfirm,
     pub(super) loading_done: RwSignal<bool>,
     /// The overlay's picture, fixed when `build` first sees the release settled; the live band stays live.
@@ -184,12 +172,6 @@ pub struct SessionsState {
     seeded: Option<String>,
     seeded_gen: u64,
     seeded_page: Option<Arc<PageSnapshot>>,
-    /// Generation of the deferred rain arm: every restart bumps it, so a stale arm task does nothing.
-    rain_generation: Arc<AtomicU64>,
-    alive: Arc<AtomicBool>,
-    /// Bumped when the close tail ends, so a build resumes the poll the tail held paused.
-    tail_wake: RwSignal<u64>,
-    tail_watch: Arc<AtomicBool>,
     vitals: VitalsGate,
 }
 
@@ -402,61 +384,6 @@ pub async fn resolve_poll_interval(preferences: &SharedPreferencesRepository) ->
     Duration::from_secs(u64::from(secs))
 }
 
-/// Arms the loading rain once the switcher stage has settled, provided the restarted first load has
-/// not settled and no later restart or unmount superseded this `generation`.
-fn spawn_deferred_rain(state: &SessionsState, generation: u64) {
-    let current = Arc::clone(&state.rain_generation);
-    let alive = Arc::clone(&state.alive);
-    let switcher = state.switcher.clone();
-    let first_load_settled = state.actions.controller.first_load_settled;
-    let loading_done = state.loading_done;
-    let fenced =
-        move || !alive.load(Ordering::SeqCst) || current.load(Ordering::SeqCst) != generation;
-    spawn_local(async move {
-        loop {
-            clean_signals::time::sleep(RAIN_SETTLE_POLL).await;
-            if fenced() {
-                return;
-            }
-            let open = switcher.as_ref().is_some_and(|s| s.open.get_untracked());
-            if !open && stage_settled() {
-                break;
-            }
-        }
-        if first_load_settled.get_untracked() {
-            return;
-        }
-        RAIN_ARMS.fetch_add(1, Ordering::SeqCst);
-        loading_done.set(false);
-    });
-}
-
-/// Waits out the stage's close tail, then wakes a rebuild so the poll resumes. One task at a time.
-fn spawn_tail_watch(state: &SessionsState) {
-    if state.tail_watch.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let watching = Arc::clone(&state.tail_watch);
-    let alive = Arc::clone(&state.alive);
-    let switcher = state.switcher.clone();
-    let wake = state.tail_wake;
-    spawn_local(async move {
-        loop {
-            clean_signals::time::sleep(RAIN_SETTLE_POLL).await;
-            let reopened = switcher.as_ref().is_some_and(|s| s.open.get_untracked());
-            if !alive.load(Ordering::SeqCst) || reopened {
-                watching.store(false, Ordering::SeqCst);
-                return;
-            }
-            if stage_settled() {
-                watching.store(false, Ordering::SeqCst);
-                wake.set(wake.get_untracked() + 1);
-                return;
-            }
-        }
-    });
-}
-
 /// Starts a self-rescheduling loop running `tick`, re-resolving [`resolve_poll_interval`] before every
 /// sleep. Must run where a reactive `Owner` is ambient: `on_cleanup` no-ops outside one.
 fn spawn_cadence_loop(
@@ -481,28 +408,14 @@ fn spawn_cadence_loop(
 
 /// One heartbeat round trip, shared by the cadence tick and a wake. A no-op while the poll is
 /// covered or nothing is connected; the connection's single-flight `ping` stops beats stacking.
-fn beat(
-    polling: &SessionsController,
-    connection: &Arc<ConnectionController>,
-    heartbeat: HeartbeatState,
-) {
-    if !polling.is_polling() {
+fn beat(polling: &SessionsController, connection: &Arc<ConnectionController>) {
+    if !polling.is_polling() || connection.server_info.get_untracked().is_none() {
         return;
     }
-    let Some(from) = connection
-        .server_info
-        .get_untracked()
-        .map(|info| info.latency_ms)
-    else {
-        return;
-    };
-    heartbeat.start_ping();
     let connection = Arc::clone(connection);
     spawn_local(async move {
-        // A ping that measured nothing rolls nothing; the list poll owns failure surfacing.
-        if let Some(measured) = connection.ping().await {
-            heartbeat.settle(from, measured);
-        }
+        // The list poll owns failure surfacing.
+        connection.ping().await;
     });
 }
 
@@ -552,18 +465,17 @@ fn spawn_wake_loop(
     wakes: broadcast::Receiver<WakeReason>,
     controller: Arc<SessionsController>,
     connection: Arc<ConnectionController>,
-    heartbeat: HeartbeatState,
 ) {
-    spawn_wake_duty(wakes, controller, connection, WakeDuty::Full(heartbeat));
+    spawn_wake_duty(wakes, controller, connection, WakeDuty::Full);
 }
 
 /// What a wake asks of its loop: the page's whole reaction, or its two halves when the workbench
-/// owns the list and the page keeps only its heartbeat.
-#[derive(Clone, Copy)]
+/// owns the list and the page keeps only its ping.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum WakeDuty {
-    Full(HeartbeatState),
+    Full,
     List,
-    Beat(HeartbeatState),
+    Beat,
 }
 
 fn spawn_wake_duty(
@@ -579,16 +491,10 @@ fn spawn_wake_duty(
 
     spawn_local(async move {
         each_wake(wakes, &cancel, move |_reason| {
-            let heartbeat = match duty {
-                WakeDuty::Beat(heartbeat) => {
-                    if controller.is_polling() {
-                        beat(&controller, &connection, heartbeat);
-                    }
-                    return;
-                }
-                WakeDuty::Full(heartbeat) => Some(heartbeat),
-                WakeDuty::List => None,
-            };
+            if duty == WakeDuty::Beat {
+                beat(&controller, &connection);
+                return;
+            }
             if !connection.connected.get_untracked()
                 && let Some(servers) = &servers
             {
@@ -611,8 +517,8 @@ fn spawn_wake_duty(
                     refresh.refresh_on_wake().await;
                     report_streak(&refresh, &reporting, servers.as_ref());
                 });
-                if let Some(heartbeat) = heartbeat {
-                    beat(&controller, &connection, heartbeat);
+                if duty == WakeDuty::Full {
+                    beat(&controller, &connection);
                 }
             });
         })
@@ -700,7 +606,6 @@ impl Component for SessionsScreen {
         // `use_context` lookup there would panic.
         let preferences = expect_preferences_repository();
         let connection = expect_connection_controller();
-        let heartbeat = HeartbeatState::new();
 
         // A mounted workbench frame already polls the list; this mount joins its controller.
         let controller = if let Some(shared) = join_shell_sessions() {
@@ -708,7 +613,7 @@ impl Component for SessionsScreen {
                 crate::net::wake::subscribe(),
                 Arc::clone(&shared),
                 Arc::clone(&connection),
-                WakeDuty::Beat(heartbeat),
+                WakeDuty::Beat,
             );
             shared
         } else {
@@ -735,7 +640,6 @@ impl Component for SessionsScreen {
                 crate::net::wake::subscribe(),
                 Arc::clone(&controller),
                 Arc::clone(&connection),
-                heartbeat,
             );
             offer_page_sessions(ShellSessions {
                 controller: Arc::clone(&controller),
@@ -749,17 +653,13 @@ impl Component for SessionsScreen {
         let beating = Arc::clone(&controller);
         let pinged = Arc::clone(&connection);
         spawn_cadence_loop(preferences, move || {
-            beat(&beating, &pinged, heartbeat);
+            beat(&beating, &pinged);
         });
 
         // Read once per mount: a process-wide test opt-out, never from `build` or a spawned block.
         let rain = LOADING_RAIN.load(Ordering::Relaxed);
         let connection_epoch = connection.connection_epoch.get_untracked();
         let seen_connected = connection.connected.get_untracked();
-        let alive = Arc::new(AtomicBool::new(true));
-        let alive_flag = Arc::clone(&alive);
-        on_cleanup(move || alive_flag.store(false, Ordering::SeqCst));
-
         let hold = Arc::new(VitalsHold::new(expect_vitals_summary()));
         let held = Arc::clone(&hold);
         on_cleanup(move || held.release());
@@ -782,7 +682,6 @@ impl Component for SessionsScreen {
             goto_seen: 0,
             goto_switch: widgets::GotoSwitch::default(),
             attention: expect_attention_controller(),
-            heartbeat,
             back: BackConfirm::new(),
             loading_done: RwSignal::new(!rain),
             loading_snapshot: None,
@@ -794,10 +693,6 @@ impl Component for SessionsScreen {
             seeded_page: None,
             seen_epoch: connection_epoch,
             has_connected: seen_connected,
-            rain_generation: Arc::new(AtomicU64::new(0)),
-            alive,
-            tail_wake: RwSignal::new(0),
-            tail_watch: Arc::new(AtomicBool::new(false)),
             vitals: VitalsGate {
                 pro: expect_pro_controller(),
                 seen_on_route: false,
@@ -809,26 +704,8 @@ impl Component for SessionsScreen {
         // Plain atomic, not a signal (see `BackConfirm`).
         let depth = state.actions.stack_depth();
         state.actions.controller.observe_depth(depth);
-        // Tracked, so a close wakes this build and the observe above resumes the poll; while open, the
-        // pause is re-marked at the current depth right after that observe. The close tail keeps the
-        // pause: the live page must not change while the neighbours still paint.
-        state.tail_wake.get();
-        if let Some(switcher) = state.switcher.clone() {
-            if switcher.open.get() {
-                state.actions.pause_for_stage();
-            } else if !stage_settled() {
-                state.actions.pause_for_stage();
-                spawn_tail_watch(state);
-            }
-        }
-
         if state.back.take_request(depth) {
-            // The route navigator outranks the switcher's `SwitcherBack` fallback: a press with the stage up
-            // closes the stage, not the session.
-            match state.switcher.as_ref().filter(|s| s.open.get_untracked()) {
-                Some(switcher) => switcher.close(),
-                None => state.actions.open_disconnect_confirm(&state.connection),
-            }
+            state.actions.open_disconnect_confirm(&state.connection);
         }
 
         open_carried_info_sheet(state);
@@ -842,7 +719,6 @@ impl Component for SessionsScreen {
             state.seeded = Some(seed.endpoint.clone());
             state.seeded_page = Some(Arc::clone(&seed.page));
             state.loading_snapshot = None;
-            state.rain_generation.fetch_add(1, Ordering::SeqCst);
             state.loading_done.set(true);
             state.actions.controller.seed_from(&seed.page);
         }
@@ -870,17 +746,8 @@ impl Component for SessionsScreen {
                 state.seeded = None;
                 state.seeded_page = None;
                 state.loading_snapshot = None;
-                let generation = state.rain_generation.fetch_add(1, Ordering::SeqCst) + 1;
-                if state.rain && !stage_settled() {
-                    // The switcher stage is still animating: the rain's offscreen layers must not nest inside it.
-                    // Stay plain and arm the rain once the stage settles.
-                    state.loading_done.set(true);
-                    state.actions.controller.restart();
-                    spawn_deferred_rain(state, generation);
-                } else {
-                    state.loading_done.set(!state.rain);
-                    state.actions.controller.restart();
-                }
+                state.loading_done.set(!state.rain);
+                state.actions.controller.restart();
             }
         }
         state.has_connected |= connected;
@@ -988,16 +855,7 @@ impl Component for SessionsScreen {
         let health_live = vitals_live(state);
         let list = Stack(children);
         let bands = if tablet {
-            let beat = state.heartbeat.visual(
-                info.as_ref().map_or(0, |info| info.latency_ms),
-                theme.motion.reduce_motion,
-            );
-            let mut bands = vec![flexible(1, list)];
-            // Mounted only while ring/roll still owe a frame; last, so the body keeps its slot.
-            if beat.animating() {
-                bands.push(heartbeat::frame_ticker());
-            }
-            bands
+            vec![flexible(1, list)]
         } else {
             let health = health_live
                 .then(|| state.actions.vitals.summary.summary.get())
@@ -1165,11 +1023,6 @@ impl Actions {
 
     fn pause_for_push(&self) {
         self.vitals.cover(self.stack_depth());
-        self.controller.pause_until_depth(self.stack_depth());
-    }
-
-    /// The switcher stage covers without moving a navigator.
-    fn pause_for_stage(&self) {
         self.controller.pause_until_depth(self.stack_depth());
     }
 
@@ -1993,14 +1846,7 @@ mod tests {
                 }));
             let bus = crate::net::wake::WakeBus::new();
             let owner = frust_reactive::Owner::new();
-            owner.with(|| {
-                spawn_wake_loop(
-                    bus.subscribe(),
-                    Arc::clone(&controller),
-                    connection,
-                    HeartbeatState::new(),
-                )
-            });
+            owner.with(|| spawn_wake_loop(bus.subscribe(), Arc::clone(&controller), connection));
             let first = Arc::clone(&controller);
             spawn_local(async move { first.refresh().await });
             let rig = Self {

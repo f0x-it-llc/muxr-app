@@ -30,13 +30,11 @@ use muxr::features::monitor::domain::entities::{DiskVolume, VitalsDetail, Vitals
 use muxr::features::pro::di::{SharedMonitorTeaserStore, expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::pro::presentation::controller::ProController;
+use muxr::features::servers::di::use_last_seen;
 use muxr::features::servers::di::{
     BANNER_CONNECTING_DELAY_MS, UPDATE_NOTICE_DEFAULT_MS, expect_servers_controller,
     set_banner_connecting_delay_for_tests, set_banner_timings_for_tests,
     set_update_notice_ms_for_tests,
-};
-use muxr::features::servers::di::{
-    PEER_TAIL, keep_peers, set_stage_clock_for_tests, stage_settled, use_last_seen,
 };
 use muxr::features::servers::domain::entities::{PageSnapshot, SeenServer};
 use muxr::features::servers::presentation::controller::SwitchGate;
@@ -58,8 +56,8 @@ use muxr::features::sessions::presentation::controllers::{
     ConnectionTrouble, POLL_PERIOD_SECS, SessionsController,
 };
 use muxr::features::sessions::presentation::pages::{
-    deferred_rain_arms_for_tests, rain_overlay_builds_for_tests, resolve_poll_interval,
-    sessions_page, set_loading_rain_for_tests, trouble_reconnects_for_tests,
+    rain_overlay_builds_for_tests, resolve_poll_interval, sessions_page,
+    set_loading_rain_for_tests, trouble_reconnects_for_tests,
 };
 use muxr::features::settings::data::repositories::MockPreferencesRepository;
 use muxr::features::settings::di::SharedPreferencesRepository;
@@ -1694,30 +1692,6 @@ fn a_switch_replays_the_loading_rain_and_the_new_first_load_releases_it() {
     );
 }
 
-/// A pinned stage clock that is released when dropped, even on a panic.
-struct StageClock(Instant);
-
-impl StageClock {
-    fn closing() -> Self {
-        let at = Instant::now();
-        set_stage_clock_for_tests(Some(at));
-        keep_peers(true);
-        keep_peers(false);
-        assert!(!stage_settled(), "the close tail is running");
-        StageClock(at)
-    }
-
-    fn advance(&self, by: Duration) {
-        set_stage_clock_for_tests(Some(self.0 + by));
-    }
-}
-
-impl Drop for StageClock {
-    fn drop(&mut self) {
-        set_stage_clock_for_tests(None);
-    }
-}
-
 fn rain_builds_over(h: &mut Harness, wall: Duration) -> usize {
     let before = rain_overlay_builds_for_tests();
     let end = Instant::now() + wall;
@@ -1750,74 +1724,13 @@ fn rain_released_then_gated(h: &mut Harness, repo: &SwitchableRepo) {
     repo.gated.store(true, Ordering::SeqCst);
 }
 
-fn switch_hosts(h: &mut Harness) {
-    let connection = expect_connection_controller();
-    connection.disconnect();
-    connection.connect(mock_target(false));
-    h.pump_until("the dial to settle", |_| {
-        connection.connected.get_untracked()
-    });
-    for _ in 0..2 {
-        h.frame();
-    }
-}
-
 #[test]
-fn a_switch_during_the_stage_defers_the_rain_until_the_stage_settles() {
+fn a_switch_arms_the_rain_at_once() {
     let _g = serial();
     let _ambient = setup();
     let _rain = RainOn::new();
     let (mut h, repo) = switchable(&["alpha-one"], "alpha-one");
     rain_released_then_gated(&mut h, &repo);
-    let stage = StageClock::closing();
-    let arms = deferred_rain_arms_for_tests();
-
-    set_names(&repo, &["beta-one"]);
-    switch_hosts(&mut h);
-    assert!(
-        rain_builds_over(&mut h, Duration::from_millis(250)) == 0,
-        "no rain during the handshake and the tail"
-    );
-    assert_eq!(deferred_rain_arms_for_tests(), arms);
-
-    stage.advance(PEER_TAIL);
-    assert!(
-        rain_builds_over(&mut h, Duration::from_millis(400)) > 0,
-        "the rain arms once the stage settles, the first load still pending"
-    );
-    assert_eq!(deferred_rain_arms_for_tests(), arms + 1);
-}
-
-#[test]
-fn a_first_load_settling_before_the_stage_skips_the_rain() {
-    let _g = serial();
-    let _ambient = setup();
-    let _rain = RainOn::new();
-    let (mut h, repo) = switchable(&["alpha-one"], "alpha-one");
-    rain_released_then_gated(&mut h, &repo);
-    let stage = StageClock::closing();
-    let arms = deferred_rain_arms_for_tests();
-
-    set_names(&repo, &["beta-one"]);
-    switch_hosts(&mut h);
-    repo.open();
-    h.pump_until_values("host B's list", |v| v.iter().any(|s| s == "beta-one"));
-    stage.advance(PEER_TAIL);
-    assert!(
-        rain_builds_over(&mut h, Duration::from_millis(400)) == 0,
-        "the rain never arms over a settled load"
-    );
-    assert_eq!(deferred_rain_arms_for_tests(), arms);
-}
-
-#[test]
-fn a_switch_with_the_stage_at_rest_arms_the_rain_at_once() {
-    let _g = serial();
-    let _ambient = setup();
-    let _rain = RainOn::new();
-    let (mut h, repo) = switchable(&["alpha-one"], "alpha-one");
-    rain_released_then_gated(&mut h, &repo);
-    let arms = deferred_rain_arms_for_tests();
 
     set_names(&repo, &["beta-one"]);
     let connection = expect_connection_controller();
@@ -1829,31 +1742,6 @@ fn a_switch_with_the_stage_at_rest_arms_the_rain_at_once() {
     assert!(
         rain_builds_over(&mut h, Duration::from_millis(100)) > 0,
         "a Settings-initiated switch replays the rain immediately"
-    );
-    assert_eq!(deferred_rain_arms_for_tests(), arms, "no deferral");
-}
-
-#[test]
-fn a_second_switch_cancels_the_pending_deferred_arm() {
-    let _g = serial();
-    let _ambient = setup();
-    let _rain = RainOn::new();
-    let (mut h, repo) = switchable(&["alpha-one"], "alpha-one");
-    rain_released_then_gated(&mut h, &repo);
-    let stage = StageClock::closing();
-    let arms = deferred_rain_arms_for_tests();
-
-    set_names(&repo, &["beta-one"]);
-    switch_hosts(&mut h);
-    rain_builds_over(&mut h, Duration::from_millis(120));
-    switch_hosts(&mut h);
-
-    stage.advance(PEER_TAIL);
-    assert!(rain_builds_over(&mut h, Duration::from_millis(500)) > 0);
-    assert_eq!(
-        deferred_rain_arms_for_tests(),
-        arms + 1,
-        "the stale arm did not also fire"
     );
 }
 
@@ -2615,48 +2503,6 @@ impl PreferencesRepository for FastPollPreferences {
     }
 }
 
-#[test]
-fn the_poll_pauses_while_the_switcher_stage_is_open_and_resumes_on_close() {
-    let _g = serial();
-    let _ambient = setup();
-    let repo = Arc::new(CountingSessionsRepo::new());
-    let mut h = Harness::mount_with(
-        Some(Arc::clone(&repo) as SharedSessionsRepository),
-        Some(Arc::new(FastPollPreferences)),
-        support::surface(),
-    );
-    expect_connection_controller().connect(mock_target(false));
-    h.pump_until("the first load", |_| repo.calls() >= 1);
-
-    let switcher = expect_servers_controller();
-    switcher.open();
-    h.frame();
-    let mut stable = 0;
-    let mut last = repo.calls();
-    while stable < 5 {
-        pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 1);
-        let now = repo.calls();
-        stable = if now == last { stable + 1 } else { 0 };
-        last = now;
-    }
-    let covered_at = last;
-    let until = Instant::now() + Duration::from_millis(2600);
-    while Instant::now() < until {
-        pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 1);
-    }
-    assert!(
-        repo.calls() == covered_at,
-        "no ListSessions while the stage is open: {} -> {}",
-        covered_at,
-        repo.calls()
-    );
-    let held = repo.calls();
-
-    switcher.close();
-    h.pump_until("the poll to resume", |_| repo.calls() > held);
-}
-
-const TABLET_CARD_SCALE: f64 = 0.58;
 const SERVERS_FAB: &str = "Servers";
 const SAVED_HOST: &str = "saved.example";
 const SAVED_ENDPOINT: &str = "saved.example:50051";
@@ -2722,50 +2568,17 @@ impl Shell {
             self.settle();
         }
     }
-
-    fn open_stage(&mut self) -> RecScene {
-        expect_servers_controller().open();
-        let mut scene = RecScene::default();
-        for step in 1..=240 {
-            scene = frame_at_sized(
-                &mut self.root,
-                &mut self.logic,
-                &mut self.state,
-                &mut self.tcx,
-                self.surface,
-                support::ms(support::SETTLE_MS + f64::from(step) * 16.0),
-            );
-        }
-        scene
-    }
-}
-
-fn scales(scene: &RecScene) -> Vec<f64> {
-    scene
-        .transforms
-        .iter()
-        .map(|t| t.as_coeffs())
-        .filter(|c| (c[0] - c[3]).abs() < 1e-9)
-        .map(|c| c[0])
-        .collect()
-}
-
-fn paints_scale(scene: &RecScene, wanted: f64) -> bool {
-    scales(scene).iter().any(|s| (s - wanted).abs() < 0.005)
 }
 
 #[test]
-fn a_phone_has_neither_the_fab_nor_the_gear_and_no_stage_to_open() {
+fn a_phone_has_neither_the_fab_nor_the_gear() {
     let _g = serial();
     let _ambient = setup();
-    let mut shell = Shell::mount(PHONE);
+    let shell = Shell::mount(PHONE);
     let labels = node_labels(&shell.root);
     for gone in [SERVERS_FAB, "Settings"] {
         assert!(!labels.iter().any(|l| l == gone), "{gone}: {labels:?}");
     }
-    let open = shell.open_stage();
-    assert!(!paints_scale(&open, TABLET_CARD_SCALE));
-    assert!(!expect_servers_controller().open.get_untracked());
 }
 
 fn save_server(host: &str, port: u16, label: &str) {
@@ -2784,7 +2597,7 @@ fn save_server(host: &str, port: u16, label: &str) {
         .expect("the mock store never fails");
 }
 
-/// Pro, plus a saved server with an unlocked credential: a peer card on the stage.
+/// Pro, plus a saved server with an unlocked credential.
 fn save_an_unlocked_peer(shell: &mut Shell) -> Arc<ProController> {
     mock_entitlement()
         .expect("tests/support opted this process into the mock")
@@ -3309,44 +3122,6 @@ fn a_waiting_go_to_attach_is_dropped_by_a_switch_from_the_server_sheet() {
     assert_eq!(attached_session(), None);
     drop(held);
     hold_next_mock_dials_for_tests(0);
-}
-
-#[test]
-fn the_poll_stays_paused_through_the_close_tail_and_resumes_after_it() {
-    let _g = serial();
-    let _ambient = setup();
-    let repo = Arc::new(CountingSessionsRepo::new());
-    let mut h = Harness::mount_with(
-        Some(Arc::clone(&repo) as SharedSessionsRepository),
-        Some(Arc::new(FastPollPreferences)),
-        support::surface(),
-    );
-    expect_connection_controller().connect(mock_target(false));
-    h.pump_until("the first load", |_| repo.calls() >= 1);
-
-    let switcher = expect_servers_controller();
-    switcher.open();
-    h.frame();
-    switcher.close();
-    let clock = StageClock::closing();
-    h.frame();
-    let mut stable = 0;
-    let mut last = repo.calls();
-    while stable < 5 {
-        pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 1);
-        let now = repo.calls();
-        stable = if now == last { stable + 1 } else { 0 };
-        last = now;
-    }
-    let held = last;
-    let until = Instant::now() + Duration::from_millis(2600);
-    while Instant::now() < until {
-        pump_frames(&mut h.root, &mut h.logic, &mut h.state, &mut h.tcx, 1);
-    }
-    assert_eq!(repo.calls(), held, "no ListSessions through the close tail");
-
-    clock.advance(PEER_TAIL);
-    h.pump_until("the poll to resume after the tail", |_| repo.calls() > held);
 }
 
 struct ScriptedRepo {

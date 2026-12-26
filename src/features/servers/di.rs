@@ -2,7 +2,7 @@
 //! Both are called from `crate::MuxrApp::init`; the controller also installs a [`SwitcherRenewer`] as the connection's [`SessionRenewer`].
 //! Cycle-free: switcher, connection and renewer are `Arc`s and the renewer holds the switcher as a [`Weak`].
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -10,12 +10,10 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use frust::{NavigatorController, provide_context, spawn_local, use_context};
-use frust_glyph::SwitcherBack;
 
 use super::data::{MockLastSeenStore, PrefsLastSeenStore};
 use super::domain::entities::{LastSeen, SeenServer, ServerFace, SessionGlimpse, faces_for};
 use super::domain::repositories::LastSeenStore;
-use super::presentation::controller::install_landing;
 pub use super::presentation::controller::{
     ReconnectBanner, ServersSwitcherController, SwitchGate, update_notice_text,
 };
@@ -29,10 +27,6 @@ use crate::features::connect::di::{
 use crate::features::connect::domain::entities::{SavedServer, epoch_millis};
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::sessions::di::{clear_recency, forget_server_recency};
-use crate::routes::app_nav;
-
-/// The close ramp (320 ms, 120 ms under reduced motion) keeps painting peer cards after close; the component drops any peer the next view omits at once.
-pub const PEER_TAIL: Duration = Duration::from_millis(500);
 
 static BANNER_SUCCESS_MS: AtomicU64 = AtomicU64::new(1_500);
 static BANNER_FAILURE_MS: AtomicU64 = AtomicU64::new(6_000);
@@ -73,47 +67,7 @@ pub fn set_banner_timings_for_tests(success_ms: u64, failure_ms: u64) {
 }
 
 thread_local! {
-    static SWITCHER_BACK: RefCell<Option<SwitcherBack>> = const { RefCell::new(None) };
     static INSTALLED_RENEWER: RefCell<Option<Arc<dyn SessionRenewer>>> = const { RefCell::new(None) };
-    static STAGE_WAS_OPEN: Cell<bool> = const { Cell::new(false) };
-    static STAGE_CLOSED_AT: Cell<Option<Instant>> = const { Cell::new(None) };
-    static CLOCK_OVERRIDE: Cell<Option<Instant>> = const { Cell::new(None) };
-}
-
-fn stage_now() -> Instant {
-    CLOCK_OVERRIDE.with(Cell::get).unwrap_or_else(Instant::now)
-}
-
-/// Pins the clock so a suite can step past [`PEER_TAIL`] without sleeping.
-pub fn set_stage_clock_for_tests(at: Option<Instant>) {
-    CLOCK_OVERRIDE.with(|cell| cell.set(at));
-}
-
-/// Nothing rebuilds at the tail's end; the peers drop at the first build after it.
-pub fn keep_peers(open: bool) -> bool {
-    let now = stage_now();
-    if open {
-        STAGE_WAS_OPEN.with(|cell| cell.set(true));
-        STAGE_CLOSED_AT.with(|cell| cell.set(None));
-        return true;
-    }
-    if STAGE_WAS_OPEN.with(|cell| cell.replace(false)) {
-        STAGE_CLOSED_AT.with(|cell| cell.set(Some(now)));
-    }
-    STAGE_CLOSED_AT
-        .with(Cell::get)
-        .is_some_and(|closed| now.saturating_duration_since(closed) < PEER_TAIL)
-}
-
-/// A stage never seen open is settled.
-pub fn stage_settled() -> bool {
-    if STAGE_WAS_OPEN.with(Cell::get) {
-        return false;
-    }
-    let now = stage_now();
-    STAGE_CLOSED_AT
-        .with(Cell::get)
-        .is_none_or(|closed| now.saturating_duration_since(closed) >= PEER_TAIL)
 }
 
 /// At most one store write per endpoint in this window; the rest wait for the next record or a flush.
@@ -383,11 +337,6 @@ pub fn provide_controller() -> Arc<ServersSwitcherController> {
     let renewer: Arc<dyn SessionRenewer> = Arc::new(SwitcherRenewer::new(&controller));
     connection.set_session_renewer(Arc::clone(&renewer));
     INSTALLED_RENEWER.with(|cell| *cell.borrow_mut() = Some(renewer));
-    install_landing(Rc::new(|location| app_nav().go(location)));
-    // `Rc`-based, so it cannot go through `provide_context` (`Send + Sync`); kept thread-local like `routes::app_nav`.
-    let closing = Arc::clone(&controller);
-    SWITCHER_BACK
-        .with(|cell| *cell.borrow_mut() = Some(SwitcherBack::new(move || closing.close())));
     controller
 }
 
@@ -415,13 +364,6 @@ impl SessionRenewer for SwitcherRenewer {
 /// A whole-app test's seam: the mock backend's missing client keeps `on_session_expired_for` off it.
 pub fn installed_session_renewer_for_tests() -> Option<Arc<dyn SessionRenewer>> {
     INSTALLED_RENEWER.with(|cell| cell.borrow().clone())
-}
-
-pub fn expect_switcher_back() -> SwitcherBack {
-    SWITCHER_BACK.with(|cell| cell.borrow().clone()).expect(
-        "expect_switcher_back: features::servers::di::provide_controller() must run first \
-         (the shell wiring calls it from MuxrApp::init)",
-    )
 }
 
 pub fn use_servers_controller() -> Option<Arc<ServersSwitcherController>> {

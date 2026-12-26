@@ -25,10 +25,10 @@ use muxr::features::connect::presentation::pages::ADD_SERVER_HEADING;
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::servers::di::{
-    BANNER_CONNECTING_DELAY_MS, LastSeenHandle, PEER_TAIL, UPDATE_NOTICE_DEFAULT_MS,
-    expect_servers_controller, installed_session_renewer_for_tests, keep_peers,
-    mock_last_seen_store, set_banner_connecting_delay_for_tests, set_banner_timings_for_tests,
-    set_stage_clock_for_tests, set_update_notice_ms_for_tests, stage_settled, use_last_seen,
+    BANNER_CONNECTING_DELAY_MS, LastSeenHandle, UPDATE_NOTICE_DEFAULT_MS,
+    expect_servers_controller, installed_session_renewer_for_tests, mock_last_seen_store,
+    set_banner_connecting_delay_for_tests, set_banner_timings_for_tests,
+    set_update_notice_ms_for_tests, use_last_seen,
 };
 use muxr::features::servers::domain::entities::{FaceKind, faces_for};
 use muxr::features::servers::presentation::controller::{
@@ -254,10 +254,6 @@ fn switcher() -> Arc<ServersSwitcherController> {
     expect_servers_controller()
 }
 
-fn stage_is_open() -> bool {
-    switcher().open.get_untracked()
-}
-
 fn connected_endpoint() -> Option<String> {
     expect_connection_controller()
         .server_info
@@ -391,9 +387,9 @@ fn switch_to(h: &mut Harness, endpoint: &str) {
     h.park();
 }
 
-/// Wait for the switch to `endpoint` to settle: connected there, stage down.
+/// Wait for the switch to `endpoint` to settle: connected there.
 fn settle_on(h: &mut Harness, endpoint: &str) {
-    h.pump_until(|_| connected_endpoint().as_deref() == Some(endpoint) && !stage_is_open());
+    h.pump_until(|_| connected_endpoint().as_deref() == Some(endpoint));
     h.settle();
     h.park();
 }
@@ -562,29 +558,6 @@ fn visit_b_and_return_to_a(h: &mut Harness) {
     h.pump_until(|_| last_seen.snapshot().contains_key(B_ENDPOINT));
     h.refresh_faces();
     switch_to(h, A_ENDPOINT);
-}
-
-fn pin_stage_clock() -> Instant {
-    let at = Instant::now();
-    set_stage_clock_for_tests(Some(at));
-    at
-}
-
-#[test]
-fn the_stage_is_settled_only_once_closed_and_past_its_tail() {
-    let at = pin_stage_clock();
-    assert!(stage_settled(), "a stage never opened is at rest");
-    keep_peers(true);
-    assert!(!stage_settled(), "open (or expanding) is not at rest");
-    keep_peers(false);
-    assert!(!stage_settled(), "the close tail is not at rest");
-    set_stage_clock_for_tests(Some(at + PEER_TAIL - Duration::from_millis(1)));
-    assert!(!stage_settled());
-    set_stage_clock_for_tests(Some(at + PEER_TAIL));
-    assert!(stage_settled(), "closed and past the tail");
-    keep_peers(true);
-    assert!(!stage_settled(), "reopening cancels the rest");
-    set_stage_clock_for_tests(None);
 }
 
 #[test]
@@ -844,7 +817,7 @@ fn a_second_switch_during_the_delay_leaves_no_stale_banner() {
     let second = held.remove(1);
     let first = held.remove(0);
     h.tap_sheet_row(B_HOST);
-    h.pump_until(|_| switcher().seed.get_untracked().is_some() && !stage_is_open());
+    h.pump_until(|_| switcher().seed.get_untracked().is_some());
     pump_for(&mut h, 100, || {
         assert_eq!(banner(), None, "still inside B's delay")
     });
@@ -865,8 +838,7 @@ fn a_second_switch_during_the_delay_leaves_no_stale_banner() {
     assert_eq!(
         banner(),
         connecting_to(C_HOST),
-        "{seen:?} {} {:?}",
-        stage_is_open(),
+        "{seen:?} {:?}",
         switcher().seed.get_untracked().map(|s| s.host.clone())
     );
     first.release(true);
@@ -950,7 +922,7 @@ fn select(endpoint: &str) {
 
 fn switch_via_controller(h: &mut Harness, endpoint: &str) {
     select(endpoint);
-    h.pump_until(|_| connected_endpoint().as_deref() == Some(endpoint) && !stage_is_open());
+    h.pump_until(|_| connected_endpoint().as_deref() == Some(endpoint));
 }
 
 fn tap_cached_b_held(h: &mut Harness) -> HeldDial {
@@ -1048,7 +1020,6 @@ fn a_failed_background_dial_keeps_the_cached_page_and_marks_the_face_failed() {
         app_toasts().pending_untracked().is_empty(),
         "the banner and the face report it, never a toast too"
     );
-    assert!(!stage_is_open());
     for _ in 0..3 {
         h.frame();
         assert_page_shown(&h, &[CACHED_ONLY]);
@@ -1088,7 +1059,6 @@ fn a_second_switch_during_a_background_dial_supersedes_it() {
 
     h.tap_sheet_row(C_HOST);
     h.pump_until(|_| banner() == connecting_to(C_HOST));
-    assert!(!stage_is_open());
 
     first.release(true);
     for _ in 0..5 {
@@ -1155,9 +1125,8 @@ fn a_live_expiry_with_an_unlocked_keyring_renews_in_place_under_the_banner() {
 
     assert!(expire_live_session(), "the switcher takes the renewal over");
 
-    // While the dial is pending: still on Sessions, the list on screen and inert, the stage
-    // untouched, `Connecting` only past the delay.
-    assert!(!stage_is_open(), "the stage is never raised");
+    // While the dial is pending: still on Sessions, the list on screen and inert,
+    // `Connecting` only past the delay.
     assert_eq!(
         switcher()
             .seed
@@ -1190,7 +1159,6 @@ fn a_live_expiry_with_an_unlocked_keyring_renews_in_place_under_the_banner() {
         assert_page_shown(h, &[SESSION_NAME]);
         banner().is_none()
     });
-    assert!(!stage_is_open());
     assert_eq!(dial_generation(), before + 1, "one dial");
     assert_eq!(face_kind(A_ENDPOINT), FaceKind::Live);
     assert!(
@@ -1341,13 +1309,12 @@ fn a_retry_armed_under_a_disposed_owner_still_fires() {
     let _ambient = setup();
     let (mut h, before) = failed_renewal_on_a_at(TABLET, 300, false);
 
-    // With the switcher marked open the retry defers one backoff step: it re-arms the
-    // timer from inside a child owner, which is then disposed before it fires. No
-    // frame runs while it is marked, since the calm frame clears the mark on a build.
-    switcher().open();
+    // With a connect underway the retry defers one backoff step: it re-arms the
+    // timer from inside a child owner, which is then disposed before it fires.
+    expect_connection_controller().connecting.set(true);
     let child = Owner::new();
     child.with(|| assert!(!switcher().retry_pending(), "deferred, not dialed"));
-    switcher().close_with(|_| {});
+    expect_connection_controller().connecting.set(false);
     child.cleanup();
     drop(child);
 

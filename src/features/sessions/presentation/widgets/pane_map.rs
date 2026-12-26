@@ -194,16 +194,6 @@ pub(in crate::features::sessions::presentation) fn pane_map<S: 'static>(
     map_view(panes, Some(width), height, None, colors)
 }
 
-/// A map `height` tall filling the width it is laid out in; each tile is a button running `on_tap`.
-pub(super) fn tappable_pane_map<S: 'static>(
-    panes: &[PaneSummary],
-    height: f64,
-    on_tap: PaneTap<S>,
-    colors: &Palette,
-) -> impl View<S> + use<S> {
-    map_view(panes, None, height, Some(on_tap), colors)
-}
-
 impl NavigatorActions {
     /// [`Self::pane_map`] with each tile a button, handed the pane's wire id.
     pub fn tappable_pane_map<S: 'static, F: Fn(&mut S, u32) + 'static>(

@@ -11,11 +11,8 @@ mod manage_sheet;
 mod needs_you_host;
 mod new_session_dialog;
 mod notice_slot;
-#[expect(dead_code, reason = "the free tappable map has no caller left")]
 mod pane_map;
 mod server_sheet;
-mod server_strip;
-mod snapshot;
 
 use frust::authoring::text::{FontWeight, TextOverflow};
 use frust::{
@@ -31,7 +28,6 @@ use super::pages::SessionsState;
 
 pub(crate) use crate::connection::host_of;
 pub(crate) use server_sheet::{dialing_host, server_title};
-pub(crate) use snapshot::{built as snapshots_built, sessions_snapshot};
 
 pub(in crate::features::sessions::presentation) use crate::ui::palette::active_theme;
 pub(in crate::features::sessions::presentation) use agents_dialog::{
@@ -54,7 +50,11 @@ pub(in crate::features::sessions::presentation) use notice_slot::{home_notice, n
 pub(in crate::features::sessions::presentation) use server_sheet::{
     ServerSheetEnv, open_server_sheet,
 };
-pub(in crate::features::sessions::presentation) use server_strip::DOT;
+
+/// Nothing builds a snapshot any more; `controllers` still asks for the count.
+pub(crate) fn snapshots_built() -> usize {
+    0
+}
 
 /// The window's responsive rule, read where context reads are sanctioned: a presentation file.
 pub fn shell_responsive() -> Responsive {
@@ -133,4 +133,16 @@ pub(super) fn gapped_column<V: View<SessionsState>>(
     FlexView::new(Axis::Vertical, children)
         .gap(gap)
         .cross_axis(CrossAxisAlignment::Stretch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_of;
+
+    #[test]
+    fn the_top_bars_title_is_the_host_without_its_port() {
+        assert_eq!(host_of("100.64.0.7:50051"), "100.64.0.7");
+        assert_eq!(host_of("mock.example:7777"), "mock.example");
+        assert_eq!(host_of("mock.example"), "mock.example", "no port at all");
+    }
 }

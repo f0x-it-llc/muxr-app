@@ -36,8 +36,6 @@ pub fn use_mock_sessions_for_tests() {
     USE_MOCK_SESSIONS_FOR_TESTS.store(true, Ordering::Relaxed);
 }
 
-pub fn use_mock_group_collapse_for_tests() {}
-
 static USE_MOCK_RECENCY_FOR_TESTS: AtomicBool = AtomicBool::new(false);
 
 /// Must run before `provide`; every harness then starts with nothing opened and nothing persisted.
