@@ -8,9 +8,9 @@ use std::rc::Rc;
 use frust::authoring::text::{FontWeight, TextOverflow};
 use frust::authoring::{Rect, Size};
 use frust::{
-    ConstrainedBox, CrossAxisAlignment, EdgeInsets, GestureDetector, GetUntracked, IconSource,
-    Padding, PopResult, SizedBox, View, any, column, container, divider, icon, icons, row,
-    scroll_view, semantics, text,
+    AnyView, ConstrainedBox, CrossAxisAlignment, EdgeInsets, GestureDetector, GetUntracked,
+    IconSource, Padding, PopResult, SizedBox, View, any, column, container, divider, icon, icons,
+    row, scroll_view, semantics, text,
 };
 use frust_glyph::{
     BadgeVariant, MenuEntry, menu_header, menu_item, menu_item_danger, menu_separator,
@@ -26,6 +26,7 @@ use crate::features::terminal::di::{
     run_terminal_command, switch_space,
 };
 use crate::ui::agent_marks::status_dot as agent_dot;
+use crate::ui::backend_header::backend_header;
 use crate::ui::feedback;
 use crate::ui::list_row::list_row;
 use crate::ui::palette::{Palette, active_theme, inked};
@@ -61,6 +62,8 @@ const SWITCHER_HEIGHT: f64 = 32.0;
 const SWITCHER_RADIUS: f64 = 8.0;
 const SWITCHER_NAME_WIDTH: f64 = 140.0;
 const SWITCHER_SIZE: f32 = 13.0;
+/// The sidebar's own header height.
+const SWITCHER_HEADER_HEIGHT: f64 = 28.0;
 const CHEVRON_SIZE: f64 = 10.0;
 const ROW_HEIGHT: f64 = 44.0;
 
@@ -122,6 +125,16 @@ pub fn tab_bar(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppStat
     }
     bar.child(search_button(env))
         .child(actions_button(env, chrome))
+        .child(SizedBox::<AppState>(Some(spacing::SM), None))
+}
+
+/// The bar with no session attached: only what works without one.
+pub fn empty_tab_bar(env: &StageEnv<'_>) -> impl View<AppState> + use<> {
+    row::<AppState>()
+        .cross_axis(CrossAxisAlignment::Center)
+        .child(sidebar_toggle(env))
+        .flex(1, SizedBox::<AppState>(Some(0.0), Some(0.0)))
+        .child(search_button(env))
         .child(SizedBox::<AppState>(Some(spacing::SM), None))
 }
 
@@ -203,7 +216,7 @@ fn session_switcher(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<Ap
     })
 }
 
-/// The sidebar's session rows in a popover.
+/// The sidebar's session groups in a popover.
 fn open_sessions(
     state: &mut AppState,
     anchor: Rect,
@@ -217,15 +230,18 @@ fn open_sessions(
         }
         let colors = Palette::from_theme(&active_theme());
         let actions = closing_actions(popover, &actions);
-        let rows: Vec<_> = live_model(&source)
-            .map(|model| {
-                model
-                    .sessions
-                    .iter()
-                    .map(|entry| session_row(entry, &actions, &colors))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut rows: Vec<AnyView<AppState>> = Vec::new();
+        for group in live_model(&source).iter().flat_map(|model| &model.groups) {
+            rows.push(any(backend_header(
+                group.backend.into(),
+                SWITCHER_HEADER_HEIGHT,
+                spacing::MD,
+                &colors,
+            )));
+            for entry in &group.entries {
+                rows.push(any(session_row(entry, &actions, &colors)));
+            }
+        }
         any(scroll_view(
             column::<AppState>()
                 .children(rows)
@@ -366,7 +382,6 @@ fn chips(env: &StageEnv<'_>, chrome: &TerminalChrome) -> impl View<AppState> + u
     let selected = chrome.tabs.iter().position(|chip| chip.active);
     let mut strip = tab_chips(items)
         .selected(selected)
-        .show_index(true)
         .height(BAR_HEIGHT)
         .on_select(move |_state: &mut AppState, at: usize| {
             if let Some(number) = numbers.get(at) {

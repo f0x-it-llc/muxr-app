@@ -11,9 +11,11 @@ use frust::{
     any, navigator, provide_context, spawn_local,
 };
 use frust_core::accesskit::Role;
-use frust_core::{NamedKey, PointerPhase, RenderRoot};
+use frust_core::{FrameTime, NamedKey, PaintScene, PointerPhase, RenderRoot};
+use frust_scene::GlyphRun;
 use frust_text::TextContext;
-use kurbo::{Point, Size};
+use kurbo::{Point, Rect, Size};
+use peniko::Color;
 
 use muxr::agents::{AgentStatus, AgentSummary};
 use muxr::connection::{CAP_ATTACH_VIEW_ONLY, CAP_HOST_VITALS};
@@ -449,28 +451,83 @@ fn info_stat(h: &Harness, label: &str) -> Option<String> {
         .and_then(|(_, node)| node.value().map(str::to_string))
 }
 
+/// The multiplexer headers and the rows' names (New session included), top to bottom.
+fn home_outline(h: &Harness) -> Vec<String> {
+    let mut lines: Vec<(f64, String)> = Vec::new();
+    for (_, node) in &h.root.semantics().nodes {
+        let (Some(label), Some(bounds)) = (node.label(), node.bounds()) else {
+            continue;
+        };
+        let header =
+            node.role() == Role::Heading && ["ZELLIJ", "HERDR", "TMUX", "REX"].contains(&label);
+        let new_row = node.role() == Role::Button && label == NEW_SESSION;
+        let row = node.role() == Role::Button && home_rows(&h.root).iter().any(|(n, _)| n == label);
+        if header || new_row || row {
+            lines.push((bounds.y0, label.to_string()));
+        }
+    }
+    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+    lines.into_iter().map(|(_, label)| label).collect()
+}
+
+/// Counts the bitmaps a frame draws: the multiplexer marks are the home list's only ones.
+#[derive(Default)]
+struct ImageCounter(usize);
+
+impl PaintScene for ImageCounter {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+    fn fill_rounded_rect(&mut self, _origin: Point, _size: Size, _radius: f64, _color: Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn draw_glyph_run(&mut self, _run: GlyphRun) {}
+    fn draw_image(&mut self, _data: &peniko::ImageData, _dest: Rect) {
+        self.0 += 1;
+    }
+}
+
+fn drawn_images(h: &mut Harness) -> usize {
+    h.frame();
+    let mut scene = ImageCounter::default();
+    h.root.paint(&mut scene, FrameTime::ZERO);
+    scene.0
+}
+
 #[test]
-fn the_phone_lists_the_sessions_in_home_order_under_one_header() {
+fn the_phone_groups_the_sessions_under_their_multiplexer_headers() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::connected();
-    h.frame();
 
+    assert_eq!(drawn_images(&mut h), 4, "one mark per header");
+    assert_eq!(
+        home_outline(&h),
+        [
+            "ZELLIJ",
+            "dev",
+            "jumping-peach",
+            "HERDR",
+            "herdr",
+            "TMUX",
+            "ops",
+            "REX",
+            "api server",
+            NEW_SESSION,
+        ]
+    );
     let rows = home_rows(&h.root);
     let rows: Vec<(&str, &str)> = rows.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
     assert_eq!(
         rows,
         [
-            ("dev", "zellij \u{b7} 4 tabs \u{b7} open on this device"),
-            ("herdr", "herdr \u{b7} 2 tabs"),
-            ("ops", "tmux \u{b7} 2 tabs"),
-            ("api server", "rex \u{b7} 1 tab"),
-            ("jumping-peach", "zellij \u{b7} saved"),
+            ("dev", "4 tabs \u{b7} open on this device"),
+            ("jumping-peach", "saved"),
+            ("herdr", "2 tabs \u{b7} 4 agents"),
+            ("ops", "2 tabs"),
+            ("api server", "1 tab"),
         ]
     );
     let shown = texts(&h);
-    assert!(shown.iter().any(|t| t == "SESSIONS"), "{shown:?}");
     for gone in [
+        "SESSIONS",
         "MULTIPLEXERS",
         "5 sessions",
         INFO,
@@ -482,30 +539,54 @@ fn the_phone_lists_the_sessions_in_home_order_under_one_header() {
     }
     assert!(
         !shown.iter().any(|t| t.starts_with("Collapse ")),
-        "no groups: {shown:?}"
+        "no collapsing: {shown:?}"
     );
     assert!(agent_pills(&h).is_empty(), "no agents button: {shown:?}");
 }
 
+/// A repository listing one running zellij session per name.
+fn zellij_only(names: &[&str]) -> SharedSessionsRepository {
+    Arc::new(SwitchableRepo {
+        names: Mutex::new(names.iter().map(|n| n.to_string()).collect()),
+        gated: std::sync::atomic::AtomicBool::new(false),
+        release: tokio::sync::Notify::new(),
+    })
+}
+
 #[test]
-fn a_phone_reopens_its_last_opened_session_nearer_the_top() {
+fn a_multiplexer_without_sessions_has_no_header() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = Harness::connected();
-    h.tap_value("api server");
+    let repo = zellij_only(&["alpha", "beta"]);
+    let mut h = Harness::mount_over(Some(repo), support::surface());
+    expect_connection_controller().connect(mock_target(false));
+    h.pump_until("the rows", |h| has_label(h, "beta"));
+
+    assert_eq!(drawn_images(&mut h), 1);
+    assert_eq!(home_outline(&h), ["ZELLIJ", "alpha", "beta", NEW_SESSION]);
+
+    expect_connection_controller().is_read_only.set(true);
+    h.frame();
+    assert_eq!(home_outline(&h), ["ZELLIJ", "alpha", "beta"]);
+}
+
+#[test]
+fn opening_a_session_leaves_the_home_rows_where_they_were() {
+    let _g = serial();
+    let _ambient = setup();
+    let repo = zellij_only(&["alpha", "beta", "gamma"]);
+    let mut h = Harness::mount_over(Some(repo), support::surface());
+    expect_connection_controller().connect(mock_target(false));
+    h.pump_until("the rows", |h| has_label(h, "gamma"));
     h.settle();
-    let sessions = expect_mock_sessions_repository().snapshot();
-    let api = sessions
-        .iter()
-        .find(|s| s.name == "api server")
-        .expect("rex");
-    await_opened(&mut h, &[&api.id]);
+    h.tap_value("gamma");
+    h.settle();
+    await_opened(&mut h, &["gamma"]);
     app_nav().pop();
     h.settle();
-    let names: Vec<String> = home_rows(&h.root).into_iter().map(|(n, _)| n).collect();
     assert_eq!(
-        names,
-        ["dev", "api server", "herdr", "ops", "jumping-peach"]
+        home_outline(&h),
+        ["ZELLIJ", "alpha", "beta", "gamma", NEW_SESSION]
     );
 }
 
@@ -539,6 +620,23 @@ fn a_home_row_counts_its_working_agents_only_while_none_waits() {
     assert!(has_label(&h, "2 agents working"), "{:?}", texts(&h));
 }
 
+#[test]
+fn a_herdr_row_with_agents_ends_its_line_with_their_count() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = connected_with(|repo| {
+        repo.seed_agents_for_tests(SEEDED_HERDR_ID, Some(summary(0, 0, 1, 0, &["claude"])));
+    });
+    h.frame();
+    let rows = home_rows(&h.root);
+    let line = rows.iter().find(|(name, _)| name == "herdr");
+    assert_eq!(
+        line.map(|(_, line)| line.as_str()),
+        Some("2 tabs \u{b7} 1 agent"),
+        "{rows:?}"
+    );
+}
+
 /// Until the waiting agent's own rows are in.
 fn await_needs_you(h: &mut Harness) {
     h.pump_until("the waiting agent", |h| has_label(h, WAITING_ROW));
@@ -553,8 +651,8 @@ fn a_blocked_agent_heads_the_phone_list_and_opens_at_its_own_pane() {
     await_needs_you(&mut h);
     let top = |label: &str| node_centers_by_label(&h.root, label)[0].y;
     assert!(top("NEEDS YOU") < top(WAITING_ROW));
-    assert!(top(WAITING_ROW) < top("SESSIONS"));
-    assert!(top("SESSIONS") < h.center_of("dev").y);
+    assert!(top(WAITING_ROW) < top("ZELLIJ"));
+    assert!(top("ZELLIJ") < h.center_of("dev").y);
 
     use_recording_feedback_for_tests();
     h.tap_label(WAITING_ROW);

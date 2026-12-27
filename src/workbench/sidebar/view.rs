@@ -31,7 +31,8 @@ use crate::features::sessions::di::{
 use crate::features::sessions::domain::entities::SessionBackend;
 use crate::features::terminal::di::{TerminalCommand, run_terminal_command};
 use crate::routes::Nav;
-use crate::ui::agent_marks::{status_glyph, status_tone};
+use crate::ui::agent_marks::status_glyph;
+use crate::ui::backend_header::{GROUP_INDENT, backend_header};
 use crate::ui::feedback;
 use crate::ui::list_row::list_row;
 use crate::ui::notice::{NoticeSpec, NoticeTone, notice};
@@ -64,6 +65,7 @@ const HEADER_TRACKING: f32 = 1.2;
 const ROW_HEIGHT: f64 = 44.0;
 const TITLE_SIZE: f32 = 13.0;
 const TAG_SIZE: f32 = 10.0;
+const WORKING_SIZE: f32 = 11.0;
 const DOT: f64 = 8.0;
 const BELL_DOT: f64 = 6.0;
 const CHEVRON_SIZE: f64 = 12.0;
@@ -125,12 +127,21 @@ pub fn sidebar<S: 'static>(
     ) {
         list.push(any(Padding(bottom(SECTION_GAP), waiting)));
     }
-    list.push(any(section_header(&colors)));
-    if model.sessions.is_empty() {
+    // Each group's header names its multiplexer; the section header stands only over no sessions.
+    if model.is_empty() {
+        list.push(any(section_header(&colors)));
         list.push(any(empty_line(model.loaded, &colors)));
     }
-    for entry in &model.sessions {
-        list.push(any(session_row(entry, actions, &colors)));
+    for group in &model.groups {
+        list.push(any(backend_header(
+            group.backend.into(),
+            HEADER_HEIGHT,
+            spacing::MD,
+            &colors,
+        )));
+        for entry in &group.entries {
+            list.push(any(session_row(entry, actions, &colors)));
+        }
     }
     if model.can_create {
         let on_new = Rc::clone(&actions.open_new_session);
@@ -236,7 +247,7 @@ fn server_row<S: 'static>(
     let (open, at) = (Rc::clone(&actions.open_server_menu), Rc::clone(&anchor));
     let press = GestureDetector(
         SizedBox::<S>(None, Some(SERVER_HEIGHT))
-            .child(Padding(EdgeInsets::symmetric(spacing::MD, 0.0), face)),
+            .child(Padding(EdgeInsets::symmetric(spacing::BASE, 0.0), face)),
     )
     .on_tap(move |state: &mut S| open(state, at.get()));
     Padding(
@@ -244,7 +255,7 @@ fn server_row<S: 'static>(
             left: spacing::SM,
             top: spacing::SM,
             right: spacing::SM,
-            bottom: spacing::XS,
+            bottom: spacing::TIGHT,
         },
         AnchorProbe {
             child: semantics(press)
@@ -331,8 +342,10 @@ pub(in crate::workbench) fn session_row<S: 'static>(
         marks.push(any(semantics(dot).label(BELL_LABEL)));
         marks.push(any(gap::<S>(spacing::SM)));
     }
-    let tag_style = inked(&theme.type_scale.label_small, colors.fg_dim).with_size(TAG_SIZE);
-    marks.push(any(text(entry.tag).style(tag_style)));
+    if let Some(tag) = entry.tag {
+        let tag_style = inked(&theme.type_scale.label_small, colors.fg_dim).with_size(TAG_SIZE);
+        marks.push(any(text(tag).style(tag_style)));
+    }
     let trailing = row::<S>()
         .children(marks)
         .cross_axis(CrossAxisAlignment::Center);
@@ -346,8 +359,9 @@ pub(in crate::workbench) fn session_row<S: 'static>(
     let (clicked, clicked_id, clicked_at) =
         (Rc::clone(&held), entry.id.clone(), Rc::clone(&anchor));
     let id = entry.id.clone();
-    let view = list_row(entry.name.clone())
+    let mut view = list_row(entry.name.clone())
         .selected(entry.selected)
+        .indent(GROUP_INDENT)
         .dim(entry.saved)
         .height(ROW_HEIGHT)
         .title_size(TITLE_SIZE)
@@ -358,6 +372,10 @@ pub(in crate::workbench) fn session_row<S: 'static>(
         })
         .on_long_press(move |state: &mut S| held(state, held_at.get(), &held_id))
         .on_secondary_tap(move |state: &mut S, _| clicked(state, clicked_at.get(), &clicked_id));
+    // A live row steps back from the selected one; a saved row stays dim.
+    if !(entry.selected || entry.saved) {
+        view = view.title_ink(colors.fg_muted);
+    }
     AnchorProbe {
         child: view,
         anchor,
@@ -371,9 +389,10 @@ fn working_label(count: u32) -> String {
 
 fn working_mark<S: 'static>(count: u32, colors: &Palette) -> impl View<S> + use<S> {
     let theme = active_theme();
-    let tone = status_tone(colors, AgentStatus::Working);
     let mark = format!("{} {count}", status_glyph(AgentStatus::Working));
-    semantics(text(mark).style(inked(&theme.type_scale.body_small, tone)))
+    // The design's working cyan: `status_tone` stays success everywhere else.
+    let style = inked(&theme.type_scale.body_small, colors.cyan).with_size(WORKING_SIZE);
+    semantics(text(mark).style(style))
         .merged(true)
         .label(working_label(count))
 }
@@ -506,7 +525,6 @@ pub fn live_model(source: &Rc<NavigatorSource>) -> Option<SidebarModel> {
         backends: &backends,
         sessions: &controller.sessions.get(),
         loaded: controller.loaded.get(),
-        recency: &controller.recency.get(),
         attached: attached.as_ref().map(|view| view.session_id.as_str()),
         needs_you,
         elsewhere: attention.elsewhere(),

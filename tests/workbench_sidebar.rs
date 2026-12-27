@@ -2,7 +2,6 @@
 //! over the frame's shared poller, beside a live `/sessions` page and inside the workbench frame.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -11,9 +10,12 @@ use frust::{
     AnyView, Component, GetUntracked, Set, SizedBox, Update, any, provide_context, row, spawn_local,
 };
 use frust_core::accesskit::Role;
+use frust_core::{FrameTime, PaintScene};
 use frust_core::{PointerButton, RenderRoot};
+use frust_scene::GlyphRun;
 use frust_text::TextContext;
 use kurbo::{Point, Size};
+use peniko::{Brush, Color};
 
 use muxr::agents::AgentSummary;
 use muxr::connection::{ConnectTarget, TrustMode, expect_connection_controller};
@@ -45,6 +47,7 @@ use muxr::features::terminal::presentation::pages::{
     debug_controller, mounted_controllers_for_tests,
 };
 use muxr::routes::app_nav;
+use muxr::ui::palette::Palette;
 use muxr::workbench::navigator::source::NavigatorSource;
 use muxr::workbench::session_info::InfoAnchor;
 use muxr::workbench::shell::{SIDEBAR_LABEL, WorkbenchUi};
@@ -160,25 +163,43 @@ impl Mounted {
             .y0
     }
 
-    /// Each session row as `(name, tag)`, top to bottom: the pass lists a row's text before the
-    /// row's own node.
-    fn session_rows(&self) -> Vec<(String, String)> {
-        let nodes = self.root.semantics().nodes;
-        let tags = ["zellij", "herdr", "tmux", "rex", "saved"];
-        let mut rows = Vec::new();
-        let mut tag = None;
-        for (_, node) in &nodes {
+    /// The grouped list top to bottom: each multiplexer header, then its rows as `name` or
+    /// `name (saved)`. The pass lists a row's text before the row's own node.
+    fn session_list(&self) -> Vec<String> {
+        const HEADERS: [&str; 4] = ["ZELLIJ", "HERDR", "TMUX", "REX"];
+        let mut list: Vec<String> = Vec::new();
+        let mut saved = false;
+        for (_, node) in &self.root.semantics().nodes {
             if node.role() == Role::Button {
-                if let (Some(name), Some(tag)) = (node.label(), tag.take()) {
-                    rows.push((name.to_string(), tag));
+                let tag = if std::mem::take(&mut saved) {
+                    " (saved)"
+                } else {
+                    ""
+                };
+                match node.label() {
+                    Some("New session" | "Settings") => {}
+                    Some(name) if !list.is_empty() => list.push(format!("{name}{tag}")),
+                    _ => {}
                 }
-            } else if let Some(value) = node.value()
-                && tags.contains(&value)
-            {
-                tag = Some(value.to_string());
+            } else if let Some(text) = node.value().or_else(|| node.label()) {
+                if HEADERS.contains(&text) {
+                    list.push(text.to_string());
+                }
+                saved |= text == "saved";
             }
         }
-        rows
+        list
+    }
+
+    /// The names among `names` whose row reads as selected.
+    fn selected<'a>(&self, names: &[&'a str]) -> Vec<&'a str> {
+        names
+            .iter()
+            .copied()
+            .filter(|name| {
+                node_by_label(&self.root, name).and_then(|n| n.is_selected()) == Some(true)
+            })
+            .collect()
     }
 }
 
@@ -287,7 +308,6 @@ fn model(scene: Scene) -> SidebarModel {
         backends: &[SessionBackend::Zellij, SessionBackend::Herdr],
         sessions: &sessions,
         loaded: true,
-        recency: &HashMap::from([("id-agents".to_string(), 7)]),
         attached: Some("id-dev"),
         needs_you: scene.waiting.then(waiting).into_iter().collect(),
         elsewhere: scene.waiting.then(elsewhere).into_iter().collect(),
@@ -299,32 +319,27 @@ fn mounted(scene: Scene) -> Mounted {
 }
 
 #[test]
-fn rows_follow_the_home_order_with_their_tags_and_the_attached_one_is_selected() {
+fn rows_sit_under_their_multiplexer_and_the_attached_one_is_selected() {
     let _g = serial();
     let _ambient = setup();
     let h = mounted(Scene::default());
 
-    let rows = h.session_rows();
-    let rows: Vec<(&str, &str)> = rows
-        .iter()
-        .map(|(name, tag)| (name.as_str(), tag.as_str()))
-        .collect();
     assert_eq!(
-        rows,
+        h.session_list(),
         [
-            ("dev", "zellij"),
-            ("agents", "herdr"),
-            ("work", "tmux"),
-            ("peach", "saved"),
+            "ZELLIJ",
+            "dev",
+            "peach (saved)",
+            "HERDR",
+            "agents",
+            "TMUX",
+            "work",
         ]
     );
-    let selected: Vec<&str> = ["dev", "agents", "work", "peach"]
-        .into_iter()
-        .filter(|name| node_by_label(&h.root, name).and_then(|n| n.is_selected()) == Some(true))
-        .collect();
-    assert_eq!(selected, ["dev"]);
+    assert_eq!(h.selected(&["dev", "agents", "work", "peach"]), ["dev"]);
     assert!(h.shows("2 agents working") && h.shows("Bell"));
-    assert!(h.shows("SESSIONS"));
+    assert!(!h.shows("SESSIONS"), "the groups head the list");
+    assert!(!h.shows("zellij") && !h.shows("herdr") && !h.shows("tmux"));
     assert!(!h.shows("NEEDS YOU"), "nothing waits");
     assert!(h.top(SERVER) < h.top("dev"));
     assert!(h.top("New session") < h.top("Settings"));
@@ -332,6 +347,131 @@ fn rows_follow_the_home_order_with_their_tags_and_the_attached_one_is_selected()
         h.top("Settings") > WINDOW_SIZE.height - 70.0,
         "the foot sits at the bottom"
     );
+}
+
+/// Each glyph run a paint drew: its window y, its ink and its font size.
+#[derive(Default)]
+struct Inks(Vec<(f64, Color, f32)>);
+
+impl PaintScene for Inks {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+    fn fill_rounded_rect(&mut self, _origin: Point, _size: Size, _radius: f64, _color: Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn draw_glyph_run(&mut self, run: GlyphRun) {
+        if let Brush::Solid(ink) = run.brush {
+            let y = run.transform.translation().y
+                + run.glyphs.first().map_or(0.0, |glyph| f64::from(glyph.y));
+            self.0.push((y, ink, run.font_size));
+        }
+    }
+    fn stroke_path(&mut self, _o: Point, _p: &kurbo::BezPath, _w: f64, _b: &Brush) {}
+}
+
+impl Mounted {
+    /// The inks and sizes of the text inside the row labelled `label`.
+    fn inks(&mut self, label: &str) -> Vec<(Color, f32)> {
+        let bounds = node_by_label(&self.root, label)
+            .and_then(|node| node.bounds())
+            .unwrap_or_else(|| panic!("no {label:?} in {:?}", node_labels(&self.root)));
+        let mut scene = Inks::default();
+        self.root.paint(&mut scene, FrameTime::ZERO);
+        scene
+            .0
+            .into_iter()
+            .filter(|(y, _, _)| (bounds.y0..bounds.y1).contains(y))
+            .map(|(_, ink, size)| (ink, size))
+            .collect()
+    }
+}
+
+#[test]
+fn only_the_selected_row_reads_in_the_full_foreground() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = mounted(Scene::default());
+    let colors = Palette::from_theme(&frust_glyph::baseline());
+    let title = |runs: &[(Color, f32)]| {
+        runs.iter()
+            .find(|(_, size)| *size == 13.0)
+            .map(|(ink, _)| *ink)
+            .unwrap_or_else(|| panic!("no title in {runs:?}"))
+    };
+
+    assert_eq!(title(&h.inks("dev")), colors.on_selected, "selected");
+    assert_eq!(title(&h.inks("work")), colors.fg_muted, "live, unselected");
+    assert_eq!(title(&h.inks("peach")), colors.fg_dim, "saved");
+    assert_ne!(colors.fg_muted, colors.on_selected);
+    let agents = h.inks("agents");
+    assert!(agents.contains(&(colors.cyan, 11.0)), "{agents:?}");
+}
+
+fn listed(sessions: Vec<Session>) -> Mounted {
+    Mounted::new(move || {
+        SidebarModel::build(SidebarInputs {
+            label: "precision",
+            connected: true,
+            banner: None,
+            offline: None,
+            reconnecting: false,
+            trust: Some(TrustMode::System),
+            read_only: false,
+            health: None,
+            update: None,
+            backends: &[SessionBackend::Zellij, SessionBackend::Herdr],
+            sessions: &sessions,
+            loaded: true,
+            attached: Some("id-logs"),
+            needs_you: Vec::new(),
+            elsewhere: Vec::new(),
+        })
+    })
+}
+
+#[test]
+fn groups_keep_the_fixed_order_and_an_unused_multiplexer_has_no_header() {
+    let _g = serial();
+    let _ambient = setup();
+    let running = |name, backend| session(name, backend, SessionStatus::Running);
+    let saved = |name, backend| session(name, backend, SessionStatus::Resurrectible);
+    let mixed = vec![
+        running("shell", SessionBackend::Rex),
+        running("logs", SessionBackend::Tmux),
+        running("agents", SessionBackend::Herdr),
+        saved("peach", SessionBackend::Zellij),
+        running("dev", SessionBackend::Zellij),
+    ];
+
+    let h = listed(mixed.clone());
+    assert_eq!(
+        h.session_list(),
+        [
+            "ZELLIJ",
+            "dev",
+            "peach (saved)",
+            "HERDR",
+            "agents",
+            "TMUX",
+            "logs",
+            "REX",
+            "shell",
+        ]
+    );
+    assert_eq!(
+        h.selected(&["dev", "peach", "agents", "logs", "shell"]),
+        ["logs"]
+    );
+    assert!(!h.shows("SESSIONS"));
+
+    let without_tmux = mixed
+        .into_iter()
+        .filter(|session| session.backend != SessionBackend::Tmux)
+        .collect();
+    let h = listed(without_tmux);
+    assert!(h.shows("REX") && !h.shows("TMUX"), "{:?}", h.session_list());
+
+    let h = listed(Vec::new());
+    assert!(h.shows("SESSIONS") && h.shows("None yet."));
+    assert!(h.session_list().is_empty());
 }
 
 #[test]
@@ -1271,6 +1411,38 @@ fn a_community_theme_sidebar_rows_paint_no_fill_at_rest() {
 }
 
 const SETTINGS_ROW: &str = "Settings";
+
+#[test]
+fn the_sidebar_and_the_bar_are_ruled_with_the_hairline() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = App::on_sessions(LANDSCAPE);
+    let hairline = Palette::from_theme(&frust_glyph::baseline()).hairline;
+    let scene = h.settle();
+    let drawn: Vec<(Point, Size)> = scene
+        .fills
+        .iter()
+        .map(|&(o, s, color)| (o, s, color))
+        .chain(
+            scene
+                .rounded_fills
+                .iter()
+                .map(|&(o, s, _, color)| (o, s, color)),
+        )
+        .filter(|(_, _, color)| *color == hairline)
+        .map(|(o, s, _)| (o, s))
+        .collect();
+    let ruled = |fits: &dyn Fn(Point, Size) -> bool| drawn.iter().any(|&(o, s)| fits(o, s));
+    assert!(
+        ruled(&|o, s| (o.x, s.width) == (247.0, 1.0) && s.height > LANDSCAPE.height / 2.0),
+        "the sidebar's right rule: {drawn:?}"
+    );
+    assert!(
+        ruled(&|o, s| (o.x, o.y, s.height) == (248.0, 43.0, 1.0)
+            && s.width == LANDSCAPE.width - 248.0),
+        "the bar's bottom rule: {drawn:?}"
+    );
+}
 
 impl App {
     fn grant_pro(&mut self) {

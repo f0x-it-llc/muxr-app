@@ -53,8 +53,7 @@ const REX: &str = "rex:6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b";
 
 const MUX_KEY: &str = "Panes and tabs";
 /// Columns and rows on [`support::terminal::PHONE`]; the card with its status row gave (51, 56).
-const LONE_PANE_GRID: (u16, u16) = (53, 59);
-const TWO_PANE_GRID: (u16, u16) = (53, 56);
+const PHONE_GRID: (u16, u16) = (55, 60);
 const MORE: &str = "More: float, rename, detach, close, kill";
 const MUTATING_CELLS: [&str; 4] = ["split right", "split down", "zoom", "new tab"];
 const MUTATING_ROWS: [&str; 7] = [
@@ -604,32 +603,28 @@ fn pane_lines(phone: &Phone) -> Vec<String> {
 }
 
 #[test]
-fn a_lone_pane_has_no_title_line_and_no_fullscreen_button() {
+fn a_lone_pane_has_no_fullscreen_button() {
     let _g = serial();
     let _ambient = setup();
     let mut phone = mount_live();
 
     assert!(run_terminal_command(TerminalCommand::ClosePane));
-    phone.pump_until("the closed pane to leave", |p| pane_lines(p).is_empty());
+    phone.pump_for(Duration::from_millis(200));
     phone.settle();
 
     assert!(!phone.shows("Fullscreen"));
-    assert_eq!(grid(), LONE_PANE_GRID);
+    assert_eq!(grid(), PHONE_GRID);
 }
 
 #[test]
-fn two_panes_get_a_title_line_each_and_the_focused_one_is_marked() {
+fn two_panes_draw_no_title_lines_and_the_terminal_keeps_every_row() {
     let _g = serial();
     let _ambient = setup();
     let phone = mount_live();
 
-    let lines = pane_lines(&phone);
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[0].starts_with("Pane ed@devbox, focused"), "{lines:?}");
-    assert!(lines[1].starts_with("Pane ed@devbox zsh"), "{lines:?}");
-    assert!(!lines[1].contains("focused"), "{lines:?}");
+    assert!(pane_lines(&phone).is_empty(), "{:?}", pane_lines(&phone));
     assert!(!phone.shows("Fullscreen"));
-    assert_eq!(grid(), TWO_PANE_GRID);
+    assert_eq!(grid(), PHONE_GRID);
 }
 
 #[test]
@@ -659,7 +654,7 @@ fn each_link_state_shows_its_band_under_the_bar() {
     link.set(Some(LinkStatus::Connected));
     phone.settle();
     assert!(!phone.shows("This session has ended"));
-    assert_eq!(grid(), TWO_PANE_GRID, "the band gave its rows back");
+    assert_eq!(grid(), PHONE_GRID, "the band gave its rows back");
 }
 
 #[test]

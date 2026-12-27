@@ -337,7 +337,7 @@ fn app_settings_opens_from_connect_with_no_server_and_back_returns_there() {
     assert_eq!(current_path(&state).as_deref(), Some(APP_SETTINGS_ROUTE));
     let values = shown(&root);
     assert!(
-        values.iter().any(|v| v == "app settings") && values.iter().any(|v| v == "font family"),
+        values.iter().any(|v| v == "App settings") && values.iter().any(|v| v == "font family"),
         "the bar's title and the page's rows: {values:?}"
     );
 
@@ -433,7 +433,7 @@ fn the_tokens_page_pushed_from_server_settings_wears_its_bar_and_pops_back_to_it
 
     let values = shown(&root);
     assert!(
-        values.iter().any(|v| v == "auth tokens") && values.iter().any(|v| v == "New token"),
+        values.iter().any(|v| v == "Auth tokens") && values.iter().any(|v| v == "New token"),
         "the bar's title and its + action: {values:?}"
     );
 
@@ -453,7 +453,7 @@ fn the_tokens_page_pushed_from_server_settings_wears_its_bar_and_pops_back_to_it
 #[test]
 fn the_theme_page_is_titled_backed_and_unguarded_with_no_bar_action() {
     let meta = route_meta(THEME_ROUTE).expect("a shell route");
-    assert_eq!(meta.title, BarTitle::Fixed("theme"));
+    assert_eq!(meta.title, BarTitle::Fixed("Theme"));
     assert_eq!(meta.leading, BarLeading::Back);
     assert_eq!(meta.action, None);
     assert!(!meta.guarded);
@@ -506,7 +506,7 @@ fn the_theme_row_in_app_settings_pushes_the_theme_page_and_back_returns_there() 
 
     let values = shown(&root);
     assert!(
-        values.iter().any(|v| v == "theme")
+        values.iter().any(|v| v == "Theme")
             && values.iter().any(|v| v == "dark")
             && values.iter().any(|v| v == "light")
             && !values.iter().any(|v| v == "font family"),
@@ -527,7 +527,7 @@ fn the_theme_row_in_app_settings_pushes_the_theme_page_and_back_returns_there() 
 #[test]
 fn the_theme_credits_page_is_titled_backed_and_unguarded_with_no_bar_action() {
     let meta = route_meta(THEME_CREDITS_ROUTE).expect("a shell route");
-    assert_eq!(meta.title, BarTitle::Fixed("theme credits"));
+    assert_eq!(meta.title, BarTitle::Fixed("Theme credits"));
     assert_eq!(meta.leading, BarLeading::Back);
     assert_eq!(meta.action, None);
     assert!(!meta.guarded);
@@ -584,9 +584,9 @@ fn the_theme_credits_route_opens_the_notices_over_app_settings_and_back_returns_
 #[test]
 fn the_memory_disks_and_network_routes_are_guarded_backed_and_titled() {
     for (route, title) in [
-        (MONITOR_MEMORY_ROUTE, "memory"),
-        (MONITOR_DISKS_ROUTE, "disks"),
-        (MONITOR_NETWORK_ROUTE, "network"),
+        (MONITOR_MEMORY_ROUTE, "Memory"),
+        (MONITOR_DISKS_ROUTE, "Disks"),
+        (MONITOR_NETWORK_ROUTE, "Network"),
     ] {
         let meta = route_meta(route).expect("a shell route");
         assert_eq!(meta.title, BarTitle::Fixed(title));

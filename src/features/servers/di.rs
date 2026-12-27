@@ -12,19 +12,18 @@ use std::time::{Duration, Instant};
 use frust::{NavigatorController, provide_context, spawn_local, use_context};
 
 use super::data::{MockLastSeenStore, PrefsLastSeenStore};
-use super::domain::entities::{LastSeen, SeenServer, ServerFace, SessionGlimpse, faces_for};
+use super::domain::entities::{LastSeen, SeenServer, SessionGlimpse};
 use super::domain::repositories::LastSeenStore;
 pub use super::presentation::controller::{
     ReconnectBanner, ServersSwitcherController, SwitchGate, update_notice_text,
 };
 pub use super::presentation::widgets::faces::last_seen_label;
-pub use super::presentation::widgets::strip_tile::{STRIP_WIDTH, strip_tile, strip_tile_label};
 use crate::AppState;
 use crate::connection::{SessionRenewer, expect_connection_controller};
 use crate::features::connect::di::{
     expect_credential_service, expect_keyring, expect_saved_servers, saved_servers,
 };
-use crate::features::connect::domain::entities::{SavedServer, epoch_millis};
+use crate::features::connect::domain::entities::epoch_millis;
 use crate::features::pro::di::expect_pro_controller;
 use crate::features::sessions::di::{clear_recency, forget_server_recency};
 
@@ -389,14 +388,6 @@ pub fn phone_gate(
     SwitchGate {
         home_here: Some(Rc::new(move || home.on_sessions())),
         ..strip_gate(overlays, nav)
-    }
-}
-
-/// The faces Connect's strip draws, for the route and the splash alike: the switcher's when it is provided, else `saved` as never-connected tiles.
-pub fn connect_strip_faces(saved: &[SavedServer]) -> Vec<ServerFace> {
-    match use_context::<Arc<ServersSwitcherController>>() {
-        Some(switcher) => switcher.strip_faces(),
-        None => faces_for(saved, &[], None, false, &LastSeen::new(), &BTreeMap::new()),
     }
 }
 

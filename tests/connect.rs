@@ -740,7 +740,7 @@ fn the_splash_assembly_follows_the_windows_size_class() {
     assert_eq!(
         tablet.len(),
         5,
-        "strip, headline, saved list, guide row and card"
+        "headline, saved list, guide row, settings and card"
     );
     provide_context(compact_wide());
     let (phone, _) = splash_assembly::<()>(&theme, &[]);
@@ -1384,6 +1384,7 @@ impl Form {
             on_certificate: Rc::new(|| {}),
             on_getting_started: Rc::new(|| {}),
             on_app_settings: Rc::new(|| {}),
+            on_back: Rc::new(|| {}),
         };
         let logic: FormLogic = Box::new(move |_state: &mut ()| {
             connect_layout(connect_pieces_with::<()>(&theme, Some(&live)))
@@ -5555,9 +5556,15 @@ fn the_add_server_page_is_the_form_alone_with_the_cta_and_the_qr_square() {
     let _bio = Biometrics::available();
     let harness = Harness::mount_add_page(Tier::Pro, || {});
 
-    for copy in [ADD_SERVER_TITLE, ADD_SERVER_HEADING, ADD_SERVER_SUBTITLE] {
+    for copy in [ADD_SERVER_HEADING, ADD_SERVER_SUBTITLE] {
         assert!(harness.shows_value(copy), "{copy:?} is on the page");
     }
+    assert!(
+        node_labels(&harness.root)
+            .iter()
+            .any(|label| label == ADD_SERVER_TITLE),
+        "the page bar titles itself"
+    );
     assert!(
         !harness.shows_value("Connect to server"),
         "…in place of `/`'s own heading"
@@ -5804,7 +5811,7 @@ const WB_C: &str = "wb-c.example:50051";
 const WB_BANDS: [(Size, bool); 2] = [(WB_LANDSCAPE, true), (WB_PORTRAIT, false)];
 const WB_ADD_LABEL: &str = "Add server";
 const WB_SETTINGS_LABEL: &str = "Settings";
-const WB_CONNECT_LABEL: &str = "Connect \u{2192}";
+const WB_CONNECT_LABEL: &str = "Connect";
 const WB_RESET_LINK: &str = "reset saved credentials";
 const WB_GUIDE_HINT: &str = "pair a server in three steps";
 const WB_URL_HINT: &str =
@@ -5831,8 +5838,23 @@ fn wb_mount(size: Size, tier: Tier, rows: Vec<SavedServer>, seed: impl FnOnce())
     })
 }
 
-fn wb_tile_label(label: &str) -> String {
-    format!("{label}, not connected yet, tap to connect")
+/// No server tile and no Add server item, in the old strip's column or anywhere else.
+fn assert_no_strip(harness: &Harness, size: Size) {
+    let strip_items: Vec<String> = harness
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label())
+        .filter(|label| {
+            *label == WB_ADD_LABEL
+                || label.ends_with(", tap to connect")
+                || label.ends_with(", tap to unlock")
+                || label.ends_with(", connected")
+        })
+        .map(str::to_string)
+        .collect();
+    assert!(strip_items.is_empty(), "{size:?}: {strip_items:?}");
 }
 
 fn wb_has_label(harness: &Harness, label: &str) -> bool {
@@ -5859,14 +5881,13 @@ fn wb_labelled(label: String) -> impl Fn(&Node) -> bool {
 }
 
 #[test]
-fn the_workbench_connect_screen_draws_the_strip_and_both_columns_on_both_bands() {
+fn the_workbench_connect_screen_draws_both_columns_and_no_strip_on_both_bands() {
     let _g = serial();
     let _ambient = setup();
     for (size, _full) in WB_BANDS {
         let harness = wb_mount(size, Tier::Pro, wb_rows(false), || {});
 
         for label in [
-            WB_ADD_LABEL,
             WB_SETTINGS_LABEL,
             "Alpha",
             "Bravo",
@@ -5883,12 +5904,7 @@ fn the_workbench_connect_screen_draws_the_strip_and_both_columns_on_both_bands()
                 node_labels(&harness.root)
             );
         }
-        for tile in ["Alpha", "Bravo", "Charlie"] {
-            assert!(
-                wb_has_label(&harness, &wb_tile_label(tile)),
-                "{size:?}: the strip carries a tile for {tile}"
-            );
-        }
+        assert_no_strip(&harness, size);
         for copy in [
             "Your terminal sessions,",
             "on this device.",
@@ -5914,25 +5930,26 @@ fn the_workbench_connect_screen_draws_the_strip_and_both_columns_on_both_bands()
         assert_eq!(
             count(&harness, gear_button),
             0,
-            "{size:?}: the strip holds Settings"
+            "{size:?}: the phone footer's button is not drawn"
         );
         assert_eq!(
             count(&harness, info_button),
             1,
             "{size:?}: one way to the guide"
         );
-        let strip = harness.bounds("the Add server tile", wb_labelled(WB_ADD_LABEL.into()));
         let card = harness.bounds("the connect CTA", wb_labelled(WB_CONNECT_LABEL.into()));
         let row = harness.bounds("the Alpha row", |node| {
             node.role() == Role::Button && node.label() == Some("Alpha")
         });
+        let guide = harness.bounds("the guide row", wb_labelled(INFO_LABEL.into()));
+        let settings = harness.bounds("Settings", wb_labelled(WB_SETTINGS_LABEL.into()));
         assert!(
-            strip.x1 <= 56.0 + EPSILON,
-            "{size:?}: the strip is the left rail: {strip:?}"
+            settings.y0 >= guide.y1,
+            "{size:?}: Settings sits under the guide row: {guide:?} {settings:?}"
         );
         assert!(
-            row.x0 > strip.x1,
-            "{size:?}: the saved rows sit beside the strip"
+            (card.height() - 52.0).abs() <= EPSILON,
+            "{size:?}: {card:?}"
         );
         if size == WB_LANDSCAPE {
             assert!(
@@ -6003,13 +6020,13 @@ fn a_wide_full_window_keeps_the_design_column_widths() {
         cta.x1 <= 1180.0 + EPSILON,
         "the card stays inside the window: {cta:?}"
     );
-    let card_left = title.x0 - 22.0;
-    let card_right = cta.x1 + 22.0;
+    let card_left = title.x0 - 24.0;
+    let card_right = cta.x1 + 24.0;
     assert!(
         (card_right - card_left - 470.0).abs() <= 1.0,
         "the card is 470 wide: {card_left} to {card_right}"
     );
-    let pair_left = (57.0 + 48.0) + (1180.0 - 57.0 - 96.0 - 930.0) / 2.0;
+    let pair_left = (1180.0 - 930.0) / 2.0;
     assert!(
         (card_left - (pair_left + 420.0 + 40.0)).abs() <= 1.0,
         "the card starts after a 420 column and a 40 gap: {card_left} from {pair_left}"
@@ -6033,55 +6050,28 @@ fn a_full_window_too_narrow_for_the_card_stacks_the_columns() {
 }
 
 #[test]
-fn a_strip_tile_and_a_saved_row_each_fill_the_form_on_both_bands() {
+fn a_saved_row_fills_the_form_where_the_screen_draws_both_columns_and_no_strip_on_both_bands() {
     let _g = serial();
     let _ambient = setup();
     for (size, _full) in WB_BANDS {
         let mut harness = wb_mount(size, Tier::Pro, wb_rows(false), || {});
+        assert_no_strip(&harness, size);
 
-        harness.tap_node("Bravo's strip tile", wb_labelled(wb_tile_label("Bravo")));
-        assert_eq!(
-            harness.field_values().first().map(String::as_str),
-            Some(WB_B),
-            "{size:?}: the tile selected its server into the form"
-        );
-
-        harness.tap_node("Alpha's saved row", |node| {
-            node.role() == Role::Button && node.label() == Some("Alpha")
-        });
-        assert_eq!(
-            harness.field_values().first().map(String::as_str),
-            Some(WB_A),
-            "{size:?}: the row selected its server into the form"
-        );
-
-        harness.tap_node(
-            "Charlie's strip tile",
-            wb_labelled(wb_tile_label("Charlie")),
-        );
-        assert_eq!(
-            harness.field_values().first().map(String::as_str),
-            Some(WB_C),
-            "{size:?}"
-        );
+        for (label, endpoint) in [("Bravo", WB_B), ("Alpha", WB_A), ("Charlie", WB_C)] {
+            harness.tap_node(label, move |node| {
+                node.role() == Role::Button && node.label() == Some(label)
+            });
+            assert_eq!(
+                harness.field_values().first().map(String::as_str),
+                Some(endpoint),
+                "{size:?}: the row selected its server into the form"
+            );
+        }
         assert!(
             harness.trust_selected(INSECURE_TRUST),
-            "{size:?}: the tile carries the row's trust posture too"
+            "{size:?}: the row carries its trust posture too"
         );
     }
-}
-
-#[test]
-fn the_add_item_starts_a_blank_form() {
-    let _g = serial();
-    let _ambient = setup();
-    let mut harness = wb_mount(WB_LANDSCAPE, Tier::Pro, wb_rows(false), || {});
-
-    type_url(&mut harness, VALID_URL);
-    assert_eq!(harness.field_values()[0], VALID_URL);
-    harness.tap_node("the Add server item", wb_labelled(WB_ADD_LABEL.into()));
-
-    assert_eq!(harness.field_values()[0], String::new());
 }
 
 #[test]
@@ -6225,13 +6215,13 @@ fn the_connect_button_connects_with_the_typed_endpoint() {
 }
 
 #[test]
-fn the_settings_icon_opens_app_settings_on_both_bands() {
+fn the_settings_button_opens_app_settings_on_both_bands() {
     let _g = serial();
     let _ambient = setup();
     for (size, _full) in WB_BANDS {
         let mut harness = wb_mount(size, Tier::Pro, wb_rows(false), || {});
 
-        harness.tap_node("the Settings icon", wb_labelled(WB_SETTINGS_LABEL.into()));
+        harness.tap_node("the Settings button", wb_labelled(WB_SETTINGS_LABEL.into()));
         harness.settle();
 
         assert_eq!(
@@ -6243,7 +6233,7 @@ fn the_settings_icon_opens_app_settings_on_both_bands() {
 }
 
 #[test]
-fn the_add_mode_uses_the_same_arrangement_and_shows_the_live_tile() {
+fn the_add_mode_uses_the_same_arrangement_with_no_strip() {
     let _g = serial();
     let _ambient = setup();
     for (size, _full) in WB_BANDS {
@@ -6261,23 +6251,17 @@ fn the_add_mode_uses_the_same_arrangement_and_shows_the_live_tile() {
             })
         });
 
-        assert!(
-            wb_has_label(&harness, "Mock rig, connected"),
-            "{size:?}: the live server's tile: {:?}",
-            node_labels(&harness.root)
-        );
-        for label in [
-            WB_ADD_LABEL,
-            WB_SETTINGS_LABEL,
-            WB_CONNECT_LABEL,
-            QR_LABEL,
-            INFO_LABEL,
-        ] {
+        assert_no_strip(&harness, size);
+        for label in ["Back", WB_CONNECT_LABEL, QR_LABEL, INFO_LABEL] {
             assert!(wb_has_label(&harness, label), "{size:?}: {label:?}");
         }
+        assert!(
+            !wb_has_label(&harness, WB_SETTINGS_LABEL),
+            "{size:?}: the frame under this page holds Settings; here the slot is the way back"
+        );
         assert!(harness.shows_value("Connect to another server"), "{size:?}");
         assert!(
-            !harness.shows_value(ADD_SERVER_TITLE),
+            !wb_has_label(&harness, ADD_SERVER_TITLE),
             "{size:?}: no phone bar"
         );
         expect_connection_controller().disconnect();
@@ -6414,7 +6398,7 @@ fn the_workbench_getting_started_row_has_a_dashed_border() {
 }
 
 #[test]
-fn the_workbench_dot_grid_paints_under_the_body_and_not_the_strip() {
+fn the_workbench_dot_grid_paints_under_the_whole_width() {
     let _g = serial();
     let _ambient = setup();
     for (size, _full) in WB_BANDS {
@@ -6431,7 +6415,10 @@ fn the_workbench_dot_grid_paints_under_the_body_and_not_the_strip() {
             .collect();
 
         assert!(dots.len() > 100, "{size:?}: {}", dots.len());
-        assert!(dots.iter().all(|dot| dot.x > 56.0), "{size:?}");
+        assert!(
+            dots.iter().any(|dot| dot.x < 56.0),
+            "{size:?}: nothing covers the left edge"
+        );
         assert!(
             (dots[1].x - dots[0].x - 22.0).abs() <= EPSILON,
             "{size:?}: {:?}",

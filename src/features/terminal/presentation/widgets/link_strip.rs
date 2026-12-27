@@ -44,8 +44,6 @@ const VIEW_ONLY_LINE: &str = "This token can watch but not type or change the la
 const PICK_TAB_LABEL: &str = "Pick a tab";
 const NO_PANE_TITLE: &str = "No pane open";
 const NO_PANE_LINE: &str = "Pick a pane to continue.";
-const EMPTY_STAGE_TITLE: &str = "No tab open";
-const EMPTY_STAGE_LINE: &str = "Select a tab to open it.";
 
 /// An edge-to-edge band: the title in `tone`, one detail line and at most one button.
 fn tone_band(
@@ -275,14 +273,6 @@ pub(crate) fn read_only_band(colors: &Palette) -> AnyView<TerminalState> {
     )
 }
 
-/// The workbench stage before a tab is picked: the navigator beside it offers them.
-pub(crate) fn empty_stage_body() -> impl View<TerminalState> {
-    Align(
-        Alignment::CENTER,
-        empty_state(EMPTY_STAGE_TITLE, EMPTY_STAGE_LINE),
-    )
-}
-
 /// The phone's only way to the tree is the sheet, so it gets the button; the workbench's navigator
 /// is the tree.
 pub(crate) fn no_pane_body(open_tree: bool) -> impl View<TerminalState> {
@@ -323,11 +313,5 @@ mod tests {
         assert_eq!(NO_PANE_LINE, "Pick a pane to continue.");
         assert_eq!(PICK_TAB_LABEL, "Pick a tab");
         assert_eq!(PANES_LABEL, "Panes & tabs");
-    }
-
-    #[test]
-    fn the_empty_stage_reads_exactly_as_specified() {
-        assert_eq!(EMPTY_STAGE_TITLE, "No tab open");
-        assert_eq!(EMPTY_STAGE_LINE, "Select a tab to open it.");
     }
 }

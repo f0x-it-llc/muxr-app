@@ -1,6 +1,6 @@
-//! The phone's home list: the agents that wait for the user, then one flat row per session.
-//! The page, its loading overlay and the route-transition snapshot all draw it through
-//! [`home_pieces`], [`home_column`] and [`home_band`].
+//! The phone's home list: the agents that wait for the user, then the sessions grouped under
+//! their multiplexer's header. The page, its loading overlay and the route-transition snapshot
+//! all draw it through [`home_pieces`], [`home_column`] and [`home_band`].
 
 use std::collections::HashMap;
 
@@ -15,8 +15,9 @@ use frust::{
 use crate::agents::{AgentStatus, AgentSummary};
 use crate::features::attention::di::{WaitingAgent, WaitingElsewhere, needs_you_rows};
 use crate::features::sessions::domain::entities::Session;
-use crate::features::sessions::domain::home::{HomeRow, HomeStatus, build_home};
+use crate::features::sessions::domain::home::{HomeRow, HomeStatus, build_home, build_home_groups};
 use crate::ui::agent_marks::{status_glyph, status_tone};
+use crate::ui::backend_header::{GROUP_INDENT, backend_header};
 use crate::ui::feedback;
 use crate::ui::list_row::{ListRowView, list_row};
 use crate::ui::paint::RADIUS_FULL;
@@ -35,7 +36,9 @@ const HEADER_HEIGHT: f64 = 30.0;
 const HEADER_SIZE: f32 = 10.0;
 const HEADER_TRACKING: f32 = 1.2;
 const ROW_HEIGHT: f64 = 60.0;
-const TITLE_SIZE: f32 = 14.0;
+const TITLE_SIZE: f32 = 15.0;
+const SUB_SIZE: f32 = 11.5;
+const SUB_GAP: f64 = 4.0;
 const PLUS_SIZE: f64 = 16.0;
 const BELL_DOT: f64 = 6.0;
 const SKELETON_ROWS: usize = 4;
@@ -56,7 +59,6 @@ pub(in crate::features::sessions::presentation) struct NeedsYou {
 
 pub(in crate::features::sessions::presentation) struct HomeList<'a> {
     pub sessions: &'a [Session],
-    pub recency: &'a HashMap<String, u64>,
     pub needs_you: &'a NeedsYou,
     pub host: Option<&'a str>,
     pub phase: LoadPhase,
@@ -81,7 +83,7 @@ pub(in crate::features::sessions::presentation) fn home_pieces(
         },
         |state: &mut SessionsState, endpoint: &str| pages::switch_server(state, endpoint),
     );
-    let needs_you = match needs_you {
+    let needs_you = match needs_you.map(|rows| rows.phone()) {
         Some(rows) => Either::Left(Padding(
             EdgeInsets {
                 left: 0.0,
@@ -163,14 +165,17 @@ fn empty_section(list: &HomeList<'_>) -> impl View<SessionsState> + use<> {
 }
 
 fn sessions_section(list: &HomeList<'_>, colors: &Palette) -> impl View<SessionsState> + use<> {
-    let rows: Vec<_> = build_home(list.sessions, list.recency)
-        .into_iter()
-        .map(|row| home_row(row, colors))
-        .chain((list.creatable && !list.read_only).then(|| new_session_row(colors)))
-        .collect();
+    let mut children = Vec::new();
+    for group in build_home_groups(list.sessions) {
+        let header = backend_header(group.backend.into(), HEADER_HEIGHT, spacing::MD, colors);
+        children.push(any(header)); // erasure: headers and rows share one Vec
+        children.extend(group.rows.into_iter().map(|row| any(home_row(row, colors))));
+    }
+    if list.creatable && !list.read_only {
+        children.push(any(new_session_row(colors)));
+    }
     column()
-        .child(section_header(colors))
-        .children(rows)
+        .children(children)
         .cross_axis(CrossAxisAlignment::Stretch)
 }
 
@@ -178,7 +183,7 @@ fn section_header(colors: &Palette) -> impl View<SessionsState> + use<> {
     let theme = active_theme();
     let title = text(SECTION_TITLE)
         .style(inked(&theme.type_scale.label_small, colors.fg_dim).with_size(HEADER_SIZE))
-        .weight(FontWeight::MEDIUM)
+        .weight(FontWeight::REGULAR)
         .letter_spacing(HEADER_TRACKING)
         .heading(2);
     SizedBox::<SessionsState>(None, Some(HEADER_HEIGHT)).child(Padding(
@@ -199,10 +204,23 @@ pub(super) fn session_sub_line(session: &Session) -> String {
         .unwrap_or_default()
 }
 
+/// The row's line with its agent count; empty when it has neither.
+fn agents_line(group_line: &str, agents: Option<&AgentSummary>) -> String {
+    let mut line = row_sub_line(group_line);
+    let total = agents.map_or(0, |agents| agents.total);
+    if total > 0 {
+        if !line.is_empty() {
+            line.push_str(" \u{b7} ");
+        }
+        line.push_str(&agent_count(total));
+    }
+    line
+}
+
 fn home_row(row: HomeRow, colors: &Palette) -> ListRowView<SessionsState> {
     let (tap_id, press_id) = (row.id.clone(), row.id.clone());
-    let view = list_row(row.name)
-        .sub(row_sub_line(&row.sub_line))
+    let mut view = list_row(row.name)
+        .indent(GROUP_INDENT)
         .dim(row.status == HomeStatus::Saved)
         .height(ROW_HEIGHT)
         .title_size(TITLE_SIZE)
@@ -211,6 +229,11 @@ fn home_row(row: HomeRow, colors: &Palette) -> ListRowView<SessionsState> {
             pages::attach(state, &tap_id);
         })
         .on_long_press(move |state: &mut SessionsState| pages::open_manage_sheet(state, &press_id));
+    // Without a line the row holds its name alone, centred.
+    let line = agents_line(&row.group_line, row.agents.as_ref());
+    if !line.is_empty() {
+        view = view.sub(line).sub_size(SUB_SIZE).sub_gap(SUB_GAP);
+    }
     let working = row.agents.as_ref().map_or(0, shown_working);
     let mut marks = Vec::new();
     if working > 0 {
@@ -238,9 +261,13 @@ fn shown_working(agents: &AgentSummary) -> u32 {
     }
 }
 
-fn working_label(count: u32) -> String {
+fn agent_count(count: u32) -> String {
     let noun = if count == 1 { "agent" } else { "agents" };
-    format!("{count} {noun} working")
+    format!("{count} {noun}")
+}
+
+fn working_label(count: u32) -> String {
+    format!("{} working", agent_count(count))
 }
 
 fn working_mark(count: u32, colors: &Palette) -> impl View<SessionsState> + use<> {
@@ -289,5 +316,20 @@ mod tests {
         assert_eq!(shown_working(&waiting), 0);
         assert_eq!(working_label(1), "1 agent working");
         assert_eq!(working_label(2), "2 agents working");
+    }
+
+    #[test]
+    fn a_rows_line_ends_with_its_agent_count() {
+        let one = AgentSummary {
+            total: 1,
+            ..AgentSummary::default()
+        };
+        assert_eq!(agents_line("2 tabs", Some(&one)), "2 tabs \u{b7} 1 agent");
+        assert_eq!(agents_line("", Some(&one)), "1 agent");
+        assert_eq!(
+            agents_line("2 tabs", Some(&AgentSummary::default())),
+            "2 tabs"
+        );
+        assert_eq!(agents_line("saved", None), "saved");
     }
 }

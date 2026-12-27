@@ -311,6 +311,7 @@ fn a_row_shows_its_title_ask_and_age_and_opens_its_own_item() {
     assert_eq!(h.hint(first), "asks to edit muxr.proto, 2m");
     assert_eq!(h.hint(second), "needs you");
     assert_eq!(h.bounds(first).height(), 52.0);
+    assert_eq!(h.bounds(first).y0, 28.0, "under the sidebar's header");
     h.tap(second);
     h.tap(first);
     assert_eq!(
@@ -318,6 +319,29 @@ fn a_row_shows_its_title_ask_and_age_and_opens_its_own_item() {
         ["herdr \u{b7} migrate", "herdr \u{b7} reviewer"]
     );
     assert!(h.state.switched.is_empty());
+}
+
+#[test]
+fn the_first_needs_you_row_on_the_phone_is_the_tinted_one() {
+    let _g = serial();
+    let _ambient = setup();
+    let items = vec![waiting(1, "reviewer"), waiting(2, "migrate")];
+    let mut h = Harness::mount(move || {
+        shown(
+            needs_you_rows(&items, &[], |_: &mut State, _| {}, |_: &mut State, _| {})
+                .map(|rows| rows.phone()),
+        )
+    });
+    let first = h.bounds("Open herdr \u{b7} reviewer");
+    let second = h.bounds("Open herdr \u{b7} migrate");
+    assert_eq!((first.height(), second.height()), (60.0, 60.0));
+    assert_eq!(first.y0, 30.0, "under the phone's header");
+    let theme = frust_glyph::baseline();
+    let tint = Palette::from_theme(&theme).warning.with_alpha(0.09);
+    let tinted = rounded_in(&h.frame(), tint);
+    assert_eq!(tinted.len(), 1, "{tinted:?}");
+    let (origin, size, radius) = tinted[0];
+    assert_eq!((origin.y, size.height, radius), (first.y0, 60.0, 12.0));
 }
 
 #[test]

@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use frust::authoring::text::{TextOverflow, TextStyle};
+use frust::authoring::text::{FontWeight, TextOverflow, TextStyle};
 use frust::authoring::{
     Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Color, ErasedArgCallback,
     ErasedCallback, EventCtx, EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, Point,
@@ -44,10 +44,17 @@ pub struct ListRowView<S: 'static> {
     trailing: Option<AnyView<S>>,
     selected: Option<bool>,
     nested: bool,
+    indent: f64,
     dim: bool,
     divider: bool,
     height: Option<f64>,
     title_size: Option<f32>,
+    title_weight: Option<FontWeight>,
+    sub_size: f32,
+    sub_gap: f64,
+    meta_size: f32,
+    fill: Option<Color>,
+    radius: Option<f64>,
     title_ink: Option<Color>,
     on_press: Option<OnPress<S>>,
     on_long_press: Option<OnPress<S>>,
@@ -63,10 +70,17 @@ pub fn list_row<S: 'static>(title: impl Into<String>) -> ListRowView<S> {
         trailing: None,
         selected: None,
         nested: false,
+        indent: 0.0,
         dim: false,
         divider: false,
         height: None,
         title_size: None,
+        title_weight: None,
+        sub_size: SUB_SIZE,
+        sub_gap: SUB_GAP,
+        meta_size: META_SIZE,
+        fill: None,
+        radius: None,
         title_ink: None,
         on_press: None,
         on_long_press: None,
@@ -109,6 +123,12 @@ impl<S: 'static> ListRowView<S> {
     }
 
     /// An unselected title in the dim foreground instead of the full one.
+    /// Sets the content `indent` in from the row's left padding; the fill still spans the row.
+    pub fn indent(mut self, indent: f64) -> Self {
+        self.indent = indent;
+        self
+    }
+
     pub fn dim(mut self, dim: bool) -> Self {
         self.dim = dim;
         self
@@ -127,6 +147,40 @@ impl<S: 'static> ListRowView<S> {
 
     pub fn title_size(mut self, size: f32) -> Self {
         self.title_size = Some(size);
+        self
+    }
+
+    /// The title's weight; the type scale's own when unset.
+    pub fn title_weight(mut self, weight: FontWeight) -> Self {
+        self.title_weight = Some(weight);
+        self
+    }
+
+    pub fn sub_size(mut self, size: f32) -> Self {
+        self.sub_size = size;
+        self
+    }
+
+    /// The space between the title and the sub line.
+    pub fn sub_gap(mut self, gap: f64) -> Self {
+        self.sub_gap = gap;
+        self
+    }
+
+    pub fn meta_size(mut self, size: f32) -> Self {
+        self.meta_size = size;
+        self
+    }
+
+    /// The resting fill of an unselected row.
+    pub fn fill(mut self, fill: Color) -> Self {
+        self.fill = Some(fill);
+        self
+    }
+
+    /// The corner radius of the fill and the press wash.
+    pub fn radius(mut self, radius: f64) -> Self {
+        self.radius = Some(radius);
         self
     }
 
@@ -164,6 +218,8 @@ struct Metrics {
     radius: f64,
     min_height: f64,
     gap: f64,
+    indent: f64,
+    sub_gap: f64,
 }
 
 struct Looks {
@@ -181,7 +237,7 @@ impl<S: 'static> ListRowView<S> {
         let (fill, mut ink) = if on {
             (Some(colors.selected), colors.on_selected)
         } else {
-            (None, if self.dim { colors.fg_dim } else { colors.fg })
+            (self.fill, if self.dim { colors.fg_dim } else { colors.fg })
         };
         if let Some(own) = self.title_ink {
             ink = own;
@@ -198,7 +254,9 @@ impl<S: 'static> ListRowView<S> {
                 wash: colors.hairline_strong,
                 rule: colors.hairline,
                 divider: self.divider,
-                radius: if self.nested { NESTED_RADIUS } else { RADIUS },
+                radius: self
+                    .radius
+                    .unwrap_or(if self.nested { NESTED_RADIUS } else { RADIUS }),
                 min_height: self
                     .height
                     .unwrap_or(if self.nested { NESTED_HEIGHT } else { HEIGHT }),
@@ -207,10 +265,18 @@ impl<S: 'static> ListRowView<S> {
                 } else {
                     spacing::MD
                 },
+                indent: self.indent,
+                sub_gap: self.sub_gap,
             },
-            title: inked(&scale.body_medium, ink).with_size(size),
-            sub: inked(&scale.label_small, colors.fg_dim).with_size(SUB_SIZE),
-            meta: inked(&scale.label_small, colors.fg_dim).with_size(META_SIZE),
+            title: {
+                let title = inked(&scale.body_medium, ink).with_size(size);
+                match self.title_weight {
+                    Some(weight) => title.with_weight(weight),
+                    None => title,
+                }
+            },
+            sub: inked(&scale.label_small, colors.fg_dim).with_size(self.sub_size),
+            meta: inked(&scale.label_small, colors.fg_dim).with_size(self.meta_size),
         }
     }
 }
@@ -564,7 +630,8 @@ impl Widget for ListRowWidget {
             .leading
             .as_mut()
             .map(|pod| pod.layout_child(ctx, &side));
-        let text_x = PAD_X + leading.map_or(0.0, |size| size.width + gap);
+        let left = PAD_X + self.metrics.indent;
+        let text_x = left + leading.map_or(0.0, |size| size.width + gap);
         let meta = self.meta.as_mut().map(|pod| pod.layout_child(ctx, &side));
         let meta_w = meta.map_or(0.0, |size| size.width + gap);
         let trailing_max = (width - text_x - PAD_X - meta_w - TEXT_MIN).max(0.0);
@@ -578,7 +645,7 @@ impl Widget for ListRowWidget {
         let text_bc = BoxConstraints::loose(Size::new(text_max, f64::INFINITY));
         let title = self.title.layout_child(ctx, &text_bc);
         let sub = self.sub.as_mut().map(|pod| pod.layout_child(ctx, &text_bc));
-        let column = title.height + sub.map_or(0.0, |size| size.height + SUB_GAP);
+        let column = title.height + sub.map_or(0.0, |size| size.height + self.metrics.sub_gap);
         let content = column
             .max(leading.map_or(0.0, |size| size.height))
             .max(trailing.map_or(0.0, |size| size.height));
@@ -590,7 +657,7 @@ impl Widget for ListRowWidget {
 
         let centred = |inner: Size| (size.height - inner.height) / 2.0;
         if let (Some(pod), Some(at)) = (self.leading.as_mut(), leading) {
-            pod.set_origin(Point::new(PAD_X, centred(at)));
+            pod.set_origin(Point::new(left, centred(at)));
         }
         let right = size.width - PAD_X;
         if let (Some(pod), Some(at)) = (self.trailing.as_mut(), trailing) {
@@ -602,7 +669,10 @@ impl Widget for ListRowWidget {
         let top = (size.height - column) / 2.0;
         self.title.set_origin(Point::new(text_x, top));
         if let (Some(pod), Some(_)) = (self.sub.as_mut(), sub) {
-            pod.set_origin(Point::new(text_x, top + title.height + SUB_GAP));
+            pod.set_origin(Point::new(
+                text_x,
+                top + title.height + self.metrics.sub_gap,
+            ));
         }
         size
     }

@@ -1,4 +1,4 @@
-//! The session sheet: spaces, tabs, the current tab's panes and the pane actions.
+//! The session sheet: spaces, tabs, the current tab's pane map and the pane actions.
 //! A root overlay page that can outlive the terminal, so every read and press checks it is alive.
 
 use std::cell::Cell;
@@ -15,7 +15,8 @@ use frust_glyph::{BadgeVariant, section_header, status_dot, tab_chip, tab_chips}
 
 use crate::AppState;
 use crate::connection::host_of;
-use crate::features::sessions::domain::entities::SessionClient;
+use crate::features::sessions::di::NavigatorActions;
+use crate::features::sessions::domain::entities::{PaneRect, PaneSummary, SessionClient};
 use crate::features::terminal::domain::entities::{
     AgentStatus, PaneEntry, SplitDirection, TabChip,
 };
@@ -35,6 +36,7 @@ use super::util::{sized, stretch_column};
 
 const CHIP_HEIGHT: f64 = 44.0;
 const PANE_ROW_HEIGHT: f64 = 52.0;
+const MAP_HEIGHT: f64 = 150.0;
 const MORE_ROW_HEIGHT: f64 = 48.0;
 const CELL_HEIGHT: f64 = 60.0;
 const CELL_RADIUS: f64 = 12.0;
@@ -121,6 +123,8 @@ pub(super) struct PaneFacts {
     pub cwd: String,
     pub agent: Option<AgentStatus>,
     pub selected: bool,
+    /// The pane's place in the tab's tiled area; `None` for a floating or plugin pane.
+    pub rect: Option<PaneRect>,
 }
 
 pub(super) struct SheetFacts {
@@ -151,10 +155,12 @@ impl SheetFacts {
         let current_tab = tabs.iter().position(|tab| tab.key == active);
         let front = controller.pane_in_front();
         let panes = current_tab.map_or_else(Vec::new, |at| {
+            let rects = tiled_rects(&tabs[at].panes);
             tabs[at]
                 .panes
                 .iter()
-                .map(|pane| pane_facts(pane, front.as_ref()))
+                .zip(rects)
+                .map(|(pane, rect)| pane_facts(pane, front.as_ref(), rect))
                 .collect()
         });
         let server = actions.connection.server_info.get();
@@ -207,7 +213,35 @@ impl SheetFacts {
     }
 }
 
-fn pane_facts(pane: &PaneEntry, front: Option<&PaneEntry>) -> PaneFacts {
+/// Each tiled pane's place as fractions of the box the tiled panes cover together.
+fn tiled_rects(panes: &[PaneEntry]) -> Vec<Option<PaneRect>> {
+    let tiled =
+        |pane: &&PaneEntry| !pane.is_plugin && !pane.floating && pane.rows > 0 && pane.cols > 0;
+    let edge = |pick: fn(&PaneEntry) -> u64, max: bool| {
+        let ends = panes.iter().filter(tiled).map(pick);
+        if max { ends.max() } else { ends.min() }.unwrap_or(0)
+    };
+    let (left, top) = (
+        edge(|p| u64::from(p.x), false),
+        edge(|p| u64::from(p.y), false),
+    );
+    let right = edge(|p| u64::from(p.x) + u64::from(p.cols), true);
+    let bottom = edge(|p| u64::from(p.y) + u64::from(p.rows), true);
+    let (width, height) = ((right - left) as f32, (bottom - top) as f32);
+    panes
+        .iter()
+        .map(|pane| {
+            (tiled(&pane) && width > 0.0 && height > 0.0).then(|| PaneRect {
+                x: (u64::from(pane.x) - left) as f32 / width,
+                y: (u64::from(pane.y) - top) as f32 / height,
+                w: pane.cols as f32 / width,
+                h: pane.rows as f32 / height,
+            })
+        })
+        .collect()
+}
+
+fn pane_facts(pane: &PaneEntry, front: Option<&PaneEntry>, rect: Option<PaneRect>) -> PaneFacts {
     PaneFacts {
         id: pane.id,
         is_plugin: pane.is_plugin,
@@ -215,6 +249,7 @@ fn pane_facts(pane: &PaneEntry, front: Option<&PaneEntry>) -> PaneFacts {
         cwd: pane.cwd.clone(),
         agent: pane.agent.as_ref().map(|agent| agent.status),
         selected: front.is_some_and(|f| f.id == pane.id && f.is_plugin == pane.is_plugin),
+        rect,
     }
 }
 
@@ -299,7 +334,7 @@ fn session_sheet_body(
     parts.push(tab_row(facts, actions));
     if let Some(tab) = facts.current_tab_name() {
         parts.push(any(heading(format!("Panes in {tab}"))));
-        parts.extend(pane_rows(facts, actions, view, &colors));
+        parts.extend(pane_section(facts, actions, view, &colors));
     }
     let cells = action_cells(facts, actions, view, &colors);
     if !cells.is_empty() {
@@ -442,7 +477,9 @@ fn go_to_tab(actions: &Actions, key: String) {
     });
 }
 
-fn pane_rows(
+/// The tab's panes at their places, each a button; a floating or plugin pane has no place and
+/// keeps its row under the map. A tab with fewer than two placed panes is rows only.
+fn pane_section(
     facts: &SheetFacts,
     actions: &Actions,
     view: &SheetView,
@@ -451,9 +488,53 @@ fn pane_rows(
     let Some(tab_key) = facts.current_tab.and_then(|at| facts.tab_keys.get(at)) else {
         return Vec::new();
     };
+    let placed: Vec<PaneSummary> = facts
+        .panes
+        .iter()
+        .filter(|pane| pane.rect.is_some())
+        .map(|pane| PaneSummary {
+            id: pane.id,
+            title: pane.title.clone(),
+            cwd: Some(cwd_tail(&pane.cwd)).filter(|cwd| !cwd.is_empty()),
+            focused: pane.selected,
+            floating: false,
+            exited: false,
+            rect: pane.rect,
+        })
+        .collect();
+    if placed.len() < 2 {
+        return pane_rows(facts, tab_key, actions, view, colors, false);
+    }
+    let (tapped, sheet, key) = (actions.clone(), view.sheet.clone(), tab_key.clone());
+    let map = NavigatorActions::filling_pane_map::<AppState, _>(
+        &placed,
+        MAP_HEIGHT,
+        move |_app: &mut AppState, pane| {
+            if tapped.controller.signals_alive() {
+                feedback::tick();
+                tapped.commit_pane(&sheet, &key, pane, false);
+            }
+        },
+        colors,
+    );
+    let mut parts = vec![any(map)];
+    parts.extend(pane_rows(facts, tab_key, actions, view, colors, true));
+    parts
+}
+
+/// One row per pane; `unplaced_only` keeps the panes the map does not draw.
+fn pane_rows(
+    facts: &SheetFacts,
+    tab_key: &str,
+    actions: &Actions,
+    view: &SheetView,
+    colors: &Palette,
+    unplaced_only: bool,
+) -> Vec<AnyView<AppState>> {
     facts
         .panes
         .iter()
+        .filter(|pane| !(unplaced_only && pane.rect.is_some()))
         .map(|pane| {
             let (word, ink): (String, Color) = match pane.agent {
                 Some(status) if status != AgentStatus::Unknown => {
@@ -466,7 +547,7 @@ fn pane_rows(
                 .style(sized(&theme.type_scale.label_medium, TRAILING_SIZE, ink))
                 .max_lines(1);
             let (actions, sheet) = (actions.clone(), view.sheet.clone());
-            let (key, id, is_plugin) = (tab_key.clone(), pane.id, pane.is_plugin);
+            let (key, id, is_plugin) = (tab_key.to_string(), pane.id, pane.is_plugin);
             any(list_row(pane.title.clone())
                 .height(PANE_ROW_HEIGHT)
                 .selected(pane.selected)
@@ -635,5 +716,54 @@ mod tests {
         assert_eq!(cwd_tail("/opt/demo"), "/opt/demo");
         assert_eq!(cwd_tail("~/api"), "~/api");
         assert_eq!(cwd_tail(""), "");
+    }
+
+    fn at(id: u32, x: u32, y: u32, cols: u32, rows: u32) -> PaneEntry {
+        PaneEntry {
+            id,
+            title: String::new(),
+            cwd: String::new(),
+            focused: false,
+            floating: false,
+            exited: false,
+            is_plugin: false,
+            is_fullscreen: false,
+            x,
+            y,
+            rows,
+            cols,
+            agent: None,
+        }
+    }
+
+    #[test]
+    fn tiled_panes_are_placed_as_fractions_of_the_box_they_cover() {
+        // A status row above pushes the tiled area down: the box starts at the panes, not at 0.
+        let left = at(1, 0, 1, 60, 40);
+        let upper = at(2, 60, 1, 40, 10);
+        let lower = at(3, 60, 11, 40, 30);
+        let floating = PaneEntry {
+            floating: true,
+            ..at(4, 10, 10, 20, 10)
+        };
+        let plugin = PaneEntry {
+            is_plugin: true,
+            ..at(5, 0, 0, 100, 1)
+        };
+        let rects = tiled_rects(&[left, upper, lower, floating, plugin]);
+        let rect = |x, y, w, h| Some(PaneRect { x, y, w, h });
+        assert_eq!(rects[0], rect(0.0, 0.0, 0.6, 1.0));
+        assert_eq!(rects[1], rect(0.6, 0.0, 0.4, 0.25));
+        assert_eq!(rects[2], rect(0.6, 0.25, 0.4, 0.75));
+        assert_eq!(rects[3..], [None, None]);
+    }
+
+    #[test]
+    fn panes_without_geometry_have_no_place() {
+        assert_eq!(
+            tiled_rects(&[at(1, 0, 0, 0, 0), at(2, 0, 0, 0, 0)]),
+            [None, None]
+        );
+        assert!(tiled_rects(&[]).is_empty());
     }
 }

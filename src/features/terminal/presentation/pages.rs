@@ -10,8 +10,8 @@ use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::authoring::{Point, Rect, WindowInsets};
 use frust::{
     AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3, FlexView,
-    GestureDetector, Get, GetUntracked, NavigatorController, Owner, Padding, PopResult, RwSignal,
-    Set, SizedBox, SystemUiMode, View, WindowMetrics, any, column, component, container, flexible,
+    GestureDetector, Get, GetUntracked, NavigatorController, Owner, PopResult, RwSignal, Set,
+    SizedBox, SystemUiMode, View, WindowMetrics, any, column, component, container, flexible,
     inflexible, on_cleanup, safe_area, set_system_ui_mode, spawn_local, stack, use_context,
 };
 use frust_glyph::{show_glyph_dialog, show_glyph_menu};
@@ -53,11 +53,10 @@ use super::term::mirror_stage::{
     MirrorStageView, PaneTileView, StagePane, StageSeam, StageSpec, TileBody,
 };
 use super::widgets::attention_host;
-use super::widgets::card::{CardInk, card_body, pane_lines};
+use super::widgets::card::{CardInk, card_body};
 use super::widgets::hint::long_press_hint;
 use super::widgets::link_strip::{
-    empty_stage_body, no_pane_body, phone_link_band, phone_read_only_band, read_only_band,
-    workbench_link_band,
+    no_pane_body, phone_link_band, phone_read_only_band, read_only_band, workbench_link_band,
 };
 use super::widgets::new_tab_dialog::new_tab_dialog;
 use super::widgets::pane_marks_view::{MarksInk, MarksSpec, PaneMarksView, now_unix_s};
@@ -891,7 +890,11 @@ impl Component for TerminalScreen {
                     EitherOf3::A(surface)
                 }
             }
-            None if empty_stage => EitherOf3::C(Either::Right(empty_stage_body())),
+            // The workbench frame draws the empty stage's body over this page.
+            None if empty_stage => EitherOf3::C(Either::Right(SizedBox::<TerminalState>(
+                Some(0.0),
+                Some(0.0),
+            ))),
             None => EitherOf3::B(card_body(lines, epoch, &ink)),
         };
 
@@ -1007,8 +1010,6 @@ impl Component for TerminalScreen {
     }
 }
 
-/// The terminal's inset inside the phone page.
-const PHONE_GRID_PAD: f64 = 8.0;
 /// The terminal stays readable under a link band.
 const BANDED_ALPHA: f32 = 0.45;
 
@@ -1024,20 +1025,8 @@ struct PhoneSurface {
     hint: bool,
 }
 
-/// The panes a phone titles: the tiled ones, and the floating ones while their layer shows. A lone
-/// pane gets no title.
-fn titled_panes(tab: &TabEntry) -> Vec<PaneEntry> {
-    let panes: Vec<PaneEntry> = tab
-        .panes
-        .iter()
-        .filter(|pane| !pane.is_plugin && (!pane.floating || tab.floating_panes_visible))
-        .cloned()
-        .collect();
-    if panes.len() < 2 { Vec::new() } else { panes }
-}
-
-/// The Compact page: bands under the bar, then the terminal edge to edge. Every slot is always
-/// mounted, so the grid keeps its place in the tree as bands and title lines come and go.
+/// The Compact page: bands under the bar, then the terminal alone. Every slot is always mounted,
+/// so the grid keeps its place in the tree as bands come and go.
 fn phone_page(
     state: &TerminalState,
     surface: PhoneSurface,
@@ -1064,42 +1053,9 @@ fn phone_page(
     let band = phone_link_band(link, controller.reconnect.get(), &host, colors);
     let alpha = if band.is_some() { BANDED_ALPHA } else { 1.0 };
 
-    let tabs = controller.tabs.get();
-    let active = controller.active_tab.get();
-    let panes = tabs
-        .iter()
-        .find(|tab| tab.key == active)
-        .filter(|_| !pane_gone)
-        .map(titled_panes)
-        .unwrap_or_default();
-    let front = controller
-        .pane_in_front()
-        .map(|pane| (pane.id, pane.is_plugin));
-    // One grid shows one pane on a pane-attached backend, so the titles after the one in front
-    // follow it; zellij draws the whole tab, so all of them head it.
-    let split = panes
-        .iter()
-        .position(|pane| front == Some((pane.id, pane.is_plugin)))
-        .filter(|_| controller.is_pane_attached())
-        .map_or(panes.len(), |at| at + 1);
-    let (above, below) = panes.split_at(split);
-    let now = now_unix_s();
-    let content = FlexView::new(
-        Axis::Vertical,
-        vec![
-            inflexible(pane_lines(above, front, false, now)),
-            // The pane's title stays readable to assistive tech though a lone pane draws no line.
-            flexible(
-                1,
-                Padding(
-                    EdgeInsets::all(PHONE_GRID_PAD),
-                    frust::semantics(body).value(title),
-                ),
-            ),
-            inflexible(pane_lines(below, front, true, now)),
-        ],
-    )
-    .cross_axis(CrossAxisAlignment::Stretch);
+    // The terminal runs edge to edge and takes every row: the panes of a tab are listed in the
+    // session sheet.
+    let content = frust::semantics(body).value(title);
 
     let controls = if fullscreen {
         Either::Left(immersive_controls(

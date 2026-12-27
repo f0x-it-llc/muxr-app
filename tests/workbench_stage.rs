@@ -148,7 +148,9 @@ impl Harness {
         expect_connection_controller().connect(mock_target());
         app_nav().push(&format!("/terminal?session={session}"));
         h.settle();
-        h.pump_until("the seeded workspace", |h| h.shown("4 devbox"));
+        h.pump_until("the seeded workspace", |h| {
+            h.tab_nodes().iter().any(|(label, _)| label == "devbox")
+        });
         // The agents arrive on their own poll, after the tabs.
         h.pump_until("the tab bar", |h| h.shown("Go to session, tab or pane"));
         clear_verb_log_for_tests();
@@ -314,7 +316,7 @@ fn chips() -> Vec<muxr::features::terminal::di::TabChip> {
 }
 
 #[test]
-fn the_chips_carry_their_index_name_and_status_and_a_tap_goes_to_the_tab() {
+fn the_chips_carry_their_name_and_status_and_a_tap_goes_to_the_tab() {
     let _g = serial();
     let _ambient = setup();
     let mut h = Harness::attached(TABLET, plain());
@@ -324,10 +326,7 @@ fn the_chips_carry_their_index_name_and_status_and_a_tap_goes_to_the_tab() {
     h.settle();
     let expected = chips();
     assert_eq!(expected.len(), 4, "the mock session has four tabs");
-    let named: Vec<String> = expected
-        .iter()
-        .map(|chip| format!("{} {}", chip.index, chip.name))
-        .collect();
+    let named: Vec<String> = expected.iter().map(|chip| chip.name.clone()).collect();
     let nodes: Vec<_> = h
         .tab_nodes()
         .into_iter()
@@ -339,7 +338,7 @@ fn the_chips_carry_their_index_name_and_status_and_a_tap_goes_to_the_tab() {
             .map(|(label, _)| label.clone())
             .collect::<Vec<_>>(),
         named,
-        "one chip per tab, with its index and name"
+        "one chip per tab, labelled by its name alone"
     );
     let statuses: Vec<_> = expected
         .iter()
@@ -683,8 +682,7 @@ fn a_read_only_credential_still_switches_tabs_from_the_chips() {
     expect_connection_controller().is_read_only.set(true);
     h.settle();
     let third = debug_controller().expect("mounted").tabs.get_untracked()[2].tab_id;
-    let chip = &chips()[2];
-    let label = format!("{} {}", chip.index, chip.name);
+    let label = chips()[2].name.clone();
     let at = h
         .tab_nodes()
         .into_iter()
@@ -705,7 +703,8 @@ fn the_session_switcher_lists_the_sidebars_sessions_and_a_row_attaches() {
     h.tap_label(&format!("Session dev on {SERVER}. Switch session"));
 
     let source = NavigatorSource::current().expect("the frame owns a source");
-    let entries = live_model(&source).expect("a model").sessions;
+    let model = live_model(&source).expect("a model");
+    let entries: Vec<_> = model.sessions().cloned().collect();
     assert!(entries.len() > 2, "{entries:?}");
     h.pump_until("the rows", |h| h.shown(&entries[0].name));
     let tops: Vec<f64> = entries
@@ -2892,7 +2891,14 @@ fn a_tab_chip_switches_to_its_own_tab_when_tab_numbers_are_not_positions() {
     h.settle();
     clear_verb_log_for_tests();
 
-    h.tap_label(&format!("{} {}", at + 1, target.label));
+    let chip = h
+        .tab_nodes()
+        .into_iter()
+        .find(|(name, _)| *name == target.label)
+        .expect("the other tab's chip")
+        .1;
+    tap(&mut h.root, &mut h.state, chip);
+    h.settle();
     h.pump_until("the switch", |_| {
         controller.active_tab.get_untracked() == target.key
     });

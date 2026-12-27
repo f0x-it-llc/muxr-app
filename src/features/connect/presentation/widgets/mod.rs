@@ -48,6 +48,8 @@ pub struct Live {
     pub on_certificate: Rc<dyn Fn()>,
     pub on_getting_started: Rc<dyn Fn()>,
     pub on_app_settings: Rc<dyn Fn()>,
+    /// Leaves the add-server page for the page under it.
+    pub on_back: Rc<dyn Fn()>,
 }
 
 fn v_gap<S: 'static>(gap: f64) -> impl View<S> {

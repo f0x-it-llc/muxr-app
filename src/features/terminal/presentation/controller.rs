@@ -160,6 +160,8 @@ pub struct TerminalController {
     pub revive_requests: RwSignal<u64>,
     reviving: Mutex<Option<Instant>>,
     revived: AtomicBool,
+    /// The one automatic attach to a neighbouring pane this exit gets.
+    neighbour_tried: AtomicBool,
     /// zellij ignores resume hints, so the picked pane is focused once the fresh stream binds.
     revive_focus: Mutex<Option<(u32, bool)>>,
     leaving: AtomicBool,
@@ -464,6 +466,7 @@ impl TerminalController {
             revive_requests: RwSignal::new(0),
             reviving: Mutex::new(None),
             revived: AtomicBool::new(false),
+            neighbour_tried: AtomicBool::new(false),
             revive_focus: Mutex::new(None),
             leaving: AtomicBool::new(false),
         }
@@ -1279,6 +1282,24 @@ impl TerminalController {
         let Some(_claim) = self.claim_user_move() else {
             return false;
         };
+        if self.is_pane_gone() {
+            // No relay to move: the tab's pane is attached afresh.
+            let pane = self.tabs.try_get_untracked().and_then(|tabs| {
+                let tab = tabs.into_iter().find(|tab| tab.key == key)?;
+                let open = |pane: &&PaneEntry| !pane.is_plugin && !pane.exited;
+                let focused = tab.panes.iter().filter(open).find(|pane| pane.focused);
+                focused
+                    .or_else(|| tab.panes.iter().find(open))
+                    .map(|pane| pane.id)
+            });
+            return match pane {
+                Some(pane_id) => self.revive_at(None, &key, None, pane_id, false),
+                None => {
+                    app_toasts().show(NO_PANE_TOAST);
+                    false
+                }
+            };
+        }
         if self.active_tab.try_get_untracked().as_ref() == Some(&key) {
             return true;
         }
@@ -2262,7 +2283,45 @@ impl TerminalController {
             }
             self.enter_pane_gone(String::new());
         }
-        self.reload_tabs_quiet().await;
+        // Read before the reload: it may no longer list the pane that ended.
+        let ended = (*lock(&self.attach_pane)).or_else(|| self.pane_in_front().map(|pane| pane.id));
+        let tabs = self.refresh_layout(Report::Quiet).await;
+        if let Some(tabs) = tabs {
+            self.attach_to_neighbour(ended, &tabs);
+        }
+    }
+
+    /// A pane that closed takes only itself: the attach moves to a pane beside it, the active
+    /// tab's first. Once per exit, so a neighbour that will not attach leaves the no-pane state
+    /// to the user's own pick.
+    fn attach_to_neighbour(&self, ended: Option<u32>, tabs: &[TabEntry]) {
+        if !self.is_pane_gone() || self.neighbour_tried.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let pick = |tab: &TabEntry| {
+            let mut open = tab.panes.iter().filter(|pane| {
+                !pane.is_plugin
+                    && !pane.exited
+                    && Some(pane.id) != ended
+                    && (!pane.floating || tab.floating_panes_visible)
+            });
+            let first = open.next()?;
+            let pane = open.find(|pane| pane.focused).unwrap_or(first);
+            Some((tab.key.clone(), pane.id))
+        };
+        let active = self.active_tab.try_get_untracked();
+        let beside = tabs
+            .iter()
+            .find(|tab| Some(&tab.key) == active.as_ref())
+            .and_then(pick)
+            .or_else(|| tabs.iter().find_map(pick));
+        let Some((tab_key, pane_id)) = beside else {
+            return;
+        };
+        let Some(_claim) = self.claim_user_move() else {
+            return;
+        };
+        self.revive_at(None, &tab_key, Some(tabs), pane_id, false);
     }
 
     /// Run after a failed revive: the session may have died while no pane was open.
@@ -2307,6 +2366,7 @@ impl TerminalController {
     /// The fresh stream settles anew: the previous one's settle routed by the ended id.
     fn leave_pane_gone(&self) {
         self.pane_gone.store(false, Ordering::SeqCst);
+        self.neighbour_tried.store(false, Ordering::SeqCst);
         lock(&self.reviving).take();
         self.exit_due.store(false, Ordering::SeqCst);
         self.exit_claimed.store(false, Ordering::SeqCst);
@@ -6695,6 +6755,44 @@ mod tests {
             repository.actions().is_empty(),
             "{:?}",
             repository.actions()
+        );
+    }
+
+    #[test]
+    fn a_closed_pane_moves_the_attach_to_a_pane_beside_it_once() {
+        let (c, _repository) = gone_pane("herdr:work");
+        let ended = c.pane_in_front().expect("a pane in front").id;
+        assert!(c.take_exit_check());
+
+        block_on(c.resolve_exit());
+
+        assert_eq!(c.revive_requests.get_untracked(), 1, "one fresh attach");
+        let aimed = c.resume_slot().target().pane_id;
+        assert!(aimed.is_some() && aimed != Some(ended), "{aimed:?}");
+        assert_eq!(c.link.get_untracked(), Some(LinkStatus::PaneGone));
+
+        block_on(c.resolve_exit());
+        assert_eq!(c.revive_requests.get_untracked(), 1, "one try per exit");
+    }
+
+    #[test]
+    fn a_tab_tap_with_no_pane_attaches_that_tabs_pane_afresh() {
+        let (c, repository) = gone_pane("herdr:work");
+        let before = repository.calls().len();
+        let tab = c
+            .tabs
+            .get_untracked()
+            .into_iter()
+            .find(|tab| tab.key == "beta")
+            .expect("the beta tab");
+
+        assert!(block_on(c.go_to_tab_numbered(tab.index)));
+
+        assert_eq!(c.revive_requests.get_untracked(), 1);
+        assert_eq!(c.resume_slot().target().tab_id, Some(tab.tab_id));
+        assert!(
+            repository.calls()[before..].is_empty(),
+            "no verb on the ended stream"
         );
     }
 
