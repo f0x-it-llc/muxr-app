@@ -17,7 +17,7 @@ use crate::features::attention::di::{WaitingAgent, WaitingElsewhere, needs_you_r
 use crate::features::sessions::domain::entities::Session;
 use crate::features::sessions::domain::home::{HomeRow, HomeStatus, build_home, build_home_groups};
 use crate::ui::agent_marks::{status_glyph, status_tone};
-use crate::ui::backend_header::backend_header;
+use crate::ui::backend_header::{GROUP_INDENT, backend_header};
 use crate::ui::feedback;
 use crate::ui::list_row::{ListRowView, list_row};
 use crate::ui::paint::RADIUS_FULL;
@@ -59,7 +59,6 @@ pub(in crate::features::sessions::presentation) struct NeedsYou {
 
 pub(in crate::features::sessions::presentation) struct HomeList<'a> {
     pub sessions: &'a [Session],
-    pub recency: &'a HashMap<String, u64>,
     pub needs_you: &'a NeedsYou,
     pub host: Option<&'a str>,
     pub phase: LoadPhase,
@@ -167,7 +166,7 @@ fn empty_section(list: &HomeList<'_>) -> impl View<SessionsState> + use<> {
 
 fn sessions_section(list: &HomeList<'_>, colors: &Palette) -> impl View<SessionsState> + use<> {
     let mut children = Vec::new();
-    for group in build_home_groups(list.sessions, list.recency) {
+    for group in build_home_groups(list.sessions) {
         let header = backend_header(group.backend.into(), HEADER_HEIGHT, spacing::MD, colors);
         children.push(any(header)); // erasure: headers and rows share one Vec
         children.extend(group.rows.into_iter().map(|row| any(home_row(row, colors))));
@@ -221,6 +220,7 @@ fn agents_line(group_line: &str, agents: Option<&AgentSummary>) -> String {
 fn home_row(row: HomeRow, colors: &Palette) -> ListRowView<SessionsState> {
     let (tap_id, press_id) = (row.id.clone(), row.id.clone());
     let mut view = list_row(row.name)
+        .indent(GROUP_INDENT)
         .dim(row.status == HomeStatus::Saved)
         .height(ROW_HEIGHT)
         .title_size(TITLE_SIZE)

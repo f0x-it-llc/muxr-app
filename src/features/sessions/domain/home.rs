@@ -1,6 +1,6 @@
-//! The calm home list: one flat, ordered row per session.
-//! Attached first, then running by recency, then saved; ties keep the server's order.
-//! Framework-free.
+//! The calm home rows. `build_home` ranks for the switcher and Go to: attached, then running by
+//! recency, then saved. `build_home_groups` is what the lists draw: by multiplexer, each in the
+//! server's own order, so a row never moves when it is opened. Framework-free.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -51,17 +51,18 @@ pub fn build_home(sessions: &[Session], recency: &HashMap<String, u64>) -> Vec<H
     ordered.into_iter().map(row).collect()
 }
 
-/// `build_home`'s rows split by backend, in the fixed backend order; a backend without rows
-/// yields no group.
-pub fn build_home_groups(sessions: &[Session], recency: &HashMap<String, u64>) -> Vec<HomeGroup> {
-    let rows = build_home(sessions, recency);
+/// The rows split by backend, in the fixed backend order; a backend without rows yields no
+/// group. A group keeps the server's order, running before saved: opening a session, here or
+/// earlier, never moves its row.
+pub fn build_home_groups(sessions: &[Session]) -> Vec<HomeGroup> {
     BACKEND_ORDER
         .into_iter()
         .filter_map(|backend| {
-            let rows: Vec<HomeRow> = rows
-                .iter()
-                .filter(|row| row.backend == backend)
-                .cloned()
+            let of_backend = || sessions.iter().filter(move |s| s.backend == backend);
+            let rows: Vec<HomeRow> = of_backend()
+                .filter(|session| session.status.is_live())
+                .chain(of_backend().filter(|session| !session.status.is_live()))
+                .map(row)
                 .collect();
             (!rows.is_empty()).then_some(HomeGroup { backend, rows })
         })
@@ -295,7 +296,7 @@ mod tests {
             on(SessionBackend::Zellij, saved("z")),
         ];
         assert_eq!(
-            groups(&build_home_groups(&sessions, &HashMap::new())),
+            groups(&build_home_groups(&sessions)),
             [
                 (SessionBackend::Zellij, vec!["z"]),
                 (SessionBackend::Herdr, vec!["h"]),
@@ -307,16 +308,16 @@ mod tests {
 
     #[test]
     fn a_backend_without_sessions_has_no_group() {
-        assert!(build_home_groups(&[], &HashMap::new()).is_empty());
+        assert!(build_home_groups(&[]).is_empty());
         let sessions = [on(SessionBackend::Tmux, running("t"))];
         assert_eq!(
-            groups(&build_home_groups(&sessions, &HashMap::new())),
+            groups(&build_home_groups(&sessions)),
             [(SessionBackend::Tmux, vec!["t"])]
         );
     }
 
     #[test]
-    fn a_group_leads_with_the_attached_row_then_recency_then_saved() {
+    fn a_group_keeps_the_server_order_with_saved_rows_last() {
         let sessions = [
             saved("s"),
             running("old"),
@@ -324,14 +325,27 @@ mod tests {
             running("new"),
             attached("here"),
         ];
-        let recency = recency(&[("old", 10), ("new", 20), ("t", 30)]);
         assert_eq!(
-            groups(&build_home_groups(&sessions, &recency)),
+            groups(&build_home_groups(&sessions)),
             [
-                (SessionBackend::Zellij, vec!["here", "new", "old", "s"]),
+                (SessionBackend::Zellij, vec!["old", "new", "here", "s"]),
                 (SessionBackend::Tmux, vec!["t"]),
             ]
         );
+    }
+
+    #[test]
+    fn opening_a_session_does_not_move_its_row() {
+        let before = [running("a"), running("b"), running("c")];
+        let after = [running("a"), running("b"), attached("c")];
+        let order = |sessions: &[Session]| {
+            build_home_groups(sessions)
+                .into_iter()
+                .flat_map(|group| group.rows)
+                .map(|row| row.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&before), order(&after));
     }
 
     #[test]

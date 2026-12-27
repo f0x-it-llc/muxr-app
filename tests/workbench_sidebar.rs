@@ -2,7 +2,6 @@
 //! over the frame's shared poller, beside a live `/sessions` page and inside the workbench frame.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -309,7 +308,6 @@ fn model(scene: Scene) -> SidebarModel {
         backends: &[SessionBackend::Zellij, SessionBackend::Herdr],
         sessions: &sessions,
         loaded: true,
-        recency: &HashMap::from([("id-agents".to_string(), 7)]),
         attached: Some("id-dev"),
         needs_you: scene.waiting.then(waiting).into_iter().collect(),
         elsewhere: scene.waiting.then(elsewhere).into_iter().collect(),
@@ -422,7 +420,6 @@ fn listed(sessions: Vec<Session>) -> Mounted {
             backends: &[SessionBackend::Zellij, SessionBackend::Herdr],
             sessions: &sessions,
             loaded: true,
-            recency: &HashMap::new(),
             attached: Some("id-logs"),
             needs_you: Vec::new(),
             elsewhere: Vec::new(),

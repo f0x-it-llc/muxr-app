@@ -32,7 +32,7 @@ use crate::features::sessions::domain::entities::SessionBackend;
 use crate::features::terminal::di::{TerminalCommand, run_terminal_command};
 use crate::routes::Nav;
 use crate::ui::agent_marks::status_glyph;
-use crate::ui::backend_header::backend_header;
+use crate::ui::backend_header::{GROUP_INDENT, backend_header};
 use crate::ui::feedback;
 use crate::ui::list_row::list_row;
 use crate::ui::notice::{NoticeSpec, NoticeTone, notice};
@@ -361,6 +361,7 @@ pub(in crate::workbench) fn session_row<S: 'static>(
     let id = entry.id.clone();
     let mut view = list_row(entry.name.clone())
         .selected(entry.selected)
+        .indent(GROUP_INDENT)
         .dim(entry.saved)
         .height(ROW_HEIGHT)
         .title_size(TITLE_SIZE)
@@ -524,7 +525,6 @@ pub fn live_model(source: &Rc<NavigatorSource>) -> Option<SidebarModel> {
         backends: &backends,
         sessions: &controller.sessions.get(),
         loaded: controller.loaded.get(),
-        recency: &controller.recency.get(),
         attached: attached.as_ref().map(|view| view.session_id.as_str()),
         needs_you,
         elsewhere: attention.elsewhere(),

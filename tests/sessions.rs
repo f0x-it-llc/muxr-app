@@ -571,7 +571,7 @@ fn a_multiplexer_without_sessions_has_no_header() {
 }
 
 #[test]
-fn a_phone_reopens_its_last_opened_session_nearer_the_top() {
+fn opening_a_session_leaves_the_home_rows_where_they_were() {
     let _g = serial();
     let _ambient = setup();
     let repo = zellij_only(&["alpha", "beta", "gamma"]);
@@ -586,7 +586,7 @@ fn a_phone_reopens_its_last_opened_session_nearer_the_top() {
     h.settle();
     assert_eq!(
         home_outline(&h),
-        ["ZELLIJ", "gamma", "alpha", "beta", NEW_SESSION]
+        ["ZELLIJ", "alpha", "beta", "gamma", NEW_SESSION]
     );
 }
 

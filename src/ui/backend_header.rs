@@ -13,6 +13,8 @@ use crate::ui::spacing;
 
 /// Design constants: the mark's size and the section headers' type metrics.
 const MARK_SIZE: f64 = 16.0;
+/// How far a row under the header sits in, so its name starts under the multiplexer's.
+pub const GROUP_INDENT: f64 = MARK_SIZE + spacing::SM;
 const NAME_SIZE: f32 = 10.0;
 const NAME_TRACKING: f32 = 1.2;
 

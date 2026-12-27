@@ -3,7 +3,7 @@
 //! loops re-resolve `layout_refresh_secs` before every sleep.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -39,7 +39,7 @@ use crate::features::sessions::di::{
     note_session_opened, offer_page_sessions, take_info_sheet_reopen,
 };
 use crate::features::sessions::domain::entities::{Session, SessionAgent, SessionBackend};
-use crate::features::sessions::domain::home::build_home;
+use crate::features::sessions::domain::home::build_home_groups;
 use crate::features::sessions::domain::{can_create, served_backends};
 use crate::features::settings::di::{SharedPreferencesRepository, expect_preferences_repository};
 use crate::net::wake::WakeReason;
@@ -784,7 +784,6 @@ impl Component for SessionsScreen {
                 info.as_ref()
                     .map(|info| widgets::host_of(&info.endpoint).to_string())
             }),
-            recency: state.actions.controller.recency.get(),
             needs_you: if rule.is_tablet() || dialing.is_some() {
                 NeedsYou::default()
             } else {
@@ -830,8 +829,7 @@ impl Component for SessionsScreen {
                     .get_or_insert_with(|| (sessions.clone(), loaded));
                 // The id ladder is the picture: a card that gained a pane or preview between polls stays the same
                 // card in the same slot, and telemetry churn must not hold input on the overlay.
-                let stale = frozen.1 != loaded
-                    || row_ids(&frozen.0, &rows.recency) != row_ids(&sessions, &rows.recency);
+                let stale = frozen.1 != loaded || row_ids(&frozen.0) != row_ids(&sessions);
                 (
                     list_pieces(&frozen.0, frozen.1, settled, &rows, &colors),
                     stale,
@@ -951,7 +949,6 @@ struct ListRows {
     available: Vec<SessionBackend>,
     read_only: bool,
     host: Option<String>,
-    recency: HashMap<String, u64>,
     needs_you: NeedsYou,
 }
 
@@ -971,9 +968,10 @@ fn needs_you(state: &SessionsState, offline: bool) -> NeedsYou {
 }
 
 /// The session ids in the order the list draws them.
-fn row_ids(sessions: &[Session], recency: &HashMap<String, u64>) -> Vec<String> {
-    build_home(sessions, recency)
+fn row_ids(sessions: &[Session]) -> Vec<String> {
+    build_home_groups(sessions)
         .into_iter()
+        .flat_map(|group| group.rows)
         .map(|row| row.id)
         .collect()
 }
@@ -989,7 +987,6 @@ fn list_pieces(
 {
     let home = HomeList {
         sessions,
-        recency: &rows.recency,
         needs_you: &rows.needs_you,
         host: rows.host.as_deref(),
         phase: LoadPhase::of(loaded, settled),

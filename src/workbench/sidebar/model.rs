@@ -2,8 +2,6 @@
 //! waiting agents and the sessions grouped by multiplexer, each group in the phone home's order.
 //! Framework-free.
 
-use std::collections::HashMap;
-
 use crate::connection::TrustMode;
 use crate::features::attention::di::{WaitingAgent, WaitingElsewhere};
 use crate::features::monitor::di::{LoadTone, VitalsSummary, load_tone, whole_percent};
@@ -131,7 +129,6 @@ pub struct SidebarInputs<'a> {
     pub backends: &'a [SessionBackend],
     pub sessions: &'a [Session],
     pub loaded: bool,
-    pub recency: &'a HashMap<String, u64>,
     /// The session the terminal shows.
     pub attached: Option<&'a str>,
     pub needs_you: Vec<WaitingAgent>,
@@ -169,7 +166,7 @@ impl SidebarModel {
                 link,
             },
             notice: notice(&inputs),
-            groups: groups(inputs.sessions, inputs.recency, inputs.attached),
+            groups: groups(inputs.sessions, inputs.attached),
             needs_you: inputs.needs_you,
             elsewhere: inputs.elsewhere,
             loaded: inputs.loaded,
@@ -188,12 +185,8 @@ impl SidebarModel {
     }
 }
 
-fn groups(
-    sessions: &[Session],
-    recency: &HashMap<String, u64>,
-    attached: Option<&str>,
-) -> Vec<SessionGroup> {
-    build_home_groups(sessions, recency)
+fn groups(sessions: &[Session], attached: Option<&str>) -> Vec<SessionGroup> {
+    build_home_groups(sessions)
         .into_iter()
         .map(|group| SessionGroup {
             backend: group.backend,
@@ -327,7 +320,7 @@ mod tests {
         }
     }
 
-    fn inputs<'a>(sessions: &'a [Session], recency: &'a HashMap<String, u64>) -> SidebarInputs<'a> {
+    fn inputs(sessions: &[Session]) -> SidebarInputs<'_> {
         SidebarInputs {
             label: "precision",
             connected: true,
@@ -341,7 +334,6 @@ mod tests {
             backends: &[SessionBackend::Zellij],
             sessions,
             loaded: true,
-            recency,
             attached: None,
             needs_you: Vec::new(),
             elsewhere: Vec::new(),
@@ -350,8 +342,7 @@ mod tests {
 
     #[test]
     fn an_empty_server_has_a_row_and_nothing_under_it() {
-        let recency = HashMap::new();
-        let model = SidebarModel::build(inputs(&[], &recency));
+        let model = SidebarModel::build(inputs(&[]));
         assert_eq!(
             model.server.accessibility_label(),
             "precision, connected. Switch server"
@@ -363,15 +354,14 @@ mod tests {
 
     #[test]
     fn a_server_without_a_creating_multiplexer_or_a_writing_token_offers_no_new_session() {
-        let recency = HashMap::new();
         let herdr = SidebarModel::build(SidebarInputs {
             backends: &[SessionBackend::Herdr],
-            ..inputs(&[], &recency)
+            ..inputs(&[])
         });
         assert!(!herdr.can_create);
         let watcher = SidebarModel::build(SidebarInputs {
             read_only: true,
-            ..inputs(&[], &recency)
+            ..inputs(&[])
         });
         assert!(!watcher.can_create);
     }
@@ -394,10 +384,9 @@ mod tests {
         sessions[2].agents = Some(working(1));
         sessions[2].has_bell = true;
         sessions[3].is_current = true;
-        let recency = HashMap::from([("stuck".to_string(), 5)]);
         let model = SidebarModel::build(SidebarInputs {
             attached: Some("work"),
-            ..inputs(&sessions, &recency)
+            ..inputs(&sessions)
         });
         let shown: Vec<_> = model
             .groups
@@ -429,7 +418,6 @@ mod tests {
 
     #[test]
     fn one_notice_shows_in_the_phone_priority() {
-        let recency = HashMap::new();
         let strained = VitalsSummary {
             cpu_percent: 1.0,
             memory_used_fraction: 0.1,
@@ -446,7 +434,7 @@ mod tests {
             read_only: true,
             health: Some(&strained),
             update: Some("9.9.9".to_string()),
-            ..inputs(&[], &recency)
+            ..inputs(&[])
         };
         let kind = |given: &SidebarInputs<'_>| notice(given).map(|notice| notice.kind);
         assert_eq!(kind(&given), Some(NoticeKind::Link));
@@ -467,13 +455,12 @@ mod tests {
 
     #[test]
     fn the_link_reads_reconnecting_only_while_something_brings_it_back() {
-        let recency = HashMap::new();
         let down = |reconnecting| {
             SidebarModel::build(SidebarInputs {
                 connected: false,
                 offline: Some("precision".to_string()),
                 reconnecting,
-                ..inputs(&[], &recency)
+                ..inputs(&[])
             })
         };
         let trying = down(true);
