@@ -205,6 +205,16 @@ impl NavigatorActions {
     ) -> impl View<S> + use<S, F> {
         map_view(panes, Some(width), height, Some(Rc::new(on_tap)), colors)
     }
+
+    /// [`Self::tappable_pane_map`] as wide as the column it sits in.
+    pub fn filling_pane_map<S: 'static, F: Fn(&mut S, u32) + 'static>(
+        panes: &[PaneSummary],
+        height: f64,
+        on_tap: F,
+        colors: &Palette,
+    ) -> impl View<S> + use<S, F> {
+        map_view(panes, None, height, Some(Rc::new(on_tap)), colors)
+    }
 }
 
 fn map_view<S: 'static>(
@@ -247,7 +257,11 @@ fn map_view<S: 'static>(
     let mut parts = column::<S>()
         .child(SizedBox::<S>(width, Some(height)).child(map))
         .gap(CAPTION_GAP)
-        .cross_axis(CrossAxisAlignment::Start);
+        .cross_axis(if width.is_some() {
+            CrossAxisAlignment::Start
+        } else {
+            CrossAxisAlignment::Stretch
+        });
     if let Some(caption) = hidden_caption(panes) {
         let theme = active_theme();
         parts =
