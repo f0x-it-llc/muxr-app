@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use frust::authoring::Role;
 use frust::{GetUntracked, HapticFeedback, Set, SizedBox, any, provide_context, spawn_local};
 use frust_core::PointerPhase;
 use kurbo::Point;
@@ -149,6 +150,40 @@ fn the_sheet_draws_the_session_its_tabs_and_the_current_tabs_panes() {
     }
     for label in MUTATING_CELLS {
         assert_target(&phone, label);
+    }
+}
+
+#[test]
+fn only_the_current_space_and_tab_chips_are_reported_selected() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = mount(HERDR);
+    open(&mut phone);
+
+    let chips: Vec<(String, Option<bool>)> = phone
+        .root
+        .semantics()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Tab)
+        .map(|(_, node)| {
+            let label = node.label().unwrap_or_default().to_string();
+            (label, node.is_selected())
+        })
+        .collect();
+    let current: Vec<&str> = chips
+        .iter()
+        .filter(|(_, selected)| *selected == Some(true))
+        .map(|(label, _)| label.as_str())
+        .collect();
+    assert_eq!(current.len(), 2, "one space and one tab: {chips:?}");
+    assert_eq!(current[0], "forgekit");
+    for (label, selected) in &chips {
+        let expected = current.contains(&label.as_str());
+        assert_eq!(*selected, Some(expected), "{label:?}: {chips:?}");
+    }
+    for label in ["zelli_mobile", "+ space"] {
+        assert_eq!(selected(&phone, label), Some(false), "{label:?}");
     }
 }
 
