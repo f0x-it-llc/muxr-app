@@ -32,8 +32,8 @@ use muxr::{AppState, MuxrApp};
 
 mod support;
 use support::{
-    RecScene, SETTLE_MS, frame_at_sized, metrics_at, ms, node_by_label, node_centers_by_label,
-    node_labels, node_values, pointer, reprovide_metrics, serial, setup, tap,
+    RecScene, SETTLE_MS, frame_at_sized, metrics_at, ms, node_centers_by_label, node_labels,
+    node_values, pointer, reprovide_metrics, serial, setup, tap,
 };
 
 const TABLET: Size = Size::new(1194.0, 834.0);
@@ -171,6 +171,14 @@ impl Harness {
 
     fn shown(&self, label: &str) -> bool {
         node_labels(&self.root).iter().any(|l| l == label)
+    }
+
+    /// The figure of a stat tile, which reads as one value: its name, then its figure.
+    fn stat(&self, stat: &str) -> Option<String> {
+        let lead = format!("{stat}, ");
+        node_values(&self.root)
+            .iter()
+            .find_map(|v| v.strip_prefix(&lead).map(str::to_owned))
     }
 
     fn count(&self, label: &str) -> usize {
@@ -345,16 +353,14 @@ fn the_stats_count_tabs_panes_clients_and_agents() {
     h.info_on("herdr");
 
     for stat in ["tabs", "panes", "clients", "agents"] {
-        assert!(h.shown(stat), "{stat}: {:?}", node_labels(&h.root));
+        assert!(h.stat(stat).is_some(), "{stat}: {:?}", node_values(&h.root));
     }
-    let agents = node_by_label(&h.root, "agents").expect("the agents tile");
-    assert_eq!(agents.description(), Some("4"), "herdr reports four agents");
-    let panes = node_by_label(&h.root, "panes").expect("the panes tile");
-    assert!(
-        panes
-            .description()
-            .is_some_and(|d| d.parse::<u32>().is_ok())
+    assert_eq!(
+        h.stat("agents").as_deref(),
+        Some("4"),
+        "herdr reports four agents"
     );
+    assert!(h.stat("panes").is_some_and(|d| d.parse::<u32>().is_ok()));
     assert!(!h.shown(RENAME_LABEL), "herdr cannot be renamed");
     assert!(!h.shown(KILL_LABEL), "and refuses a kill");
 }
@@ -508,7 +514,7 @@ fn clients_list_with_the_capability_and_count_alone_without() {
     );
 
     h.info_on(OPS_ROW);
-    assert!(h.shown("clients"), "the count the poll carries");
+    assert!(h.stat("clients").is_some(), "the count the poll carries");
     h.pump_for(Duration::from_millis(300));
     assert!(!h.reads(CLIENTS_HEADING), "no list without the capability");
     assert!(!h.shown("this device"));

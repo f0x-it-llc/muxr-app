@@ -333,9 +333,11 @@ fn sheet_opens_renders_its_body_and_dismisses_on_a_scrim_tap() {
         "the body renders inside the panel, inset by its gutter: body {body:?}, \
          panel {panel_origin:?}/{panel_size:?}"
     );
+    let width = support::W.min(frust_glyph::GLYPH_SHEET_MAX_WIDTH);
     assert!(
-        (panel_size.width - support::W).abs() < EPSILON && panel_origin.x.abs() < EPSILON,
-        "the panel spans the whole width: {panel_origin:?}/{panel_size:?}"
+        (panel_size.width - width).abs() < EPSILON
+            && (panel_origin.x - (support::W - width) / 2.0).abs() < EPSILON,
+        "the panel spans the width up to the sheet cap, centred: {panel_origin:?}/{panel_size:?}"
     );
     assert!(
         (panel_origin.y + panel_size.height - support::H).abs() < EPSILON,
