@@ -489,6 +489,8 @@ impl Widget for TerminalGridWidget {
             // The Copy chip is a sibling in `terminal_surface`, not an overlay this grid owns.
             InputEvent::Overlay(_) => EventResult::Ignored,
             InputEvent::PointerContact { .. } | InputEvent::Scale(_) => EventResult::Ignored,
+            // The root unwraps this shell form into `Pointer`; a widget never receives it.
+            InputEvent::PointerContactDetailed { .. } => EventResult::Ignored,
             InputEvent::FileDrop(_) => EventResult::Ignored,
             InputEvent::Shortcut(_) | InputEvent::ShortcutReleased(_) => EventResult::Ignored,
             InputEvent::KeyUp(_) | InputEvent::Semantics(_) => EventResult::Ignored,

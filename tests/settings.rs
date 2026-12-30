@@ -2262,10 +2262,11 @@ fn the_new_token_form_is_a_sheet_on_a_phone_and_a_dialog_on_a_tablet() {
         let form = open_create_dialog(&mut h);
         assert_eq!(h.depth(), 2);
         let width = form.panel().1.width;
+        let sheet_width = h.surface.width.min(frust_glyph::GLYPH_SHEET_MAX_WIDTH);
         assert_eq!(
-            (width - h.surface.width).abs() < EPSILON,
+            (width - sheet_width).abs() < EPSILON,
             !tablet,
-            "tablet={tablet}: a sheet spans the window, a dialog does not: {width}"
+            "tablet={tablet}: a sheet spans the window up to its cap, a dialog does not: {width}"
         );
         let values = node_values(&h.root);
         for line in ["New token", "NAME", "read-only", READ_ONLY_SUB_LINE] {
