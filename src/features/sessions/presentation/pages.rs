@@ -219,7 +219,7 @@ fn session_backend(backend: ServerBackend) -> SessionBackend {
     }
 }
 
-/// The inputs of the phone's health notice. A route pushed past `/sessions` without [`Actions`] covers it too, once it was seen on top.
+/// The inputs of the phone's Monitor tile. A route pushed past `/sessions` without [`Actions`] covers it too, once it was seen on top.
 struct VitalsGate {
     pro: Arc<ProController>,
     seen_on_route: bool,
@@ -859,10 +859,14 @@ impl Component for SessionsScreen {
             let health = health_live
                 .then(|| state.actions.vitals.summary.summary.get())
                 .flatten();
-            let notice =
-                widgets::home_notice(state, info.as_ref(), shown_read_only, health.as_ref());
+            let notice = widgets::home_notice(state, info.as_ref(), shown_read_only);
             vec![
-                inflexible(widgets::home_tiles(&sessions, wide, &colors)),
+                inflexible(widgets::home_tiles(
+                    &sessions,
+                    health.as_ref(),
+                    wide,
+                    &colors,
+                )),
                 inflexible(widgets::notice_slot(notice, wide)),
                 flexible(1, list),
             ]
@@ -1472,6 +1476,7 @@ pub(super) fn attach(state: &mut SessionsState, id: &str) {
 }
 
 pub(super) fn open_monitor(state: &mut SessionsState) {
+    feedback::tick();
     state.actions.open_monitor();
 }
 

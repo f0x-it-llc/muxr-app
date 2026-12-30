@@ -953,7 +953,15 @@ fn a_critical_summary_names_the_disk_then_the_memory_then_the_cpu(layout: Layout
             })
         });
         h.settle();
-        let shown: Vec<_> = titles.into_iter().filter(|t| h.shows(t)).collect();
+        // The phone's Monitor tile says it; the tablet's sidebar shows a notice.
+        let said = |title: &str| {
+            if h.phone() {
+                h.shows(&format!("Monitor: {title}")) && !h.shows(title)
+            } else {
+                h.shows(title)
+            }
+        };
+        let shown: Vec<_> = titles.into_iter().filter(|t| said(t)).collect();
         assert_eq!(shown, Vec::from_iter(wanted), "{layout:?}: {:?}", h.texts());
         assert!(!h.shows("Server vitals"), "{:?}", h.texts());
     }

@@ -1,15 +1,16 @@
 //! The phone home's tile strip, under the bar: one tile per server-wide page.
-//! A tile without something to show is left out, and the strip goes with its last one.
+//! Agents is left out on a server without any; Monitor always stands.
 
 use frust::authoring::Color;
 use frust::authoring::text::{FontWeight, TextOverflow};
 use frust::{
-    Align, Alignment, Axis, CrossAxisAlignment, EdgeInsets, Either, FlexView, GestureDetector,
-    IconElement, IconShape, Padding, SizedBox, StrokedIconSource, View, colored_box, column,
-    container, flexible, icon, rich_text, row, safe_area, semantics, span, stack, text,
+    Align, Alignment, Axis, CrossAxisAlignment, EdgeInsets, FlexView, GestureDetector, IconElement,
+    IconShape, Padding, SizedBox, StrokedIconSource, View, colored_box, column, container,
+    flexible, icon, rich_text, row, safe_area, semantics, span, stack, text,
 };
 
 use crate::agents::{AgentStatus, AgentSummary};
+use crate::features::monitor::di::{LoadTone, VitalsSummary, load_tone, whole_percent};
 use crate::features::sessions::domain::entities::Session;
 use crate::ui::agent_marks::{DOT, status_glyph, status_tone};
 use crate::ui::paint::{HAIRLINE, RADIUS_FULL};
@@ -39,6 +40,9 @@ const DOT_REACH: f64 = 3.0 + DOT_RING;
 const MARK_SLOT: f64 = MARK_SIZE + 2.0 * DOT_REACH;
 
 const AGENTS: &str = "Agents";
+const MONITOR: &str = "Monitor";
+/// The state line without a summary, as on the server sheet's Monitor row.
+const PRO_TAG: &str = "Pro";
 const WAITING_GLYPH: &str = "\u{25c6}";
 const DIVIDER: &str = " \u{b7} ";
 
@@ -59,6 +63,14 @@ const ROBOT: StrokedIconSource = StrokedIconSource {
     stroke_width: 1.8,
 };
 
+const PULSE: StrokedIconSource = StrokedIconSource {
+    elements: &[IconElement::stroke(IconShape::Path(
+        "M 3 12 H 7 L 10 4 L 14 20 L 17 12 H 21",
+    ))],
+    design: 24.0,
+    stroke_width: 1.8,
+};
+
 struct Tile {
     mark: StrokedIconSource,
     name: &'static str,
@@ -71,28 +83,24 @@ struct Tile {
     on_tap: fn(&mut SessionsState),
 }
 
-/// The band between the bar and the notice, gone without a tile.
+/// The band between the bar and the notice. `vitals` is the shown server's summary, `None` unless
+/// the Pro monitor is usable.
 pub(in crate::features::sessions::presentation) fn home_tiles(
     sessions: &[Session],
+    vitals: Option<&VitalsSummary>,
     wide: bool,
     colors: &Palette,
 ) -> impl View<SessionsState> + use<> {
-    let tiles: Vec<Tile> = [agents_tile(&server_agents(sessions), colors)]
+    let tiles = agents_tile(&server_agents(sessions), colors)
         .into_iter()
-        .flatten()
-        .collect();
-    if tiles.is_empty() {
-        return Either::Right(SizedBox::<SessionsState>(None, Some(0.0)));
-    }
-    let tiles = tiles
-        .into_iter()
+        .chain([monitor_tile(vitals, colors)])
         .map(|tile| flexible(1, tile_view(tile, colors)))
         .collect();
     let strip = FlexView::new(Axis::Horizontal, tiles).gap(spacing::SM);
-    Either::Left(clamped(
+    clamped(
         safe_area(Padding(MARGIN, strip)).top(false).bottom(false),
         wide,
-    ))
+    )
 }
 
 /// The counts of every live session, from the summaries the rows show.
@@ -159,6 +167,68 @@ fn agents_label(agents: &AgentSummary) -> String {
     .map(|(status, count, _)| format!("{count} {}", status.label()))
     .collect();
     format!("{AGENTS}: {}. Show all agents", parts.join(", "))
+}
+
+fn monitor_tile(vitals: Option<&VitalsSummary>, colors: &Palette) -> Tile {
+    let strain = vitals.and_then(strain);
+    let alert = strain.as_ref().map(|_| colors.error);
+    let (lead, rest, said) = match (strain, vitals) {
+        (Some(strain), _) => (
+            Some((strain.short, colors.error)),
+            String::new(),
+            strain.text,
+        ),
+        (None, Some(summary)) => {
+            let cpu = whole_percent(summary.cpu_percent);
+            let memory = whole_percent(summary.memory_used_fraction * 100.0);
+            (
+                None,
+                format!("cpu {cpu}%{DIVIDER}mem {memory}%"),
+                format!("cpu {cpu} percent, memory {memory} percent"),
+            )
+        }
+        (None, None) => (None, PRO_TAG.to_string(), PRO_TAG.to_string()),
+    };
+    Tile {
+        mark: PULSE,
+        name: MONITOR,
+        lead,
+        rest,
+        alert,
+        label: format!("{MONITOR}: {said}"),
+        on_tap: pages::open_monitor,
+    }
+}
+
+/// A critical reading: `text` as it is spoken, `short` as the tile fits it.
+struct Strain {
+    text: String,
+    short: String,
+}
+
+/// The fullest volume, then memory, then cpu: the first one the monitor calls critical.
+fn strain(summary: &VitalsSummary) -> Option<Strain> {
+    let critical = |percent: f32| load_tone(percent) == LoadTone::Critical;
+    let told = |subject: &str, verb: &str, reading: String| Strain {
+        text: format!("{subject} {verb} {reading}"),
+        short: format!("{subject} {reading}"),
+    };
+    let disk = summary
+        .fullest_disk
+        .as_ref()
+        .map(|disk| (&disk.mount, disk.used_fraction * 100.0))
+        .filter(|(_, percent)| critical(*percent));
+    if let Some((mount, percent)) = disk {
+        let reading = format!("{}% full", whole_percent(percent));
+        return Some(told(mount, "is", reading));
+    }
+    let memory = summary.memory_used_fraction * 100.0;
+    if critical(memory) {
+        let reading = format!("{}% used", whole_percent(memory));
+        return Some(told("Memory", "is", reading));
+    }
+    let cpu = summary.cpu_percent;
+    critical(cpu).then(|| told("CPU", "is at", format!("{}%", whole_percent(cpu))))
 }
 
 fn tile_view(tile: Tile, colors: &Palette) -> impl View<SessionsState> + use<> {
@@ -243,6 +313,7 @@ fn mark_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::monitor::di::DiskFill;
 
     fn agents(blocked: u32, done: u32, working: u32, idle: u32) -> AgentSummary {
         AgentSummary {
@@ -291,5 +362,57 @@ mod tests {
             shown(&agents(1, 0, 0, 1)),
             tile("\u{25c6} 1 needs you", true, "1 needs you")
         );
+    }
+
+    fn vitals(cpu_percent: f32, memory_used_fraction: f32, disk: Option<f32>) -> VitalsSummary {
+        VitalsSummary {
+            cpu_percent,
+            memory_used_fraction,
+            fullest_disk: disk.map(|used_fraction| DiskFill {
+                mount: "/data".to_string(),
+                used_fraction,
+            }),
+        }
+    }
+
+    #[test]
+    fn the_monitor_tile_names_the_disk_then_the_memory_then_the_cpu() {
+        let colors = Palette::from_theme(&active_theme());
+        let shown = |vitals: Option<VitalsSummary>| {
+            let tile = monitor_tile(vitals.as_ref(), &colors);
+            let lead = tile.lead.map(|(lead, _)| lead).unwrap_or_default();
+            (lead + &tile.rest, tile.alert.is_some(), tile.label)
+        };
+        for (given, line, alert, said) in [
+            (
+                Some(vitals(99.0, 0.99, Some(0.87))),
+                "/data 87% full",
+                true,
+                "/data is 87% full",
+            ),
+            (
+                Some(vitals(99.0, 0.91, Some(0.84))),
+                "Memory 91% used",
+                true,
+                "Memory is 91% used",
+            ),
+            (
+                Some(vitals(85.0, 0.84, None)),
+                "CPU 85%",
+                true,
+                "CPU is at 85%",
+            ),
+            (
+                Some(vitals(13.0, 0.61, Some(0.4))),
+                "cpu 13% \u{b7} mem 61%",
+                false,
+                "cpu 13 percent, memory 61 percent",
+            ),
+            (None, "Pro", false, "Pro"),
+        ] {
+            let wanted = (line.to_string(), alert, format!("Monitor: {said}"));
+            assert_eq!(shown(given), wanted);
+        }
+        assert!(strain(&vitals(84.9, 0.849, Some(0.849))).is_none());
     }
 }
