@@ -12,15 +12,14 @@ use frust::{
 };
 use frust_core::{FrameTime, PaintScene, RenderRoot};
 use frust_scene::GlyphRun;
-use kurbo::{Rect, Size};
-use peniko::Color;
+use kurbo::{BezPath, Rect, Size};
+use peniko::{Brush, Color};
 
 use muxr::connection::expect_connection_controller;
 use muxr::features::connect::di::expect_saved_servers;
 use muxr::features::connect::presentation::controller::set_biometrics_available_for_tests;
-use muxr::features::connect::presentation::pages::{connect_layout, connect_page, splash_assembly};
-use muxr::features::connect::presentation::widgets::badge::{PHONE_TITLE, SUBTITLE};
-use muxr::features::connect::presentation::widgets::connect_pieces;
+use muxr::features::connect::presentation::pages::{connect_page, splash_assembly};
+use muxr::features::connect::presentation::widgets::badge::{PHONE_LINE, PHONE_TITLE};
 use muxr::features::connect::presentation::widgets::getting_started::GETTING_STARTED_HINT;
 use muxr::features::connect::presentation::widgets::saved::splash_saved_servers;
 use muxr::routes::install_app_router;
@@ -206,17 +205,16 @@ fn saved_rows_painted(scene: &Recorder) -> usize {
 }
 
 fn heading_ids() -> Vec<u32> {
-    let theme = frust_glyph::baseline();
-    glyph_ids("Connect to server", &theme.type_scale.title_medium)
-}
-
-/// The phone route's own heading, which the splash does not draw.
-fn route_heading_ids() -> Vec<u32> {
     let face = frust_glyph::baseline().type_scale.label_small.clone();
     glyph_ids(
         PHONE_TITLE,
         &face.with_size(22.0).with_weight(FontWeight::BOLD),
     )
+}
+
+fn heading_line_ids() -> Vec<u32> {
+    let face = frust_glyph::baseline().type_scale.label_small.clone();
+    glyph_ids(PHONE_LINE, &face.with_size(13.5))
 }
 
 fn burst_glyphs(scene: &Recorder) -> usize {
@@ -251,14 +249,10 @@ fn mount_sequence_on(
     let mut state = MuxrApp.init();
     let art = decoded_icon();
     let done = RwSignal::new(false);
+    let saved = splash_saved_servers();
     let mut logic = move |_: &mut AppState| -> AnyView<AppState> {
-        AnyView::new(splash_sequence(
-            art.clone(),
-            7,
-            connect_pieces(&frust_glyph::baseline()),
-            connect_layout,
-            done,
-        ))
+        let (pieces, layout) = splash_assembly::<AppState>(&frust_glyph::baseline(), &saved);
+        AnyView::new(splash_sequence(art.clone(), 7, pieces, layout, done))
     };
     let frames = drive_clock(clock, &mut logic, &mut state, theme(reduce_motion));
     (frames, done)
@@ -293,10 +287,10 @@ fn the_sequence_walks_icon_then_burst_and_assembly_off_one_clock() {
     );
 
     let burst_beat = &frames[frame_at(dissolve_cue_ms() + 100.0)].0;
-    let subtitle = glyph_ids(SUBTITLE, &frust_glyph::baseline().type_scale.body_small);
+    let line = heading_line_ids();
     assert_eq!(
         (burst_glyphs(burst_beat), burst_beat.glyph_ids.len()),
-        (BURST_COUNT, BURST_COUNT + heading.len() + subtitle.len()),
+        (BURST_COUNT, BURST_COUNT + heading.len() + line.len()),
         "the dissolve must paint {BURST_COUNT} burst particles and no text but the heading \
          piece, which leads the stagger: {} of {} glyphs came from the particle alphabet",
         burst_glyphs(burst_beat),
@@ -665,15 +659,12 @@ fn the_cold_start_overlay_unmounts_onto_the_connect_screen() {
         theme(false),
         frame_at(sequence_end_ms() + 400.0),
     );
-    let (heading, route) = (heading_ids(), route_heading_ids());
+    let heading = heading_ids();
 
     let (last, needs_frame) = frames.last().expect("frames were painted");
     assert_eq!(
-        (
-            occurrences(&last.glyph_ids, &heading),
-            occurrences(&last.glyph_ids, &route)
-        ),
-        (0, 1),
+        occurrences(&last.glyph_ids, &heading),
+        1,
         "exactly one Connect screen is on screen after the handoff — the \
          overlay's copy is gone, the route's remains"
     );
@@ -682,18 +673,15 @@ fn the_cold_start_overlay_unmounts_onto_the_connect_screen() {
 
     if frames[frame_at(500.0)].0.images == 1 {
         assert_eq!(
-            occurrences(&frames[frame_at(500.0)].0.glyph_ids, &route),
+            occurrences(&frames[frame_at(500.0)].0.glyph_ids, &heading),
             1,
             "during the icon beat only the route's own copy is painted \
              (under an opaque backdrop)"
         );
         let assembling = &frames[frame_at(assembly_start_ms() + HEADING_DELAY_MS + 60.0)].0;
         assert_eq!(
-            (
-                occurrences(&assembling.glyph_ids, &heading),
-                occurrences(&assembling.glyph_ids, &route)
-            ),
-            (1, 1),
+            occurrences(&assembling.glyph_ids, &heading),
+            2,
             "mid-assembly both copies are painted: the route's, and the \
              overlay's landing one"
         );
@@ -719,7 +707,7 @@ fn a_second_launch_decision_in_the_same_process_never_replays_the_splash() {
     assert_eq!(
         occurrences(
             &frames.last().expect("frames were painted").0.glyph_ids,
-            &route_heading_ids()
+            &heading_ids()
         ),
         1,
         "it goes straight to the Connect screen"
@@ -839,14 +827,57 @@ fn text_boxes<S: 'static, V: View<S>>(root: &RenderRoot<S, V>) -> Vec<(String, [
     boxes
 }
 
-/// The splash's assembled pieces and the route's first frame at `size`.
-fn handoff_boxes(state: &mut AppState, size: Size) -> [Vec<(String, [f64; 4])>; 2] {
+/// Everything a frame draws, in order: what, where and in which colour.
+#[derive(Default)]
+struct PaintLog(Vec<String>);
+
+impl PaintScene for PaintLog {
+    fn fill_rect(&mut self, origin: Point, size: Size, color: Color) {
+        self.0.push(format!("rect {origin:?} {size:?} {color:?}"));
+    }
+    fn fill_rounded_rect(&mut self, origin: Point, size: Size, radius: f64, color: Color) {
+        self.0
+            .push(format!("rounded {origin:?} {size:?} {radius} {color:?}"));
+    }
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn draw_glyph_run(&mut self, run: GlyphRun) {
+        let ids: Vec<u32> = run.glyphs.iter().map(|glyph| glyph.id).collect();
+        self.0.push(format!(
+            "glyphs {:?} {} {:?} {ids:?}",
+            run.transform, run.font_size, run.brush
+        ));
+    }
+    fn fill_path(&mut self, origin: Point, path: &BezPath, brush: &Brush) {
+        self.0.push(format!("fill {origin:?} {path:?} {brush:?}"));
+    }
+    fn stroke_path(&mut self, origin: Point, path: &BezPath, width: f64, brush: &Brush) {
+        self.0
+            .push(format!("stroke {origin:?} {path:?} {width} {brush:?}"));
+    }
+}
+
+fn paint_log<S: 'static, V: View<S>>(root: &mut RenderRoot<S, V>) -> Vec<String> {
+    let mut scene = PaintLog::default();
+    root.paint(&mut scene, FrameTime::ZERO);
+    scene.0
+}
+
+struct Handoff {
+    boxes: [Vec<(String, [f64; 4])>; 2],
+    painted: [Vec<String>; 2],
+}
+
+/// The splash's assembled pieces, then the route's first frame, at `size`.
+fn handoff(state: &mut AppState, size: Size) -> Handoff {
     provide_context(support::metrics_at(size.width, size.height));
     let theme = frust_glyph::baseline();
     let saved = splash_saved_servers();
     let mut splash_logic = |_: &mut ()| {
         let (pieces, assemble) = splash_assembly::<()>(&theme, &saved);
-        AnyView::new(Stack(vec![assemble(pieces)]))
+        AnyView::new(Stack(vec![
+            AnyView::new(page_backdrop::<()>()),
+            assemble(pieces),
+        ]))
     };
     let mut splash_root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
     let mut splash_tcx = TextContext::new();
@@ -878,7 +909,10 @@ fn handoff_boxes(state: &mut AppState, size: Size) -> [Vec<(String, [f64; 4])>; 
         &mut route_tcx,
         size,
     );
-    [text_boxes(&splash_root), text_boxes(&route_root)]
+    Handoff {
+        boxes: [text_boxes(&splash_root), text_boxes(&route_root)],
+        painted: [paint_log(&mut splash_root), paint_log(&mut route_root)],
+    }
 }
 
 fn assert_lands(splash: &[(String, [f64; 4])], route: &[(String, [f64; 4])], name: &str) {
@@ -910,7 +944,7 @@ fn the_splash_lands_on_the_unlock_screen_when_the_route_paints_it() {
     store.save(row).expect("mock store");
 
     for (size, _) in HANDOFF_SIZES {
-        let [splash, route] = handoff_boxes(&mut state, size);
+        let [splash, route] = handoff(&mut state, size).boxes;
         let button = splash
             .iter()
             .map(|(name, _)| name.clone())
@@ -925,7 +959,9 @@ fn the_splash_lands_on_the_unlock_screen_when_the_route_paints_it() {
             assert_lands(&splash, &route, name);
         }
         assert!(
-            !splash.iter().any(|(name, _)| name == "SERVER URL"),
+            !splash
+                .iter()
+                .any(|(name, _)| name == "SERVER URL" || name == "SERVER ADDRESS"),
             "{size:?}: no form under the splash"
         );
     }
@@ -933,35 +969,62 @@ fn the_splash_lands_on_the_unlock_screen_when_the_route_paints_it() {
 }
 
 #[test]
-fn the_splash_lands_on_the_tablet_form_and_keeps_its_own_on_the_phone() {
+fn the_splash_lands_on_the_form_the_route_paints() {
     let _g = serial();
     let _ambient = setup();
     let mut state = MuxrApp.init();
     set_biometrics_available_for_tests(Some(true));
 
+    let tablet_only = ["Connect to server", "Pair by QR code", "SERVER URL"];
+    let phone_only = [
+        PHONE_TITLE,
+        PHONE_LINE,
+        "Scan the pairing QR code",
+        "SERVER ADDRESS",
+        "New here? Getting started",
+        "App settings",
+    ];
+    let shared = [
+        "or type it in",
+        "LOGIN TOKEN",
+        "Remember for 4 weeks",
+        "Certificate: Public domain (CA)",
+        "Connect",
+    ];
     for (size, tablet) in HANDOFF_SIZES {
-        let [splash, route] = handoff_boxes(&mut state, size);
-        let shared = [
-            "Connect to server",
-            "Pair by QR code",
-            "or type it in",
-            "SERVER URL",
-            "Certificate: Public domain (CA)",
-        ];
-        if tablet {
-            for name in shared.into_iter().chain(["Connect"]) {
-                assert_lands(&splash, &route, name);
-            }
+        let [splash, route] = handoff(&mut state, size).boxes;
+        let (own, other): (&[&str], &[&str]) = if tablet {
+            (&tablet_only, &phone_only)
         } else {
-            for name in shared.into_iter().chain(["\u{2192} connect"]) {
+            (&phone_only, &tablet_only)
+        };
+        for name in own.iter().chain(&shared) {
+            assert_lands(&splash, &route, name);
+        }
+        for name in other.iter().chain(&["Welcome back", "\u{2192} connect"]) {
+            for boxes in [&splash, &route] {
                 assert!(
-                    splash.iter().any(|(found, _)| found == name),
-                    "the splash still paints {name:?}: {splash:?}"
+                    !boxes.iter().any(|(found, _)| found == name),
+                    "{size:?}: {name:?} belongs to another screen"
                 );
             }
-            assert!(route.iter().any(|(name, _)| name == PHONE_TITLE));
         }
-        assert!(!splash.iter().any(|(name, _)| name == "Welcome back"));
     }
     set_biometrics_available_for_tests(Some(false));
+}
+
+#[test]
+fn the_phone_splash_paints_exactly_what_the_route_paints() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut state = MuxrApp.init();
+
+    for (size, _) in HANDOFF_SIZES.into_iter().filter(|(_, tablet)| !tablet) {
+        let [splash, route] = handoff(&mut state, size).painted;
+        assert!(splash.len() > 20, "the form is painted: {splash:?}");
+        for (index, (a, b)) in splash.iter().zip(&route).enumerate() {
+            assert_eq!(a, b, "{size:?}: draw {index} differs");
+        }
+        assert_eq!(splash.len(), route.len(), "{size:?}");
+    }
 }

@@ -1,14 +1,13 @@
-//! The form's heading: the splash's centred one and the phone page's.
+//! The phone form's heading, and the tablet card's line.
 
-use frust::authoring::text::{FontWeight, LineHeight, TextAlign};
-use frust::{Align, Alignment, AnyView, Theme, View, any, text};
+use frust::authoring::text::{FontWeight, LineHeight};
+use frust::{Theme, View, text};
 
 use super::keyring_dock::mono;
-use super::{backed, block_column, v_gap};
-use crate::ui::palette::{Palette, inked};
+use super::{block_column, v_gap};
+use crate::ui::palette::Palette;
 use crate::ui::spacing;
 
-/// `pub`: `tests/connect.rs` reads the very lines this string wraps into.
 pub const SUBTITLE: &str = "Enter credentials to attach to a zellij, herdr, tmux or rex session.";
 
 pub const PHONE_TITLE: &str = "Connect to your server";
@@ -31,22 +30,5 @@ pub(super) fn phone_heading<S: 'static>(
         text(title).style(title_style),
         v_gap::<S>(spacing::MD),
         text(line).style(line_style),
-    ))
-}
-
-pub fn heading<S: 'static>(theme: &Theme, colors: &Palette) -> AnyView<S> // erasure: keep accumulator into Vec<AnyView>
-{
-    any(backed(
-        block_column::<S, _>((
-            Align(
-                Alignment::CENTER,
-                text("Connect to server").style(inked(&theme.type_scale.title_medium, colors.fg)),
-            ),
-            v_gap::<S>(spacing::XS),
-            text(SUBTITLE)
-                .style(inked(&theme.type_scale.body_small, colors.fg_muted))
-                .align(TextAlign::Center),
-        )),
-        colors,
     ))
 }

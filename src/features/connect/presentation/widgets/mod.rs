@@ -1,5 +1,5 @@
-//! The Connect form's pieces: the splash's eight staggered ones, which only paint, and the phone
-//! page's own. The two are drawn apart: the splash keeps its look when the page changes.
+//! The phone form's pieces, drawn by the page and by the cold-start splash. Without a [`Live`]
+//! they only paint, at rest, exactly what the page's first frame does.
 
 pub mod badge;
 pub mod connecting;
@@ -83,28 +83,19 @@ fn backed<S: 'static, V: View<S>>(child: V, colors: &Palette) -> impl View<S> + 
     container(child).fill(colors.page)
 }
 
-/// The splash's: heading, QR, address, token, remember, certificate, primary button, footer.
-pub fn connect_pieces<S: 'static>(theme: &Theme) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
+/// The first-run page, one piece per stagger of the splash; the foot comes last.
+pub fn first_run_pieces<S: 'static>(theme: &Theme, live: Option<&Live>) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
 {
-    let colors = Palette::from_theme(theme);
-    vec![
-        badge::heading(theme, &colors),
-        any(qr_affordance::qr_block(theme, &colors, None)),
-        any(fields::server_url_field(theme, &colors)),
-        any(fields::token_field(theme, &colors)),
-        any(trust::remember_row(&colors)),
-        any(trust::certificate_row(&colors, None)),
-        any(cta::connect_button(theme, &colors)),
-        any(getting_started::footer(None)),
-    ]
+    let mut pieces = phone_pieces(theme, badge::PHONE_TITLE, badge::PHONE_LINE, live);
+    pieces.push(any(getting_started::footer(live)));
+    pieces
 }
 
-/// The phone page's form under `title` and `line`; [`phone_foot`] is not part of it.
-pub fn phone_pieces<S: 'static>(
+pub(crate) fn phone_pieces<S: 'static>(
     theme: &Theme,
     title: &str,
     line: &str,
-    live: &Live,
+    live: Option<&Live>,
 ) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
 {
     let colors = Palette::from_theme(theme);
@@ -119,10 +110,6 @@ pub fn phone_pieces<S: 'static>(
     ]
 }
 
-pub(crate) fn phone_foot<S: 'static>(live: &Live) -> impl View<S> + use<S> {
-    getting_started::footer(Some(live))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,7 +120,7 @@ mod tests {
     fn there_is_one_piece_per_source_stagger() {
         let theme = frust_glyph::baseline();
         assert_eq!(
-            connect_pieces::<AppState>(&theme).len(),
+            first_run_pieces::<AppState>(&theme, None).len(),
             spec::PIECE_DELAYS_MS.len(),
             "the piece list and the `data-delay` table are the same eight \
              elements, in the same order"

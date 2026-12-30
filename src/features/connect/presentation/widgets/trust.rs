@@ -39,25 +39,21 @@ const CHANGE_LABEL: &str = "Change";
 
 const TRUST_OPTIONS: [TrustMode; 2] = [TrustMode::System, TrustMode::NoVerification];
 
-/// The splash's checkbox; it acts on nothing.
-pub(super) fn remember_row<S: 'static>(colors: &Palette) -> impl View<S> + use<S> {
-    let check = checkbox::<S, _>(true, REMEMBER_LABEL, |_state: &mut S, _requested: bool| {});
-    backed(block_column::<S, _>((check,)), colors)
-}
-
 pub(super) fn phone_remember_row<S: 'static>(
     theme: &Theme,
     colors: &Palette,
-    live: &Live,
+    live: Option<&Live>,
 ) -> impl View<S> + use<S> {
-    let toggle: Rc<dyn Fn()> = {
-        let controller = Arc::clone(&live.controller);
-        Rc::new(move || controller.toggle_remember())
-    };
+    let controller = live.map(|live| Arc::clone(&live.controller));
+    let toggle: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(controller) = &controller {
+            controller.toggle_remember();
+        }
+    });
     let on_row = Rc::clone(&toggle);
     // Controlled: the box never self-applies; the controller's flip is the source of truth.
     let check = checkbox::<S, _>(
-        live.controller.remember.get(),
+        live.is_none_or(|live| live.controller.remember.get()),
         REMEMBER_LABEL,
         move |_state: &mut S, _requested: bool| toggle(),
     )
@@ -73,8 +69,7 @@ pub(super) fn phone_remember_row<S: 'static>(
 
 /// The current posture in one row; the choice lives in the sheet.
 pub fn certificate_row<S: 'static>(colors: &Palette, live: Option<&Live>) -> impl View<S> + use<S> {
-    let selected = live.map_or(TrustMode::System, |live| live.controller.trust_mode.get());
-    let mut row = glyph_list_row::<S>(certificate_label(selected))
+    let mut row = glyph_list_row::<S>(certificate_label(shown_trust(live)))
         .meta(CHANGE_LABEL)
         .chevron(true)
         .divider(false);
@@ -89,10 +84,10 @@ pub fn certificate_row<S: 'static>(colors: &Palette, live: Option<&Live>) -> imp
 pub(super) fn phone_certificate_row<S: 'static>(
     theme: &Theme,
     colors: &Palette,
-    live: &Live,
+    live: Option<&Live>,
 ) -> impl View<S> + use<S> {
-    let label = certificate_label(live.controller.trust_mode.get());
-    let open = Rc::clone(&live.on_certificate);
+    let label = certificate_label(shown_trust(live));
+    let open = live.map(|live| Rc::clone(&live.on_certificate));
     let style = mono(theme, PHONE_CERTIFICATE_TEXT, colors.fg_muted);
     let line = centered_row::<S>(vec![
         flexible(1, text(label.clone()).style(style.clone())),
@@ -109,8 +104,12 @@ pub(super) fn phone_certificate_row<S: 'static>(
         label,
         PHONE_WASH_RADIUS,
         colors.fg_muted,
-        Some(Rc::new(move |_state: &mut S| open())),
+        open.map(|open| Rc::new(move |_state: &mut S| open()) as Rc<dyn Fn(&mut S)>),
     ))
+}
+
+fn shown_trust(live: Option<&Live>) -> TrustMode {
+    live.map_or(TrustMode::System, |live| live.controller.trust_mode.get())
 }
 
 pub fn certificate_label(mode: TrustMode) -> String {

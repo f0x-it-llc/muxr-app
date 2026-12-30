@@ -1,18 +1,16 @@
-//! The address and token fields: the splash's still ones and the phone page's.
+//! The phone form's address and token fields. Without a [`Live`] (the splash) they only paint.
 
 use std::sync::Arc;
 
 use frust::authoring::Color;
-use frust::authoring::Size;
 use frust::authoring::text::{FamilyName, FontFamily, GenericSlot, TextStyle};
-use frust::{Get, SizedBox, Theme, View, flexible, icons, inflexible, text, text_input};
+use frust::{Get, SizedBox, Theme, View, text, text_input};
 
 use super::keyring_dock::mono;
-use super::{Live, backed, block_column, centered_row, h_gap, v_gap};
+use super::{Live, block_column, v_gap};
 use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, inked};
 use crate::ui::spacing;
-use crate::ui::topbar::icon_button;
 
 /// `pub`: the exact string `tests/connect.rs`'s shaping suite measures.
 pub const SERVER_URL_PLACEHOLDER: &str = "zelli.example.com:50051";
@@ -32,77 +30,29 @@ const PHONE_LABEL_TRACKING: f32 = 1.2;
 
 /// The token input's own scan button; distinct from the QR button's label.
 pub const SCAN_TOKEN_LABEL: &str = "Scan a token";
-const SCAN_BOX: f64 = 44.0;
-const SCAN_MARK: f64 = 20.0;
-
-/// The splash's fields: they paint the placeholders and refuse input at full alpha.
-pub(super) fn server_url_field<S: 'static>(
-    theme: &Theme,
-    colors: &Palette,
-) -> impl View<S> + use<S> {
-    let input = still_input::<S>(theme, colors, SERVER_URL_PLACEHOLDER, false);
-    still_field(theme, colors, "SERVER URL", input)
-}
-
-pub(super) fn token_field<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S> + use<S> {
-    let scan = icon_button(icons::SCAN_MARK, SCAN_TOKEN_LABEL, |_state: &mut S| {})
-        .ink(colors.fg_muted)
-        .icon_size(SCAN_MARK)
-        .box_size(Size::new(SCAN_BOX, SCAN_BOX));
-    let input = centered_row::<S>(vec![
-        flexible(1, still_input::<S>(theme, colors, TOKEN_PLACEHOLDER, true)),
-        inflexible(h_gap::<S>(spacing::SM)),
-        inflexible(scan),
-    ]);
-    still_field(theme, colors, "LOGIN TOKEN", input)
-}
-
-/// `read_only`, not `enabled(false)`, which would also dim.
-fn still_input<S: 'static>(
-    theme: &Theme,
-    colors: &Palette,
-    placeholder: &str,
-    obscured: bool,
-) -> impl View<S> + use<S> {
-    text_input::<S, _>(String::new(), |_state: &mut S, _next: String| {})
-        .placeholder(placeholder)
-        .text_style(field_text_style(theme, colors.fg))
-        .obscured(obscured)
-        .read_only(true)
-}
-
-fn still_field<S: 'static, V: View<S>>(
-    theme: &Theme,
-    colors: &Palette,
-    label: &str,
-    input: V,
-) -> impl View<S> + use<S, V> {
-    backed(
-        block_column::<S, _>((
-            text(label).style(inked(&theme.type_scale.label_small, colors.fg_dim)),
-            v_gap::<S>(spacing::XS),
-            input,
-        )),
-        colors,
-    )
-}
 
 /// The label inks `error` while `invalid` is set: `TextInput` exposes no error state.
 pub(super) fn phone_address_field<S: 'static>(
     theme: &Theme,
     colors: &Palette,
-    live: &Live,
+    live: Option<&Live>,
 ) -> impl View<S> + use<S> {
-    let controller = Arc::clone(&live.controller);
+    let controller = live.map(|live| Arc::clone(&live.controller));
+    let form = controller.as_deref();
     let spec = PhoneField {
         label: PHONE_ADDRESS_LABEL,
         placeholder: SERVER_URL_PLACEHOLDER,
-        value: controller.url.get(),
-        invalid: controller.invalid.get(),
-        error: controller.url_error.get(),
+        value: form.map(|form| form.url.get()).unwrap_or_default(),
+        invalid: form.is_some_and(|form| form.invalid.get()),
+        error: form.and_then(|form| form.url_error.get()),
         obscured: false,
+        read_only: form.is_none(),
     };
-    phone_field(theme, colors, spec, move |next| controller.set_url(next))
+    phone_field(theme, colors, spec, move |next| {
+        if let Some(controller) = &controller {
+            controller.set_url(next);
+        }
+    })
 }
 
 /// Obscuring hides the rendered glyphs, not the platform IME's suggestion strip, which
@@ -110,18 +60,26 @@ pub(super) fn phone_address_field<S: 'static>(
 pub(super) fn phone_token_field<S: 'static>(
     theme: &Theme,
     colors: &Palette,
-    live: &Live,
+    live: Option<&Live>,
 ) -> impl View<S> + use<S> {
-    let controller = Arc::clone(&live.controller);
+    let controller = live.map(|live| Arc::clone(&live.controller));
+    let form = controller.as_deref();
     let spec = PhoneField {
         label: PHONE_TOKEN_LABEL,
         placeholder: PHONE_TOKEN_PLACEHOLDER,
-        value: controller.token.get().as_str().to_owned(),
+        value: form
+            .map(|form| form.token.get().as_str().to_owned())
+            .unwrap_or_default(),
         invalid: false,
         error: None,
         obscured: true,
+        read_only: form.is_none(),
     };
-    phone_field(theme, colors, spec, move |next| controller.set_token(next))
+    phone_field(theme, colors, spec, move |next| {
+        if let Some(controller) = &controller {
+            controller.set_token(next);
+        }
+    })
 }
 
 struct PhoneField {
@@ -131,6 +89,8 @@ struct PhoneField {
     invalid: bool,
     error: Option<String>,
     obscured: bool,
+    /// Not `enabled(false)`, which would also dim.
+    read_only: bool,
 }
 
 fn phone_field<S: 'static, F: Fn(String) + 'static>(
@@ -151,6 +111,7 @@ fn phone_field<S: 'static, F: Fn(String) + 'static>(
     .placeholder(spec.placeholder)
     .text_style(field_text_style(theme, colors.fg).with_size(PHONE_INPUT_TEXT))
     .obscured(spec.obscured)
+    .read_only(spec.read_only)
     .padding(spacing::LG, PHONE_INPUT_PAD_Y)
     .background(colors.surface)
     .border_color(colors.hairline_strong)

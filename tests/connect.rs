@@ -4,7 +4,6 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -45,21 +44,18 @@ use muxr::features::connect::presentation::controller::{
     URL_ERROR_MESSAGE, VAULT_RESET_MESSAGE, set_biometrics_available_for_tests,
 };
 use muxr::features::connect::presentation::pages::{
-    ADD_SERVER_HEADING, ADD_SERVER_SUBTITLE, ADD_SERVER_TITLE, add_server_page, connect_layout,
-    connect_page, splash_assembly,
+    ADD_SERVER_HEADING, ADD_SERVER_SUBTITLE, ADD_SERVER_TITLE, add_server_page, connect_page,
+    splash_assembly,
 };
-use muxr::features::connect::presentation::widgets::badge::{
-    PHONE_LINE, PHONE_TITLE, SUBTITLE, heading,
-};
-use muxr::features::connect::presentation::widgets::cta::{
-    CONNECT_LABEL as SPLASH_CONNECT_LABEL, PHONE_CONNECT_LABEL as CONNECT_LABEL,
-};
+use muxr::features::connect::presentation::widgets::badge::{PHONE_LINE, PHONE_TITLE, SUBTITLE};
+use muxr::features::connect::presentation::widgets::cta::PHONE_CONNECT_LABEL as CONNECT_LABEL;
 use muxr::features::connect::presentation::widgets::fields::SCAN_TOKEN_LABEL;
 use muxr::features::connect::presentation::widgets::fields::{
     PHONE_ADDRESS_LABEL, PHONE_TOKEN_LABEL, PHONE_TOKEN_PLACEHOLDER, SERVER_URL_PLACEHOLDER,
     TOKEN_PLACEHOLDER, field_text_style,
 };
 use muxr::features::connect::presentation::widgets::getting_started::GETTING_STARTED_BODY;
+use muxr::features::connect::presentation::widgets::layout::first_run_layout;
 use muxr::features::connect::presentation::widgets::pairing::{
     PAIRED_CONNECT_LABEL, PAIRING_CAPTION, PINNED_CONNECT_LABEL, READ_ONLY_CHIP,
 };
@@ -69,7 +65,7 @@ use muxr::features::connect::presentation::widgets::trust::trust_option_line;
 use muxr::features::connect::presentation::widgets::unlock::{
     ADD_A_SERVER_LABEL, TOKEN_INSTEAD_LABEL, TOKEN_LABEL, UNLOCK_HEADLINE,
 };
-use muxr::features::connect::presentation::widgets::{Live, connect_pieces, phone_pieces};
+use muxr::features::connect::presentation::widgets::{Live, first_run_pieces};
 use muxr::features::pro::data::repositories::MockEntitlementRepository;
 use muxr::features::pro::di::{
     SharedEntitlementRepository, expect_pro_controller, mock_entitlement,
@@ -106,6 +102,8 @@ const SYSTEM_TRUST: &str = "Public domain (CA)";
 const INSECURE_TRUST: &str = "Trust anyway";
 const INSECURE_CHIP: &str = "insecure";
 
+/// The first-run form's connect button before the page had words of its own.
+const OLD_CONNECT_LABEL: &str = "\u{2192} connect";
 const QR_LABEL: &str = "Pair by QR code";
 const PHONE_QR_LABEL: &str = "Scan the pairing QR code";
 const INFO_LABEL: &str = "Getting started";
@@ -119,7 +117,6 @@ const CLOSE_LABEL: &str = "Close";
 const DOCS_URL: &str = "https://muxr.app/docs.html";
 
 const LAYER_PAD_X: f64 = 20.0;
-const SPLASH_PAD_X: f64 = 22.0;
 const MIN_TAP_TARGET: f64 = 44.0;
 const CONNECT_CLAMP_WIDTH: f64 = 520.0;
 
@@ -641,10 +638,12 @@ fn narrow_metrics_leave_the_layout_unclamped_like_no_metrics_at_all() {
     assert!((cta.x0 - LAYER_PAD_X).abs() < 0.5, "{:?}", cta);
 }
 
-fn splash_cta_bounds() -> Rect {
+fn splash_bounds(what: &str, pred: impl Fn(&Node) -> bool) -> Rect {
     let theme = frust_glyph::baseline();
-    let mut logic =
-        move |_state: &mut ()| any(Stack(vec![connect_layout(connect_pieces::<()>(&theme))]));
+    let mut logic = move |_state: &mut ()| {
+        let (pieces, layout) = splash_assembly::<()>(&theme, &[]);
+        any(Stack(vec![layout(pieces)]))
+    };
     let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
     let mut state = ();
     let mut tcx = TextContext::new();
@@ -652,9 +651,9 @@ fn splash_cta_bounds() -> Rect {
     root.semantics()
         .nodes
         .iter()
-        .find(|(_, node)| node.role() == Role::Button && node.label() == Some(SPLASH_CONNECT_LABEL))
+        .find(|(_, node)| pred(node))
         .and_then(|(_, node)| node.bounds())
-        .expect("the splash's assembly paints the CTA")
+        .unwrap_or_else(|| panic!("the splash's assembly paints {what}"))
 }
 
 #[test]
@@ -665,24 +664,22 @@ fn the_splash_assembly_clamps_to_the_live_screens_column() {
     let live = harness.bounds("the connect CTA", |node| {
         node.role() == Role::Button && node.label() == Some(CONNECT_LABEL)
     });
-    let splash = splash_cta_bounds();
+    let splash = splash_bounds("the CTA", connect_cta);
 
     assert!(
-        (splash.x0 + splash.x1 - live.x0 - live.x1).abs() < EPSILON,
-        "the splash's assembly and the live screen share one centre line \
+        same_box(splash, live),
+        "the splash's assembly and the live screen occupy the same box \
          on a wide window: splash {splash:?} vs live {live:?}"
     );
-    let margin = (SURFACE.width - CONNECT_CLAMP_WIDTH) / 2.0;
-    assert!(
-        (splash.x0 - (margin + SPLASH_PAD_X)).abs() < EPSILON,
-        "the splash's own copy is centered inside the clamp: {splash:?}"
-    );
 
+    // The heading, not the CTA: the line under it wraps in the clamped column only.
+    let heading = |node: &Node| node.value() == Some(PHONE_TITLE);
+    let wide = splash_bounds("the heading", heading);
     provide_context(support::metrics_at(400.0, SURFACE.height));
-    let narrow = splash_cta_bounds();
+    let narrow = splash_bounds("the heading", heading);
     assert!(
-        (splash.y0 - narrow.y0).abs() < EPSILON,
-        "clamping must not move the column vertically: wide {splash:?} vs \
+        (wide.y0 - narrow.y0).abs() < EPSILON,
+        "clamping must not move the column vertically: wide {wide:?} vs \
          narrow {narrow:?}"
     );
 }
@@ -693,10 +690,10 @@ fn narrow_metrics_leave_the_splash_assembly_full_bleed_too() {
     let _ambient = setup();
     provide_context(support::metrics_at(400.0, SURFACE.height));
 
-    let splash = splash_cta_bounds();
-    let layer = SURFACE.width - 2.0 * SPLASH_PAD_X;
+    let splash = splash_bounds("the CTA", connect_cta);
+    let layer = SURFACE.width - 2.0 * LAYER_PAD_X;
     assert!(
-        (splash.width() - layer).abs() < EPSILON && (splash.x0 - SPLASH_PAD_X).abs() < EPSILON,
+        (splash.width() - layer).abs() < EPSILON && (splash.x0 - LAYER_PAD_X).abs() < EPSILON,
         "narrow metrics leave the splash unclamped: {splash:?}"
     );
 }
@@ -1416,7 +1413,7 @@ impl Form {
             on_back: Rc::new(|| {}),
         };
         let logic: FormLogic = Box::new(move |_state: &mut ()| {
-            connect_layout(phone_pieces::<()>(&theme, PHONE_TITLE, PHONE_LINE, &live))
+            first_run_layout(first_run_pieces::<()>(&theme, Some(&live)), false)
         });
         let mut form = Form {
             root: RenderRoot::new(),
@@ -4182,7 +4179,8 @@ fn the_static_splash_mocks_fields_refuse_editing_on_tap() {
     let _ambient = setup();
 
     let theme = frust_glyph::baseline();
-    let mut logic = move |_state: &mut ()| connect_layout(connect_pieces::<()>(&theme));
+    let mut logic =
+        move |_state: &mut ()| first_run_layout(first_run_pieces::<()>(&theme, None), false);
     let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
     let mut state = ();
     let mut tcx = TextContext::new();
@@ -4248,83 +4246,6 @@ fn the_static_splash_mocks_fields_refuse_editing_on_tap() {
         "a stray tap during the splash's staggering entrance must never let a \
          keystroke reach a field with nothing behind it: {values:?}"
     );
-}
-
-const NARROW: Size = Size::new(260.0, 400.0);
-
-const SUBTITLE_SIZE: f32 = 11.0;
-
-#[derive(Default)]
-struct GlyphScene {
-    glyphs: Vec<(f32, f64, f64)>,
-}
-
-impl PaintScene for GlyphScene {
-    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
-    fn draw_text(&mut self, _origin: Point, _text: &str) {}
-    fn draw_glyph_run(&mut self, run: GlyphRun) {
-        let offset = run.transform.translation();
-        for glyph in &run.glyphs {
-            self.glyphs.push((
-                run.font_size,
-                offset.x + f64::from(glyph.x),
-                offset.y + f64::from(glyph.y),
-            ));
-        }
-    }
-}
-
-fn subtitle_lines() -> (Vec<(f64, f64)>, Rect) {
-    let theme = frust_glyph::baseline();
-    let colors = Palette::from_theme(&theme);
-    let mut logic = move |_state: &mut ()| heading::<()>(&theme, &colors);
-    let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
-    let mut state = ();
-    let mut tcx = TextContext::new();
-    root.rebuild(&mut logic, &mut state);
-    root.layout_with_text(NARROW, &mut tcx as &mut dyn Any);
-    let mut scene = GlyphScene::default();
-    root.paint(&mut scene, FrameTime::ZERO);
-
-    let mut by_line: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
-    for (size, x, y) in scene.glyphs {
-        if (size - SUBTITLE_SIZE).abs() > f32::EPSILON {
-            continue;
-        }
-        let line = by_line.entry(y.round() as i64).or_insert((x, x));
-        line.0 = line.0.min(x);
-        line.1 = line.1.max(x);
-    }
-
-    let box_ = root
-        .semantics()
-        .nodes
-        .iter()
-        .find(|(_, node)| node.value() == Some(SUBTITLE))
-        .and_then(|(_, node)| node.bounds())
-        .expect("the subtitle contributes one Role::Label node carrying its run");
-    (by_line.into_values().collect(), box_)
-}
-
-#[test]
-fn the_subtitle_centers_every_line_it_wraps_onto() {
-    let (lines, box_) = subtitle_lines();
-    assert!(
-        lines.len() >= 2,
-        "the subtitle must actually wrap at {NARROW:?} for this to mean \
-         anything, got {} line(s)",
-        lines.len()
-    );
-
-    for (index, (first, last)) in lines.iter().enumerate() {
-        let left = first - box_.x0;
-        let right = box_.x1 - last;
-        assert!(
-            (left - right).abs() <= f64::from(SUBTITLE_SIZE),
-            "line {index} sits {left:.1}px from the left edge and {right:.1}px \
-             from the right — it is not centered"
-        );
-    }
 }
 
 const ADVANCE_EPSILON: f64 = 0.75;
@@ -6993,7 +6914,7 @@ fn the_phone_first_run_reads_top_to_bottom_in_its_own_words() {
     for old in [
         QR_LABEL,
         "SERVER URL",
-        SPLASH_CONNECT_LABEL,
+        OLD_CONNECT_LABEL,
         "Connect to server",
         SUBTITLE,
         SCAN_TOKEN_LABEL,
@@ -7018,7 +6939,7 @@ fn the_phone_add_page_keeps_its_heading_over_the_same_form() {
         node.value() == Some(ADD_SERVER_HEADING)
     });
     assert!((heading.x0 - LAYER_PAD_X).abs() < EPSILON, "{heading:?}");
-    for old in [QR_LABEL, "SERVER URL", SPLASH_CONNECT_LABEL] {
+    for old in [QR_LABEL, "SERVER URL", OLD_CONNECT_LABEL] {
         assert!(!shows_text(&harness, old), "{old:?}");
     }
 }

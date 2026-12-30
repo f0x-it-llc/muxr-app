@@ -14,12 +14,8 @@ use crate::ui::notice::{NoticeSpec, NoticeTone, notice};
 use crate::ui::palette::Palette;
 use crate::ui::spacing;
 
-/// The splash's label.
-pub const CONNECT_LABEL: &str = "→ connect";
 pub const PHONE_CONNECT_LABEL: &str = "Connect";
 
-/// `ButtonWidget`'s own padding lands short of the platform minimum tap target here.
-const CTA_HEIGHT: f64 = 44.0;
 pub(super) const PHONE_ACTION_HEIGHT: f64 = 52.0;
 pub(super) const PHONE_ACTION_RADIUS: f64 = 14.0;
 const PHONE_LABEL_TEXT: f32 = 15.0;
@@ -27,22 +23,17 @@ const PHONE_LABEL_TEXT: f32 = 15.0;
 /// The label shape and radius a surface asks for; `None` keeps the theme's.
 type Face = Option<(TextStyle, f64)>;
 
-/// The splash's button; it acts on nothing.
-pub(super) fn connect_button<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S> + use<S> {
-    connect_block(theme, colors, None, CONNECT_LABEL, CTA_HEIGHT)
-}
-
 pub(super) fn phone_connect_button<S: 'static>(
     theme: &Theme,
     colors: &Palette,
-    live: &Live,
+    live: Option<&Live>,
 ) -> impl View<S> + use<S> {
     let ink = theme.scheme().on_primary;
     let style = mono(theme, PHONE_LABEL_TEXT, ink).with_weight(FontWeight::BOLD);
     faced_block(
         theme,
         colors,
-        Some(live),
+        live,
         PHONE_CONNECT_LABEL,
         PHONE_ACTION_HEIGHT,
         Some((style, PHONE_ACTION_RADIUS)),
@@ -156,6 +147,6 @@ mod tests {
 
     #[test]
     fn the_cta_clears_the_minimum_tap_target() {
-        const { assert!(CTA_HEIGHT >= 44.0) };
+        const { assert!(PHONE_ACTION_HEIGHT >= 44.0) };
     }
 }

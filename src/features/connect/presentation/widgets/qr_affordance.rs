@@ -26,7 +26,7 @@ use crate::ui::sheet::show_sheet;
 use crate::ui::spacing;
 use crate::ui::toasts::app_toasts;
 
-/// The tablet's and the splash's button, and the QR sheet's title.
+/// The tablet's button and the QR sheet's title.
 pub const FAB_LABEL: &str = "Pair by QR code";
 pub const PHONE_SCAN_LABEL: &str = "Scan the pairing QR code";
 
@@ -64,11 +64,11 @@ pub(crate) fn qr_block<S: 'static>(
 pub(super) fn phone_scan_block<S: 'static>(
     theme: &Theme,
     colors: &Palette,
-    live: &Live,
+    live: Option<&Live>,
 ) -> impl View<S> + use<S> {
     let style = mono(theme, PHONE_LABEL_TEXT, colors.fg).with_weight(FontWeight::BOLD);
     let scan = faced(
-        scan_button::<S>(PHONE_SCAN_LABEL, Some(live)),
+        scan_button::<S>(PHONE_SCAN_LABEL, live),
         Some((style, PHONE_ACTION_RADIUS)),
     );
     block_column::<S, _>((

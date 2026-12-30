@@ -2,26 +2,21 @@
 
 use frust::{
     Align, Alignment, AnyView, Axis, CrossAxisAlignment, EdgeInsets, Either, FlexView, Padding,
-    SizedBox, View, WindowMetrics, any, column, inflexible, safe_area, scroll_view, use_context,
+    SizedBox, View, any, column, inflexible, safe_area, scroll_view,
 };
 
-use crate::responsive::Responsive;
 use crate::ui::spacing;
 
 pub const CONNECT_CLAMP_WIDTH: f64 = 520.0;
 /// Not [`Alignment::CENTER`]: the splash assembles into a bounded `Stack` layer, where
 /// `CENTER` would trade this clamp's horizontal jump for a vertical one.
 const CLAMP_ALIGNMENT: Alignment = Alignment { x: 0.0, y: -1.0 };
-/// The splash's arrangement of its own pieces.
-pub fn connect_layout<S: 'static>(pieces: Vec<AnyView<S>>) -> AnyView<S> // erasure: keep stored view table/registry
+
+/// The first-run page over [`super::first_run_pieces`], whose last piece is the foot.
+pub fn first_run_layout<S: 'static>(mut pieces: Vec<AnyView<S>>, wide_clamp: bool) -> AnyView<S> // erasure: keep stored view table/registry
 {
-    let layer = safe_area(Padding(
-        EdgeInsets::symmetric(spacing::SHEET, spacing::HERO),
-        gapped(pieces, spacing::SHEET),
-    ));
-    // `None` (no shell metrics yet, or a bare test harness) takes the narrow branch.
-    let wide_clamp = Responsive::of(use_context::<WindowMetrics>()).wide_clamp;
-    any(clamped(layer, wide_clamp))
+    let foot = pieces.pop();
+    any(safe_area(phone_layout(pieces, foot, wide_clamp)))
 }
 
 /// The phone page: the form scrolls over a foot that stays at the bottom edge.

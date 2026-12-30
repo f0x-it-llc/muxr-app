@@ -1,5 +1,5 @@
 //! The Connect screen and its add-server mode (`/?mode=add`), and what the cold-start splash
-//! assembles over it. On a phone the splash's form is its own; elsewhere it is the route's.
+//! assembles over it: the route's own pieces in the route's own layout.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,14 +13,12 @@ use frust::{
 use frust_glyph::{TitlePosition, app_bar};
 
 use super::controller::{ConnectController, ConnectMode, unlock_screen_at_launch};
-use super::widgets::badge::{PHONE_LINE, PHONE_TITLE};
 use super::widgets::connecting::connecting_screen;
 use super::widgets::credential_dialogs::{
     confirm_credential_reset, credential_offer_prompt, handle_saved_row_delete,
 };
 use super::widgets::getting_started::{getting_started_foot, open_getting_started_sheet};
-pub use super::widgets::layout::connect_layout;
-use super::widgets::layout::phone_layout;
+use super::widgets::layout::{first_run_layout, phone_layout};
 use super::widgets::pro_gate::{gated_keyring_unlock, gated_saved_row_tap, server_limit_prompt};
 use super::widgets::qr_affordance::qr_scan_action;
 use super::widgets::tablet::{Wiring, tablet_layout, tablet_pieces, tablet_screen};
@@ -28,7 +26,7 @@ use super::widgets::trust::open_certificate_sheet;
 use super::widgets::unlock::{
     UnlockActions, UnlockGate, UnlockStatus, unlock_layout, unlock_pieces, unlock_screen,
 };
-use super::widgets::{Live, connect_pieces, phone_foot, phone_pieces};
+use super::widgets::{Live, first_run_pieces, phone_pieces};
 use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller};
 use crate::failure::AppFailure;
@@ -73,8 +71,8 @@ pub fn add_server_page(
 
 pub type SplashLayout<S> = Box<dyn FnOnce(Vec<AnyView<S>>) -> AnyView<S>>;
 
-/// Reads the size class once per build, exactly as [`ConnectScreen`]'s `build` does. The overlay's
-/// last frame is the route's first, except for the phone form, which the splash draws its own way.
+/// Reads the size class once per build, exactly as [`ConnectScreen`]'s `build` does, so the overlay's
+/// last frame is the route's first.
 pub fn splash_assembly<S: 'static>(
     theme: &frust::Theme,
     saved: &[SavedServer],
@@ -95,7 +93,11 @@ pub fn splash_assembly<S: 'static>(
             Box::new(move |pieces| tablet_layout(&assemble_theme, full, pieces)),
         );
     }
-    (connect_pieces(theme), Box::new(connect_layout::<S>))
+    let wide_clamp = rule.wide_clamp;
+    (
+        first_run_pieces(theme, None),
+        Box::new(move |pieces| first_run_layout(pieces, wide_clamp)),
+    )
 }
 
 struct ConnectScreen {
@@ -365,7 +367,7 @@ impl Component for ConnectScreen {
             )));
         }
         if mode == ConnectMode::Add && !rule.is_tablet() {
-            let pieces = phone_pieces(&theme, ADD_SERVER_HEADING, ADD_SERVER_SUBTITLE, &live);
+            let pieces = phone_pieces(&theme, ADD_SERVER_HEADING, ADD_SERVER_SUBTITLE, Some(&live));
             let foot = getting_started_foot::<ConnectState>(&live);
             let page = phone_layout(pieces, Some(foot), rule.wide_clamp);
             // The bar already covers the top inset, which a scaffold leaves in place for its body.
@@ -389,16 +391,10 @@ impl Component for ConnectScreen {
                 rule.is_full(),
             )));
         }
-        let content = phone_layout(
-            phone_pieces(&theme, PHONE_TITLE, PHONE_LINE, &live),
-            Some(phone_foot(&live)),
-            rule.wide_clamp,
-        );
+        let page = first_run_layout(first_run_pieces(&theme, Some(&live)), rule.wide_clamp);
 
         Either::Right(EitherOf4::C(
-            stack()
-                .child(page_backdrop::<ConnectState>())
-                .child(safe_area(content)),
+            stack().child(page_backdrop::<ConnectState>()).child(page),
         ))
     }
 }
