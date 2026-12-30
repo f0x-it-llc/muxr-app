@@ -1,0 +1,295 @@
+//! The phone home's tile strip, under the bar: one tile per server-wide page.
+//! A tile without something to show is left out, and the strip goes with its last one.
+
+use frust::authoring::Color;
+use frust::authoring::text::{FontWeight, TextOverflow};
+use frust::{
+    Align, Alignment, Axis, CrossAxisAlignment, EdgeInsets, Either, FlexView, GestureDetector,
+    IconElement, IconShape, Padding, SizedBox, StrokedIconSource, View, colored_box, column,
+    container, flexible, icon, rich_text, row, safe_area, semantics, span, stack, text,
+};
+
+use crate::agents::{AgentStatus, AgentSummary};
+use crate::features::sessions::domain::entities::Session;
+use crate::ui::agent_marks::{DOT, status_glyph, status_tone};
+use crate::ui::paint::{HAIRLINE, RADIUS_FULL};
+use crate::ui::palette::{Palette, active_theme, inked};
+use crate::ui::spacing;
+
+use super::super::pages::{self, SessionsState};
+use super::home_list::clamped;
+
+const MARGIN: EdgeInsets = EdgeInsets {
+    left: spacing::BASE,
+    top: spacing::MICRO,
+    right: spacing::BASE,
+    bottom: spacing::SM,
+};
+const TILE_HEIGHT: f64 = 56.0;
+const TILE_RADIUS: f64 = 12.0;
+const ALERT_BORDER_ALPHA: f32 = 0.35;
+const NAME_SIZE: f32 = 13.0;
+const STATE_SIZE: f32 = 11.0;
+const LINE_GAP: f64 = 3.0;
+const MARK_SIZE: f64 = 18.0;
+/// The surface ring that parts the alert dot from the mark.
+const DOT_RING: f64 = 2.0;
+/// How far the ringed dot reaches past the mark's corner; the tile's padding and gap give it back.
+const DOT_REACH: f64 = 3.0 + DOT_RING;
+const MARK_SLOT: f64 = MARK_SIZE + 2.0 * DOT_REACH;
+
+const AGENTS: &str = "Agents";
+const WAITING_GLYPH: &str = "\u{25c6}";
+const DIVIDER: &str = " \u{b7} ";
+
+const ROBOT: StrokedIconSource = StrokedIconSource {
+    elements: &[
+        IconElement::stroke(IconShape::Rect {
+            x: 5.0,
+            y: 8.0,
+            w: 14.0,
+            h: 11.0,
+            rx: 3.0,
+        }),
+        IconElement::stroke(IconShape::Path("M 12 8 V 4")),
+        IconElement::stroke(IconShape::Path("M 9.5 13 V 14.5")),
+        IconElement::stroke(IconShape::Path("M 14.5 13 V 14.5")),
+    ],
+    design: 24.0,
+    stroke_width: 1.8,
+};
+
+struct Tile {
+    mark: StrokedIconSource,
+    name: &'static str,
+    /// The toned start of the state line.
+    lead: Option<(String, Color)>,
+    rest: String,
+    /// Tones the border and the dot, and makes `lead` bold.
+    alert: Option<Color>,
+    label: String,
+    on_tap: fn(&mut SessionsState),
+}
+
+/// The band between the bar and the notice, gone without a tile.
+pub(in crate::features::sessions::presentation) fn home_tiles(
+    sessions: &[Session],
+    wide: bool,
+    colors: &Palette,
+) -> impl View<SessionsState> + use<> {
+    let tiles: Vec<Tile> = [agents_tile(&server_agents(sessions), colors)]
+        .into_iter()
+        .flatten()
+        .collect();
+    if tiles.is_empty() {
+        return Either::Right(SizedBox::<SessionsState>(None, Some(0.0)));
+    }
+    let tiles = tiles
+        .into_iter()
+        .map(|tile| flexible(1, tile_view(tile, colors)))
+        .collect();
+    let strip = FlexView::new(Axis::Horizontal, tiles).gap(spacing::SM);
+    Either::Left(clamped(
+        safe_area(Padding(MARGIN, strip)).top(false).bottom(false),
+        wide,
+    ))
+}
+
+/// The counts of every live session, from the summaries the rows show.
+fn server_agents(sessions: &[Session]) -> AgentSummary {
+    let mut sum = AgentSummary::default();
+    let live = sessions.iter().filter(|session| session.status.is_live());
+    for agents in live.filter_map(|session| session.agents.as_ref()) {
+        sum.total += agents.total;
+        sum.blocked += agents.blocked;
+        sum.done += agents.done;
+        sum.working += agents.working;
+        sum.idle += agents.idle;
+        sum.unknown += agents.unknown;
+    }
+    sum
+}
+
+fn agents_tile(agents: &AgentSummary, colors: &Palette) -> Option<Tile> {
+    if agents.is_empty() {
+        return None;
+    }
+    let counted = |status: AgentStatus, count: u32| format!("{count} {}", status.label());
+    let working_glyph = status_glyph(AgentStatus::Working);
+    let (lead, rest, alert) = if agents.has_blocked() {
+        let tone = status_tone(colors, AgentStatus::Blocked);
+        let waiting = counted(AgentStatus::Blocked, agents.blocked);
+        let rest = match agents.working {
+            0 => String::new(),
+            working => format!("{DIVIDER}{working_glyph} {working}"),
+        };
+        let lead = (format!("{WAITING_GLYPH} {waiting}"), tone);
+        (Some(lead), rest, Some(tone))
+    } else if agents.working > 0 {
+        let tone = status_tone(colors, AgentStatus::Working);
+        let working = counted(AgentStatus::Working, agents.working);
+        let lead = (format!("{working_glyph} {working}"), tone);
+        (Some(lead), format!("{DIVIDER}{}", agents.total), None)
+    } else {
+        (None, counted(AgentStatus::Idle, agents.total), None)
+    };
+    Some(Tile {
+        mark: ROBOT,
+        name: AGENTS,
+        lead,
+        rest,
+        alert,
+        label: agents_label(agents),
+        on_tap: pages::open_all_agents,
+    })
+}
+
+/// While agents wait it names them and the working ones, as the tile does; else every state.
+fn agents_label(agents: &AgentSummary) -> String {
+    let calm = !agents.has_blocked();
+    let parts: Vec<String> = [
+        (AgentStatus::Blocked, agents.blocked, true),
+        (AgentStatus::Working, agents.working, true),
+        (AgentStatus::Done, agents.done, calm),
+        (AgentStatus::Idle, agents.idle, calm),
+        (AgentStatus::Unknown, agents.unknown, calm),
+    ]
+    .into_iter()
+    .filter(|&(_, count, told)| told && count > 0)
+    .map(|(status, count, _)| format!("{count} {}", status.label()))
+    .collect();
+    format!("{AGENTS}: {}. Show all agents", parts.join(", "))
+}
+
+fn tile_view(tile: Tile, colors: &Palette) -> impl View<SessionsState> + use<> {
+    let theme = active_theme();
+    let name = text(tile.name)
+        .style(inked(&theme.type_scale.label_small, colors.fg).with_size(NAME_SIZE))
+        .weight(FontWeight::MEDIUM)
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis);
+    let piece = |content: String, ink: Color, weight: FontWeight| {
+        span(content)
+            .family(theme.type_scale.label_small.family.clone())
+            .size(STATE_SIZE)
+            .weight(weight)
+            .color(ink)
+    };
+    let lead_weight = match tile.alert {
+        Some(_) => FontWeight::BOLD,
+        None => FontWeight::REGULAR,
+    };
+    let lead = tile.lead.map(|(lead, tone)| piece(lead, tone, lead_weight));
+    let rest = piece(tile.rest, colors.fg_muted, FontWeight::REGULAR);
+    let state = rich_text(lead.into_iter().chain([rest]))
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis);
+    let lines = column()
+        .child(name)
+        .child(state)
+        .gap(LINE_GAP)
+        .cross_axis(CrossAxisAlignment::Start);
+    let content = row()
+        .child(mark_view(tile.mark, tile.alert, colors))
+        .flex(1, lines)
+        .gap(spacing::MD - DOT_REACH)
+        .cross_axis(CrossAxisAlignment::Center);
+    let border = tile
+        .alert
+        .map_or(colors.hairline, |tone| tone.with_alpha(ALERT_BORDER_ALPHA));
+    let face = container(
+        SizedBox::<SessionsState>(None, Some(TILE_HEIGHT)).child(Padding(
+            EdgeInsets {
+                left: spacing::BASE - DOT_REACH,
+                top: 0.0,
+                right: spacing::BASE,
+                bottom: 0.0,
+            },
+            content,
+        )),
+    )
+    .fill(colors.surface)
+    .border(border, HAIRLINE)
+    .radius(TILE_RADIUS);
+    semantics(GestureDetector(face).on_tap(tile.on_tap))
+        .button()
+        .label(tile.label)
+}
+
+/// The mark in a slot of one size, so an alert moves nothing.
+fn mark_view(
+    mark: StrokedIconSource,
+    alert: Option<Color>,
+    colors: &Palette,
+) -> impl View<SessionsState> + use<> {
+    let mark = icon(mark).size(MARK_SIZE).color(colors.fg_muted);
+    let dot = alert.map(|tone| {
+        let dot = colored_box::<SessionsState>()
+            .size(DOT, DOT)
+            .radius(RADIUS_FULL)
+            .fill(tone);
+        let ringed = container(Padding(EdgeInsets::all(DOT_RING), dot))
+            .fill(colors.surface)
+            .radius(RADIUS_FULL);
+        Align(Alignment::TOP_RIGHT, ringed)
+    });
+    SizedBox::<SessionsState>(Some(MARK_SLOT), Some(MARK_SLOT)).child(
+        stack()
+            .child(Align(Alignment::CENTER, mark))
+            .when_some(dot, |slot, dot| slot.child(dot)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agents(blocked: u32, done: u32, working: u32, idle: u32) -> AgentSummary {
+        AgentSummary {
+            total: blocked + done + working + idle,
+            blocked,
+            done,
+            working,
+            idle,
+            ..AgentSummary::default()
+        }
+    }
+
+    fn shown(agents: &AgentSummary) -> Option<(String, bool, String)> {
+        let colors = Palette::from_theme(&active_theme());
+        agents_tile(agents, &colors).map(|tile| {
+            let lead = tile.lead.map(|(lead, _)| lead).unwrap_or_default();
+            (lead + &tile.rest, tile.alert.is_some(), tile.label)
+        })
+    }
+
+    #[test]
+    fn the_agents_tile_says_who_works_until_one_waits() {
+        let tile = |line: &str, alert, label: &str| {
+            let label = format!("Agents: {label}. Show all agents");
+            Some((line.to_string(), alert, label))
+        };
+        assert_eq!(shown(&agents(0, 0, 0, 0)), None);
+        assert_eq!(shown(&agents(0, 0, 0, 3)), tile("3 idle", false, "3 idle"));
+        assert_eq!(
+            shown(&agents(0, 1, 2, 1)),
+            tile(
+                "\u{25cf} 2 working \u{b7} 4",
+                false,
+                "2 working, 1 done, 1 idle"
+            )
+        );
+        assert_eq!(
+            shown(&agents(1, 0, 2, 1)),
+            tile(
+                "\u{25c6} 1 needs you \u{b7} \u{25cf} 2",
+                true,
+                "1 needs you, 2 working"
+            )
+        );
+        assert_eq!(
+            shown(&agents(1, 0, 0, 1)),
+            tile("\u{25c6} 1 needs you", true, "1 needs you")
+        );
+    }
+}

@@ -50,6 +50,7 @@ use crate::routes::{
     TERMINAL_VIEW_ONLY, TERMINAL_VIEW_QUERY_KEY, app_nav, sessions_back_signal,
 };
 use crate::ui::dialogs::{confirm_dialog, name_input_dialog};
+use crate::ui::feedback;
 use crate::ui::palette::Palette;
 use crate::ui::splash::loading::loading_sequence;
 use crate::ui::toasts::app_toasts;
@@ -861,6 +862,7 @@ impl Component for SessionsScreen {
             let notice =
                 widgets::home_notice(state, info.as_ref(), shown_read_only, health.as_ref());
             vec![
+                inflexible(widgets::home_tiles(&sessions, wide, &colors)),
                 inflexible(widgets::notice_slot(notice, wide)),
                 flexible(1, list),
             ]
@@ -1484,6 +1486,11 @@ pub(super) fn open_needs_you(state: &mut SessionsState, agent: &WaitingAgent) {
         &state.connection,
         &agent.key,
     );
+}
+
+pub(super) fn open_all_agents(state: &mut SessionsState) {
+    feedback::tick();
+    state.actions.open_all_agents();
 }
 
 /// Where `agent` waits: its pane, or just its session for an agent the layout could not place.

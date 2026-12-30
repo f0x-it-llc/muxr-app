@@ -5,6 +5,7 @@
 mod agents_dialog;
 mod goto;
 mod home_list;
+mod home_tiles;
 mod info_sheet;
 mod list;
 mod manage_sheet;
@@ -37,6 +38,7 @@ pub(in crate::features::sessions::presentation) use goto::{GotoSwitch, open_goto
 pub(in crate::features::sessions::presentation) use home_list::{
     HomeList, NeedsYou, home_band, home_column, home_pieces,
 };
+pub(in crate::features::sessions::presentation) use home_tiles::home_tiles;
 pub(in crate::features::sessions::presentation) use info_sheet::{
     mutable, open_info_sheet, open_phone_info_sheet,
 };

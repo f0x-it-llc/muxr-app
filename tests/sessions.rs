@@ -86,6 +86,7 @@ use support::{
 const SCRIM_POINT: Point = Point::new(4.0, 4.0);
 const PANEL_PADDING: f64 = 20.0;
 const LIST_PAD_X: f64 = 12.0;
+const NOTICE_TOP: f64 = 4.0;
 /// How long a pumped wait may run before the test fails rather than hangs.
 const PUMP_DEADLINE: Duration = Duration::from_secs(5);
 const SESSIONS_CLAMP_WIDTH: f64 = 640.0;
@@ -744,6 +745,94 @@ fn the_first_load_shows_skeleton_rows_and_names_the_server() {
     assert!(has_label(&h, "SESSIONS"), "{:?}", texts(&h));
     assert_eq!(h.row_count(), 0);
     assert!(!has_label(&h, "No sessions"));
+}
+
+/// The home's tiles, left to right.
+fn tiles(h: &Harness) -> Vec<(String, frust_core::accesskit::Rect)> {
+    let nodes = h.root.semantics().nodes;
+    let buttons = nodes.iter().filter(|(_, n)| n.role() == Role::Button);
+    buttons
+        .filter_map(|(_, n)| Some((n.label()?.to_string(), n.bounds()?)))
+        .filter(|(label, _)| label.ends_with(". Show all agents"))
+        .collect()
+}
+
+fn tile_labels(h: &Harness) -> Vec<String> {
+    tiles(h).into_iter().map(|(label, _)| label).collect()
+}
+
+#[test]
+fn the_agents_tile_counts_the_servers_agents_and_opens_the_full_list() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = connected_with(|repo| {
+        repo.seed_agents_for_tests(SEEDED_HERDR_ID, Some(summary(0, 1, 1, 1, &["claude"])));
+        repo.seed_agents_for_tests(SEEDED_DEV_ID, Some(summary(0, 0, 1, 0, &["codex"])));
+    });
+    h.settle();
+    let shown = tiles(&h);
+    assert_eq!(shown.len(), 1, "{:?}", texts(&h));
+    let (label, at) = &shown[0];
+    assert_eq!(label, "Agents: 2 working, 1 done, 1 idle. Show all agents");
+    assert_eq!(
+        (at.x0, at.y0, at.width(), at.height()),
+        (LIST_PAD_X, 2.0, support::W - 2.0 * LIST_PAD_X, 56.0)
+    );
+    let notice = status_boxes(&h)[0];
+    assert_eq!(notice.y0, at.y1 + 8.0 + NOTICE_TOP, "the notice follows");
+
+    use_recording_feedback_for_tests();
+    h.tap_label(label);
+    h.settle();
+    assert_eq!(recorded_feedback_for_tests().len(), 1, "one tick");
+    assert_eq!(h.depth(), 2);
+    assert!(has_value(&h, "4 on mock.example"), "{:?}", texts(&h));
+}
+
+#[test]
+fn the_agents_tile_says_how_many_need_the_user() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    await_needs_you(&mut h);
+    let label = "Agents: 1 needs you, 1 working. Show all agents";
+    assert_eq!(tile_labels(&h), [label]);
+    let tile = tiles(&h)[0].1;
+    assert!(tile.y1 < node_centers_by_label(&h.root, "NEEDS YOU")[0].y);
+    let mark = Point::new(tile.x0 + 12.0, tile.y0 + (56.0 - 18.0) / 2.0);
+    let dot = (
+        Point::new(mark.x + 18.0 + 3.0 - 8.0, mark.y - 3.0),
+        Size::new(8.0, 8.0),
+    );
+    let painted = h.frame().rounded;
+    assert!(painted.iter().any(|at| support::same(at, &dot)));
+}
+
+#[test]
+fn a_server_without_agents_has_no_tile_strip() {
+    let _g = serial();
+    let _ambient = setup();
+    for none in [None, Some(AgentSummary::default())] {
+        let mut h = connected_with(|repo| repo.seed_agents_for_tests(SEEDED_HERDR_ID, none));
+        h.settle();
+        assert_eq!(tile_labels(&h), Vec::<String>::new());
+        assert_eq!(status_boxes(&h)[0].y0, NOTICE_TOP, "no band is left");
+    }
+}
+
+#[test]
+fn a_tablet_has_no_tile_strip() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(PHONE, None);
+    h.await_sessions();
+    h.settle();
+    assert_eq!(tiles(&h).len(), 1);
+
+    support::reprovide_metrics(support::metrics_at(FULL_TABLET.width, FULL_TABLET.height));
+    h.surface = FULL_TABLET;
+    h.settle();
+    assert_eq!(tile_labels(&h), Vec::<String>::new());
 }
 
 fn connected_with(seed: impl FnOnce(&MockSessionsRepository)) -> Harness {
@@ -3924,7 +4013,8 @@ fn a_healthy_phone_home_shows_no_notice_and_its_list_takes_the_top() {
     assert!(status_boxes(&h).is_empty(), "{:?}", texts(&h));
     assert_no_strip(&h);
     let healthy = list_top(&h);
-    assert!(healthy < HOME_ROW_HEIGHT / 2.0, "{healthy}");
+    let under_tiles = healthy - tiles(&h)[0].1.y1;
+    assert!(under_tiles < HOME_ROW_HEIGHT / 2.0, "{under_tiles}");
     drop(h);
 
     let (h, _rig) = phone_home(PHONE, &[Condition::Access]);
