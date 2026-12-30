@@ -6,15 +6,16 @@ use std::rc::Rc;
 
 use frust::authoring::Rect;
 use frust::{
-    AnyView, Axis, CrossAxisAlignment, FlexView, NavigatorController, PageToken, PushOptions,
-    SizedBox, TransitionSpec, View, any, container, flexible, icons, inflexible, spawn_local,
-    stack,
+    AnyView, Axis, CrossAxisAlignment, FlexView, IconData, NavigatorController, PageToken,
+    PushOptions, SizedBox, TransitionSpec, View, any, container, flexible, icons, inflexible,
+    spawn_local, stack,
 };
 use frust_glyph::{
     MenuEntry, glyph_popover, menu_header, menu_item, menu_item_danger, menu_separator,
 };
 
 use crate::AppState;
+use crate::ui::action_icons::cell_mark;
 use crate::ui::list_row::list_row;
 use crate::ui::palette::{Palette, active_theme};
 use crate::ui::sheet::SCRIM_ALPHA;
@@ -69,57 +70,57 @@ fn pane_menu_table(facts: &PaneMenuFacts) -> Vec<(Option<PaneMenuChoice>, MenuEn
     push(
         facts.has_selection,
         PaneMenuChoice::Copy,
-        menu_item("copy").icon(icons::CONTENT_COPY),
+        menu_item("copy").icon(cell_icon(PaneMenuChoice::Copy)),
     );
     push(
         facts.can_paste,
         PaneMenuChoice::Paste,
-        menu_item("paste").icon(CONTENT_PASTE),
+        menu_item("paste").icon(cell_icon(PaneMenuChoice::Paste)),
     );
     push(
         mutates,
         PaneMenuChoice::SplitRight,
         menu_item("split right")
-            .icon(SPLIT_RIGHT)
+            .icon(cell_icon(PaneMenuChoice::SplitRight))
             .shortcut("\u{2318}D"),
     );
     push(
         mutates,
         PaneMenuChoice::SplitDown,
         menu_item("split down")
-            .icon(SPLIT_DOWN)
+            .icon(cell_icon(PaneMenuChoice::SplitDown))
             .shortcut("\u{21e7}\u{2318}D"),
     );
     push(
         layout,
         PaneMenuChoice::Zoom,
-        menu_item("zoom pane").icon(icons::FULLSCREEN_EXPAND),
+        menu_item("zoom pane").icon(cell_icon(PaneMenuChoice::Zoom)),
     );
     push(
         layout,
         PaneMenuChoice::Float,
-        menu_item("float pane").icon(FLOAT_PANE),
+        menu_item("float pane").icon(cell_icon(PaneMenuChoice::Float)),
     );
     push(
         true,
         PaneMenuChoice::NextPane,
-        menu_item("next pane").icon(NEXT_PANE),
+        menu_item("next pane").icon(cell_icon(PaneMenuChoice::NextPane)),
     );
     push(
         mutates,
         PaneMenuChoice::Rename,
-        menu_item("rename pane\u{2026}").icon(icons::EDIT),
+        menu_item("rename pane\u{2026}").icon(cell_icon(PaneMenuChoice::Rename)),
     );
     push(
         mutates,
         PaneMenuChoice::NewTab,
-        menu_item("new tab here").icon(icons::ADD),
+        menu_item("new tab here").icon(cell_icon(PaneMenuChoice::NewTab)),
     );
     if mutates {
         rows.push((None, menu_separator()));
         rows.push((
             Some(PaneMenuChoice::Close),
-            menu_item_danger("close pane").icon(icons::CLOSE),
+            menu_item_danger("close pane").icon(cell_icon(PaneMenuChoice::Close)),
         ));
     }
     rows
@@ -137,6 +138,22 @@ pub(crate) fn pane_menu_choice(facts: &PaneMenuFacts, index: usize) -> Option<Pa
     pane_menu_table(facts)
         .get(index)
         .and_then(|(choice, _)| *choice)
+}
+
+/// One verb's icon, the same in the menu and the grid.
+fn cell_icon(choice: PaneMenuChoice) -> IconData {
+    match choice {
+        PaneMenuChoice::Copy => icons::CONTENT_COPY.into(),
+        PaneMenuChoice::Paste => CONTENT_PASTE.into(),
+        PaneMenuChoice::SplitRight => SPLIT_RIGHT.into(),
+        PaneMenuChoice::SplitDown => SPLIT_DOWN.into(),
+        PaneMenuChoice::Zoom => icons::FULLSCREEN_EXPAND.into(),
+        PaneMenuChoice::Float => FLOAT_PANE.into(),
+        PaneMenuChoice::NextPane => NEXT_PANE.into(),
+        PaneMenuChoice::Rename => icons::EDIT.into(),
+        PaneMenuChoice::NewTab => icons::ADD.into(),
+        PaneMenuChoice::Close => icons::CLOSE.into(),
+    }
 }
 
 /// The phone grid's cells: the table's verbs in its order, in the grid's own words.
@@ -163,9 +180,10 @@ fn cell_label(choice: PaneMenuChoice) -> &'static str {
     }
 }
 
-/// The popover pads its content by 12, so the panel comes out 290 wide.
-const GRID_WIDTH: f64 = 266.0;
-const PANEL_WIDTH: f64 = 290.0;
+/// The popover pads its content by 12, so the panel comes out 328 wide: room for each cell's mark
+/// beside its longest word.
+const GRID_WIDTH: f64 = 304.0;
+const PANEL_WIDTH: f64 = 328.0;
 const CELL_HEIGHT: f64 = 46.0;
 const CELL_GAP: f64 = 2.0;
 const CELL_WORD: f32 = 13.5;
@@ -178,16 +196,14 @@ fn grid_cell(
     colors: &Palette,
     press: &PressCell,
 ) -> AnyView<AppState> {
-    let ink = if choice == PaneMenuChoice::Close {
-        colors.error
-    } else {
-        colors.fg
-    };
+    let danger = choice == PaneMenuChoice::Close;
+    let ink = if danger { colors.error } else { colors.fg };
     let press = Rc::clone(press);
     any(list_row::<AppState>(label)
         .height(CELL_HEIGHT)
         .title_size(CELL_WORD)
         .title_ink(ink)
+        .leading(cell_mark(cell_icon(choice), danger))
         .on_press(move |_app: &mut AppState| press(choice)))
 }
 

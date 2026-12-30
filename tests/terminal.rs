@@ -2550,6 +2550,31 @@ fn a_phone_long_press_on_blank_space_opens_the_grid_in_two_columns() {
 }
 
 #[test]
+fn every_phone_grid_cell_paints_an_icon_ahead_of_its_word() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = live_phone(SESSION_ID, || {});
+
+    phone.long_press(blank_point());
+
+    let mut scene = RecScene::default();
+    phone.root.paint(&mut scene, ms(1e9));
+    for cell in &GRID_CELLS[1..] {
+        let row = node_by_label(&phone.root, cell)
+            .and_then(|node| node.bounds())
+            .unwrap_or_else(|| panic!("no cell labelled {cell:?}"));
+        assert!(
+            scene.paths.iter().any(|(origin, size)| {
+                (origin.x - row.x0 - 10.0).abs() < 0.5
+                    && (row.y0..row.y1).contains(&origin.y)
+                    && size.width <= 16.0
+            }),
+            "{cell}"
+        );
+    }
+}
+
+#[test]
 fn every_phone_grid_cell_runs_its_own_verb_and_closes_the_grid() {
     let _g = serial();
     let _ambient = setup();

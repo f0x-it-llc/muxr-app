@@ -47,7 +47,9 @@ use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for
 
 mod support;
 use support::terminal::Phone;
-use support::{metrics_at, node_by_label, node_labels, pointer, reprovide_metrics, serial, setup};
+use support::{
+    RecScene, metrics_at, ms, node_by_label, node_labels, pointer, reprovide_metrics, serial, setup,
+};
 
 const HERDR: &str = "herdr:work";
 const REX: &str = "rex:6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b";
@@ -1063,6 +1065,44 @@ fn open_on_a_view_only_attach_stays_view_only_in_another_space() {
     assert_eq!(app_nav().param("space").as_deref(), Some("zelli_mobile"));
     assert!(mounted_controllers_for_tests()[1].is_view_only());
     leave_page_sessions(&list);
+}
+
+/// Whether an icon is painted in the leading slot of the row labelled `label`.
+fn leads_with_icon(phone: &mut Phone, label: &str) -> bool {
+    let row = node_by_label(&phone.root, label)
+        .and_then(|node| node.bounds())
+        .unwrap_or_else(|| panic!("no row labelled {label:?}"));
+    let mut scene = RecScene::default();
+    phone.root.paint(&mut scene, ms(1e9));
+    scene.paths.iter().any(|(origin, size)| {
+        (origin.x - row.x0 - 10.0).abs() < 0.5
+            && (row.y0..row.y1).contains(&origin.y)
+            && size.width <= 18.0
+    })
+}
+
+#[test]
+fn every_more_row_paints_an_icon_ahead_of_its_label() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut phone = mount(SEEDED_DEV_ID);
+    open(&mut phone);
+    phone.tap(MORE);
+
+    for row in [
+        "Float",
+        "Next pane",
+        "Rename pane",
+        "Close pane",
+        "Rename tab",
+        "Clients",
+        "Immersive mode",
+        "Rename session",
+        "Detach",
+        "Kill session",
+    ] {
+        assert!(leads_with_icon(&mut phone, row), "{row}");
+    }
 }
 
 fn one_blocked() -> AgentSummary {

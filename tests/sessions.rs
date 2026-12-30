@@ -842,6 +842,36 @@ fn a_long_press_opens_the_manage_sheet_without_attaching() {
 }
 
 #[test]
+fn every_manage_sheet_row_paints_an_icon_ahead_of_its_label() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    allow_view_only_attach();
+    h.frame();
+
+    let sheet = long_press_sheet(&mut h, SEEDED[0]);
+
+    for label in [ATTACH, PHONE_VIEW_ONLY, PHONE_INFO, "Rename", PHONE_KILL] {
+        let row = h
+            .root
+            .semantics()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("no row labelled {label:?}"));
+        assert!(
+            sheet.paths.iter().any(|(origin, size)| {
+                (origin.x - row.x0 - 10.0).abs() < 0.5
+                    && (row.y0..row.y1).contains(&origin.y)
+                    && size.width <= 18.0
+            }),
+            "{label}"
+        );
+    }
+}
+
+#[test]
 fn the_manage_sheet_offers_what_the_token_the_server_and_the_backend_allow() {
     let _g = serial();
     let _ambient = setup();
