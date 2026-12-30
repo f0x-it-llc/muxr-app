@@ -23,6 +23,16 @@ pub const EYE: IconSource = IconSource {
     design: 24.0,
 };
 
+pub const KEY: IconSource = IconSource {
+    d: "M 8 10.1 C 10.71 10.1 12.9 12.29 12.9 15 C 12.9 17.71 10.71 19.9 8 19.9 \
+        C 5.29 19.9 3.1 17.71 3.1 15 C 3.1 12.29 5.29 10.1 8 10.1 Z \
+        M 8 11.9 C 6.29 11.9 4.9 13.29 4.9 15 C 4.9 16.71 6.29 18.1 8 18.1 \
+        C 9.71 18.1 11.1 16.71 11.1 15 C 11.1 13.29 9.71 11.9 8 11.9 Z \
+        M 10.36 11.36 L 19.36 2.36 L 20.64 3.64 L 11.64 12.64 Z \
+        M 16.64 6.36 L 19.64 9.36 L 18.36 10.64 L 15.36 7.64 Z",
+    design: 24.0,
+};
+
 /// The mark ahead of a list row's label, in the danger colour when the row destroys something.
 pub fn row_mark<S: 'static>(data: impl Into<IconData>, danger: bool) -> impl View<S> {
     mark(data.into(), ROW_MARK, danger)

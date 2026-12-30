@@ -48,7 +48,8 @@ pub use saved_servers::{CONNECTED_META, CREDENTIAL_CHIP, SERVERS_GROUP_LABEL, TH
 pub(super) use saved_servers::{no_saved_servers_row, saved_server_item};
 pub(super) use sections::{behaviour_rows, scrolled};
 pub use server_sheet::{
-    DELETE_LABEL, FORGET_SERVER_LABEL, SAVED_CREDENTIAL_LABEL, SHEET_FOOTNOTE, SWITCH_LABEL,
+    DELETE_LABEL, FORGET_SERVER_LABEL, SAVED_CREDENTIAL_LABEL, SHEET_DELETE_CREDENTIAL_LABEL,
+    SHEET_FOOTNOTE, SHEET_FORGET_LABEL, SWITCH_LABEL,
 };
 pub(super) use server_sheet::{ServerSheetActions, SheetAction, server_sheet};
 pub use theme_row::{CURRENT_THEME_VALUE, DARK_TAB, LIGHT_TAB};
