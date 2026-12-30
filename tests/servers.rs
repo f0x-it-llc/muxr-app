@@ -65,6 +65,8 @@ const TOKEN: &str = "t0ken-s3cr3t";
 const UNVERIFIED_TITLE: &str = "Connect without verification?";
 const SESSION_NAME: &str = "dev";
 const SERVER_BUTTON: &str = "Servers and settings";
+/// The phone home's tile strip: 2 above, a 56 tile, 8 below.
+const TILE_STRIP: f64 = 66.0;
 
 fn spend_cold_start() {
     static SPENT: OnceLock<()> = OnceLock::new();
@@ -1552,13 +1554,13 @@ fn a_healthy_phone_home_starts_its_list_directly_under_the_bar() {
         let list = edges(true).map(|b| b.y0).filter(|y| *y >= bar);
         list.fold(f64::INFINITY, f64::min) - bar
     };
-    let healthy = gap(&h);
+    let healthy = gap(&h) - TILE_STRIP;
     assert!((0.0..36.0).contains(&healthy), "{healthy}");
 
     expect_connection_controller().is_read_only.set(true);
     h.frame();
     assert!(
-        gap(&h) >= healthy + 44.0,
+        gap(&h) >= TILE_STRIP + healthy + 44.0,
         "a notice stands between them: {}",
         gap(&h)
     );
