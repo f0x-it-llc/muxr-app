@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use clean_signals_frust::use_controller;
 use frust::{
-    AnyView, Component, Either, EitherOf4, Get, GetUntracked, SizedBoxView, View, WindowMetrics,
-    component, icons, safe_area, scaffold, stack, use_context,
+    AnyView, Component, Either, EitherOf4, Get, GetUntracked, View, WindowMetrics, component,
+    icons, safe_area, scaffold, stack, use_context,
 };
 use frust_glyph::{TitlePosition, app_bar};
 
@@ -18,7 +18,7 @@ use super::widgets::connecting::connecting_screen;
 use super::widgets::credential_dialogs::{
     confirm_credential_reset, credential_offer_prompt, handle_saved_row_delete,
 };
-use super::widgets::getting_started::open_getting_started;
+use super::widgets::getting_started::{getting_started_foot, open_getting_started_sheet};
 pub use super::widgets::layout::connect_layout;
 use super::widgets::layout::phone_layout;
 use super::widgets::pro_gate::{gated_keyring_unlock, gated_saved_row_tap, server_limit_prompt};
@@ -310,7 +310,7 @@ impl Component for ConnectScreen {
             },
             on_getting_started: {
                 let overlays = state.overlays.clone();
-                Rc::new(move || open_getting_started(&overlays))
+                Rc::new(move || open_getting_started_sheet(&overlays))
             },
             on_app_settings: {
                 let nav = state.app_nav.clone();
@@ -366,7 +366,8 @@ impl Component for ConnectScreen {
         }
         if mode == ConnectMode::Add && !rule.is_tablet() {
             let pieces = phone_pieces(&theme, ADD_SERVER_HEADING, ADD_SERVER_SUBTITLE, &live);
-            let page = phone_layout(pieces, None::<SizedBoxView<ConnectState>>, rule.wide_clamp);
+            let foot = getting_started_foot::<ConnectState>(&live);
+            let page = phone_layout(pieces, Some(foot), rule.wide_clamp);
             // The bar already covers the top inset, which a scaffold leaves in place for its body.
             let content = safe_area(page).top(false);
             return Either::Right(EitherOf4::A(

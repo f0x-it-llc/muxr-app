@@ -109,10 +109,12 @@ const INSECURE_CHIP: &str = "insecure";
 const QR_LABEL: &str = "Pair by QR code";
 const PHONE_QR_LABEL: &str = "Scan the pairing QR code";
 const INFO_LABEL: &str = "Getting started";
+const PHONE_INFO_LABEL: &str = "New here? Getting started";
+const SETUP_GUIDE_LABEL: &str = "Open the setup guide";
+const STEP_TITLES: [&str; 3] = ["Install muxrd", "Show the pairing code", "Scan it here"];
 const APP_SETTINGS_LABEL: &str = "App settings";
 const APP_SETTINGS_ROUTE: &str = "/settings/app";
 const GETTING_STARTED_TITLE: &str = "Getting started with Muxr";
-const OPEN_GUIDE_LABEL: &str = "Open guide";
 const CLOSE_LABEL: &str = "Close";
 const DOCS_URL: &str = "https://muxr.app/docs.html";
 
@@ -861,13 +863,17 @@ fn info_button(node: &Node) -> bool {
     node.role() == Role::Button && node.label() == Some(INFO_LABEL)
 }
 
+fn link_button(node: &Node) -> bool {
+    node.role() == Role::Button && node.label() == Some(PHONE_INFO_LABEL)
+}
+
 #[test]
 fn the_getting_started_affordance_sits_at_the_foot_of_the_form() {
     let _g = serial();
     let _ambient = setup();
     let harness = Harness::mount();
 
-    let info = harness.bounds("the getting-started affordance", info_button);
+    let info = harness.bounds("the getting-started affordance", link_button);
     let cta = harness.bounds("the connect CTA", connect_cta);
     assert!(info.y0 >= cta.y1, "below the CTA: {info:?} vs {cta:?}");
     assert!(
@@ -876,40 +882,62 @@ fn the_getting_started_affordance_sits_at_the_foot_of_the_form() {
     );
 }
 
+fn assert_guide_sheet(harness: &Harness) {
+    assert!(shows_text(harness, INFO_LABEL), "the sheet's title");
+    for title in STEP_TITLES {
+        assert!(harness.shows_value(title), "{title:?}");
+    }
+    assert!(
+        !shows_text(harness, GETTING_STARTED_TITLE),
+        "not the dialog"
+    );
+    let guide = harness.bounds("the guide button", button_labelled(SETUP_GUIDE_LABEL));
+    let close = harness.bounds("the close button", button_labelled(CLOSE_LABEL));
+    assert!(guide.y1 <= close.y0, "{guide:?} over {close:?}");
+    let below = harness.surface.height - close.y1;
+    assert!(
+        (0.0..=24.0).contains(&below),
+        "anchored to the bottom edge: {close:?}"
+    );
+}
+
 #[test]
-fn tapping_the_affordance_raises_the_getting_started_dialog_and_close_dismisses_it() {
+fn the_phone_link_raises_the_three_step_sheet_on_both_pages_and_close_pops_it() {
     let _g = serial();
     let _ambient = setup();
-    let mut harness = Harness::mount();
-    let before = harness.nav.depth();
-    assert!(
-        !shows_text(&harness, GETTING_STARTED_TITLE),
-        "nothing explains itself until asked"
-    );
+    for add in [false, true] {
+        let mut harness = sized(PHONE, move || {
+            if add {
+                Harness::mount_add_page(Tier::Pro, || {})
+            } else {
+                Harness::mount()
+            }
+        });
+        let before = harness.nav.depth();
+        assert!(!harness.shows_value(STEP_TITLES[0]), "add={add}");
 
-    harness.tap_node("the getting-started affordance", info_button);
-    assert_eq!(
-        harness.nav.depth(),
-        before + 1,
-        "the dialog is pushed as its own page"
-    );
-    assert!(
-        shows_text(&harness, GETTING_STARTED_TITLE),
-        "…and it is the orientation dialog"
-    );
-    assert!(
-        shows_text(&harness, OPEN_GUIDE_LABEL),
-        "…offering the guide as an action"
-    );
+        harness.tap_node("the getting-started link", link_button);
+        harness.flush();
+        assert_eq!(harness.nav.depth(), before + 1, "add={add}");
+        assert_guide_sheet(&harness);
 
-    harness.tap_node("the dialog's Close action", |node| {
-        node.role() == Role::Button && node.label() == Some(CLOSE_LABEL)
-    });
-    assert_eq!(
-        harness.nav.depth(),
-        before,
-        "Close pops the dialog and nothing else"
-    );
+        harness.tap_node("the sheet's Close", button_labelled(CLOSE_LABEL));
+        harness.pump_until("the sheet to leave", |h| h.nav.depth() == before);
+    }
+}
+
+#[test]
+fn the_phone_add_page_ends_on_the_getting_started_link_alone() {
+    let _g = serial();
+    let _ambient = setup();
+    let harness = sized(PHONE, || Harness::mount_add_page(Tier::Pro, || {}));
+
+    let link = harness.bounds("the getting-started link", link_button);
+    let cta = harness.bounds("the connect CTA", connect_cta);
+    assert!(link.y0 >= cta.y1, "{link:?} vs {cta:?}");
+    assert!(PHONE.height - link.y1 < 8.0, "at the page's foot: {link:?}");
+    assert!(link.height() >= MIN_TAP_TARGET, "{link:?}");
+    assert_eq!(count(&harness, gear_button), 0, "the bar leads back");
 }
 
 #[test]
@@ -923,23 +951,21 @@ fn the_guide_action_hands_the_docs_url_to_the_link_opener_and_closes() {
             .unwrap_or_else(|e| e.into_inner())
             .push(url.to_string());
     });
-    let mut harness = Harness::mount();
+    let mut harness = sized(PHONE, Harness::mount);
     let before = harness.nav.depth();
 
-    harness.tap_node("the getting-started affordance", info_button);
-    harness.tap_node("the dialog's guide action", |node| {
-        node.role() == Role::Button && node.label() == Some(OPEN_GUIDE_LABEL)
-    });
+    harness.tap_node("the getting-started link", link_button);
+    harness.flush();
+    harness.tap_node(
+        "the sheet's guide action",
+        button_labelled(SETUP_GUIDE_LABEL),
+    );
+    harness.pump_until("the sheet to leave", |h| h.nav.depth() == before);
 
     assert_eq!(
         *opened.lock().unwrap_or_else(|e| e.into_inner()),
         vec![DOCS_URL.to_string()],
         "exactly one launch, of the setup guide"
-    );
-    assert_eq!(
-        harness.nav.depth(),
-        before,
-        "…and the dialog closed behind it"
     );
 }
 
@@ -963,7 +989,7 @@ fn app_settings_sits_beside_getting_started_with_no_server_connected() {
     assert!(!expect_connection_controller().connected.get_untracked());
 
     let settings = harness.bounds("the app-settings button", gear_button);
-    let info = harness.bounds("the getting-started affordance", info_button);
+    let info = harness.bounds("the getting-started affordance", link_button);
     assert!(
         info.x1 <= settings.x0 && (settings.y0 - info.y0).abs() < 0.5,
         "one row, orientation first: {info:?} vs {settings:?}"
@@ -3943,7 +3969,7 @@ fn a_phone_keeps_the_footer_affordances_and_no_saved_list() {
 
     assert!(!harness.shows_value(GETTING_STARTED_BODY));
     assert_eq!(
-        count(&harness, info_button),
+        count(&harness, link_button),
         1,
         "getting started is offered"
     );
