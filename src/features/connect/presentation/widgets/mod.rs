@@ -1,5 +1,5 @@
-//! The Connect form's eight staggered pieces. Under `None` for [`Live`] (the splash) they paint
-//! with no callbacks; splash fields are `read_only`, not `enabled(false)`, so they never dim.
+//! The Connect form's pieces: the splash's eight staggered ones, which only paint, and the phone
+//! page's own. The two are drawn apart: the splash keeps its look when the page changes.
 
 pub mod badge;
 pub mod connecting;
@@ -83,24 +83,44 @@ fn backed<S: 'static, V: View<S>>(child: V, colors: &Palette) -> impl View<S> + 
     container(child).fill(colors.page)
 }
 
-/// Heading, QR, address, token, remember, certificate, primary button, footer.
-pub fn connect_pieces_with<S: 'static>(theme: &Theme, live: Option<&Live>) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
+/// The splash's: heading, QR, address, token, remember, certificate, primary button, footer.
+pub fn connect_pieces<S: 'static>(theme: &Theme) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
 {
     let colors = Palette::from_theme(theme);
     vec![
         badge::heading(theme, &colors),
-        any(qr_affordance::qr_block(theme, &colors, live)),
-        any(fields::server_url_field(theme, &colors, live)),
-        any(fields::token_field(theme, &colors, live)),
-        any(trust::remember_row(&colors, live)),
-        any(trust::certificate_row(&colors, live)),
-        any(cta::connect_button(theme, &colors, live)),
-        any(getting_started::footer(live)),
+        any(qr_affordance::qr_block(theme, &colors, None)),
+        any(fields::server_url_field(theme, &colors)),
+        any(fields::token_field(theme, &colors)),
+        any(trust::remember_row(&colors)),
+        any(trust::certificate_row(&colors, None)),
+        any(cta::connect_button(theme, &colors)),
+        any(getting_started::footer(None)),
     ]
 }
 
-pub fn connect_pieces<S: 'static>(theme: &Theme) -> Vec<AnyView<S>> {
-    connect_pieces_with(theme, None)
+/// The phone page's form under `title` and `line`; [`phone_foot`] is not part of it.
+pub fn phone_pieces<S: 'static>(
+    theme: &Theme,
+    title: &str,
+    line: &str,
+    live: &Live,
+) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
+{
+    let colors = Palette::from_theme(theme);
+    vec![
+        any(badge::phone_heading(theme, &colors, title, line)),
+        any(qr_affordance::phone_scan_block(theme, &colors, live)),
+        any(fields::phone_address_field(theme, &colors, live)),
+        any(fields::phone_token_field(theme, &colors, live)),
+        any(trust::phone_remember_row(theme, &colors, live)),
+        any(trust::phone_certificate_row(theme, &colors, live)),
+        any(cta::phone_connect_button(theme, &colors, live)),
+    ]
+}
+
+pub(crate) fn phone_foot<S: 'static>(live: &Live) -> impl View<S> + use<S> {
+    getting_started::footer(Some(live))
 }
 
 #[cfg(test)]

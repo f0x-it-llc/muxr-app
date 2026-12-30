@@ -1851,7 +1851,7 @@ fn a_failed_dial_from_the_sheet_with_no_saved_page_lands_on_connect() {
     sheet_gone(&h);
     assert!(connected_endpoint().is_none());
     assert!(matches!(face_kind(B_ENDPOINT), FaceKind::Failed { .. }));
-    h.pump_until(|h| h.labels().iter().any(|l| l == "Pair by QR code"));
+    h.pump_until(|h| h.labels().iter().any(|l| l == "Scan the pairing QR code"));
     reset_reconnect_rig();
 }
 
@@ -1919,7 +1919,7 @@ fn a_failed_switch_to_an_unvisited_server_leaves_a_seeded_page_for_connect() {
         h.pump_until(|h| h.depth() == 1);
         assert!(matches!(face_kind(C_ENDPOINT), FaceKind::Failed { .. }));
         assert_eq!(switcher().pending_reconnect(), None);
-        h.pump_until(|h| h.labels().iter().any(|l| l == "Pair by QR code"));
+        h.pump_until(|h| h.labels().iter().any(|l| l == "Scan the pairing QR code"));
         reset_reconnect_rig();
     }
 }

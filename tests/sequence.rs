@@ -19,7 +19,7 @@ use muxr::connection::expect_connection_controller;
 use muxr::features::connect::di::expect_saved_servers;
 use muxr::features::connect::presentation::controller::set_biometrics_available_for_tests;
 use muxr::features::connect::presentation::pages::{connect_layout, connect_page, splash_assembly};
-use muxr::features::connect::presentation::widgets::badge::SUBTITLE;
+use muxr::features::connect::presentation::widgets::badge::{PHONE_TITLE, SUBTITLE};
 use muxr::features::connect::presentation::widgets::connect_pieces;
 use muxr::features::connect::presentation::widgets::getting_started::GETTING_STARTED_HINT;
 use muxr::features::connect::presentation::widgets::saved::splash_saved_servers;
@@ -208,6 +208,15 @@ fn saved_rows_painted(scene: &Recorder) -> usize {
 fn heading_ids() -> Vec<u32> {
     let theme = frust_glyph::baseline();
     glyph_ids("Connect to server", &theme.type_scale.title_medium)
+}
+
+/// The phone route's own heading, which the splash does not draw.
+fn route_heading_ids() -> Vec<u32> {
+    let face = frust_glyph::baseline().type_scale.label_small.clone();
+    glyph_ids(
+        PHONE_TITLE,
+        &face.with_size(22.0).with_weight(FontWeight::BOLD),
+    )
 }
 
 fn burst_glyphs(scene: &Recorder) -> usize {
@@ -644,7 +653,7 @@ fn the_reduced_fallback_holds_the_static_icon_then_cues() {
 }
 
 #[test]
-fn the_cold_start_overlay_unmounts_onto_an_identical_connect_screen() {
+fn the_cold_start_overlay_unmounts_onto_the_connect_screen() {
     let _g = serial();
     let _ambient = setup();
 
@@ -656,12 +665,15 @@ fn the_cold_start_overlay_unmounts_onto_an_identical_connect_screen() {
         theme(false),
         frame_at(sequence_end_ms() + 400.0),
     );
-    let heading = heading_ids();
+    let (heading, route) = (heading_ids(), route_heading_ids());
 
     let (last, needs_frame) = frames.last().expect("frames were painted");
     assert_eq!(
-        occurrences(&last.glyph_ids, &heading),
-        1,
+        (
+            occurrences(&last.glyph_ids, &heading),
+            occurrences(&last.glyph_ids, &route)
+        ),
+        (0, 1),
         "exactly one Connect screen is on screen after the handoff — the \
          overlay's copy is gone, the route's remains"
     );
@@ -670,15 +682,18 @@ fn the_cold_start_overlay_unmounts_onto_an_identical_connect_screen() {
 
     if frames[frame_at(500.0)].0.images == 1 {
         assert_eq!(
-            occurrences(&frames[frame_at(500.0)].0.glyph_ids, &heading),
+            occurrences(&frames[frame_at(500.0)].0.glyph_ids, &route),
             1,
             "during the icon beat only the route's own copy is painted \
              (under an opaque backdrop)"
         );
         let assembling = &frames[frame_at(assembly_start_ms() + HEADING_DELAY_MS + 60.0)].0;
         assert_eq!(
-            occurrences(&assembling.glyph_ids, &heading),
-            2,
+            (
+                occurrences(&assembling.glyph_ids, &heading),
+                occurrences(&assembling.glyph_ids, &route)
+            ),
+            (1, 1),
             "mid-assembly both copies are painted: the route's, and the \
              overlay's landing one"
         );
@@ -704,7 +719,7 @@ fn a_second_launch_decision_in_the_same_process_never_replays_the_splash() {
     assert_eq!(
         occurrences(
             &frames.last().expect("frames were painted").0.glyph_ids,
-            &heading_ids()
+            &route_heading_ids()
         ),
         1,
         "it goes straight to the Connect screen"
@@ -918,7 +933,7 @@ fn the_splash_lands_on_the_unlock_screen_when_the_route_paints_it() {
 }
 
 #[test]
-fn the_splash_lands_on_the_form_when_there_is_nothing_to_unlock() {
+fn the_splash_lands_on_the_tablet_form_and_keeps_its_own_on_the_phone() {
     let _g = serial();
     let _ambient = setup();
     let mut state = MuxrApp.init();
@@ -926,20 +941,25 @@ fn the_splash_lands_on_the_form_when_there_is_nothing_to_unlock() {
 
     for (size, tablet) in HANDOFF_SIZES {
         let [splash, route] = handoff_boxes(&mut state, size);
-        let connect = if tablet {
-            "Connect"
-        } else {
-            "\u{2192} connect"
-        };
-        for name in [
+        let shared = [
             "Connect to server",
             "Pair by QR code",
             "or type it in",
             "SERVER URL",
             "Certificate: Public domain (CA)",
-            connect,
-        ] {
-            assert_lands(&splash, &route, name);
+        ];
+        if tablet {
+            for name in shared.into_iter().chain(["Connect"]) {
+                assert_lands(&splash, &route, name);
+            }
+        } else {
+            for name in shared.into_iter().chain(["\u{2192} connect"]) {
+                assert!(
+                    splash.iter().any(|(found, _)| found == name),
+                    "the splash still paints {name:?}: {splash:?}"
+                );
+            }
+            assert!(route.iter().any(|(name, _)| name == PHONE_TITLE));
         }
         assert!(!splash.iter().any(|(name, _)| name == "Welcome back"));
     }

@@ -1,37 +1,34 @@
-//! The Connect screen and its add-server mode (`/?mode=add`). The layout half is shared
-//! with the cold-start splash, so the splash's last frame is the route's first.
+//! The Connect screen and its add-server mode (`/?mode=add`), and what the cold-start splash
+//! assembles over it. On a phone the splash's form is its own; elsewhere it is the route's.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use clean_signals_frust::use_controller;
-use frust::authoring::text::TextAlign;
 use frust::{
-    Align, Alignment, AnyView, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf4, Get,
-    GetUntracked, Padding, SizedBox, Theme, View, WindowMetrics, any, column, component, icons,
-    safe_area, scaffold, scroll_view, stack, text, use_context,
+    AnyView, Component, Either, EitherOf4, Get, GetUntracked, SizedBoxView, View, WindowMetrics,
+    component, icons, safe_area, scaffold, stack, use_context,
 };
 use frust_glyph::{TitlePosition, app_bar};
 
 use super::controller::{ConnectController, ConnectMode, unlock_screen_at_launch};
+use super::widgets::badge::{PHONE_LINE, PHONE_TITLE};
 use super::widgets::connecting::connecting_screen;
 use super::widgets::credential_dialogs::{
     confirm_credential_reset, credential_offer_prompt, handle_saved_row_delete,
 };
-use super::widgets::cta::connect_button;
-use super::widgets::fields::{server_url_field, token_field};
 use super::widgets::getting_started::open_getting_started;
 pub use super::widgets::layout::connect_layout;
-use super::widgets::layout::{CONNECT_CLAMP_WIDTH, clamped_layout};
+use super::widgets::layout::phone_layout;
 use super::widgets::pro_gate::{gated_keyring_unlock, gated_saved_row_tap, server_limit_prompt};
-use super::widgets::qr_affordance::{qr_block, qr_scan_action};
+use super::widgets::qr_affordance::qr_scan_action;
 use super::widgets::tablet::{Wiring, tablet_layout, tablet_pieces, tablet_screen};
-use super::widgets::trust::{certificate_row, open_certificate_sheet, remember_row};
+use super::widgets::trust::open_certificate_sheet;
 use super::widgets::unlock::{
     UnlockActions, UnlockGate, UnlockStatus, unlock_layout, unlock_pieces, unlock_screen,
 };
-use super::widgets::{Live, connect_pieces, connect_pieces_with};
+use super::widgets::{Live, connect_pieces, phone_foot, phone_pieces};
 use crate::AppState;
 use crate::connection::{ConnectionController, expect_connection_controller};
 use crate::failure::AppFailure;
@@ -47,8 +44,7 @@ use crate::features::settings::di::expect_auth_tokens_repository;
 use crate::responsive::Responsive;
 use crate::routes::{ADD_SERVER_LOCATION, APP_SETTINGS_ROUTE, Nav, app_nav};
 use crate::ui::backdrop::page_backdrop;
-use crate::ui::palette::{Palette, active_theme, inked};
-use crate::ui::spacing;
+use crate::ui::palette::active_theme;
 use crate::ui::topbar::{BACK_LABEL, bar_icon};
 
 pub const ADD_SERVER_TITLE: &str = "Add a server";
@@ -77,8 +73,8 @@ pub fn add_server_page(
 
 pub type SplashLayout<S> = Box<dyn FnOnce(Vec<AnyView<S>>) -> AnyView<S>>;
 
-/// Reads the size class once per build, exactly as [`ConnectScreen`]'s `build` does, so
-/// the overlay's last frame is the route's first on every class.
+/// Reads the size class once per build, exactly as [`ConnectScreen`]'s `build` does. The overlay's
+/// last frame is the route's first, except for the phone form, which the splash draws its own way.
 pub fn splash_assembly<S: 'static>(
     theme: &frust::Theme,
     saved: &[SavedServer],
@@ -369,7 +365,10 @@ impl Component for ConnectScreen {
             )));
         }
         if mode == ConnectMode::Add && !rule.is_tablet() {
-            let content = add_server_layout(add_server_pieces(&theme, &live), rule.wide_clamp);
+            let pieces = phone_pieces(&theme, ADD_SERVER_HEADING, ADD_SERVER_SUBTITLE, &live);
+            let page = phone_layout(pieces, None::<SizedBoxView<ConnectState>>, rule.wide_clamp);
+            // The bar already covers the top inset, which a scaffold leaves in place for its body.
+            let content = safe_area(page).top(false);
             return Either::Right(EitherOf4::A(
                 stack()
                     .child(page_backdrop::<ConnectState>())
@@ -389,28 +388,18 @@ impl Component for ConnectScreen {
                 rule.is_full(),
             )));
         }
-        let content = clamped_layout(connect_pieces_with(&theme, Some(&live)), rule.wide_clamp);
+        let content = phone_layout(
+            phone_pieces(&theme, PHONE_TITLE, PHONE_LINE, &live),
+            Some(phone_foot(&live)),
+            rule.wide_clamp,
+        );
 
         Either::Right(EitherOf4::C(
             stack()
                 .child(page_backdrop::<ConnectState>())
-                .child(scroll_view(content)),
+                .child(safe_area(content)),
         ))
     }
-}
-
-fn add_server_pieces(theme: &Theme, live: &Live) -> Vec<AnyView<ConnectState>> // erasure: keep accumulator into Vec<AnyView>
-{
-    let colors = Palette::from_theme(theme);
-    vec![
-        any(add_server_heading(theme, &colors)),
-        any(qr_block(theme, &colors, Some(live))),
-        any(server_url_field(theme, &colors, Some(live))),
-        any(token_field(theme, &colors, Some(live))),
-        any(remember_row(&colors, Some(live))),
-        any(certificate_row(&colors, Some(live))),
-        any(connect_button(theme, &colors, Some(live))),
-    ]
 }
 
 /// The phone's page bar, as the shell draws it for its own routes.
@@ -422,48 +411,4 @@ fn add_server_bar() -> impl View<ConnectState> + use<> {
             BACK_LABEL,
             |state: &mut ConnectState| state.app_nav.pop(),
         ))
-}
-
-/// The form under [`add_server_bar`]. Not [`clamped_layout`]: the bar already covers the top
-/// inset, which a scaffold leaves in place for its body.
-fn add_server_layout(
-    pieces: Vec<AnyView<ConnectState>>, // erasure: keep accumulator into Vec<AnyView>
-    wide_clamp: bool,
-) -> impl View<ConnectState> {
-    let mut form = column().cross_axis(CrossAxisAlignment::Stretch);
-    for (index, piece) in pieces.into_iter().enumerate() {
-        if index > 0 {
-            form = form.child(SizedBox::<ConnectState>(None, Some(spacing::SHEET)));
-        }
-        form = form.child(piece);
-    }
-    let layer = safe_area(Padding(
-        EdgeInsets::symmetric(spacing::SHEET, spacing::SHEET),
-        form,
-    ))
-    .top(false);
-    let clamped = if wide_clamp {
-        Either::Right(Align(
-            Alignment { x: 0.0, y: -1.0 },
-            SizedBox::<ConnectState>(Some(CONNECT_CLAMP_WIDTH), None).child(layer),
-        ))
-    } else {
-        Either::Left(layer)
-    };
-    scroll_view(clamped)
-}
-
-fn add_server_heading(theme: &Theme, colors: &Palette) -> impl View<ConnectState> + use<> {
-    column()
-        .child(Align(
-            Alignment::CENTER,
-            text(ADD_SERVER_HEADING).style(inked(&theme.type_scale.title_medium, colors.fg)),
-        ))
-        .child(SizedBox::<ConnectState>(None, Some(spacing::XS)))
-        .child(
-            text(ADD_SERVER_SUBTITLE)
-                .style(inked(&theme.type_scale.body_small, colors.fg_muted))
-                .align(TextAlign::Center),
-        )
-        .cross_axis(CrossAxisAlignment::Stretch)
 }
