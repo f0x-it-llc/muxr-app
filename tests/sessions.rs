@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use frust::authoring::text::FontWeight;
 use frust::{
     AnyView, Component, GetUntracked, NavigatorController, Set, SizedBox, Stack, WindowMetrics,
     any, navigator, provide_context, spawn_local,
@@ -72,6 +73,7 @@ use muxr::routes::{
     APP_SETTINGS_ROUTE, BarAction, BarTitle, MONITOR_ROUTE, app_nav, install_app_router,
 };
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
+use muxr::ui::palette::{Palette, active_theme, inked};
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
 
@@ -4130,6 +4132,65 @@ fn a_full_disk_alerts_on_the_monitor_tile_and_leaves_the_slot_to_other_notices()
     let painted = h.frame().rounded;
     assert!(painted.iter().any(|at| support::same(at, &dot)));
     open_from_the_monitor_tile(&mut h, &label);
+}
+
+/// Each painted glyph run's ids and first glyph position.
+#[derive(Default)]
+struct RunRecorder(Vec<(Vec<u32>, Point)>);
+
+impl PaintScene for RunRecorder {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+    fn fill_rounded_rect(&mut self, _origin: Point, _size: Size, _radius: f64, _color: Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn draw_glyph_run(&mut self, run: GlyphRun) {
+        let Some(first) = run.glyphs.first() else {
+            return;
+        };
+        let by = run.transform.translation();
+        let at = Point::new(by.x + f64::from(first.x), by.y + f64::from(first.y));
+        self.0
+            .push((run.glyphs.iter().map(|glyph| glyph.id).collect(), at));
+    }
+}
+
+#[test]
+fn a_long_mount_never_cuts_the_reading_off_the_monitor_tile() {
+    const MOUNT: &str = "/System/Volumes/Data";
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, _rig) = phone_home(PHONE, &[Condition::Health]);
+    let mut sample = full_disk_sample();
+    sample.disks[0].mount = MOUNT.to_string();
+    sample.disks[0].used_bytes = 920;
+    expect_mock_monitor_repository().push_sample(sample);
+    let label = format!("Monitor: {MOUNT} is 92% full");
+    h.pump_until("the long mount", |h| tile_labels(h).contains(&label));
+    h.settle();
+    let shown = tiles(&h);
+    assert_eq!(shown.len(), 2, "{:?}", texts(&h));
+    let tile = shown[1].1;
+    assert_eq!(tile.height(), 56.0);
+
+    let colors = Palette::from_theme(&active_theme());
+    let style = inked(&active_theme().type_scale.label_small, colors.error)
+        .with_size(11.0)
+        .with_weight(FontWeight::BOLD);
+    let reading = h.tcx.layout("92% full", &style, None);
+    let width = reading.size().width;
+    let ids: Vec<u32> = reading
+        .to_scene_runs(Point::ORIGIN)
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id))
+        .collect();
+    let mut scene = RunRecorder::default();
+    h.root.paint(&mut scene, FrameTime::ZERO);
+    let painted = scene.0.iter().find(|(run, _)| *run == ids);
+    let at = painted.expect("the whole reading is painted").1;
+    assert!(
+        at.x >= tile.x0 && at.x + width <= tile.x1,
+        "{at:?} {tile:?}"
+    );
+    assert!(at.y > tile.y0 && at.y < tile.y1, "{at:?} {tile:?}");
 }
 
 #[test]

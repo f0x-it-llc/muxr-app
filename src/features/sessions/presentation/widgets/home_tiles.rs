@@ -5,8 +5,8 @@ use frust::authoring::Color;
 use frust::authoring::text::{FontWeight, TextOverflow};
 use frust::{
     Align, Alignment, Axis, CrossAxisAlignment, EdgeInsets, FlexView, GestureDetector, IconElement,
-    IconShape, Padding, SizedBox, StrokedIconSource, View, colored_box, column, container,
-    flexible, icon, rich_text, row, safe_area, semantics, span, stack, text,
+    IconShape, Padding, SizedBox, StrokedIconSource, View, any, colored_box, column, container,
+    flexible, icon, inflexible, rich_text, row, safe_area, semantics, span, stack, text,
 };
 
 use crate::agents::{AgentStatus, AgentSummary};
@@ -74,13 +74,24 @@ const PULSE: StrokedIconSource = StrokedIconSource {
 struct Tile {
     mark: StrokedIconSource,
     name: &'static str,
-    /// The toned start of the state line.
-    lead: Option<(String, Color)>,
-    rest: String,
-    /// Tones the border and the dot, and makes `lead` bold.
+    state: StateLine,
+    /// Tones the border and the dot, and makes the state's toned part bold.
     alert: Option<Color>,
     label: String,
     on_tap: fn(&mut SessionsState),
+}
+
+enum StateLine {
+    /// A toned start and a muted rest, cut at the end when long.
+    Summary {
+        lead: Option<(String, Color)>,
+        rest: String,
+    },
+    /// A critical reading, always whole; only the mount before it is cut.
+    Reading {
+        mount: Option<String>,
+        reading: String,
+    },
 }
 
 /// The band between the bar and the notice. `vitals` is the shown server's summary, `None` unless
@@ -139,13 +150,12 @@ fn agents_tile(agents: &AgentSummary, colors: &Palette) -> Option<Tile> {
         let lead = (format!("{working_glyph} {working}"), tone);
         (Some(lead), format!("{DIVIDER}{}", agents.total), None)
     } else {
-        (None, counted(AgentStatus::Idle, agents.total), None)
+        (None, agents_parts(agents).join(DIVIDER), None)
     };
     Some(Tile {
         mark: ROBOT,
         name: AGENTS,
-        lead,
-        rest,
+        state: StateLine::Summary { lead, rest },
         alert,
         label: agents_label(agents),
         on_tap: pages::open_all_agents,
@@ -153,9 +163,9 @@ fn agents_tile(agents: &AgentSummary, colors: &Palette) -> Option<Tile> {
 }
 
 /// While agents wait it names them and the working ones, as the tile does; else every state.
-fn agents_label(agents: &AgentSummary) -> String {
+fn agents_parts(agents: &AgentSummary) -> Vec<String> {
     let calm = !agents.has_blocked();
-    let parts: Vec<String> = [
+    [
         (AgentStatus::Blocked, agents.blocked, true),
         (AgentStatus::Working, agents.working, true),
         (AgentStatus::Done, agents.done, calm),
@@ -165,54 +175,57 @@ fn agents_label(agents: &AgentSummary) -> String {
     .into_iter()
     .filter(|&(_, count, told)| told && count > 0)
     .map(|(status, count, _)| format!("{count} {}", status.label()))
-    .collect();
-    format!("{AGENTS}: {}. Show all agents", parts.join(", "))
+    .collect()
+}
+
+fn agents_label(agents: &AgentSummary) -> String {
+    let parts = agents_parts(agents).join(", ");
+    format!("{AGENTS}: {parts}. Show all agents")
 }
 
 fn monitor_tile(vitals: Option<&VitalsSummary>, colors: &Palette) -> Tile {
     let strain = vitals.and_then(strain);
     let alert = strain.as_ref().map(|_| colors.error);
-    let (lead, rest, said) = match (strain, vitals) {
-        (Some(strain), _) => (
-            Some((strain.short, colors.error)),
-            String::new(),
-            strain.text,
-        ),
+    let (state, said) = match (strain, vitals) {
+        (Some(strain), _) => {
+            let state = StateLine::Reading {
+                mount: strain.mount,
+                reading: strain.reading,
+            };
+            (state, strain.text)
+        }
         (None, Some(summary)) => {
             let cpu = whole_percent(summary.cpu_percent);
             let memory = whole_percent(summary.memory_used_fraction * 100.0);
-            (
-                None,
-                format!("cpu {cpu}%{DIVIDER}mem {memory}%"),
-                format!("cpu {cpu} percent, memory {memory} percent"),
-            )
+            let rest = format!("cpu {cpu}%{DIVIDER}mem {memory}%");
+            let said = format!("cpu {cpu} percent, memory {memory} percent");
+            (StateLine::Summary { lead: None, rest }, said)
         }
-        (None, None) => (None, PRO_TAG.to_string(), PRO_TAG.to_string()),
+        (None, None) => {
+            let rest = PRO_TAG.to_string();
+            (StateLine::Summary { lead: None, rest }, PRO_TAG.to_string())
+        }
     };
     Tile {
         mark: PULSE,
         name: MONITOR,
-        lead,
-        rest,
+        state,
         alert,
         label: format!("{MONITOR}: {said}"),
         on_tap: pages::open_monitor,
     }
 }
 
-/// A critical reading: `text` as it is spoken, `short` as the tile fits it.
+/// A critical reading: `text` as it is spoken, `mount` and `reading` as the tile draws it.
 struct Strain {
     text: String,
-    short: String,
+    mount: Option<String>,
+    reading: String,
 }
 
 /// The fullest volume, then memory, then cpu: the first one the monitor calls critical.
 fn strain(summary: &VitalsSummary) -> Option<Strain> {
     let critical = |percent: f32| load_tone(percent) == LoadTone::Critical;
-    let told = |subject: &str, verb: &str, reading: String| Strain {
-        text: format!("{subject} {verb} {reading}"),
-        short: format!("{subject} {reading}"),
-    };
     let disk = summary
         .fullest_disk
         .as_ref()
@@ -220,15 +233,27 @@ fn strain(summary: &VitalsSummary) -> Option<Strain> {
         .filter(|(_, percent)| critical(*percent));
     if let Some((mount, percent)) = disk {
         let reading = format!("{}% full", whole_percent(percent));
-        return Some(told(mount, "is", reading));
+        return Some(Strain {
+            text: format!("{mount} is {reading}"),
+            mount: Some(mount.clone()),
+            reading,
+        });
     }
+    let whole = |text: String, reading: String| Strain {
+        text,
+        mount: None,
+        reading,
+    };
     let memory = summary.memory_used_fraction * 100.0;
     if critical(memory) {
-        let reading = format!("{}% used", whole_percent(memory));
-        return Some(told("Memory", "is", reading));
+        let used = format!("{}% used", whole_percent(memory));
+        return Some(whole(format!("Memory is {used}"), format!("Memory {used}")));
     }
     let cpu = summary.cpu_percent;
-    critical(cpu).then(|| told("CPU", "is at", format!("{}%", whole_percent(cpu))))
+    critical(cpu).then(|| {
+        let percent = whole_percent(cpu);
+        whole(format!("CPU is at {percent}%"), format!("CPU {percent}%"))
+    })
 }
 
 fn tile_view(tile: Tile, colors: &Palette) -> impl View<SessionsState> + use<> {
@@ -245,15 +270,29 @@ fn tile_view(tile: Tile, colors: &Palette) -> impl View<SessionsState> + use<> {
             .weight(weight)
             .color(ink)
     };
-    let lead_weight = match tile.alert {
-        Some(_) => FontWeight::BOLD,
-        None => FontWeight::REGULAR,
+    let cut = |line| {
+        rich_text(line)
+            .max_lines(1)
+            .overflow(TextOverflow::Ellipsis)
     };
-    let lead = tile.lead.map(|(lead, tone)| piece(lead, tone, lead_weight));
-    let rest = piece(tile.rest, colors.fg_muted, FontWeight::REGULAR);
-    let state = rich_text(lead.into_iter().chain([rest]))
-        .max_lines(1)
-        .overflow(TextOverflow::Ellipsis);
+    let state = match tile.state {
+        StateLine::Summary { lead, rest } => {
+            let weight = match tile.alert {
+                Some(_) => FontWeight::BOLD,
+                None => FontWeight::REGULAR,
+            };
+            let lead = lead.map(|(lead, tone)| piece(lead, tone, weight));
+            let rest = piece(rest, colors.fg_muted, FontWeight::REGULAR);
+            any(cut(lead.into_iter().chain([rest]).collect::<Vec<_>>()))
+        }
+        StateLine::Reading { mount, reading } => {
+            let toned = |content| piece(content, colors.error, FontWeight::BOLD);
+            let mount = mount.map(|mount| flexible(1, cut(vec![toned(mount)])).loose());
+            let reading = inflexible(rich_text([toned(reading)]).max_lines(1));
+            let pieces = mount.into_iter().chain([reading]).collect();
+            any(FlexView::new(Axis::Horizontal, pieces).gap(spacing::XS))
+        }
+    };
     let lines = column()
         .child(name)
         .child(state)
@@ -326,12 +365,22 @@ mod tests {
         }
     }
 
+    fn line(state: StateLine) -> String {
+        match state {
+            StateLine::Summary { lead, rest } => {
+                lead.map(|(lead, _)| lead).unwrap_or_default() + &rest
+            }
+            StateLine::Reading { mount, reading } => match mount {
+                Some(mount) => format!("{mount} {reading}"),
+                None => reading,
+            },
+        }
+    }
+
     fn shown(agents: &AgentSummary) -> Option<(String, bool, String)> {
         let colors = Palette::from_theme(&active_theme());
-        agents_tile(agents, &colors).map(|tile| {
-            let lead = tile.lead.map(|(lead, _)| lead).unwrap_or_default();
-            (lead + &tile.rest, tile.alert.is_some(), tile.label)
-        })
+        agents_tile(agents, &colors)
+            .map(|tile| (line(tile.state), tile.alert.is_some(), tile.label))
     }
 
     #[test]
@@ -364,6 +413,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_calm_agents_tile_names_the_same_counts_it_speaks() {
+        let unknown = AgentSummary {
+            total: 3,
+            unknown: 3,
+            ..AgentSummary::default()
+        };
+        for (given, visible) in [
+            (agents(0, 1, 0, 0), "1 done"),
+            (unknown, "3 unknown"),
+            (agents(0, 2, 0, 1), "2 done \u{b7} 1 idle"),
+            (agents(0, 0, 0, 3), "3 idle"),
+        ] {
+            let spoken = visible.replace(DIVIDER, ", ");
+            let label = format!("Agents: {spoken}. Show all agents");
+            assert_eq!(shown(&given), Some((visible.to_string(), false, label)));
+        }
+    }
+
     fn vitals(cpu_percent: f32, memory_used_fraction: f32, disk: Option<f32>) -> VitalsSummary {
         VitalsSummary {
             cpu_percent,
@@ -380,8 +448,7 @@ mod tests {
         let colors = Palette::from_theme(&active_theme());
         let shown = |vitals: Option<VitalsSummary>| {
             let tile = monitor_tile(vitals.as_ref(), &colors);
-            let lead = tile.lead.map(|(lead, _)| lead).unwrap_or_default();
-            (lead + &tile.rest, tile.alert.is_some(), tile.label)
+            (line(tile.state), tile.alert.is_some(), tile.label)
         };
         for (given, line, alert, said) in [
             (
