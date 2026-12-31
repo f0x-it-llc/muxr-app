@@ -1,5 +1,5 @@
-//! The Connect form's eight staggered pieces. Under `None` for [`Live`] (the splash) they paint
-//! with no callbacks; splash fields are `read_only`, not `enabled(false)`, so they never dim.
+//! The phone form's pieces, drawn by the page and by the cold-start splash. Without a [`Live`]
+//! they only paint, at rest, exactly what the page's first frame does.
 
 pub mod badge;
 pub mod connecting;
@@ -83,24 +83,31 @@ fn backed<S: 'static, V: View<S>>(child: V, colors: &Palette) -> impl View<S> + 
     container(child).fill(colors.page)
 }
 
-/// Heading, QR, address, token, remember, certificate, primary button, footer.
-pub fn connect_pieces_with<S: 'static>(theme: &Theme, live: Option<&Live>) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
+/// The first-run page, one piece per stagger of the splash; the foot comes last.
+pub fn first_run_pieces<S: 'static>(theme: &Theme, live: Option<&Live>) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
+{
+    let mut pieces = phone_pieces(theme, badge::PHONE_TITLE, badge::PHONE_LINE, live);
+    pieces.push(any(getting_started::footer(live)));
+    pieces
+}
+
+pub(crate) fn phone_pieces<S: 'static>(
+    theme: &Theme,
+    title: &str,
+    line: &str,
+    live: Option<&Live>,
+) -> Vec<AnyView<S>> // erasure: keep accumulator into Vec<AnyView>
 {
     let colors = Palette::from_theme(theme);
     vec![
-        badge::heading(theme, &colors),
-        any(qr_affordance::qr_block(theme, &colors, live)),
-        any(fields::server_url_field(theme, &colors, live)),
-        any(fields::token_field(theme, &colors, live)),
-        any(trust::remember_row(&colors, live)),
-        any(trust::certificate_row(&colors, live)),
-        any(cta::connect_button(theme, &colors, live)),
-        any(getting_started::footer(live)),
+        any(badge::phone_heading(theme, &colors, title, line)),
+        any(qr_affordance::phone_scan_block(theme, &colors, live)),
+        any(fields::phone_address_field(theme, &colors, live)),
+        any(fields::phone_token_field(theme, &colors, live)),
+        any(trust::phone_remember_row(theme, &colors, live)),
+        any(trust::phone_certificate_row(theme, &colors, live)),
+        any(cta::phone_connect_button(theme, &colors, live)),
     ]
-}
-
-pub fn connect_pieces<S: 'static>(theme: &Theme) -> Vec<AnyView<S>> {
-    connect_pieces_with(theme, None)
 }
 
 #[cfg(test)]
@@ -113,7 +120,7 @@ mod tests {
     fn there_is_one_piece_per_source_stagger() {
         let theme = frust_glyph::baseline();
         assert_eq!(
-            connect_pieces::<AppState>(&theme).len(),
+            first_run_pieces::<AppState>(&theme, None).len(),
             spec::PIECE_DELAYS_MS.len(),
             "the piece list and the `data-delay` table are the same eight \
              elements, in the same order"

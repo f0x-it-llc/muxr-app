@@ -1,14 +1,14 @@
 //! What a phone home row's long-press offers: the session's actions, or bringing a saved one back.
 //! It re-reads the session on every build, so it follows the poll and closes once the session is gone.
 
-use frust::authoring::Color;
 use frust::{
-    ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, Either, GetUntracked, Padding,
-    SizedBox, View, button, column, component, text,
+    ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, Either, GetUntracked, IconData,
+    Padding, SizedBox, View, button, column, component, icons, text,
 };
 
 use crate::connection::{CAP_ATTACH_VIEW_ONLY, ConnectionController};
 use crate::features::sessions::domain::entities::{Session, ThirdMetric};
+use crate::ui::action_icons::{EYE, TERMINAL_PROMPT, row_mark};
 use crate::ui::feedback;
 use crate::ui::list_row::{ListRowView, list_row};
 use crate::ui::palette::{Palette, active_theme, inked};
@@ -121,37 +121,49 @@ impl ManageSheet {
     }
 
     fn rows(&self, session: &Session) -> impl View<Option<Session>> + use<> {
-        let danger = Palette::from_theme(&active_theme()).error;
         let access = self.access;
         let mutable = mutable(session, access.read_only);
         let info = move |actions: &Actions, id: &str| actions.open_phone_info_sheet(id, access);
         column()
-            .child(self.row(ATTACH, None, Actions::attach))
+            .child(self.row(ATTACH, TERMINAL_PROMPT, Actions::attach))
             .children(
                 access
                     .view_only
-                    .then(|| self.row(VIEW_ONLY, None, Actions::attach_view_only)),
+                    .then(|| self.row(VIEW_ONLY, EYE, Actions::attach_view_only)),
             )
-            .child(self.row(INFO, None, info))
-            .children(mutable.then(|| self.row(RENAME, None, Actions::open_rename_dialog)))
-            .children(mutable.then(|| self.row(KILL, Some(danger), Actions::open_kill_dialog)))
+            .child(self.row(INFO, icons::INFO, info))
+            .children(mutable.then(|| self.row(RENAME, icons::EDIT, Actions::open_rename_dialog)))
+            .children(mutable.then(|| self.kill_row()))
             .cross_axis(CrossAxisAlignment::Stretch)
     }
 
     fn row<F: Fn(&Actions, &str) + Copy + 'static>(
         &self,
         label: &'static str,
-        ink: Option<Color>,
+        mark: impl Into<IconData>,
         then: F,
     ) -> ListRowView<Option<Session>> {
-        let row = list_row(label)
+        self.marked_row(label, mark, false, then)
+    }
+
+    fn kill_row(&self) -> ListRowView<Option<Session>> {
+        let error = Palette::from_theme(&active_theme()).error;
+        self.marked_row(KILL, icons::DELETE, true, Actions::open_kill_dialog)
+            .title_ink(error)
+    }
+
+    fn marked_row<F: Fn(&Actions, &str) + Copy + 'static>(
+        &self,
+        label: &'static str,
+        mark: impl Into<IconData>,
+        danger: bool,
+        then: F,
+    ) -> ListRowView<Option<Session>> {
+        list_row(label)
             .height(ROW_HEIGHT)
             .title_size(TITLE_SIZE)
-            .on_press(self.closing(then));
-        match ink {
-            Some(ink) => row.title_ink(ink),
-            None => row,
-        }
+            .leading(row_mark(mark, danger))
+            .on_press(self.closing(then))
     }
 
     fn restore(&self, session: &Session) -> impl View<Option<Session>> + use<> {
@@ -166,9 +178,7 @@ impl ManageSheet {
                 line,
             ))
             .child(button(RESTORE, self.closing(Actions::attach)).style(ButtonStyle::Primary))
-            .children(
-                mutable.then(|| self.row(KILL, Some(colors.error), Actions::open_kill_dialog)),
-            )
+            .children(mutable.then(|| self.kill_row()))
             .gap(spacing::SM)
             .cross_axis(CrossAxisAlignment::Stretch)
     }

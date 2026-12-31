@@ -6,13 +6,16 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use frust::authoring::text::FontWeight;
 use frust::{
-    Alignment, ButtonStyle, SizedBox, Theme, View, button, divider, flexible, inflexible,
-    spawn_local, text,
+    Alignment, ButtonStyle, ButtonView, SizedBox, Theme, View, button, divider, flexible,
+    inflexible, spawn_local, text,
 };
 use frust_camera::{CameraError, PermissionStatus};
 
 use super::super::controller::ConnectController;
+use super::cta::{PHONE_ACTION_HEIGHT, PHONE_ACTION_RADIUS, faced};
+use super::keyring_dock::mono;
 use super::pro_gate::scan_blocked;
 use super::qr_sheet::{CAMERA_UNAVAILABLE, camera_backend_available, qr_sheet_body};
 use super::{Live, backed, block_column, centered_row, h_gap, v_gap};
@@ -23,10 +26,12 @@ use crate::ui::sheet::show_sheet;
 use crate::ui::spacing;
 use crate::ui::toasts::app_toasts;
 
-/// Also what `tests/connect.rs` addresses the button by, and the QR sheet's title.
+/// The tablet's button and the QR sheet's title.
 pub const FAB_LABEL: &str = "Pair by QR code";
+pub const PHONE_SCAN_LABEL: &str = "Scan the pairing QR code";
 
 const QR_HEIGHT: f64 = 44.0;
+const PHONE_LABEL_TEXT: f32 = 14.0;
 const OR_TYPE_IT_IN: &str = "or type it in";
 
 /// Transient, so a re-tap is the retry.
@@ -46,32 +51,58 @@ pub(crate) fn qr_block<S: 'static>(
     colors: &Palette,
     live: Option<&Live>,
 ) -> impl View<S> + use<S> {
+    backed(
+        block_column::<S, _>((
+            qr_button::<S>(live),
+            v_gap::<S>(spacing::SHEET),
+            or_type_it_in::<S>(theme, colors),
+        )),
+        colors,
+    )
+}
+
+pub(super) fn phone_scan_block<S: 'static>(
+    theme: &Theme,
+    colors: &Palette,
+    live: Option<&Live>,
+) -> impl View<S> + use<S> {
+    let style = mono(theme, PHONE_LABEL_TEXT, colors.fg).with_weight(FontWeight::BOLD);
+    let scan = faced(
+        scan_button::<S>(PHONE_SCAN_LABEL, live),
+        Some((style, PHONE_ACTION_RADIUS)),
+    );
+    block_column::<S, _>((
+        SizedBox::<S>(None, Some(PHONE_ACTION_HEIGHT)).child(scan),
+        v_gap::<S>(spacing::XL),
+        or_type_it_in::<S>(theme, colors),
+    ))
+}
+
+fn or_type_it_in<S: 'static>(theme: &Theme, colors: &Palette) -> impl View<S> + use<S> {
     let rule = || divider(colors.hairline);
-    let or_type = centered_row::<S>(vec![
+    centered_row::<S>(vec![
         flexible(1, rule()),
         inflexible(h_gap::<S>(spacing::MD)),
         inflexible(text(OR_TYPE_IT_IN).style(inked(&theme.type_scale.label_small, colors.fg_dim))),
         inflexible(h_gap::<S>(spacing::MD)),
         flexible(1, rule()),
-    ]);
-    backed(
-        block_column::<S, _>((qr_button::<S>(live), v_gap::<S>(spacing::SHEET), or_type)),
-        colors,
-    )
+    ])
 }
 
 /// `frust::button` takes a text label only, so the design's leading scan mark is not painted.
 pub(super) fn qr_button<S: 'static>(live: Option<&Live>) -> impl View<S> + use<S> {
+    SizedBox::<S>(None, Some(QR_HEIGHT)).child(scan_button::<S>(FAB_LABEL, live))
+}
+
+fn scan_button<S: 'static>(label: &str, live: Option<&Live>) -> ButtonView<S> {
     let on_scan = live.map(|live| Rc::clone(&live.on_scan));
-    SizedBox::<S>(None, Some(QR_HEIGHT)).child(
-        button(FAB_LABEL, move |_state: &mut S| {
-            if let Some(on_scan) = &on_scan {
-                on_scan();
-            }
-        })
-        .style(ButtonStyle::Secondary)
-        .label_alignment(Alignment::CENTER),
-    )
+    button(label, move |_state: &mut S| {
+        if let Some(on_scan) = &on_scan {
+            on_scan();
+        }
+    })
+    .style(ButtonStyle::Secondary)
+    .label_alignment(Alignment::CENTER)
 }
 
 /// Busy blocks the tap too: the offer dialog pops synchronously on accept, leaving the

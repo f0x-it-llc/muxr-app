@@ -87,8 +87,8 @@ fn splash_overlay(cue: &SplashCue) -> Option<AnyView<AppState>> {
     }
 }
 
-/// Connect's [`splash_assembly`] matches the route's layout, so the overlay's last frame is
-/// the route's first.
+/// Connect's [`splash_assembly`] draws the route's own pieces in the route's own layout, on a
+/// phone, a tablet and the unlock screen alike, so the overlay's last frame is the route's first.
 fn full_splash(cue: &SplashCue) -> impl View<AppState> {
     let (pieces, assemble) = splash_assembly(&active_theme(), &cue.saved);
     splash_sequence(cue.art.clone(), SPLASH_SEED, pieces, assemble, cue.done)

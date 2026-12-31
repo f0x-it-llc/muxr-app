@@ -1,155 +1,134 @@
-//! Pieces 3 and 4: the two `.field`s.
+//! The phone form's address and token fields. Without a [`Live`] (the splash) they only paint.
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use frust::authoring::Color;
-use frust::authoring::Size;
 use frust::authoring::text::{FamilyName, FontFamily, GenericSlot, TextStyle};
-use frust::{Either, Get, Theme, View, any, flexible, icons, inflexible, text, text_input};
+use frust::{Get, SizedBox, Theme, View, text, text_input};
 
-use super::{Live, backed, block_column, centered_row, h_gap, v_gap};
+use super::keyring_dock::mono;
+use super::{Live, block_column, v_gap};
+use crate::ui::paint::HAIRLINE;
 use crate::ui::palette::{Palette, inked};
 use crate::ui::spacing;
-use crate::ui::topbar::icon_button;
 
 /// `pub`: the exact string `tests/connect.rs`'s shaping suite measures.
 pub const SERVER_URL_PLACEHOLDER: &str = "zelli.example.com:50051";
 /// All letters: the control string the device rendered correctly.
 pub const TOKEN_PLACEHOLDER: &str = "paste or scan a token";
 
+pub const PHONE_ADDRESS_LABEL: &str = "SERVER ADDRESS";
+pub const PHONE_TOKEN_LABEL: &str = "LOGIN TOKEN";
+pub const PHONE_TOKEN_PLACEHOLDER: &str = "Paste a token";
+
+const PHONE_INPUT_HEIGHT: f64 = 48.0;
+const PHONE_INPUT_RADIUS: f64 = 11.0;
+const PHONE_INPUT_PAD_Y: f64 = 6.0;
+const PHONE_INPUT_TEXT: f32 = 14.0;
+const PHONE_LABEL_TEXT: f32 = 10.0;
+const PHONE_LABEL_TRACKING: f32 = 1.2;
+
 /// The token input's own scan button; distinct from the QR button's label.
 pub const SCAN_TOKEN_LABEL: &str = "Scan a token";
-const SCAN_BOX: f64 = 44.0;
-const SCAN_MARK: f64 = 20.0;
 
 /// The label inks `error` while `invalid` is set: `TextInput` exposes no error state.
-pub fn server_url_field<S: 'static>(
+pub(super) fn phone_address_field<S: 'static>(
     theme: &Theme,
     colors: &Palette,
     live: Option<&Live>,
-) -> impl View<S> {
-    let invalid = live.is_some_and(|live| live.controller.invalid.get());
-    let value = live
-        .map(|live| live.controller.url.get())
-        .unwrap_or_default();
-    let error = live.and_then(|live| live.controller.url_error.get());
+) -> impl View<S> + use<S> {
     let controller = live.map(|live| Arc::clone(&live.controller));
-    field(
-        theme,
-        colors,
-        "SERVER URL",
-        SERVER_URL_PLACEHOLDER,
-        value,
-        FieldOptions {
-            invalid,
-            error,
-            obscured: false,
-            read_only: live.is_none(),
-            scan: None,
-        },
-        move |next| {
-            if let Some(controller) = &controller {
-                controller.set_url(next);
-            }
-        },
-    )
+    let form = controller.as_deref();
+    let spec = PhoneField {
+        label: PHONE_ADDRESS_LABEL,
+        placeholder: SERVER_URL_PLACEHOLDER,
+        value: form.map(|form| form.url.get()).unwrap_or_default(),
+        invalid: form.is_some_and(|form| form.invalid.get()),
+        error: form.and_then(|form| form.url_error.get()),
+        obscured: false,
+        read_only: form.is_none(),
+    };
+    phone_field(theme, colors, spec, move |next| {
+        if let Some(controller) = &controller {
+            controller.set_url(next);
+        }
+    })
 }
 
 /// Obscuring hides the rendered glyphs, not the platform IME's suggestion strip, which
 /// still surfaces the text as it is typed.
-pub fn token_field<S: 'static>(
+pub(super) fn phone_token_field<S: 'static>(
     theme: &Theme,
     colors: &Palette,
     live: Option<&Live>,
-) -> impl View<S> {
-    let value = live
-        .map(|live| live.controller.token.get().as_str().to_owned())
-        .unwrap_or_default();
+) -> impl View<S> + use<S> {
     let controller = live.map(|live| Arc::clone(&live.controller));
-    let on_scan = live.map(|live| Rc::clone(&live.on_scan));
-    field(
-        theme,
-        colors,
-        "LOGIN TOKEN",
-        TOKEN_PLACEHOLDER,
-        value,
-        FieldOptions {
-            invalid: false,
-            error: None,
-            obscured: true,
-            read_only: live.is_none(),
-            scan: Some(on_scan),
-        },
-        move |next| {
-            if let Some(controller) = &controller {
-                controller.set_token(next);
-            }
-        },
-    )
+    let form = controller.as_deref();
+    let spec = PhoneField {
+        label: PHONE_TOKEN_LABEL,
+        placeholder: PHONE_TOKEN_PLACEHOLDER,
+        value: form
+            .map(|form| form.token.get().as_str().to_owned())
+            .unwrap_or_default(),
+        invalid: false,
+        error: None,
+        obscured: true,
+        read_only: form.is_none(),
+    };
+    phone_field(theme, colors, spec, move |next| {
+        if let Some(controller) = &controller {
+            controller.set_token(next);
+        }
+    })
 }
 
-/// One struct keeps [`field`] under clippy's `too_many_arguments` threshold.
-struct FieldOptions {
+struct PhoneField {
+    label: &'static str,
+    placeholder: &'static str,
+    value: String,
     invalid: bool,
     error: Option<String>,
     obscured: bool,
-    /// Refuses focus and editing at full alpha; `enabled(false)` would also dim.
+    /// Not `enabled(false)`, which would also dim.
     read_only: bool,
-    /// A scan button beside the input; its action is absent on the splash.
-    scan: Option<Option<Rc<dyn Fn()>>>,
 }
 
-/// `TextInputWidget` bakes its padding, border width and focus treatment into private
-/// constants; only `text_style` is reachable from the app.
-fn field<S: 'static>(
+fn phone_field<S: 'static, F: Fn(String) + 'static>(
     theme: &Theme,
     colors: &Palette,
-    label: &str,
-    placeholder: &str,
-    value: String,
-    options: FieldOptions,
-    on_change: impl Fn(String) + 'static,
-) -> impl View<S> {
-    let label_ink = if options.invalid {
+    spec: PhoneField,
+    on_change: F,
+) -> impl View<S> + use<S, F> {
+    let ink = if spec.invalid {
         colors.error
     } else {
         colors.fg_dim
     };
-    let mut children = vec![
-        any(text(label).style(inked(&theme.type_scale.label_small, label_ink))),
-        any(v_gap::<S>(spacing::XS)),
-    ];
-    let input = text_input::<S, _>(value, move |_state: &mut S, next: String| on_change(next))
-        .placeholder(placeholder)
-        .text_style(field_text_style(theme, colors.fg))
-        .obscured(options.obscured)
-        .read_only(options.read_only);
-    children.push(any(match options.scan {
-        None => Either::Left(input),
-        Some(on_scan) => {
-            let scan = icon_button(icons::SCAN_MARK, SCAN_TOKEN_LABEL, move |_state: &mut S| {
-                if let Some(on_scan) = &on_scan {
-                    on_scan();
-                }
-            })
-            .ink(colors.fg_muted)
-            .icon_size(SCAN_MARK)
-            .box_size(Size::new(SCAN_BOX, SCAN_BOX));
-            Either::Right(centered_row::<S>(vec![
-                flexible(1, input),
-                inflexible(h_gap::<S>(spacing::SM)),
-                inflexible(scan),
-            ]))
-        }
-    }));
-    if let Some(message) = options.error {
-        children.push(any(v_gap::<S>(spacing::XS)));
-        children.push(any(
-            text(message).style(inked(&theme.type_scale.body_small, colors.error))
-        ));
-    }
-    backed(block_column::<S, _>(children), colors)
+    let label = mono(theme, PHONE_LABEL_TEXT, ink).with_letter_spacing(PHONE_LABEL_TRACKING);
+    let input = text_input::<S, _>(spec.value, move |_state: &mut S, next: String| {
+        on_change(next)
+    })
+    .placeholder(spec.placeholder)
+    .text_style(field_text_style(theme, colors.fg).with_size(PHONE_INPUT_TEXT))
+    .obscured(spec.obscured)
+    .read_only(spec.read_only)
+    .padding(spacing::LG, PHONE_INPUT_PAD_Y)
+    .background(colors.surface)
+    .border_color(colors.hairline_strong)
+    .border_width(HAIRLINE)
+    .corner_radius(PHONE_INPUT_RADIUS);
+    let error = spec.error.map(|message| {
+        block_column::<S, _>((
+            v_gap::<S>(spacing::XS),
+            text(message).style(inked(&theme.type_scale.body_small, colors.error)),
+        ))
+    });
+    block_column::<S, _>((
+        text(spec.label).style(label),
+        v_gap::<S>(spacing::SM),
+        SizedBox::<S>(None, Some(PHONE_INPUT_HEIGHT)).child(input),
+        error,
+    ))
 }
 
 /// `pub` so `tests/connect.rs`'s shaping suite uses the real style, not a copy.

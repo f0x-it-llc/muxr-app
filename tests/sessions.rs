@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use frust::authoring::text::FontWeight;
 use frust::{
     AnyView, Component, GetUntracked, NavigatorController, Set, SizedBox, Stack, WindowMetrics,
     any, navigator, provide_context, spawn_local,
@@ -28,7 +29,7 @@ use muxr::features::connect::di::{expect_keyring, expect_saved_servers};
 use muxr::features::connect::domain::entities::{SavedServer, epoch_millis};
 use muxr::features::connect::domain::keyring::Keyring;
 use muxr::features::monitor::di::{expect_mock_monitor_repository, expect_vitals_summary};
-use muxr::features::monitor::domain::entities::{DiskVolume, VitalsDetail, VitalsSample};
+use muxr::features::monitor::domain::entities::{DiskVolume, Memory, VitalsDetail, VitalsSample};
 use muxr::features::pro::di::{SharedMonitorTeaserStore, expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;
 use muxr::features::pro::presentation::controller::ProController;
@@ -72,6 +73,7 @@ use muxr::routes::{
     APP_SETTINGS_ROUTE, BarAction, BarTitle, MONITOR_ROUTE, app_nav, install_app_router,
 };
 use muxr::ui::feedback::{recorded_feedback_for_tests, use_recording_feedback_for_tests};
+use muxr::ui::palette::{Palette, active_theme, inked};
 use muxr::ui::toasts::app_toasts;
 use muxr::{AppState, MuxrApp};
 
@@ -86,6 +88,7 @@ use support::{
 const SCRIM_POINT: Point = Point::new(4.0, 4.0);
 const PANEL_PADDING: f64 = 20.0;
 const LIST_PAD_X: f64 = 12.0;
+const NOTICE_TOP: f64 = 4.0;
 /// How long a pumped wait may run before the test fails rather than hangs.
 const PUMP_DEADLINE: Duration = Duration::from_secs(5);
 const SESSIONS_CLAMP_WIDTH: f64 = 640.0;
@@ -712,7 +715,7 @@ fn the_working_row_of_the_homes_needs_you_sheet_opens_the_grouped_agents_list() 
 fn a_drag_that_starts_on_a_row_scrolls_the_list_and_attaches_nothing() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = sized(Size::new(PHONE.width, 300.0), None);
+    let mut h = sized(Size::new(PHONE.width, 340.0), None);
     h.await_sessions();
     await_needs_you(&mut h);
     let from = h.center_of("dev");
@@ -744,6 +747,108 @@ fn the_first_load_shows_skeleton_rows_and_names_the_server() {
     assert!(has_label(&h, "SESSIONS"), "{:?}", texts(&h));
     assert_eq!(h.row_count(), 0);
     assert!(!has_label(&h, "No sessions"));
+}
+
+/// The home's tiles, left to right.
+fn tiles(h: &Harness) -> Vec<(String, frust_core::accesskit::Rect)> {
+    let nodes = h.root.semantics().nodes;
+    let buttons = nodes.iter().filter(|(_, n)| n.role() == Role::Button);
+    buttons
+        .filter_map(|(_, n)| Some((n.label()?.to_string(), n.bounds()?)))
+        .filter(|(label, _)| label.ends_with(". Show all agents") || label.starts_with("Monitor: "))
+        .collect()
+}
+
+const TILE_GAP: f64 = 8.0;
+const TILE_TOP: f64 = 12.0;
+const TILE_WIDTH: f64 = (support::W - 2.0 * LIST_PAD_X - TILE_GAP) / 2.0;
+const NO_VITALS: &str = "Monitor: Pro";
+
+fn tile_labels(h: &Harness) -> Vec<String> {
+    tiles(h).into_iter().map(|(label, _)| label).collect()
+}
+
+#[test]
+fn the_agents_tile_counts_the_servers_agents_and_opens_the_full_list() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = connected_with(|repo| {
+        repo.seed_agents_for_tests(SEEDED_HERDR_ID, Some(summary(0, 1, 1, 1, &["claude"])));
+        repo.seed_agents_for_tests(SEEDED_DEV_ID, Some(summary(0, 0, 1, 0, &["codex"])));
+    });
+    h.settle();
+    let shown = tiles(&h);
+    assert_eq!(shown.len(), 2, "{:?}", texts(&h));
+    let (label, at) = &shown[0];
+    assert_eq!(label, "Agents: 2 working, 1 done, 1 idle. Show all agents");
+    assert_eq!(
+        (at.x0, at.y0, at.width(), at.height()),
+        (LIST_PAD_X, TILE_TOP, TILE_WIDTH, 56.0)
+    );
+    let (label_after, after) = &shown[1];
+    assert_eq!(label_after, NO_VITALS);
+    assert_eq!((after.x0, after.y0), (at.x1 + TILE_GAP, at.y0));
+    assert_eq!((after.width(), after.height()), (TILE_WIDTH, 56.0));
+    let notice = status_boxes(&h)[0];
+    assert_eq!(notice.y0, at.y1 + 8.0 + NOTICE_TOP, "the notice follows");
+
+    use_recording_feedback_for_tests();
+    h.tap_label(label);
+    h.settle();
+    assert_eq!(recorded_feedback_for_tests().len(), 1, "one tick");
+    assert_eq!(h.depth(), 2);
+    assert!(has_value(&h, "4 on mock.example"), "{:?}", texts(&h));
+}
+
+#[test]
+fn the_agents_tile_says_how_many_need_the_user() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    await_needs_you(&mut h);
+    let label = "Agents: 1 needs you, 1 working. Show all agents";
+    assert_eq!(tile_labels(&h), [label, NO_VITALS]);
+    let tile = tiles(&h)[0].1;
+    assert!(tile.y1 < node_centers_by_label(&h.root, "NEEDS YOU")[0].y);
+    let mark = Point::new(tile.x0 + 12.0, tile.y0 + (56.0 - 18.0) / 2.0);
+    let dot = (
+        Point::new(mark.x + 18.0 + 3.0 - 8.0, mark.y - 3.0),
+        Size::new(8.0, 8.0),
+    );
+    let painted = h.frame().rounded;
+    assert!(painted.iter().any(|at| support::same(at, &dot)));
+}
+
+#[test]
+fn a_server_without_agents_has_the_monitor_tile_alone_across_the_strip() {
+    let _g = serial();
+    let _ambient = setup();
+    for none in [None, Some(AgentSummary::default())] {
+        let mut h = connected_with(|repo| repo.seed_agents_for_tests(SEEDED_HERDR_ID, none));
+        h.settle();
+        assert_eq!(tile_labels(&h), [NO_VITALS]);
+        let at = tiles(&h)[0].1;
+        assert_eq!(
+            (at.x0, at.y0, at.width(), at.height()),
+            (LIST_PAD_X, TILE_TOP, support::W - 2.0 * LIST_PAD_X, 56.0)
+        );
+        assert_eq!(status_boxes(&h)[0].y0, at.y1 + 8.0 + NOTICE_TOP);
+    }
+}
+
+#[test]
+fn a_tablet_has_no_tile_strip() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = sized(PHONE, None);
+    h.await_sessions();
+    h.settle();
+    assert_eq!(tiles(&h).len(), 2);
+
+    support::reprovide_metrics(support::metrics_at(FULL_TABLET.width, FULL_TABLET.height));
+    h.surface = FULL_TABLET;
+    h.settle();
+    assert_eq!(tile_labels(&h), Vec::<String>::new());
 }
 
 fn connected_with(seed: impl FnOnce(&MockSessionsRepository)) -> Harness {
@@ -839,6 +944,36 @@ fn a_long_press_opens_the_manage_sheet_without_attaching() {
         shown_names(&h.root).iter().any(|v| v == SEEDED[0]),
         "…back to the list, not to the terminal"
     );
+}
+
+#[test]
+fn every_manage_sheet_row_paints_an_icon_ahead_of_its_label() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = Harness::connected();
+    allow_view_only_attach();
+    h.frame();
+
+    let sheet = long_press_sheet(&mut h, SEEDED[0]);
+
+    for label in [ATTACH, PHONE_VIEW_ONLY, PHONE_INFO, "Rename", PHONE_KILL] {
+        let row = h
+            .root
+            .semantics()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("no row labelled {label:?}"));
+        assert!(
+            sheet.paths.iter().any(|(origin, size)| {
+                (origin.x - row.x0 - 10.0).abs() < 0.5
+                    && (row.y0..row.y1).contains(&origin.y)
+                    && size.width <= 18.0
+            }),
+            "{label}"
+        );
+    }
 }
 
 #[test]
@@ -3733,7 +3868,7 @@ fn monitoring_turned_off_removes_the_row(layout: VitalsLayout) {
 
 vitals_layouts!(monitoring_turned_off_removes_the_row);
 
-/// What the phone home's one notice slot can report, first over last.
+/// What can trouble a phone home: the Monitor tile carries `Health`, the notice slot the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Condition {
     Link,
@@ -3743,11 +3878,11 @@ enum Condition {
     Update,
 }
 
-const CONDITIONS: [Condition; 5] = [
+/// What the notice slot can report, first over last.
+const CONDITIONS: [Condition; 4] = [
     Condition::Link,
     Condition::Security,
     Condition::Access,
-    Condition::Health,
     Condition::Update,
 ];
 
@@ -3773,9 +3908,8 @@ impl Condition {
     fn action(self) -> Option<&'static str> {
         match self {
             Condition::Link => Some("Servers"),
-            Condition::Access => None,
+            Condition::Access | Condition::Health => None,
             Condition::Security => Some("Details"),
-            Condition::Health => Some("Monitor"),
             Condition::Update => Some("How"),
         }
     }
@@ -3894,7 +4028,8 @@ fn a_healthy_phone_home_shows_no_notice_and_its_list_takes_the_top() {
     assert!(status_boxes(&h).is_empty(), "{:?}", texts(&h));
     assert_no_strip(&h);
     let healthy = list_top(&h);
-    assert!(healthy < HOME_ROW_HEIGHT / 2.0, "{healthy}");
+    let under_tiles = healthy - tiles(&h)[0].1.y1;
+    assert!(under_tiles < HOME_ROW_HEIGHT / 2.0, "{under_tiles}");
     drop(h);
 
     let (h, _rig) = phone_home(PHONE, &[Condition::Access]);
@@ -3925,7 +4060,6 @@ fn each_notice_action_opens_its_page() {
     let _ambient = setup();
     for (condition, title) in [
         (Condition::Security, BarTitle::ServerLabel),
-        (Condition::Health, BarTitle::ConnectedHost),
         (Condition::Update, BarTitle::ServerLabel),
     ] {
         let (mut h, _rig) = phone_home(PHONE, &[condition]);
@@ -3935,16 +4069,133 @@ fn each_notice_action_opens_its_page() {
         assert_eq!(h.depth(), 2, "{condition:?}: one push");
         let meta = app_nav().bar().meta.expect("a bar-bearing route");
         assert_eq!(meta.title, title, "{condition:?}");
-        assert_eq!(
-            meta.action == Some(BarAction::MonitorMenu),
-            condition == Condition::Health,
-            "{condition:?}: {MONITOR_ROUTE} is the health notice's"
-        );
+    }
+}
+
+/// Taps the Monitor tile and expects one tick and the monitor's own bar.
+fn open_from_the_monitor_tile(h: &mut Harness, label: &str) {
+    use_recording_feedback_for_tests();
+    h.tap_label(label);
+    h.settle();
+    assert_eq!(recorded_feedback_for_tests().len(), 1, "one tick");
+    assert_eq!(h.depth(), 2);
+    let meta = app_nav().bar().meta.expect("a bar-bearing route");
+    assert_eq!(meta.title, BarTitle::ConnectedHost);
+    assert_eq!(
+        meta.action,
+        Some(BarAction::MonitorMenu),
+        "{MONITOR_ROUTE} is up"
+    );
+}
+
+#[test]
+fn the_monitor_tile_shows_a_calm_hosts_figures_and_opens_the_monitor() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut h = live_on(VitalsLayout::Compact);
+    expect_mock_monitor_repository().push_sample(VitalsSample {
+        cpu_percent: 13.0,
+        memory: Memory {
+            total: 100,
+            used: 61,
+            ..Memory::default()
+        },
+        ..VitalsSample::default()
+    });
+    let label = "Monitor: cpu 13 percent, memory 61 percent";
+    h.pump_until("the calm figures", |h| {
+        tile_labels(h).iter().any(|shown| shown == label)
+    });
+    open_from_the_monitor_tile(&mut h, label);
+}
+
+#[test]
+fn a_full_disk_alerts_on_the_monitor_tile_and_leaves_the_slot_to_other_notices() {
+    let _g = serial();
+    let _ambient = setup();
+    let label = format!("Monitor: {}", Condition::Health.title());
+    for other in CONDITIONS.into_iter().filter(|c| *c != Condition::Link) {
+        let (h, _rig) = phone_home(PHONE, &[Condition::Health, other]);
+        assert_eq!(notice_titles(&h), [other.title()], "{:?}", texts(&h));
+        assert!(tile_labels(&h).contains(&label), "{:?}", texts(&h));
+    }
+
+    let (mut h, _rig) = phone_home(PHONE, &[Condition::Health]);
+    assert!(status_boxes(&h).is_empty(), "{:?}", texts(&h));
+    assert!(!has_value(&h, Condition::Health.title()));
+    let tile = tiles(&h).into_iter().find(|(shown, _)| *shown == label);
+    let tile = tile.expect("the alerting tile").1;
+    let mark = Point::new(tile.x0 + 12.0, tile.y0 + (56.0 - 18.0) / 2.0);
+    let dot = (
+        Point::new(mark.x + 18.0 + 3.0 - 8.0, mark.y - 3.0),
+        Size::new(8.0, 8.0),
+    );
+    let painted = h.frame().rounded;
+    assert!(painted.iter().any(|at| support::same(at, &dot)));
+    open_from_the_monitor_tile(&mut h, &label);
+}
+
+/// Each painted glyph run's ids and first glyph position.
+#[derive(Default)]
+struct RunRecorder(Vec<(Vec<u32>, Point)>);
+
+impl PaintScene for RunRecorder {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+    fn fill_rounded_rect(&mut self, _origin: Point, _size: Size, _radius: f64, _color: Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn draw_glyph_run(&mut self, run: GlyphRun) {
+        let Some(first) = run.glyphs.first() else {
+            return;
+        };
+        let by = run.transform.translation();
+        let at = Point::new(by.x + f64::from(first.x), by.y + f64::from(first.y));
+        self.0
+            .push((run.glyphs.iter().map(|glyph| glyph.id).collect(), at));
     }
 }
 
 #[test]
-fn a_free_phone_home_has_no_health_notice_no_teaser_and_no_stream() {
+fn a_long_mount_never_cuts_the_reading_off_the_monitor_tile() {
+    const MOUNT: &str = "/System/Volumes/Data";
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, _rig) = phone_home(PHONE, &[Condition::Health]);
+    let mut sample = full_disk_sample();
+    sample.disks[0].mount = MOUNT.to_string();
+    sample.disks[0].used_bytes = 920;
+    expect_mock_monitor_repository().push_sample(sample);
+    let label = format!("Monitor: {MOUNT} is 92% full");
+    h.pump_until("the long mount", |h| tile_labels(h).contains(&label));
+    h.settle();
+    let shown = tiles(&h);
+    assert_eq!(shown.len(), 2, "{:?}", texts(&h));
+    let tile = shown[1].1;
+    assert_eq!(tile.height(), 56.0);
+
+    let colors = Palette::from_theme(&active_theme());
+    let style = inked(&active_theme().type_scale.label_small, colors.error)
+        .with_size(11.0)
+        .with_weight(FontWeight::BOLD);
+    let reading = h.tcx.layout("92% full", &style, None);
+    let width = reading.size().width;
+    let ids: Vec<u32> = reading
+        .to_scene_runs(Point::ORIGIN)
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id))
+        .collect();
+    let mut scene = RunRecorder::default();
+    h.root.paint(&mut scene, FrameTime::ZERO);
+    let painted = scene.0.iter().find(|(run, _)| *run == ids);
+    let at = painted.expect("the whole reading is painted").1;
+    assert!(
+        at.x >= tile.x0 && at.x + width <= tile.x1,
+        "{at:?} {tile:?}"
+    );
+    assert!(at.y > tile.y0 && at.y < tile.y1, "{at:?} {tile:?}");
+}
+
+#[test]
+fn a_free_phone_homes_monitor_tile_shows_no_figures_and_leads_to_the_upgrade() {
     let _g = serial();
     let _ambient = setup();
     let mut h = vitals_mount(VitalsLayout::Compact, None);
@@ -3955,6 +4206,12 @@ fn a_free_phone_home_has_no_health_notice_no_teaser_and_no_stream() {
 
     assert_eq!(notice_titles(&h), [Condition::Security.title()]);
     assert_no_strip(&h);
+    assert!(tile_labels(&h).iter().any(|label| label == NO_VITALS));
+
+    h.tap_label(NO_VITALS);
+    h.pump_until("the upgrade sheet", |h| {
+        texts(h).iter().any(|t| t == "Server monitor")
+    });
     assert!(expect_mock_monitor_repository().vitals_opens().is_empty());
 }
 

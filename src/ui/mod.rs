@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+pub mod action_icons;
 pub mod agent_marks;
 pub mod anchor;
 pub mod backdrop;

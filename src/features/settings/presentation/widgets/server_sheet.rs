@@ -4,30 +4,33 @@
 use std::rc::Rc;
 
 use frust::authoring::text::TextOverflow;
-use frust::icons::CHEVRON_RIGHT;
+use frust::icons::DELETE;
 use frust::{
-    AnyView, Axis, ButtonStyle, CrossAxisAlignment, EdgeInsets, Either, FlexView, GestureDetector,
-    Padding, SizedBox, View, any, button, divider, flexible, icon, inflexible, text,
+    AnyView, Axis, ButtonStyle, CrossAxisAlignment, Either, FlexView, IconData, SizedBox, View,
+    any, button, inflexible, text,
 };
 
 use crate::AppState;
 use crate::features::connect::domain::entities::{SavedServer, epoch_millis};
+use crate::ui::action_icons::{KEY, row_mark};
+use crate::ui::list_row::{ListRowView, list_row};
 use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::spacing;
 
 use super::groups::tls_posture;
-use super::rows::{ROW_GAP, ROW_LINE_GAP, ROW_PAD_Y, centered_row, stretch_column};
+use super::rows::stretch_column;
 
 const HEADER_GAP: f64 = spacing::SM;
 const SECTION_GAP: f64 = spacing::XL;
-const CHEVRON: f64 = 13.0;
+const ROW_HEIGHT: f64 = 52.0;
+const TITLE_SIZE: f32 = 15.0;
 
 pub const SWITCH_LABEL: &str = "Switch to this server";
+pub const SHEET_DELETE_CREDENTIAL_LABEL: &str = "Delete saved credential";
+pub const SHEET_FORGET_LABEL: &str = "Forget server";
 pub const SAVED_CREDENTIAL_LABEL: &str = "saved credential";
-const SAVED_CREDENTIAL_VALUE: &str = "on this device";
 pub const DELETE_LABEL: &str = "delete";
 pub const FORGET_SERVER_LABEL: &str = "forget server";
-const FORGET_SERVER_VALUE: &str = "remove the profile and its credential";
 pub const SHEET_FOOTNOTE: &str =
     "Tokens and server details open from server settings once connected.";
 
@@ -70,32 +73,17 @@ pub(in super::super) fn server_sheet(
     let switch = button(SWITCH_LABEL, move |state: &mut AppState| on_switch(state))
         .style(ButtonStyle::Primary);
 
-    let credential = if server.has_credential {
-        let on_delete = Rc::clone(&actions.on_delete_credential);
-        let delete = button(DELETE_LABEL, move |state: &mut AppState| on_delete(state))
-            .style(ButtonStyle::Danger)
-            .small();
-        Some(action_row(
-            SAVED_CREDENTIAL_LABEL,
-            SAVED_CREDENTIAL_VALUE,
+    let credential = server.has_credential.then(|| {
+        sheet_row(
+            SHEET_DELETE_CREDENTIAL_LABEL,
+            KEY,
             false,
-            any(delete),
-            colors,
-        ))
-    } else {
-        None
-    };
-
-    let chevron = icon(CHEVRON_RIGHT).size(CHEVRON).color(colors.fg_faintest);
-    let on_forget = Rc::clone(&actions.on_forget);
-    let forget = GestureDetector(action_row(
-        FORGET_SERVER_LABEL,
-        FORGET_SERVER_VALUE,
-        true,
-        any(chevron),
-        colors,
-    ))
-    .on_tap(move |state: &mut AppState| on_forget(state));
+            &actions.on_delete_credential,
+        )
+    });
+    let forget =
+        sheet_row(SHEET_FORGET_LABEL, DELETE, true, &actions.on_forget).title_ink(colors.error);
+    let rows: Vec<ListRowView<AppState>> = credential.into_iter().chain([forget]).collect();
 
     let mut body: Vec<AnyView<AppState>> = vec![
         any(header),
@@ -106,8 +94,7 @@ pub(in super::super) fn server_sheet(
         any(SizedBox::<AppState>(None, Some(SECTION_GAP - HEADER_GAP))),
         any(switch),
     ];
-    body.extend(credential.map(any));
-    body.push(any(forget));
+    body.push(any(stretch_column(rows)));
     body.push(any(SizedBox::<AppState>(
         None,
         Some(SECTION_GAP - HEADER_GAP),
@@ -122,25 +109,16 @@ pub(in super::super) fn server_sheet(
     )
 }
 
-fn action_row(
+fn sheet_row(
     label: &'static str,
-    value: &'static str,
+    mark: impl Into<IconData>,
     danger: bool,
-    trailing: AnyView<AppState>,
-    colors: &Palette,
-) -> impl View<AppState> + use<> {
-    let theme = active_theme();
-    let label_ink = if danger { colors.error } else { colors.fg };
-    let body = stretch_column((
-        text(label).style(inked(&theme.type_scale.label_large, label_ink)),
-        text(value).style(inked(&theme.type_scale.body_small, colors.fg_dim)),
-    ))
-    .gap(ROW_LINE_GAP);
-    stretch_column((
-        Padding(
-            EdgeInsets::symmetric(0.0, ROW_PAD_Y),
-            centered_row(vec![flexible(1, body), inflexible(trailing)]).gap(ROW_GAP),
-        ),
-        divider(colors.rule),
-    ))
+    action: &SheetAction,
+) -> ListRowView<AppState> {
+    let action = Rc::clone(action);
+    list_row(label)
+        .height(ROW_HEIGHT)
+        .title_size(TITLE_SIZE)
+        .leading(row_mark(mark, danger))
+        .on_press(move |state: &mut AppState| action(state))
 }

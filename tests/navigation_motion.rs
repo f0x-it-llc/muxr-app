@@ -19,7 +19,7 @@ use muxr::features::connect::di::{expect_keyring, expect_saved_servers, mock_cre
 use muxr::features::connect::domain::entities::{SavedServer, epoch_millis};
 use muxr::features::connect::domain::keyring::Keyring;
 use muxr::features::connect::presentation::pages::{ADD_SERVER_HEADING, ADD_SERVER_TITLE};
-use muxr::features::connect::presentation::widgets::cta::CONNECT_LABEL;
+use muxr::features::connect::presentation::widgets::cta::PHONE_CONNECT_LABEL as CONNECT_LABEL;
 use muxr::features::connect::presentation::widgets::getting_started::APP_SETTINGS_LABEL;
 use muxr::features::pro::di::{expect_pro_controller, mock_entitlement};
 use muxr::features::pro::domain::entities::Entitlement;

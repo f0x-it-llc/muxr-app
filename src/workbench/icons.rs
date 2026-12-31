@@ -24,11 +24,7 @@ pub const MAP_MARK: IconSource = IconSource {
 };
 
 /// A heartbeat line: flat, a spike up, a spike down, flat.
-pub const MONITOR_MARK: IconSource = IconSource {
-    d: "M 2 11 H 6.36 L 10.19 2.71 L 14.19 15.71 L 16.36 11 H 22 V 13 H 17.64 L 13.81 21.29 \
-        L 9.81 8.29 L 7.64 13 H 2 Z",
-    design: 24.0,
-};
+pub const MONITOR_MARK: IconSource = crate::ui::action_icons::PULSE;
 
 #[cfg(test)]
 mod tests {

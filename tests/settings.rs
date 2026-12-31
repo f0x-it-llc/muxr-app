@@ -78,8 +78,9 @@ use muxr::features::settings::presentation::token_pages::{open_new_token, tokens
 use muxr::features::settings::presentation::widgets::{
     ABOUT_LINK, BEHAVIOUR_LINK, CREDENTIAL_CHIP, CURRENT_THEME_VALUE, DARK_TAB, DELETE_LABEL,
     FORGET_SERVER_LABEL, LIGHT_TAB, NEW_TOKEN_ACTION, NO_MATCH_LABEL, PLAN_LABEL, PRO_LINK,
-    PRO_TAG_LABEL, READ_ONLY_SUB_LINE, SAVED_CREDENTIAL_LABEL, SERVERS_LINK, SHEET_FOOTNOTE,
-    SWITCH_LABEL, THEME_CREDITS_LABEL, THEME_LABEL, THIS_DEVICE_TAG, THIS_SERVER_CHIP, TokenMenu,
+    PRO_TAG_LABEL, READ_ONLY_SUB_LINE, SAVED_CREDENTIAL_LABEL, SERVERS_LINK,
+    SHEET_DELETE_CREDENTIAL_LABEL, SHEET_FOOTNOTE, SHEET_FORGET_LABEL, SWITCH_LABEL,
+    THEME_CREDITS_LABEL, THEME_LABEL, THIS_DEVICE_TAG, THIS_SERVER_CHIP, TokenMenu,
     set_copy_name_sink_for_tests, token_actions_label,
 };
 use muxr::features::settings::presentation::widgets::{
@@ -2975,9 +2976,7 @@ fn another_row_opens_its_sheet_with_the_three_actions() {
     open_server_sheet(&mut h, CRED_LABEL);
 
     let values = node_values(&h.root);
-    for value in [SAVED_CREDENTIAL_LABEL, FORGET_SERVER_LABEL, SHEET_FOOTNOTE] {
-        assert!(values.iter().any(|v| v == value), "{value:?}: {values:?}");
-    }
+    assert!(values.iter().any(|v| v == SHEET_FOOTNOTE), "{values:?}");
     assert!(
         values
             .iter()
@@ -2985,8 +2984,53 @@ fn another_row_opens_its_sheet_with_the_three_actions() {
         "the header names the endpoint, its trust posture and its recency: {values:?}"
     );
     let labels = node_labels(&h.root);
-    assert!(labels.iter().any(|l| l == DELETE_LABEL), "{labels:?}");
+    for label in [SHEET_DELETE_CREDENTIAL_LABEL, SHEET_FORGET_LABEL] {
+        assert!(labels.iter().any(|l| l == label), "{label:?}: {labels:?}");
+    }
+    for old in [
+        SAVED_CREDENTIAL_LABEL,
+        "on this device",
+        DELETE_LABEL,
+        FORGET_SERVER_LABEL,
+        "remove the profile and its credential",
+    ] {
+        assert!(
+            !labels.iter().chain(&values).any(|shown| shown == old),
+            "{old:?}: {labels:?} {values:?}"
+        );
+    }
     assert_eq!(current_path(&h), None, "the sheet pushes no route");
+}
+
+#[test]
+fn both_sheet_rows_paint_an_icon_ahead_of_their_label() {
+    let _g = serial();
+    let _ambient = setup();
+    let (mut h, _) = with_saved_credential(true);
+
+    let before = h.frame();
+    open_server_sheet(&mut h, CRED_LABEL);
+    let sheet = Chrome::diff(&before, &h.settle());
+
+    for label in [SHEET_DELETE_CREDENTIAL_LABEL, SHEET_FORGET_LABEL] {
+        let row = h
+            .root
+            .semantics()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("no row labelled {label:?}"));
+        assert!(
+            sheet.paths.iter().any(|(origin, size)| {
+                (origin.x - row.x0 - 10.0).abs() < 0.5
+                    && (row.y0..row.y1).contains(&origin.y)
+                    && size.width <= 18.0
+            }),
+            "{label}: {row:?} {:?}",
+            sheet.paths
+        );
+    }
 }
 
 #[test]
@@ -2997,17 +3041,12 @@ fn a_sheet_for_a_row_without_a_credential_offers_no_delete() {
 
     open_server_sheet(&mut h, CRED_LABEL);
 
-    assert!(!node_labels(&h.root).iter().any(|l| l == DELETE_LABEL));
+    let labels = node_labels(&h.root);
     assert!(
-        !node_values(&h.root)
-            .iter()
-            .any(|v| v == SAVED_CREDENTIAL_LABEL)
+        !labels.iter().any(|l| l == SHEET_DELETE_CREDENTIAL_LABEL),
+        "{labels:?}"
     );
-    assert!(
-        node_values(&h.root)
-            .iter()
-            .any(|v| v == FORGET_SERVER_LABEL)
-    );
+    assert!(labels.iter().any(|l| l == SHEET_FORGET_LABEL), "{labels:?}");
 }
 
 const DEVICE_ONLY_COPY: &str = "Its token stays valid on that server until revoked there";
@@ -3024,7 +3063,7 @@ fn deleting_a_credential_from_the_sheet_confirms_then_clears_it_without_revoking
     let credentials = mock_credentials().expect("the mock service is published");
     open_server_sheet(&mut h, CRED_LABEL);
 
-    open_dialog_by_label(&mut h, DELETE_LABEL);
+    open_dialog_by_label(&mut h, SHEET_DELETE_CREDENTIAL_LABEL);
     assert_eq!(
         h.depth(),
         3,
@@ -3048,7 +3087,7 @@ fn deleting_a_credential_from_the_sheet_confirms_then_clears_it_without_revoking
         "the secret survives a dismissed confirmation"
     );
 
-    let dialog = open_dialog_by_label(&mut h, DELETE_LABEL);
+    let dialog = open_dialog_by_label(&mut h, SHEET_DELETE_CREDENTIAL_LABEL);
     confirm(&mut h, &dialog);
     h.pump_until_shown("the credential chip to disappear", |h| {
         chip_count(h, CREDENTIAL_CHIP) == 0
@@ -3085,7 +3124,7 @@ fn forgetting_from_the_sheet_removes_the_row_and_its_credential_without_revoking
     let credentials = mock_credentials().expect("the mock service is published");
     open_server_sheet(&mut h, CRED_LABEL);
 
-    let dialog = open_dialog_by_value(&mut h, FORGET_SERVER_LABEL);
+    let dialog = open_dialog_by_label(&mut h, SHEET_FORGET_LABEL);
     assert!(
         dialog_says(&h, DEVICE_ONLY_COPY),
         "{:?}",
@@ -3507,7 +3546,7 @@ fn forgetting_with_the_keyring_unlocked_evicts_its_entry() {
     let keyring = expect_keyring();
     open_server_sheet(&mut h, CRED_LABEL);
 
-    let dialog = open_dialog_by_value(&mut h, FORGET_SERVER_LABEL);
+    let dialog = open_dialog_by_label(&mut h, SHEET_FORGET_LABEL);
     confirm(&mut h, &dialog);
     h.pump_until_shown("the row to disappear", |h| {
         !node_values(&h.root).iter().any(|v| v == CRED_LABEL)
@@ -3534,7 +3573,7 @@ fn deleting_a_credential_with_the_keyring_unlocked_rewrites_the_vault_once() {
     let keyring = expect_keyring();
     open_server_sheet(&mut h, CRED_LABEL);
 
-    let dialog = open_dialog_by_label(&mut h, DELETE_LABEL);
+    let dialog = open_dialog_by_label(&mut h, SHEET_DELETE_CREDENTIAL_LABEL);
     confirm(&mut h, &dialog);
     h.pump_until_shown("the credential chip to disappear", |h| {
         chip_count(h, CREDENTIAL_CHIP) == 0
@@ -3569,7 +3608,7 @@ fn forgetting_while_unlocked_drops_the_handles_token_even_when_the_vault_rewrite
     let keyring = expect_keyring();
     open_server_sheet(&mut h, CRED_LABEL);
 
-    let dialog = open_dialog_by_value(&mut h, FORGET_SERVER_LABEL);
+    let dialog = open_dialog_by_label(&mut h, SHEET_FORGET_LABEL);
     confirm(&mut h, &dialog);
     h.pump_until_shown("the row to disappear", |h| {
         !node_values(&h.root).iter().any(|v| v == CRED_LABEL)

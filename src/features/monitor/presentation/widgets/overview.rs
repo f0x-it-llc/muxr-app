@@ -3,10 +3,15 @@
 
 use std::rc::Rc;
 
-use frust::authoring::text::TextOverflow;
+use frust::authoring::text::{TextOverflow, TextStyle};
+use frust::authoring::{
+    BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
+    PaintCtx, PaintScene, Point, SemanticsCtx, Size, Widget, build_child, rebuild_child,
+    teardown_child,
+};
 use frust::{
-    AnyView, Color, CrossAxisAlignment, EdgeInsets, Padding, SizedBox, View, any, column, icon,
-    icons, row, text, wrap,
+    AnyView, Color, CrossAxisAlignment, EdgeInsets, Padding, SizedBox, View, any, column, grid,
+    icon, icons, row, text, wrap,
 };
 use frust_charts::{Series, SparkStyle, YDomain, meter, sparkline};
 use frust_glyph::glyph_card;
@@ -47,7 +52,7 @@ pub const TABLET_ROWS: u32 = 8;
 const PAGE_PAD: f64 = spacing::XL;
 const TABLET_PAD: f64 = spacing::XXL;
 const TILE_GAP: f64 = spacing::MD;
-const SPARK_HEIGHT: f32 = 30.0;
+const GRAPHIC_HEIGHT: f64 = 30.0;
 const SPARK_WIDTH: f32 = 1.5;
 const BAR_THICKNESS: f32 = 6.0;
 const CHEVRON: f64 = 12.0;
@@ -135,21 +140,15 @@ fn tiles<S: 'static>(
         NETWORK_CARD_LABEL,
         Rc::clone(&taps.on_network),
     ));
-    let line = |tiles: Vec<AnyView<S>>| {
-        let mut line = row().gap(TILE_GAP).cross_axis(CrossAxisAlignment::Start);
-        for tile in tiles {
-            line = line.flex(1, tile);
-        }
-        line
-    };
-    if form == OverviewForm::Wide {
-        return any(line(vec![cpu, memory, disk, network]));
-    }
-    any(column()
-        .child(line(vec![cpu, memory]))
-        .child(line(vec![disk, network]))
+    let columns = if form == OverviewForm::Wide { 4 } else { 2 };
+    any(grid()
+        .max_columns(columns)
         .gap(TILE_GAP)
-        .cross_axis(CrossAxisAlignment::Stretch))
+        .stretch_rows(true)
+        .child(cpu)
+        .child(memory)
+        .child(disk)
+        .child(network))
 }
 
 /// A tile's big number takes the error colour at the critical load.
@@ -160,12 +159,100 @@ fn ink(percent: Option<f32>, calm: Color, colors: &Palette) -> Color {
     }
 }
 
+/// A tile's text never wraps, so the four tiles' parts sit on the same lines.
+fn one_line<S: 'static>(value: String, style: &TextStyle) -> impl View<S> + use<S> {
+    text(value)
+        .style(style.clone())
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis)
+}
+
+/// Shows `whole` when it fits the width on its one line, else `short`.
+struct WholeOr<S: 'static> {
+    whole: AnyView<S>,
+    short: AnyView<S>,
+}
+
+struct WholeOrWidget {
+    whole: ChildPod,
+    short: ChildPod,
+    fits: bool,
+}
+
+impl WholeOrWidget {
+    fn shown(&self) -> &ChildPod {
+        if self.fits { &self.whole } else { &self.short }
+    }
+}
+
+impl<S: 'static> View<S> for WholeOr<S> {
+    type Element = WholeOrWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> WholeOrWidget {
+        WholeOrWidget {
+            whole: build_child(&self.whole, ctx),
+            short: build_child(&self.short, ctx),
+            fits: true,
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut WholeOrWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        rebuild_child(&prev.whole, &self.whole, &mut element.whole, ctx)
+            | rebuild_child(&prev.short, &self.short, &mut element.short, ctx)
+    }
+
+    fn teardown(&self, element: &mut WholeOrWidget, ctx: &mut BuildCtx<'_>) {
+        teardown_child(&self.whole, &mut element.whole, ctx);
+        teardown_child(&self.short, &mut element.short, ctx);
+    }
+}
+
+impl Widget for WholeOrWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let max = bc.max();
+        let unbounded = BoxConstraints::new(Size::ZERO, Size::new(f64::INFINITY, max.height));
+        let mut size = self.whole.layout_child(ctx, &unbounded);
+        self.fits = size.width <= max.width;
+        if !self.fits {
+            size = self
+                .short
+                .layout_child(ctx, &BoxConstraints::new(Size::ZERO, max));
+        }
+        self.whole.set_origin(Point::ZERO);
+        self.short.set_origin(Point::ZERO);
+        bc.constrain(size)
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        if self.fits {
+            self.whole.paint_child(ctx, scene);
+        } else {
+            self.short.paint_child(ctx, scene);
+        }
+    }
+
+    fn event(&mut self, _ctx: &mut EventCtx, _event: &InputEvent) -> EventResult {
+        EventResult::Ignored
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.shown().semantics_child(ctx);
+    }
+
+    frust::authoring::visit_children!(whole, short);
+}
+
 fn tile<S: 'static, V: View<S>>(
     title: &str,
     opens: bool,
     value: String,
     value_ink: Color,
-    sub: String,
+    sub: AnyView<S>,
     graphic: V,
     colors: &Palette,
 ) -> impl View<S> + use<S, V> {
@@ -185,29 +272,36 @@ fn tile<S: 'static, V: View<S>>(
         .child(chevron)
         .cross_axis(CrossAxisAlignment::Center);
     let readout = column()
-        .child(text(value).style(inked(&theme.type_scale.headline_medium, value_ink)))
-        .child(text(sub).style(inked(&theme.type_scale.body_small, colors.fg_muted)))
+        .child(one_line::<S>(
+            value,
+            &inked(&theme.type_scale.headline_medium, value_ink),
+        ))
+        .child(sub)
         .gap(spacing::MICRO)
         .cross_axis(CrossAxisAlignment::Start);
-    glyph_card::<S>().title(head).desc(readout).footer(graphic)
+    glyph_card::<S>()
+        .title(head)
+        .desc(readout)
+        .footer(SizedBox::<S>(None, Some(GRAPHIC_HEIGHT)).child(graphic))
+}
+
+fn sub_line<S: 'static>(value: String, colors: &Palette) -> AnyView<S> {
+    let style = inked(&active_theme().type_scale.body_small, colors.fg_muted);
+    any(one_line::<S>(value, &style))
 }
 
 fn bar<S: 'static>(percent: Option<f32>, label: String, colors: &Palette) -> impl View<S> + use<S> {
-    SizedBox::<S>(None, Some(f64::from(SPARK_HEIGHT) / 2.0)).child(Padding(
-        EdgeInsets {
-            left: 0.0,
-            top: spacing::SM,
-            right: 0.0,
-            bottom: 0.0,
-        },
+    Padding(
+        EdgeInsets::symmetric(0.0, (GRAPHIC_HEIGHT - f64::from(BAR_THICKNESS)) / 2.0),
         meter(percent)
             .thickness(BAR_THICKNESS)
             .color(ink(percent, colors.cyan, colors))
             .track(colors.raised)
             .semantics(label),
-    ))
+    )
 }
 
+/// A series of fewer than two readings draws nothing, not a lone dot.
 fn spark<S: 'static>(
     series: &Series,
     domain: YDomain,
@@ -215,11 +309,16 @@ fn spark<S: 'static>(
     label: &str,
     spoken: String,
 ) -> impl View<S> + use<S> {
-    sparkline(series.clone())
+    let readings = series.with_slots(|slots| slots.iter().flatten().count());
+    let drawn = if readings < 2 {
+        Series::new(series.capacity())
+    } else {
+        series.clone()
+    };
+    sparkline(drawn)
         .style(SparkStyle::Line { width: SPARK_WIDTH })
         .color(color)
         .domain(domain)
-        .size(f32::INFINITY, SPARK_HEIGHT)
         .semantics(label)
         .semantic_value(spoken)
 }
@@ -239,18 +338,20 @@ fn cpu_tile<S: 'static>(data: &Overview<'_>, colors: &Palette) -> impl View<S> +
         || format!("{CPU_CHART_LABEL} no reading"),
         |p| format!("{CPU_CHART_LABEL} {} percent", format::whole_percent(p)),
     );
+    let load = sample.and_then(|s| s.load).map(|load| load.one);
+    let celsius = sample
+        .and_then(|s| s.temperatures.first())
+        .map(|t| t.celsius);
+    let sub = any(WholeOr {
+        whole: sub_line::<S>(format::cpu_sub(load, cores, celsius), colors),
+        short: sub_line::<S>(format::cpu_sub(load, cores, None), colors),
+    });
     tile(
         CPU_TITLE,
         true,
         percent.map_or_else(|| NO_READING.to_string(), format::percent),
         ink(percent, colors.fg, colors),
-        format::cpu_sub(
-            sample.and_then(|s| s.load).map(|load| load.one),
-            cores,
-            sample
-                .and_then(|s| s.temperatures.first())
-                .map(|t| t.celsius),
-        ),
+        sub,
         spark::<S>(
             data.cpu,
             YDomain::percent(),
@@ -274,7 +375,7 @@ fn memory_tile<S: 'static>(data: &Overview<'_>, colors: &Palette) -> impl View<S
         true,
         memory.map_or_else(|| NO_READING.to_string(), |m| format::bytes(m.used)),
         ink(percent, colors.fg, colors),
-        sub,
+        sub_line::<S>(sub, colors),
         bar::<S>(percent, MEMORY_METER_LABEL.to_string(), colors),
         colors,
     )
@@ -305,7 +406,7 @@ fn disk_tile<S: 'static>(data: &Overview<'_>, colors: &Palette) -> impl View<S> 
         true,
         value,
         ink(percent, colors.fg, colors),
-        sub,
+        sub_line::<S>(sub, colors),
         bar::<S>(percent, label, colors),
         colors,
     )
@@ -320,7 +421,7 @@ fn network_tile<S: 'static>(data: &Overview<'_>, colors: &Palette) -> impl View<
         true,
         spoken(rx),
         colors.fg,
-        format::network_sub(tx),
+        sub_line::<S>(format::network_sub(tx), colors),
         spark::<S>(
             &data.live.net_rx,
             YDomain::auto_from_zero(),

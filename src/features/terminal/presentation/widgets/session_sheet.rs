@@ -11,7 +11,10 @@ use frust::{
     SizedBox, WindowMetrics, any, column, container, icon, icons, row, semantics, spawn_local,
     text, use_context,
 };
-use frust_glyph::{BadgeVariant, section_header, status_dot, tab_chip, tab_chips};
+use frust_glyph::{
+    BadgeVariant, SelectionTone, TabChip as ChipItem, TabChipsView, section_header, status_dot,
+    tab_chip, tab_chips,
+};
 
 use crate::AppState;
 use crate::connection::host_of;
@@ -29,7 +32,7 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::sheet::{SheetHandle, show_scroll_sheet};
 use crate::ui::spacing;
 
-use super::super::keyrail::MUX_PANES;
+use super::super::keyrail::{MUX_PANES, SPLIT_DOWN, SPLIT_RIGHT};
 use super::super::pages::Actions;
 use super::session_sheet_more::{clients_page, more_page};
 use super::util::{sized, stretch_column};
@@ -327,18 +330,18 @@ fn session_sheet_body(
     let colors = Palette::from_theme(&active_theme());
     let mut parts = vec![any(header(facts, &colors))];
     if facts.has_spaces {
-        parts.push(any(heading(SPACE_TITLE)));
+        parts.push(any(flush_heading(SPACE_TITLE)));
         parts.push(space_row(facts, actions, view));
     }
-    parts.push(any(heading(TABS_TITLE)));
+    parts.push(any(flush_heading(TABS_TITLE)));
     parts.push(tab_row(facts, actions));
     if let Some(tab) = facts.current_tab_name() {
-        parts.push(any(heading(format!("Panes in {tab}"))));
+        parts.push(any(flush_heading(format!("Panes in {tab}"))));
         parts.extend(pane_section(facts, actions, view, &colors));
     }
     let cells = action_cells(facts, actions, view, &colors);
     if !cells.is_empty() {
-        parts.push(any(heading(ACTIONS_TITLE)));
+        parts.push(any(flush_heading(ACTIONS_TITLE)));
         let mut grid = row().gap(spacing::SM);
         for cell in cells {
             grid = grid.flex(1, cell);
@@ -358,6 +361,19 @@ fn session_sheet_body(
 
 pub(super) fn heading(title: impl Into<String>) -> impl frust::View<AppState> {
     section_header(title).padding_x(spacing::MD)
+}
+
+/// A main-page heading, on the left edge the chip rows and the title start at.
+fn flush_heading(title: impl Into<String>) -> impl frust::View<AppState> {
+    section_header(title).padding_x(0.0)
+}
+
+fn chip_row(items: Vec<ChipItem<AppState>>, selected: Option<usize>) -> TabChipsView<AppState> {
+    tab_chips(items)
+        .selected(selected)
+        .height(CHIP_HEIGHT)
+        .min_chip_width(CHIP_HEIGHT)
+        .selection_tone(SelectionTone::Neutral)
 }
 
 fn header(facts: &SheetFacts, colors: &Palette) -> impl frust::View<AppState> + use<> {
@@ -393,10 +409,8 @@ fn space_row(facts: &SheetFacts, actions: &Actions, view: &SheetView) -> AnyView
     let ids: Vec<String> = facts.spaces.iter().map(|(id, _, _)| id.clone()).collect();
     let selected = facts.spaces.iter().position(|(_, _, selected)| *selected);
     let (actions, view) = (actions.clone(), view.clone());
-    any(tab_chips(items)
-        .selected(selected)
-        .height(CHIP_HEIGHT)
-        .on_select(move |_app: &mut AppState, at: usize| {
+    any(
+        chip_row(items, selected).on_select(move |_app: &mut AppState, at: usize| {
             if !actions.controller.signals_alive() {
                 return;
             }
@@ -415,7 +429,8 @@ fn space_row(facts: &SheetFacts, actions: &Actions, view: &SheetView) -> AnyView
                     controller.adopt_space(id).await;
                 }
             });
-        }))
+        }),
+    )
 }
 
 fn tab_row(facts: &SheetFacts, actions: &Actions) -> AnyView<AppState> {
@@ -438,10 +453,8 @@ fn tab_row(facts: &SheetFacts, actions: &Actions) -> AnyView<AppState> {
     let keys = facts.tab_keys.clone();
     let selected = facts.current_tab;
     let actions = actions.clone();
-    any(tab_chips(items)
-        .selected(selected)
-        .height(CHIP_HEIGHT)
-        .on_select(move |_app: &mut AppState, at: usize| {
+    any(
+        chip_row(items, selected).on_select(move |_app: &mut AppState, at: usize| {
             if !actions.controller.signals_alive() {
                 return;
             }
@@ -452,7 +465,8 @@ fn tab_row(facts: &SheetFacts, actions: &Actions) -> AnyView<AppState> {
                 feedback::tick();
             }
             go_to_tab(&actions, key);
-        }))
+        }),
+    )
 }
 
 /// With no pane open a tab switch is dropped, so the tab's own pane is committed to revive.
@@ -590,12 +604,8 @@ fn action_cells(
     }
     if facts.can_split {
         for (word, mark, direction) in [
-            (
-                SPLIT_RIGHT_WORD,
-                icons::ARROW_FORWARD,
-                SplitDirection::Right,
-            ),
-            (SPLIT_DOWN_WORD, icons::ARROW_DOWNWARD, SplitDirection::Down),
+            (SPLIT_RIGHT_WORD, SPLIT_RIGHT, SplitDirection::Right),
+            (SPLIT_DOWN_WORD, SPLIT_DOWN, SplitDirection::Down),
         ] {
             cells.push(cell(
                 word,

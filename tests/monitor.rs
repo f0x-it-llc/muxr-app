@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use clean_signals::Failure;
 use frust::authoring::Brush;
 use frust::{
-    AnyView, Component, FrameTime, GetUntracked, PopResult, Set, any, button, scroll_view,
+    AnyView, Color, Component, FrameTime, GetUntracked, PopResult, Set, any, button, scroll_view,
     spawn_local,
 };
 use frust_core::accesskit::{Action, Role};
@@ -18,7 +18,7 @@ use frust_core::{InputEvent, PaintScene, RenderRoot, ScrollDelta};
 use frust_reactive::ReactiveRuntime;
 use frust_scene::GlyphRun;
 use frust_text::TextContext;
-use kurbo::{Point, Size};
+use kurbo::{BezPath, Point, Rect, Size};
 
 use muxr::connection::CAP_SIGNALS_EXTENDED;
 use muxr::connection::{CAP_HOST_VITALS, ConnectTarget, TrustMode, expect_connection_controller};
@@ -953,7 +953,15 @@ fn a_critical_summary_names_the_disk_then_the_memory_then_the_cpu(layout: Layout
             })
         });
         h.settle();
-        let shown: Vec<_> = titles.into_iter().filter(|t| h.shows(t)).collect();
+        // The phone's Monitor tile says it; the tablet's sidebar shows a notice.
+        let said = |title: &str| {
+            if h.phone() {
+                h.shows(&format!("Monitor: {title}")) && !h.shows(title)
+            } else {
+                h.shows(title)
+            }
+        };
+        let shown: Vec<_> = titles.into_iter().filter(|t| said(t)).collect();
         assert_eq!(shown, Vec::from_iter(wanted), "{layout:?}: {:?}", h.texts());
         assert!(!h.shows("Server vitals"), "{:?}", h.texts());
     }
@@ -1123,9 +1131,14 @@ fn tiles_show_the_stated_numbers(layout: Layout) {
     for title in [CPU_TITLE, MEMORY_TITLE, DISKS_TITLE, NETWORK_TITLE] {
         assert!(h.shows(&title.to_uppercase()), "{title}: {:?}", h.texts());
     }
+    let cpu_sub = if h.phone() {
+        "load 2.41 \u{b7} 8 cores"
+    } else {
+        "load 2.41 \u{b7} 8 cores \u{b7} 54\u{b0}C"
+    };
     for reading in [
         "63%",
-        "load 2.41 \u{b7} 8 cores \u{b7} 54\u{b0}C",
+        cpu_sub,
         "9.8 GB",
         "of 16.0 GB \u{b7} swap 512 MB",
         "87%",
@@ -1765,6 +1778,196 @@ fn before_the_first_sample_the_tiles_show_dashes_and_the_list_skeleton_rows() {
     assert!(labels.iter().any(|t| t == "All processes"), "{labels:?}");
     assert!(labels.iter().any(|t| t == CPU_CHART_LABEL), "{labels:?}");
     assert!(!labels.iter().any(|t| t == NO_MATCHES), "{labels:?}");
+}
+
+const SHORT_CPU: &str = "load 2.49 \u{b7} 10 cores";
+const FULL_CPU: &str = "load 2.49 \u{b7} 10 cores \u{b7} 37\u{b0}C";
+
+fn uneven_sample() -> VitalsSample {
+    VitalsSample {
+        load: Some(LoadAverage {
+            one: 2.49,
+            five: 1.18,
+            fifteen: 0.92,
+        }),
+        temperatures: vec![Temperature {
+            label: "Tctl".to_string(),
+            celsius: 37.0,
+        }],
+        disks: vec![DiskVolume {
+            mount: "/System/Volumes/Data".to_string(),
+            fs: "apfs".to_string(),
+            total_bytes: 100 * GIB,
+            used_bytes: 92 * GIB,
+        }],
+        ..overview_sample(10)
+    }
+}
+
+#[derive(Default)]
+struct LineScene {
+    strokes: Vec<Color>,
+}
+
+impl PaintScene for LineScene {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn draw_glyph_run(&mut self, _run: GlyphRun) {}
+    fn stroke_path(&mut self, _origin: Point, _path: &BezPath, _width: f64, brush: &Brush) {
+        if let Brush::Solid(color) = brush {
+            self.strokes.push(*color);
+        }
+    }
+}
+
+struct Tile {
+    card: Rect,
+    slots: Vec<Rect>,
+}
+
+struct Laid {
+    tiles: Vec<Tile>,
+    charts: Vec<Rect>,
+    texts: Vec<String>,
+    lines: usize,
+}
+
+fn lay_out_overview(form: OverviewForm, width: f64, readings: usize) -> Laid {
+    let colors = Palette::from_theme(&frust_glyph::baseline());
+    let live = LiveSeries::new(20);
+    for reading in 0..readings {
+        live.cpu_total.push(20.0 + reading as f32 * 10.0);
+        live.net_rx.push(1_000.0 + reading as f32 * 500.0);
+    }
+    let sample = uneven_sample();
+    let data = Overview {
+        sample: Some(&sample),
+        host: None,
+        cpu: &live.cpu_total,
+        live: &live,
+        processes: None,
+    };
+    let taps = OverviewTaps {
+        on_cpu: Rc::new(|| {}),
+        on_memory: Rc::new(|| {}),
+        on_disks: Rc::new(|| {}),
+        on_network: Rc::new(|| {}),
+        on_processes: Rc::new(|| {}),
+        on_open: Rc::new(|_| {}),
+    };
+    let mut root: RenderRoot<u32, AnyView<u32>> = RenderRoot::new();
+    root.set_theme(Box::new(frust_glyph::baseline()));
+    let mut logic = |_: &mut u32| any(scroll_view(overview::<u32>(&data, &taps, form, &colors)));
+    let mut tcx = TextContext::new();
+    settle_sized(
+        &mut root,
+        &mut logic,
+        &mut 0,
+        &mut tcx,
+        Size::new(width, 874.0),
+    );
+    let mut scene = LineScene::default();
+    root.paint(&mut scene, FrameTime::ZERO);
+
+    let nodes = root.inspect();
+    let bounds = |id| {
+        nodes
+            .iter()
+            .find(|node| node.id == id)
+            .expect("a listed child is in the tree")
+            .bounds
+    };
+    let tiles = nodes
+        .iter()
+        .filter(|node| node.type_name.contains("GlyphCardWidget"))
+        .map(|node| Tile {
+            card: node.bounds,
+            slots: node.children.iter().map(|id| bounds(*id)).collect(),
+        })
+        .collect();
+    let charts = nodes
+        .iter()
+        .filter(|node| node.type_name.contains("SparklineWidget"))
+        .map(|node| node.bounds)
+        .collect();
+    let mut texts = node_labels(&root);
+    texts.extend(node_values(&root));
+    Laid {
+        tiles,
+        charts,
+        texts,
+        lines: scene
+            .strokes
+            .iter()
+            .filter(|color| **color == colors.cyan)
+            .count(),
+    }
+}
+
+fn assert_tiles_line_up(laid: &Laid, per_row: usize) {
+    assert_eq!(laid.tiles.len(), 4);
+    let footer = laid.tiles[0].slots[2].height();
+    assert!(footer > 0.0);
+    for row in laid.tiles.chunks(per_row) {
+        let first = &row[0];
+        for tile in row {
+            assert_eq!(tile.card.y0, first.card.y0);
+            assert_eq!(tile.card.height(), first.card.height());
+            assert_eq!(tile.slots.len(), 3, "title, readout and footer");
+            for (slot, other) in tile.slots.iter().zip(&first.slots) {
+                assert_eq!(slot.y0, other.y0);
+                assert_eq!(slot.height(), other.height());
+            }
+        }
+    }
+    for tile in &laid.tiles {
+        assert_eq!(tile.slots[2].height(), footer);
+    }
+    assert_eq!(laid.charts.len(), 2);
+    for chart in &laid.charts {
+        assert!(chart.width() > 0.0, "{chart:?}");
+        assert_eq!(chart.height(), footer);
+    }
+}
+
+#[test]
+fn the_phone_tiles_line_up_when_the_cpu_and_disk_lines_are_too_long() {
+    let _g = serial();
+    let _ambient = setup();
+    let laid = lay_out_overview(OverviewForm::Phone, 402.0, 2);
+
+    assert_tiles_line_up(&laid, 2);
+    assert!(
+        laid.texts.iter().any(|t| t == SHORT_CPU),
+        "{:?}",
+        laid.texts
+    );
+    assert!(
+        !laid.texts.iter().any(|t| t == FULL_CPU),
+        "{:?}",
+        laid.texts
+    );
+    assert_eq!(laid.lines, 2, "both sparklines draw from two readings");
+}
+
+#[test]
+fn the_wide_tiles_line_up_in_one_row_and_keep_the_temperature() {
+    let _g = serial();
+    let _ambient = setup();
+    let laid = lay_out_overview(OverviewForm::Wide, 1_194.0, 2);
+
+    assert_tiles_line_up(&laid, 4);
+    assert!(laid.texts.iter().any(|t| t == FULL_CPU), "{:?}", laid.texts);
+}
+
+#[test]
+fn a_sparkline_with_one_reading_stays_empty_at_its_height() {
+    let _g = serial();
+    let _ambient = setup();
+    let laid = lay_out_overview(OverviewForm::Phone, 402.0, 1);
+
+    assert_tiles_line_up(&laid, 2);
+    assert_eq!(laid.lines, 0);
 }
 
 #[test]

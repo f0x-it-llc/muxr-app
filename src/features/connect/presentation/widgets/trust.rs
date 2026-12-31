@@ -4,12 +4,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use frust::{
-    CrossAxisAlignment, EdgeInsets, GestureDetector, Get, NavigatorController, Padding, Theme,
-    View, any, checkbox, colored_box, column, flexible, inflexible, stack, text,
+    Align, Alignment, CrossAxisAlignment, EdgeInsets, GestureDetector, Get, NavigatorController,
+    Padding, SizedBox, Theme, View, any, checkbox, colored_box, column, flexible, icon, icons,
+    inflexible, stack, text,
 };
 use frust_glyph::{BadgeVariant, badge, glyph_list_row, radio};
 
 use super::super::controller::ConnectController;
+use super::keyring_dock::{mono, press_target};
 use super::{Live, backed, block_column, centered_row, h_gap, v_gap};
 use crate::AppState;
 use crate::connection::TrustMode;
@@ -24,32 +26,50 @@ const RADIO_RING: f64 = 16.0;
 /// platform floor the app's other full-bleed targets clear.
 const ROW_PRESS_FLOOR: f64 = 2.0 * RADIO_PAD_Y + RADIO_RING;
 
+const PHONE_ROW: f64 = 44.0;
+const PHONE_BOX: f64 = 18.0;
+const PHONE_REMEMBER_TEXT: f32 = 14.0;
+const PHONE_CERTIFICATE_TEXT: f32 = 13.0;
+const PHONE_CHEVRON: f64 = 16.0;
+const PHONE_WASH_RADIUS: f64 = 8.0;
+
 const REMEMBER_LABEL: &str = "Remember for 4 weeks";
 pub const CERTIFICATE_TITLE: &str = "Certificate";
 const CHANGE_LABEL: &str = "Change";
 
 const TRUST_OPTIONS: [TrustMode; 2] = [TrustMode::System, TrustMode::NoVerification];
 
-pub fn remember_row<S: 'static>(colors: &Palette, live: Option<&Live>) -> impl View<S> + use<S> {
-    let remembered = live.is_none_or(|live| live.controller.remember.get());
+pub(super) fn phone_remember_row<S: 'static>(
+    theme: &Theme,
+    colors: &Palette,
+    live: Option<&Live>,
+) -> impl View<S> + use<S> {
     let controller = live.map(|live| Arc::clone(&live.controller));
+    let toggle: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(controller) = &controller {
+            controller.toggle_remember();
+        }
+    });
+    let on_row = Rc::clone(&toggle);
     // Controlled: the box never self-applies; the controller's flip is the source of truth.
     let check = checkbox::<S, _>(
-        remembered,
+        live.is_none_or(|live| live.controller.remember.get()),
         REMEMBER_LABEL,
-        move |_state: &mut S, _requested: bool| {
-            if let Some(controller) = &controller {
-                controller.toggle_remember();
-            }
-        },
-    );
-    backed(block_column::<S, _>((check,)), colors)
+        move |_state: &mut S, _requested: bool| toggle(),
+    )
+    .label_style(mono(theme, PHONE_REMEMBER_TEXT, colors.fg))
+    .box_size(PHONE_BOX);
+    let content = Align(Alignment { x: -1.0, y: 0.0 }, check);
+    SizedBox::<S>(None, Some(PHONE_ROW)).child(full_row_press(
+        content,
+        PHONE_ROW,
+        move |_state: &mut S| on_row(),
+    ))
 }
 
 /// The current posture in one row; the choice lives in the sheet.
 pub fn certificate_row<S: 'static>(colors: &Palette, live: Option<&Live>) -> impl View<S> + use<S> {
-    let selected = live.map_or(TrustMode::System, |live| live.controller.trust_mode.get());
-    let mut row = glyph_list_row::<S>(certificate_label(selected))
+    let mut row = glyph_list_row::<S>(certificate_label(shown_trust(live)))
         .meta(CHANGE_LABEL)
         .chevron(true)
         .divider(false);
@@ -58,6 +78,38 @@ pub fn certificate_row<S: 'static>(colors: &Palette, live: Option<&Live>) -> imp
         row = row.on_press(move |_state: &mut S| open());
     }
     backed(row, colors)
+}
+
+/// The same row as one muted line with no surface of its own, flush with the fields' edges.
+pub(super) fn phone_certificate_row<S: 'static>(
+    theme: &Theme,
+    colors: &Palette,
+    live: Option<&Live>,
+) -> impl View<S> + use<S> {
+    let label = certificate_label(shown_trust(live));
+    let open = live.map(|live| Rc::clone(&live.on_certificate));
+    let style = mono(theme, PHONE_CERTIFICATE_TEXT, colors.fg_muted);
+    let line = centered_row::<S>(vec![
+        flexible(1, text(label.clone()).style(style.clone())),
+        inflexible(h_gap::<S>(spacing::MD)),
+        inflexible(text(CHANGE_LABEL).style(style)),
+        inflexible(
+            icon(icons::CHEVRON_RIGHT)
+                .size(PHONE_CHEVRON)
+                .color(colors.fg_muted),
+        ),
+    ]);
+    SizedBox::<S>(None, Some(PHONE_ROW)).child(press_target(
+        line,
+        label,
+        PHONE_WASH_RADIUS,
+        colors.fg_muted,
+        open.map(|open| Rc::new(move |_state: &mut S| open()) as Rc<dyn Fn(&mut S)>),
+    ))
+}
+
+fn shown_trust(live: Option<&Live>) -> TrustMode {
+    live.map_or(TrustMode::System, |live| live.controller.trust_mode.get())
 }
 
 pub fn certificate_label(mode: TrustMode) -> String {
@@ -155,7 +207,7 @@ fn trust_row<S: 'static>(
     let line =
         text(trust_option_line(mode)).style(inked(&theme.type_scale.body_small, colors.fg_muted));
     block_column::<S, _>((
-        full_row_press(content, move |_state: &mut S| on_row()),
+        full_row_press(content, ROW_PRESS_FLOOR, move |_state: &mut S| on_row()),
         GestureDetector(line).on_tap(move |_state: &mut S| pick()),
     ))
 }
@@ -165,10 +217,10 @@ fn trust_row<S: 'static>(
 /// [`Stack`] siblings instead, so exactly one fires.
 fn full_row_press<S: 'static>(
     content: impl View<S>,
+    height: f64,
     on_tap: impl Fn(&mut S) + 'static,
 ) -> impl View<S> {
-    let background =
-        GestureDetector(colored_box::<S>().size(f64::INFINITY, ROW_PRESS_FLOOR)).on_tap(on_tap);
+    let background = GestureDetector(colored_box::<S>().size(f64::INFINITY, height)).on_tap(on_tap);
     stack().child(background).child(content)
 }
 
@@ -221,9 +273,13 @@ mod tests {
             let radio_view = radio::<Counts, _>(false, |state: &mut Counts| {
                 state.radio += 1;
             });
-            any(full_row_press(radio_view, |state: &mut Counts| {
-                state.background += 1;
-            }))
+            any(full_row_press(
+                radio_view,
+                ROW_PRESS_FLOOR,
+                |state: &mut Counts| {
+                    state.background += 1;
+                },
+            ))
         }
 
         fn dispatch(

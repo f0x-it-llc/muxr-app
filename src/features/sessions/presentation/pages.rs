@@ -50,6 +50,7 @@ use crate::routes::{
     TERMINAL_VIEW_ONLY, TERMINAL_VIEW_QUERY_KEY, app_nav, sessions_back_signal,
 };
 use crate::ui::dialogs::{confirm_dialog, name_input_dialog};
+use crate::ui::feedback;
 use crate::ui::palette::Palette;
 use crate::ui::splash::loading::loading_sequence;
 use crate::ui::toasts::app_toasts;
@@ -218,7 +219,7 @@ fn session_backend(backend: ServerBackend) -> SessionBackend {
     }
 }
 
-/// The inputs of the phone's health notice. A route pushed past `/sessions` without [`Actions`] covers it too, once it was seen on top.
+/// The inputs of the phone's Monitor tile. A route pushed past `/sessions` without [`Actions`] covers it too, once it was seen on top.
 struct VitalsGate {
     pro: Arc<ProController>,
     seen_on_route: bool,
@@ -858,9 +859,14 @@ impl Component for SessionsScreen {
             let health = health_live
                 .then(|| state.actions.vitals.summary.summary.get())
                 .flatten();
-            let notice =
-                widgets::home_notice(state, info.as_ref(), shown_read_only, health.as_ref());
+            let notice = widgets::home_notice(state, info.as_ref(), shown_read_only);
             vec![
+                inflexible(widgets::home_tiles(
+                    &sessions,
+                    health.as_ref(),
+                    wide,
+                    &colors,
+                )),
                 inflexible(widgets::notice_slot(notice, wide)),
                 flexible(1, list),
             ]
@@ -1470,6 +1476,7 @@ pub(super) fn attach(state: &mut SessionsState, id: &str) {
 }
 
 pub(super) fn open_monitor(state: &mut SessionsState) {
+    feedback::tick();
     state.actions.open_monitor();
 }
 
@@ -1484,6 +1491,11 @@ pub(super) fn open_needs_you(state: &mut SessionsState, agent: &WaitingAgent) {
         &state.connection,
         &agent.key,
     );
+}
+
+pub(super) fn open_all_agents(state: &mut SessionsState) {
+    feedback::tick();
+    state.actions.open_all_agents();
 }
 
 /// Where `agent` waits: its pane, or just its session for an agent the layout could not place.

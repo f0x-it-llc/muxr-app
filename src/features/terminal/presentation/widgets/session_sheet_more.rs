@@ -3,13 +3,14 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use frust::{AnyView, GetUntracked, Set, any, icons, row, spawn_local, text};
+use frust::{AnyView, GetUntracked, IconData, Set, any, icons, row, spawn_local, text};
 use frust_glyph::{BadgeVariant, badge};
 
 use crate::AppState;
 use crate::features::sessions::di::kill_session;
 use crate::features::sessions::domain::entities::SessionClient;
 use crate::routes::PageMark;
+use crate::ui::action_icons::row_mark;
 use crate::ui::dialogs::confirm_dialog;
 use crate::ui::list_row::{ListRowView, list_row};
 use crate::ui::palette::{Palette, active_theme, inked};
@@ -19,6 +20,7 @@ use crate::ui::toasts::app_toasts;
 use crate::ui::topbar::{BACK_LABEL, icon_button};
 
 use super::super::controller::NO_PANE_TOAST;
+use super::super::keyrail::{FLOAT_PANE, NEXT_PANE};
 use super::super::pages::{Actions, is_top_mount};
 use super::session_sheet::{SheetFacts, SheetPage, SheetView, heading, then_dialog};
 use super::util::{sized, stretch_column};
@@ -57,7 +59,7 @@ pub(super) fn more_page(
 ) -> AnyView<AppState> {
     let colors = Palette::from_theme(&active_theme());
     let mut parts = vec![page_header(MORE_TITLE, SheetPage::Main, view, &colors)];
-    pane_section(facts, actions, view, &colors, &mut parts);
+    pane_section(facts, actions, view, &mut parts);
     if !facts.read_only {
         tab_section(facts, actions, view, &mut parts);
         space_section(facts, actions, view, &mut parts);
@@ -93,6 +95,30 @@ fn page_header(
 /// A row that runs `fire` while the terminal behind the sheet is still there.
 fn action_row(
     label: &'static str,
+    mark: impl Into<IconData>,
+    actions: &Actions,
+    view: &SheetView,
+    fire: impl Fn(&Actions, &SheetView) + 'static,
+) -> ListRowView<AppState> {
+    marked_row(label, mark, false, actions, view, fire)
+}
+
+/// [`action_row`] in the danger colour, mark and label alike.
+fn danger_row(
+    label: &'static str,
+    mark: impl Into<IconData>,
+    actions: &Actions,
+    view: &SheetView,
+    fire: impl Fn(&Actions, &SheetView) + 'static,
+) -> ListRowView<AppState> {
+    let error = Palette::from_theme(&active_theme()).error;
+    marked_row(label, mark, true, actions, view, fire).title_ink(error)
+}
+
+fn marked_row(
+    label: &'static str,
+    mark: impl Into<IconData>,
+    danger: bool,
     actions: &Actions,
     view: &SheetView,
     fire: impl Fn(&Actions, &SheetView) + 'static,
@@ -100,6 +126,7 @@ fn action_row(
     let (actions, view) = (actions.clone(), view.clone());
     list_row(label)
         .height(ROW_HEIGHT)
+        .leading(row_mark(mark, danger))
         .on_press(move |_app: &mut AppState| {
             if actions.controller.signals_alive() {
                 fire(&actions, &view);
@@ -111,13 +138,13 @@ fn pane_section(
     facts: &SheetFacts,
     actions: &Actions,
     view: &SheetView,
-    colors: &Palette,
     parts: &mut Vec<AnyView<AppState>>,
 ) {
     let mut rows = Vec::new();
     if !facts.read_only && !facts.pane_attached {
         rows.push(any(action_row(
             FLOAT_ROW,
+            FLOAT_PANE,
             actions,
             view,
             |actions, view| {
@@ -132,6 +159,7 @@ fn pane_section(
     if facts.panes.iter().filter(|pane| !pane.is_plugin).count() > 1 {
         rows.push(any(action_row(
             NEXT_PANE_ROW,
+            NEXT_PANE,
             actions,
             view,
             |actions, _view| {
@@ -145,6 +173,7 @@ fn pane_section(
     if !facts.read_only {
         rows.push(any(action_row(
             RENAME_PANE_ROW,
+            icons::EDIT,
             actions,
             view,
             |actions, view| match actions.controller.pane_in_front() {
@@ -154,8 +183,9 @@ fn pane_section(
                 None => app_toasts().show(NO_PANE_TOAST),
             },
         )));
-        rows.push(any(action_row(
+        rows.push(any(danger_row(
             CLOSE_PANE_ROW,
+            icons::CLOSE,
             actions,
             view,
             |actions, view| {
@@ -165,8 +195,7 @@ fn pane_section(
                     controller.close_focused_pane().await;
                 });
             },
-        )
-        .title_ink(colors.error)));
+        )));
     }
     if rows.is_empty() {
         return;
@@ -192,6 +221,7 @@ fn tab_section(
     let name = name.to_string();
     parts.push(any(action_row(
         RENAME_TAB_ROW,
+        icons::EDIT,
         actions,
         view,
         move |actions, view| {
@@ -219,6 +249,7 @@ fn space_section(
     let (id, name) = (id.clone(), name.clone());
     parts.push(any(action_row(
         RENAME_SPACE_ROW,
+        icons::EDIT,
         actions,
         view,
         move |actions, view| {
@@ -241,9 +272,15 @@ fn session_section(
         "Session \u{b7} {}",
         facts.session_name
     ))));
-    let mut clients = action_row(CLIENTS_ROW, actions, view, |_actions, view| {
-        let _ = view.page.try_set(SheetPage::Clients);
-    });
+    let mut clients = action_row(
+        CLIENTS_ROW,
+        icons::GROUP,
+        actions,
+        view,
+        |_actions, view| {
+            let _ = view.page.try_set(SheetPage::Clients);
+        },
+    );
     if let Some(list) = &facts.clients {
         let theme = active_theme();
         clients = clients.trailing(
@@ -254,6 +291,7 @@ fn session_section(
     parts.push(any(clients));
     parts.push(any(action_row(
         IMMERSIVE_ROW,
+        icons::FULLSCREEN_EXPAND,
         actions,
         view,
         |actions, view| {
@@ -264,6 +302,7 @@ fn session_section(
     if !facts.read_only {
         parts.push(any(action_row(
             RENAME_SESSION_ROW,
+            icons::EDIT,
             actions,
             view,
             |actions, view| then_dialog(actions, view, Actions::open_rename_dialog),
@@ -271,6 +310,7 @@ fn session_section(
     }
     parts.push(any(action_row(
         DETACH_ROW,
+        icons::LOGOUT,
         actions,
         view,
         |actions, view| {
@@ -280,10 +320,13 @@ fn session_section(
     )));
     // herdr refuses a kill.
     if !facts.read_only && !facts.has_spaces {
-        parts.push(any(action_row(KILL_ROW, actions, view, |actions, view| {
-            then_dialog(actions, view, open_kill_dialog);
-        })
-        .title_ink(colors.error)));
+        parts.push(any(danger_row(
+            KILL_ROW,
+            icons::DELETE,
+            actions,
+            view,
+            |actions, view| then_dialog(actions, view, open_kill_dialog),
+        )));
     }
 }
 

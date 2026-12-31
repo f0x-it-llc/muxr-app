@@ -4,7 +4,6 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -45,16 +44,18 @@ use muxr::features::connect::presentation::controller::{
     URL_ERROR_MESSAGE, VAULT_RESET_MESSAGE, set_biometrics_available_for_tests,
 };
 use muxr::features::connect::presentation::pages::{
-    ADD_SERVER_HEADING, ADD_SERVER_SUBTITLE, ADD_SERVER_TITLE, add_server_page, connect_layout,
-    connect_page, splash_assembly,
+    ADD_SERVER_HEADING, ADD_SERVER_SUBTITLE, ADD_SERVER_TITLE, add_server_page, connect_page,
+    splash_assembly,
 };
-use muxr::features::connect::presentation::widgets::badge::{SUBTITLE, heading};
-use muxr::features::connect::presentation::widgets::cta::CONNECT_LABEL;
+use muxr::features::connect::presentation::widgets::badge::{PHONE_LINE, PHONE_TITLE, SUBTITLE};
+use muxr::features::connect::presentation::widgets::cta::PHONE_CONNECT_LABEL as CONNECT_LABEL;
 use muxr::features::connect::presentation::widgets::fields::SCAN_TOKEN_LABEL;
 use muxr::features::connect::presentation::widgets::fields::{
-    SERVER_URL_PLACEHOLDER, TOKEN_PLACEHOLDER, field_text_style,
+    PHONE_ADDRESS_LABEL, PHONE_TOKEN_LABEL, PHONE_TOKEN_PLACEHOLDER, SERVER_URL_PLACEHOLDER,
+    TOKEN_PLACEHOLDER, field_text_style,
 };
 use muxr::features::connect::presentation::widgets::getting_started::GETTING_STARTED_BODY;
+use muxr::features::connect::presentation::widgets::layout::first_run_layout;
 use muxr::features::connect::presentation::widgets::pairing::{
     PAIRED_CONNECT_LABEL, PAIRING_CAPTION, PINNED_CONNECT_LABEL, READ_ONLY_CHIP,
 };
@@ -64,7 +65,7 @@ use muxr::features::connect::presentation::widgets::trust::trust_option_line;
 use muxr::features::connect::presentation::widgets::unlock::{
     ADD_A_SERVER_LABEL, TOKEN_INSTEAD_LABEL, TOKEN_LABEL, UNLOCK_HEADLINE,
 };
-use muxr::features::connect::presentation::widgets::{Live, connect_pieces, connect_pieces_with};
+use muxr::features::connect::presentation::widgets::{Live, first_run_pieces};
 use muxr::features::pro::data::repositories::MockEntitlementRepository;
 use muxr::features::pro::di::{
     SharedEntitlementRepository, expect_pro_controller, mock_entitlement,
@@ -101,16 +102,21 @@ const SYSTEM_TRUST: &str = "Public domain (CA)";
 const INSECURE_TRUST: &str = "Trust anyway";
 const INSECURE_CHIP: &str = "insecure";
 
+/// The first-run form's connect button before the page had words of its own.
+const OLD_CONNECT_LABEL: &str = "\u{2192} connect";
 const QR_LABEL: &str = "Pair by QR code";
+const PHONE_QR_LABEL: &str = "Scan the pairing QR code";
 const INFO_LABEL: &str = "Getting started";
+const PHONE_INFO_LABEL: &str = "New here? Getting started";
+const SETUP_GUIDE_LABEL: &str = "Open the setup guide";
+const STEP_TITLES: [&str; 3] = ["Install muxrd", "Show the pairing code", "Scan it here"];
 const APP_SETTINGS_LABEL: &str = "App settings";
 const APP_SETTINGS_ROUTE: &str = "/settings/app";
 const GETTING_STARTED_TITLE: &str = "Getting started with Muxr";
-const OPEN_GUIDE_LABEL: &str = "Open guide";
 const CLOSE_LABEL: &str = "Close";
 const DOCS_URL: &str = "https://muxr.app/docs.html";
 
-const LAYER_PAD_X: f64 = 22.0;
+const LAYER_PAD_X: f64 = 20.0;
 const MIN_TAP_TARGET: f64 = 44.0;
 const CONNECT_CLAMP_WIDTH: f64 = 520.0;
 
@@ -123,6 +129,7 @@ const UNKNOWN_HOST: &str = "fresh.example";
 
 const CERTIFICATE_PREFIX: &str = "Certificate: ";
 const PINNED_TRUST: &str = "Pinned certificate";
+const CERTIFICATE_ROW: &str = "Certificate: Public domain (CA)";
 
 fn certificate_row_of<S: 'static, V: frust::View<S>>(root: &RenderRoot<S, V>) -> String {
     support::node_labels(root)
@@ -631,10 +638,12 @@ fn narrow_metrics_leave_the_layout_unclamped_like_no_metrics_at_all() {
     assert!((cta.x0 - LAYER_PAD_X).abs() < 0.5, "{:?}", cta);
 }
 
-fn splash_cta_bounds() -> Rect {
+fn splash_bounds(what: &str, pred: impl Fn(&Node) -> bool) -> Rect {
     let theme = frust_glyph::baseline();
-    let mut logic =
-        move |_state: &mut ()| any(Stack(vec![connect_layout(connect_pieces::<()>(&theme))]));
+    let mut logic = move |_state: &mut ()| {
+        let (pieces, layout) = splash_assembly::<()>(&theme, &[]);
+        any(Stack(vec![layout(pieces)]))
+    };
     let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
     let mut state = ();
     let mut tcx = TextContext::new();
@@ -642,42 +651,35 @@ fn splash_cta_bounds() -> Rect {
     root.semantics()
         .nodes
         .iter()
-        .find(|(_, node)| node.role() == Role::Button && node.label() == Some(CONNECT_LABEL))
+        .find(|(_, node)| pred(node))
         .and_then(|(_, node)| node.bounds())
-        .expect("the splash's assembly paints the CTA")
+        .unwrap_or_else(|| panic!("the splash's assembly paints {what}"))
 }
 
 #[test]
-fn the_splash_assembly_clamps_exactly_like_the_live_screen() {
+fn the_splash_assembly_clamps_to_the_live_screens_column() {
     let _g = serial();
     let _ambient = setup();
     let harness = mount_with_metrics(Some(compact_wide()));
     let live = harness.bounds("the connect CTA", |node| {
         node.role() == Role::Button && node.label() == Some(CONNECT_LABEL)
     });
-    let splash = splash_cta_bounds();
+    let splash = splash_bounds("the CTA", connect_cta);
 
     assert!(
-        (splash.x0 - live.x0).abs() < EPSILON && (splash.x1 - live.x1).abs() < EPSILON,
-        "the splash's assembly and the live screen must occupy the same \
-         horizontal box on a wide window: splash {splash:?} vs live {live:?}"
-    );
-    assert!(
-        (splash.y0 - live.y0).abs() < EPSILON,
-        "…and start at the same height — the static rows above the CTA \
-         are exactly as tall as the live ones: splash {splash:?} vs live {live:?}"
-    );
-    let margin = (SURFACE.width - CONNECT_CLAMP_WIDTH) / 2.0;
-    assert!(
-        (splash.x0 - (margin + LAYER_PAD_X)).abs() < EPSILON,
-        "the splash's own copy is centered inside the clamp: {splash:?}"
+        same_box(splash, live),
+        "the splash's assembly and the live screen occupy the same box \
+         on a wide window: splash {splash:?} vs live {live:?}"
     );
 
+    // The heading, not the CTA: the line under it wraps in the clamped column only.
+    let heading = |node: &Node| node.value() == Some(PHONE_TITLE);
+    let wide = splash_bounds("the heading", heading);
     provide_context(support::metrics_at(400.0, SURFACE.height));
-    let narrow = splash_cta_bounds();
+    let narrow = splash_bounds("the heading", heading);
     assert!(
-        (splash.y0 - narrow.y0).abs() < EPSILON,
-        "clamping must not move the column vertically: wide {splash:?} vs \
+        (wide.y0 - narrow.y0).abs() < EPSILON,
+        "clamping must not move the column vertically: wide {wide:?} vs \
          narrow {narrow:?}"
     );
 }
@@ -688,7 +690,7 @@ fn narrow_metrics_leave_the_splash_assembly_full_bleed_too() {
     let _ambient = setup();
     provide_context(support::metrics_at(400.0, SURFACE.height));
 
-    let splash = splash_cta_bounds();
+    let splash = splash_bounds("the CTA", connect_cta);
     let layer = SURFACE.width - 2.0 * LAYER_PAD_X;
     assert!(
         (splash.width() - layer).abs() < EPSILON && (splash.x0 - LAYER_PAD_X).abs() < EPSILON,
@@ -802,27 +804,27 @@ fn the_collapsed_tablet_splash_stacks_the_list_over_the_card_like_the_screen() {
 const BANNED_GLYPH: &str = "\u{25a3}";
 
 #[test]
-fn the_qr_affordance_paints_a_vector_rather_than_a_font_glyph() {
+fn the_forms_one_mark_is_a_vector_rather_than_a_font_glyph() {
     let _g = serial();
     let _ambient = setup();
     let mut harness = Harness::mount();
 
-    let scan = harness.bounds("the token's scan button", button_labelled(SCAN_TOKEN_LABEL));
+    let row = harness.bounds("the certificate row", button_labelled(CERTIFICATE_ROW));
     let scene = harness.settle();
 
     assert_eq!(
         scene.paths.len(),
         1,
-        "the only vector on the form is the scan mark: {:?}",
+        "the only vector on the form is the certificate row's chevron: {:?}",
         scene.paths
     );
     let (origin, size) = scene.paths[0];
     assert!(
-        origin.x >= scan.x0 - 0.5
-            && origin.y >= scan.y0 - 0.5
-            && origin.x + size.width <= scan.x1 + 0.5
-            && origin.y + size.height <= scan.y1 + 0.5,
-        "the scan mark paints inside its own button: {:?} in {scan:?}",
+        origin.x >= row.x0 - 0.5
+            && origin.y >= row.y0 - 0.5
+            && origin.x + size.width <= row.x1 + 0.5
+            && origin.y + size.height <= row.y1 + 0.5,
+        "the chevron paints inside its own row: {:?} in {row:?}",
         scene.paths
     );
     assert!(
@@ -858,13 +860,17 @@ fn info_button(node: &Node) -> bool {
     node.role() == Role::Button && node.label() == Some(INFO_LABEL)
 }
 
+fn link_button(node: &Node) -> bool {
+    node.role() == Role::Button && node.label() == Some(PHONE_INFO_LABEL)
+}
+
 #[test]
 fn the_getting_started_affordance_sits_at_the_foot_of_the_form() {
     let _g = serial();
     let _ambient = setup();
     let harness = Harness::mount();
 
-    let info = harness.bounds("the getting-started affordance", info_button);
+    let info = harness.bounds("the getting-started affordance", link_button);
     let cta = harness.bounds("the connect CTA", connect_cta);
     assert!(info.y0 >= cta.y1, "below the CTA: {info:?} vs {cta:?}");
     assert!(
@@ -873,40 +879,62 @@ fn the_getting_started_affordance_sits_at_the_foot_of_the_form() {
     );
 }
 
+fn assert_guide_sheet(harness: &Harness) {
+    assert!(shows_text(harness, INFO_LABEL), "the sheet's title");
+    for title in STEP_TITLES {
+        assert!(harness.shows_value(title), "{title:?}");
+    }
+    assert!(
+        !shows_text(harness, GETTING_STARTED_TITLE),
+        "not the dialog"
+    );
+    let guide = harness.bounds("the guide button", button_labelled(SETUP_GUIDE_LABEL));
+    let close = harness.bounds("the close button", button_labelled(CLOSE_LABEL));
+    assert!(guide.y1 <= close.y0, "{guide:?} over {close:?}");
+    let below = harness.surface.height - close.y1;
+    assert!(
+        (0.0..=24.0).contains(&below),
+        "anchored to the bottom edge: {close:?}"
+    );
+}
+
 #[test]
-fn tapping_the_affordance_raises_the_getting_started_dialog_and_close_dismisses_it() {
+fn the_phone_link_raises_the_three_step_sheet_on_both_pages_and_close_pops_it() {
     let _g = serial();
     let _ambient = setup();
-    let mut harness = Harness::mount();
-    let before = harness.nav.depth();
-    assert!(
-        !shows_text(&harness, GETTING_STARTED_TITLE),
-        "nothing explains itself until asked"
-    );
+    for add in [false, true] {
+        let mut harness = sized(PHONE, move || {
+            if add {
+                Harness::mount_add_page(Tier::Pro, || {})
+            } else {
+                Harness::mount()
+            }
+        });
+        let before = harness.nav.depth();
+        assert!(!harness.shows_value(STEP_TITLES[0]), "add={add}");
 
-    harness.tap_node("the getting-started affordance", info_button);
-    assert_eq!(
-        harness.nav.depth(),
-        before + 1,
-        "the dialog is pushed as its own page"
-    );
-    assert!(
-        shows_text(&harness, GETTING_STARTED_TITLE),
-        "…and it is the orientation dialog"
-    );
-    assert!(
-        shows_text(&harness, OPEN_GUIDE_LABEL),
-        "…offering the guide as an action"
-    );
+        harness.tap_node("the getting-started link", link_button);
+        harness.flush();
+        assert_eq!(harness.nav.depth(), before + 1, "add={add}");
+        assert_guide_sheet(&harness);
 
-    harness.tap_node("the dialog's Close action", |node| {
-        node.role() == Role::Button && node.label() == Some(CLOSE_LABEL)
-    });
-    assert_eq!(
-        harness.nav.depth(),
-        before,
-        "Close pops the dialog and nothing else"
-    );
+        harness.tap_node("the sheet's Close", button_labelled(CLOSE_LABEL));
+        harness.pump_until("the sheet to leave", |h| h.nav.depth() == before);
+    }
+}
+
+#[test]
+fn the_phone_add_page_ends_on_the_getting_started_link_alone() {
+    let _g = serial();
+    let _ambient = setup();
+    let harness = sized(PHONE, || Harness::mount_add_page(Tier::Pro, || {}));
+
+    let link = harness.bounds("the getting-started link", link_button);
+    let cta = harness.bounds("the connect CTA", connect_cta);
+    assert!(link.y0 >= cta.y1, "{link:?} vs {cta:?}");
+    assert!(PHONE.height - link.y1 < 8.0, "at the page's foot: {link:?}");
+    assert!(link.height() >= MIN_TAP_TARGET, "{link:?}");
+    assert_eq!(count(&harness, gear_button), 0, "the bar leads back");
 }
 
 #[test]
@@ -920,23 +948,21 @@ fn the_guide_action_hands_the_docs_url_to_the_link_opener_and_closes() {
             .unwrap_or_else(|e| e.into_inner())
             .push(url.to_string());
     });
-    let mut harness = Harness::mount();
+    let mut harness = sized(PHONE, Harness::mount);
     let before = harness.nav.depth();
 
-    harness.tap_node("the getting-started affordance", info_button);
-    harness.tap_node("the dialog's guide action", |node| {
-        node.role() == Role::Button && node.label() == Some(OPEN_GUIDE_LABEL)
-    });
+    harness.tap_node("the getting-started link", link_button);
+    harness.flush();
+    harness.tap_node(
+        "the sheet's guide action",
+        button_labelled(SETUP_GUIDE_LABEL),
+    );
+    harness.pump_until("the sheet to leave", |h| h.nav.depth() == before);
 
     assert_eq!(
         *opened.lock().unwrap_or_else(|e| e.into_inner()),
         vec![DOCS_URL.to_string()],
         "exactly one launch, of the setup guide"
-    );
-    assert_eq!(
-        harness.nav.depth(),
-        before,
-        "…and the dialog closed behind it"
     );
 }
 
@@ -960,7 +986,7 @@ fn app_settings_sits_beside_getting_started_with_no_server_connected() {
     assert!(!expect_connection_controller().connected.get_untracked());
 
     let settings = harness.bounds("the app-settings button", gear_button);
-    let info = harness.bounds("the getting-started affordance", info_button);
+    let info = harness.bounds("the getting-started affordance", link_button);
     assert!(
         info.x1 <= settings.x0 && (settings.y0 - info.y0).abs() < 0.5,
         "one row, orientation first: {info:?} vs {settings:?}"
@@ -1299,7 +1325,7 @@ fn the_qr_sheet_opens_and_dismisses() {
     let mut harness = Harness::mount();
 
     harness.tap_node("the QR affordance", |node| {
-        node.role() == Role::Button && node.label() == Some(QR_LABEL)
+        node.role() == Role::Button && node.label() == Some(PHONE_QR_LABEL)
     });
     assert_eq!(
         harness.nav.depth(),
@@ -1325,7 +1351,7 @@ fn the_qr_sheet_also_dismisses_on_escape() {
     let mut harness = Harness::mount();
 
     harness.tap_node("the QR affordance", |node| {
-        node.role() == Role::Button && node.label() == Some(QR_LABEL)
+        node.role() == Role::Button && node.label() == Some(PHONE_QR_LABEL)
     });
     harness.tap(Point::new(SURFACE.width / 2.0, SURFACE.height - 40.0));
     harness
@@ -1387,7 +1413,7 @@ impl Form {
             on_back: Rc::new(|| {}),
         };
         let logic: FormLogic = Box::new(move |_state: &mut ()| {
-            connect_layout(connect_pieces_with::<()>(&theme, Some(&live)))
+            first_run_layout(first_run_pieces::<()>(&theme, Some(&live)), false)
         });
         let mut form = Form {
             root: RenderRoot::new(),
@@ -3729,7 +3755,7 @@ fn a_free_installs_qr_tap_raises_the_paywall_when_a_server_is_already_saved() {
     let before = harness.nav.depth();
 
     harness.tap_node("the QR affordance", |node| {
-        node.role() == Role::Button && node.label() == Some(QR_LABEL)
+        node.role() == Role::Button && node.label() == Some(PHONE_QR_LABEL)
     });
     harness.flush();
 
@@ -3771,7 +3797,7 @@ fn a_free_install_remembering_nothing_scans_straight_away() {
     let mut harness = mount_limited(Tier::Free, vec![]);
 
     harness.tap_node("the QR affordance", |node| {
-        node.role() == Role::Button && node.label() == Some(QR_LABEL)
+        node.role() == Role::Button && node.label() == Some(PHONE_QR_LABEL)
     });
 
     assert_eq!(
@@ -3794,7 +3820,7 @@ fn unlocking_from_the_qr_paywall_lands_in_the_scanner() {
     let mut harness = mount_limited(Tier::Free, vec![limit_row(LIMIT_A, LIMIT_A_LABEL, false)]);
 
     harness.tap_node("the QR affordance", |node| {
-        node.role() == Role::Button && node.label() == Some(QR_LABEL)
+        node.role() == Role::Button && node.label() == Some(PHONE_QR_LABEL)
     });
     harness.flush();
     assert!(
@@ -3849,13 +3875,11 @@ const SAVED_HEADER: &str = "SAVED SERVERS";
 const PINNED_LABEL: &str = "herdr staging";
 
 fn qr_action(node: &Node) -> bool {
-    node.role() == Role::Button && node.label() == Some(QR_LABEL)
+    node.role() == Role::Button && matches!(node.label(), Some(QR_LABEL) | Some(PHONE_QR_LABEL))
 }
 
-/// The phone form and the tablet card name their connect button differently.
 fn connect_cta(node: &Node) -> bool {
-    node.role() == Role::Button
-        && matches!(node.label(), Some(CONNECT_LABEL) | Some(WB_CONNECT_LABEL))
+    node.role() == Role::Button && node.label() == Some(CONNECT_LABEL)
 }
 
 fn saved_header(node: &Node) -> bool {
@@ -3942,7 +3966,7 @@ fn a_phone_keeps_the_footer_affordances_and_no_saved_list() {
 
     assert!(!harness.shows_value(GETTING_STARTED_BODY));
     assert_eq!(
-        count(&harness, info_button),
+        count(&harness, link_button),
         1,
         "getting started is offered"
     );
@@ -4155,7 +4179,8 @@ fn the_static_splash_mocks_fields_refuse_editing_on_tap() {
     let _ambient = setup();
 
     let theme = frust_glyph::baseline();
-    let mut logic = move |_state: &mut ()| connect_layout(connect_pieces::<()>(&theme));
+    let mut logic =
+        move |_state: &mut ()| first_run_layout(first_run_pieces::<()>(&theme, None), false);
     let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
     let mut state = ();
     let mut tcx = TextContext::new();
@@ -4221,83 +4246,6 @@ fn the_static_splash_mocks_fields_refuse_editing_on_tap() {
         "a stray tap during the splash's staggering entrance must never let a \
          keystroke reach a field with nothing behind it: {values:?}"
     );
-}
-
-const NARROW: Size = Size::new(260.0, 400.0);
-
-const SUBTITLE_SIZE: f32 = 11.0;
-
-#[derive(Default)]
-struct GlyphScene {
-    glyphs: Vec<(f32, f64, f64)>,
-}
-
-impl PaintScene for GlyphScene {
-    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
-    fn draw_text(&mut self, _origin: Point, _text: &str) {}
-    fn draw_glyph_run(&mut self, run: GlyphRun) {
-        let offset = run.transform.translation();
-        for glyph in &run.glyphs {
-            self.glyphs.push((
-                run.font_size,
-                offset.x + f64::from(glyph.x),
-                offset.y + f64::from(glyph.y),
-            ));
-        }
-    }
-}
-
-fn subtitle_lines() -> (Vec<(f64, f64)>, Rect) {
-    let theme = frust_glyph::baseline();
-    let colors = Palette::from_theme(&theme);
-    let mut logic = move |_state: &mut ()| heading::<()>(&theme, &colors);
-    let mut root: RenderRoot<(), AnyView<()>> = RenderRoot::new();
-    let mut state = ();
-    let mut tcx = TextContext::new();
-    root.rebuild(&mut logic, &mut state);
-    root.layout_with_text(NARROW, &mut tcx as &mut dyn Any);
-    let mut scene = GlyphScene::default();
-    root.paint(&mut scene, FrameTime::ZERO);
-
-    let mut by_line: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
-    for (size, x, y) in scene.glyphs {
-        if (size - SUBTITLE_SIZE).abs() > f32::EPSILON {
-            continue;
-        }
-        let line = by_line.entry(y.round() as i64).or_insert((x, x));
-        line.0 = line.0.min(x);
-        line.1 = line.1.max(x);
-    }
-
-    let box_ = root
-        .semantics()
-        .nodes
-        .iter()
-        .find(|(_, node)| node.value() == Some(SUBTITLE))
-        .and_then(|(_, node)| node.bounds())
-        .expect("the subtitle contributes one Role::Label node carrying its run");
-    (by_line.into_values().collect(), box_)
-}
-
-#[test]
-fn the_subtitle_centers_every_line_it_wraps_onto() {
-    let (lines, box_) = subtitle_lines();
-    assert!(
-        lines.len() >= 2,
-        "the subtitle must actually wrap at {NARROW:?} for this to mean \
-         anything, got {} line(s)",
-        lines.len()
-    );
-
-    for (index, (first, last)) in lines.iter().enumerate() {
-        let left = first - box_.x0;
-        let right = box_.x1 - last;
-        assert!(
-            (left - right).abs() <= f64::from(SUBTITLE_SIZE),
-            "line {index} sits {left:.1}px from the left edge and {right:.1}px \
-             from the right — it is not centered"
-        );
-    }
 }
 
 const ADVANCE_EPSILON: f64 = 0.75;
@@ -5566,7 +5514,7 @@ fn the_add_server_page_is_the_form_alone_with_the_cta_and_the_qr_square() {
         "the page bar titles itself"
     );
     assert!(
-        !harness.shows_value("Connect to server"),
+        !harness.shows_value(PHONE_TITLE),
         "…in place of `/`'s own heading"
     );
     assert_eq!(
@@ -5575,7 +5523,7 @@ fn the_add_server_page_is_the_form_alone_with_the_cta_and_the_qr_square() {
         "the server URL and the token"
     );
     let labels = node_labels(&harness.root);
-    for label in ["Back", CONNECT_LABEL, QR_LABEL] {
+    for label in ["Back", CONNECT_LABEL, PHONE_QR_LABEL] {
         assert!(
             labels.iter().any(|l| l == label),
             "{label:?} is offered: {labels:?}"
@@ -6804,8 +6752,13 @@ fn assert_form_order(harness: &Harness, size: Size) {
         let value = value.to_string();
         move |node: &Node| node.value() == Some(value.as_str())
     };
+    let title = if size == PHONE {
+        PHONE_TITLE
+    } else {
+        "Connect to server"
+    };
     let parts = [
-        harness.bounds("the heading", by_value("Connect to server")),
+        harness.bounds("the heading", by_value(title)),
         harness.bounds("the QR button", qr_action),
         harness.bounds("the divider copy", by_value("or type it in")),
         harness.bounds("the address", |node| node.role() == Role::TextInput),
@@ -6820,12 +6773,20 @@ fn assert_form_order(harness: &Harness, size: Size) {
             "{size:?}: out of order: {pair:?}"
         );
     }
-    let scan = harness.bounds("the token scan", by_label(SCAN_TOKEN_LABEL));
-    let token = parts[4];
-    assert!(
-        scan.x0 >= token.x1 && scan.y0 < token.y1 && scan.y1 > token.y0,
-        "{size:?}: the scan button sits beside the token field: {scan:?} vs {token:?}"
-    );
+    if size == PHONE {
+        assert_eq!(
+            count(harness, button_labelled(SCAN_TOKEN_LABEL)),
+            0,
+            "the pairing scan already covers the token"
+        );
+    } else {
+        let scan = harness.bounds("the token scan", by_label(SCAN_TOKEN_LABEL));
+        let token = parts[4];
+        assert!(
+            scan.x0 >= token.x1 && scan.y0 < token.y1 && scan.y1 > token.y0,
+            "{size:?}: the scan button sits beside the token field: {scan:?} vs {token:?}"
+        );
+    }
     // The tablet keeps Settings in its strip; only the phone form ends on it.
     if size == PHONE {
         let cta = parts[parts.len() - 1];
@@ -6856,11 +6817,197 @@ fn the_form_reads_in_the_same_order_on_phone_and_tablet() {
     }
 }
 
+#[derive(Default)]
+struct GlyphIds(Vec<u32>);
+
+impl PaintScene for GlyphIds {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn draw_glyph_run(&mut self, run: GlyphRun) {
+        self.0.extend(run.glyphs.iter().map(|glyph| glyph.id));
+    }
+}
+
+/// Whether the settled page draws `text`, for copy no semantics node carries.
+fn paints(harness: &mut Harness, text: &str, style: &TextStyle) -> bool {
+    let mut scene = GlyphIds::default();
+    harness.root.paint(&mut scene, FrameTime::ZERO);
+    let wanted: Vec<u32> = TextContext::new()
+        .layout(text, style, None)
+        .to_scene_runs(Point::ZERO)
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id))
+        .collect();
+    assert_eq!(wanted.len(), text.chars().count());
+    scene.0.windows(wanted.len()).any(|run| run == wanted)
+}
+
+const PHONE_WORDS: [&str; 5] = [
+    PHONE_TITLE,
+    PHONE_LINE,
+    "or type it in",
+    PHONE_ADDRESS_LABEL,
+    PHONE_TOKEN_LABEL,
+];
+
+#[test]
+fn the_phone_first_run_reads_top_to_bottom_in_its_own_words() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(PHONE, Harness::mount);
+    let value = |text: &'static str| {
+        harness.bounds(text, move |node| {
+            node.role() != Role::TextInput && node.value() == Some(text)
+        })
+    };
+    let scan = harness.bounds("the scan", button_labelled(PHONE_QR_LABEL));
+    let address = harness.bounds("the address", |node| node.role() == Role::TextInput);
+    let token = harness.bounds("the token", |node| node.role() == Role::PasswordInput);
+    let remember = harness.bounds("remember", |node| {
+        node.role() == Role::CheckBox && node.label() == Some("Remember for 4 weeks")
+    });
+    let row = harness.bounds("the certificate row", button_labelled(CERTIFICATE_ROW));
+    let connect = harness.bounds("connect", button_labelled(CONNECT_LABEL));
+    let foot = harness.bounds("app settings", gear_button);
+    let parts = [
+        value(PHONE_WORDS[0]),
+        value(PHONE_WORDS[1]),
+        scan,
+        value(PHONE_WORDS[2]),
+        value(PHONE_WORDS[3]),
+        address,
+        value(PHONE_WORDS[4]),
+        token,
+        remember,
+        row,
+        connect,
+        foot,
+    ];
+    for pair in parts.windows(2) {
+        assert!(pair[0].y1 <= pair[1].y0 + EPSILON, "out of order: {pair:?}");
+    }
+    for (what, part, height) in [
+        ("scan", scan, 52.0),
+        ("address", address, 48.0),
+        ("token", token, 48.0),
+        ("certificate", row, 44.0),
+        ("connect", connect, 52.0),
+    ] {
+        assert!((part.height() - height).abs() < EPSILON, "{what}: {part:?}");
+        assert!(
+            (part.x0 - LAYER_PAD_X).abs() < EPSILON
+                && (part.x1 - (PHONE.width - LAYER_PAD_X)).abs() < EPSILON,
+            "{what} spans the page inside its side padding: {part:?}"
+        );
+    }
+    assert!((parts[0].x0 - LAYER_PAD_X).abs() < EPSILON, "left-aligned");
+    assert!(PHONE.height - foot.y1 < 8.0, "at the page's foot: {foot:?}");
+    for (above, below) in [(address, parts[6]), (row, connect)] {
+        assert!((below.y0 - above.y1 - 16.0).abs() < EPSILON, "16 apart");
+    }
+    assert_eq!(CONNECT_LABEL, "Connect");
+    assert_eq!(PHONE_TOKEN_PLACEHOLDER, "Paste a token");
+    let label = frust_glyph::baseline().type_scale.label_small.clone();
+    for (word, style) in [("Change", label), (PHONE_TOKEN_PLACEHOLDER, field_style())] {
+        assert!(paints(&mut harness, word, &style), "{word:?} is painted");
+    }
+    for old in [
+        QR_LABEL,
+        "SERVER URL",
+        OLD_CONNECT_LABEL,
+        "Connect to server",
+        SUBTITLE,
+        SCAN_TOKEN_LABEL,
+    ] {
+        assert!(!shows_text(&harness, old), "{old:?} is gone from the phone");
+    }
+}
+
+#[test]
+fn the_phone_add_page_keeps_its_heading_over_the_same_form() {
+    let _g = serial();
+    let _ambient = setup();
+    let harness = sized(PHONE, || Harness::mount_add_page(Tier::Pro, || {}));
+
+    for word in [ADD_SERVER_HEADING, ADD_SERVER_SUBTITLE]
+        .iter()
+        .chain(&PHONE_WORDS[2..])
+    {
+        assert!(harness.shows_value(word), "{word:?}");
+    }
+    let heading = harness.bounds("the heading", |node| {
+        node.value() == Some(ADD_SERVER_HEADING)
+    });
+    assert!((heading.x0 - LAYER_PAD_X).abs() < EPSILON, "{heading:?}");
+    for old in [QR_LABEL, "SERVER URL", OLD_CONNECT_LABEL] {
+        assert!(!shows_text(&harness, old), "{old:?}");
+    }
+}
+
+#[test]
+fn a_tablet_keeps_the_connect_cards_words() {
+    let _g = serial();
+    let _ambient = setup();
+    for size in [TALL_TABLET, FULL_TABLET] {
+        let harness = sized(size, Harness::mount);
+        for word in [
+            "Connect to server",
+            SUBTITLE,
+            QR_LABEL,
+            "or type it in",
+            "SERVER URL",
+            "LOGIN TOKEN",
+            SCAN_TOKEN_LABEL,
+            "Remember for 4 weeks",
+            "Certificate: Public domain (CA)",
+            WB_CONNECT_LABEL,
+        ] {
+            assert!(shows_text(&harness, word), "{size:?}: {word:?}");
+        }
+        for phone in [PHONE_TITLE, PHONE_LINE, PHONE_QR_LABEL, PHONE_ADDRESS_LABEL] {
+            assert!(!shows_text(&harness, phone), "{size:?}: {phone:?}");
+        }
+    }
+}
+
+#[test]
+fn the_phone_remember_row_toggles_once_from_the_box_and_from_the_empty_end() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(PHONE, Harness::mount);
+    let check = harness.bounds("remember", |node| node.role() == Role::CheckBox);
+    let middle = (check.y0 + check.y1) / 2.0;
+
+    for (x, y) in [
+        (check.x0 + 4.0, middle),
+        (PHONE.width - LAYER_PAD_X - 4.0, middle),
+        (check.x0 + 4.0, middle - 20.0),
+    ] {
+        let before = harness.remember_on();
+        harness.tap(Point::new(x, y));
+        harness.settle();
+        assert_eq!(harness.remember_on(), !before, "({x}, {y})");
+    }
+}
+
+#[test]
+fn the_phone_scan_button_opens_the_scanner() {
+    let _g = serial();
+    let _ambient = setup();
+    let mut harness = sized(PHONE, Harness::mount);
+    let before = harness.nav.depth();
+
+    harness.tap_node("the scan", button_labelled(PHONE_QR_LABEL));
+    harness.settle();
+
+    assert_eq!(harness.nav.depth(), before + 1);
+}
+
 #[test]
 fn the_token_scan_button_opens_the_scanner() {
     let _g = serial();
     let _ambient = setup();
-    let mut harness = sized(PHONE, Harness::mount);
+    let mut harness = sized(TALL_TABLET, Harness::mount);
     let before = harness.nav.depth();
 
     harness.tap_node("the token scan", button_labelled(SCAN_TOKEN_LABEL));
