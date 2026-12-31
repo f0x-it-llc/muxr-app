@@ -33,6 +33,21 @@ pub const KEY: IconSource = IconSource {
     design: 24.0,
 };
 
+/// A heartbeat line: flat, a spike up, a spike down, flat.
+pub const PULSE: IconSource = IconSource {
+    d: "M 2 11 H 6.36 L 10.19 2.71 L 14.19 15.71 L 16.36 11 H 22 V 13 H 17.64 L 13.81 21.29 \
+        L 9.81 8.29 L 7.64 13 H 2 Z",
+    design: 24.0,
+};
+
+/// Two stacked units of a rack, each with its light.
+pub const SERVER_RACK: IconSource = IconSource {
+    d: "M 5 4 H 19 Q 21 4 21 6 V 18 Q 21 20 19 20 H 5 Q 3 20 3 18 V 6 Q 3 4 5 4 Z \
+        M 5 6 V 11 H 19 V 6 Z M 5 13 V 18 H 19 V 13 Z \
+        M 7 7.5 H 9 V 9.5 H 7 Z M 7 14.5 H 9 V 16.5 H 7 Z",
+    design: 24.0,
+};
+
 /// The mark ahead of a list row's label, in the danger colour when the row destroys something.
 pub fn row_mark<S: 'static>(data: impl Into<IconData>, danger: bool) -> impl View<S> {
     mark(data.into(), ROW_MARK, danger)

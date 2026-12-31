@@ -66,7 +66,7 @@ const UNVERIFIED_TITLE: &str = "Connect without verification?";
 const SESSION_NAME: &str = "dev";
 const SERVER_BUTTON: &str = "Servers and settings";
 /// The phone home's tile strip: 2 above, a 56 tile, 8 below.
-const TILE_STRIP: f64 = 66.0;
+const TILE_STRIP: f64 = 76.0;
 
 fn spend_cold_start() {
     static SPENT: OnceLock<()> = OnceLock::new();

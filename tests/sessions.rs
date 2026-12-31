@@ -715,7 +715,7 @@ fn the_working_row_of_the_homes_needs_you_sheet_opens_the_grouped_agents_list() 
 fn a_drag_that_starts_on_a_row_scrolls_the_list_and_attaches_nothing() {
     let _g = serial();
     let _ambient = setup();
-    let mut h = sized(Size::new(PHONE.width, 300.0), None);
+    let mut h = sized(Size::new(PHONE.width, 340.0), None);
     h.await_sessions();
     await_needs_you(&mut h);
     let from = h.center_of("dev");
@@ -760,6 +760,7 @@ fn tiles(h: &Harness) -> Vec<(String, frust_core::accesskit::Rect)> {
 }
 
 const TILE_GAP: f64 = 8.0;
+const TILE_TOP: f64 = 12.0;
 const TILE_WIDTH: f64 = (support::W - 2.0 * LIST_PAD_X - TILE_GAP) / 2.0;
 const NO_VITALS: &str = "Monitor: Pro";
 
@@ -782,7 +783,7 @@ fn the_agents_tile_counts_the_servers_agents_and_opens_the_full_list() {
     assert_eq!(label, "Agents: 2 working, 1 done, 1 idle. Show all agents");
     assert_eq!(
         (at.x0, at.y0, at.width(), at.height()),
-        (LIST_PAD_X, 2.0, TILE_WIDTH, 56.0)
+        (LIST_PAD_X, TILE_TOP, TILE_WIDTH, 56.0)
     );
     let (label_after, after) = &shown[1];
     assert_eq!(label_after, NO_VITALS);
@@ -829,7 +830,7 @@ fn a_server_without_agents_has_the_monitor_tile_alone_across_the_strip() {
         let at = tiles(&h)[0].1;
         assert_eq!(
             (at.x0, at.y0, at.width(), at.height()),
-            (LIST_PAD_X, 2.0, support::W - 2.0 * LIST_PAD_X, 56.0)
+            (LIST_PAD_X, TILE_TOP, support::W - 2.0 * LIST_PAD_X, 56.0)
         );
         assert_eq!(status_boxes(&h)[0].y0, at.y1 + 8.0 + NOTICE_TOP);
     }

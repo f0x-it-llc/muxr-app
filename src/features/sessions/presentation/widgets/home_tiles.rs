@@ -22,7 +22,7 @@ use super::home_list::clamped;
 
 const MARGIN: EdgeInsets = EdgeInsets {
     left: spacing::BASE,
-    top: spacing::MICRO,
+    top: spacing::BASE,
     right: spacing::BASE,
     bottom: spacing::SM,
 };

@@ -7,11 +7,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use frust::icons::{ADD, CHEVRON_RIGHT};
+use frust::icons::{ADD, CHEVRON_RIGHT, LOCK as LOCK_MARK, SETTINGS};
 use frust::{
-    Component, CrossAxisAlignment, EdgeInsets, Either, Get, NavigatorController, Padding,
-    SemanticsView, SizedBox, View, WindowMetrics, any, column, component, container, divider, icon,
-    row, scroll_view, semantics, text,
+    Component, CrossAxisAlignment, EdgeInsets, Either, Get, IconSource, NavigatorController,
+    Padding, SemanticsView, SizedBox, View, WindowMetrics, any, column, component, container,
+    divider, icon, row, scroll_view, semantics, text,
 };
 use frust_glyph::section_header;
 
@@ -31,6 +31,7 @@ use crate::features::servers::di::{
 };
 use crate::features::servers::domain::entities::{FaceKind, ServerFace};
 use crate::routes::{APP_SETTINGS_ROUTE, MONITOR_ROUTE, Nav, SETTINGS_ROUTE};
+use crate::ui::action_icons::{PULSE, SERVER_RACK, row_mark};
 use crate::ui::feedback;
 use crate::ui::list_row::{ListRowView, list_row};
 use crate::ui::paint::RADIUS_FULL;
@@ -347,7 +348,7 @@ impl ServerSheet {
                 },
             );
         });
-        self.host_row(MONITOR, note, act, colors)
+        self.host_row(MONITOR, PULSE, note, act, colors)
     }
 
     fn settings_row(&self, colors: &Palette) -> impl View<()> + use<> {
@@ -361,19 +362,21 @@ impl ServerSheet {
             .unwrap_or_default();
         let nav = self.env.nav.clone();
         let act = self.closing(move || nav.push(SETTINGS_ROUTE));
-        self.host_row(SERVER_SETTINGS, note, act, colors)
+        self.host_row(SERVER_SETTINGS, SERVER_RACK, note, act, colors)
     }
 
     /// A row onto one of the server's own pages, inert while no server answers.
     fn host_row(
         &self,
         title: &'static str,
+        mark: IconSource,
         note: String,
         act: impl Fn(&mut ()) + 'static,
         colors: &Palette,
     ) -> SemanticsView<()> {
         let connected = self.env.connection.connected.get();
         let mut row = sheet_row(title)
+            .leading(row_mark(mark, false))
             .dim(!connected)
             .trailing(onward(note.clone(), colors));
         if connected {
@@ -384,12 +387,15 @@ impl ServerSheet {
 
     fn lock_row(&self) -> impl View<()> + use<> {
         let env = self.env.clone();
-        sheet_row(LOCK).on_press(self.closing(move || env.switcher.lock(&env.nav)))
+        sheet_row(LOCK)
+            .leading(row_mark(LOCK_MARK, false))
+            .on_press(self.closing(move || env.switcher.lock(&env.nav)))
     }
 
     fn app_settings_row(&self, colors: &Palette) -> impl View<()> + use<> {
         let nav = self.env.nav.clone();
         sheet_row(APP_SETTINGS)
+            .leading(row_mark(SETTINGS, false))
             .trailing(onward(String::new(), colors))
             .on_press(self.closing(move || nav.push(APP_SETTINGS_ROUTE)))
     }

@@ -32,7 +32,7 @@ use crate::ui::palette::{Palette, active_theme, inked};
 use crate::ui::sheet::{SheetHandle, show_scroll_sheet};
 use crate::ui::spacing;
 
-use super::super::keyrail::MUX_PANES;
+use super::super::keyrail::{MUX_PANES, SPLIT_DOWN, SPLIT_RIGHT};
 use super::super::pages::Actions;
 use super::session_sheet_more::{clients_page, more_page};
 use super::util::{sized, stretch_column};
@@ -604,12 +604,8 @@ fn action_cells(
     }
     if facts.can_split {
         for (word, mark, direction) in [
-            (
-                SPLIT_RIGHT_WORD,
-                icons::ARROW_FORWARD,
-                SplitDirection::Right,
-            ),
-            (SPLIT_DOWN_WORD, icons::ARROW_DOWNWARD, SplitDirection::Down),
+            (SPLIT_RIGHT_WORD, SPLIT_RIGHT, SplitDirection::Right),
+            (SPLIT_DOWN_WORD, SPLIT_DOWN, SplitDirection::Down),
         ] {
             cells.push(cell(
                 word,
