@@ -18,6 +18,7 @@ use super::super::pane_marks::{
 };
 use super::geometry::{CellGeometry, MAX_CELLS_PER_AXIS, measure_cell, solve_cell_geometry};
 use super::mirrors::{MIRROR_OPACITY, WATCHING_HINT, follow_attached_session, hint_at};
+use super::pinch::PinchIntentTracker;
 use super::style::CellStyle;
 use super::widget::{GridPin, TerminalGridView};
 use crate::features::terminal::domain::entities::AgentMark;
@@ -73,6 +74,8 @@ pub struct StageSeam {
     pub marks: Rc<RefCell<Vec<PaneMark>>>,
     /// By pane id, so a rebuilt tile still knows where it was last painted.
     origins: Rc<RefCell<HashMap<u32, Rc<Cell<Point>>>>>,
+    /// By pane id, so a tile rebuilt mid-gesture keeps the scale its pinch has reached.
+    pinches: Rc<RefCell<HashMap<u32, Rc<RefCell<PinchIntentTracker>>>>>,
     _session: FollowsSession,
 }
 
@@ -89,6 +92,10 @@ impl Default for FollowsSession {
 impl StageSeam {
     pub fn tile_origin(&self, pane_id: u32) -> Rc<Cell<Point>> {
         Rc::clone(self.origins.borrow_mut().entry(pane_id).or_default())
+    }
+
+    pub fn tile_pinch(&self, pane_id: u32) -> Rc<RefCell<PinchIntentTracker>> {
+        Rc::clone(self.pinches.borrow_mut().entry(pane_id).or_default())
     }
 
     pub fn interactive_pin(&self) -> GridPin {

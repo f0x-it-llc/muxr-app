@@ -10,9 +10,10 @@ use clean_signals_frust::{use_controller, use_failure_listener};
 use frust::authoring::{Point, Rect, WindowInsets};
 use frust::{
     AnyView, Axis, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3, FlexView,
-    GestureDetector, Get, GetUntracked, NavigatorController, Owner, PopResult, RwSignal, Set,
-    SizedBox, SystemUiMode, View, WindowMetrics, any, column, component, container, flexible,
-    inflexible, on_cleanup, safe_area, set_system_ui_mode, spawn_local, stack, use_context,
+    GestureDetector, Get, GetUntracked, NavigatorController, Owner, PopResult, RwSignal,
+    ScaleEvent, Set, SizedBox, SystemUiMode, View, WindowMetrics, any, column, component,
+    container, flexible, inflexible, on_cleanup, pinch_detector, safe_area, set_system_ui_mode,
+    spawn_local, stack, use_context,
 };
 use frust_glyph::{show_glyph_dialog, show_glyph_menu};
 
@@ -711,8 +712,12 @@ impl Component for TerminalScreen {
             } else {
                 let controller = Arc::clone(&controller);
                 let selection = session.selection.clone();
+                let zoomed = state.actions.zoomed;
                 Some(Rc::new(
                     move |intent: term::PinchIntent, focal: frust::authoring::Point| {
+                        if pinch_local_zoom(&controller, zoomed, intent) {
+                            return;
+                        }
                         let tab = controller.effective_tab_entry();
                         if map_pinch
                             && intent == term::PinchIntent::ExitFullscreen
@@ -1226,7 +1231,10 @@ fn mirror_stage(
         let exchange = StageExchange::new(controller, session);
         let (held, held_seam) = (actions.clone(), session.selection.clone());
         let (clicked, clicked_seam) = (actions.clone(), session.selection.clone());
-        children.push(any(GestureDetector::<TerminalState, _>(tile)
+        let pinched = exchange.clone();
+        let tracker = state.stage.tile_pinch(pane_id);
+        let zoomed = actions.zoomed;
+        let tile = GestureDetector::<TerminalState, _>(tile)
             .on_tap(move |_state: &mut TerminalState| {
                 let exchange = exchange.clone();
                 spawn_local(async move {
@@ -1253,7 +1261,23 @@ fn mirror_stage(
             .on_secondary_tap(move |_state: &mut TerminalState, tap| {
                 let at = origin.get() + tap.local_position.to_vec2();
                 clicked.open_pane_menu_for(at, &clicked_seam, pane_id);
-            })));
+            });
+        children.push(any(pinch_detector(tile).on_scale(
+            move |_state: &mut TerminalState, event: ScaleEvent| {
+                let intent = tracker.borrow_mut().feed(event.phase, event.scale_delta);
+                match intent {
+                    Some(term::PinchIntent::EnterFullscreen) => {
+                        crate::ui::feedback::tick();
+                        zoom_onto_tile(pinched.clone(), zoomed, pane_id);
+                    }
+                    Some(term::PinchIntent::ExitFullscreen) => {
+                        crate::ui::feedback::tick();
+                        crate::routes::open_map();
+                    }
+                    None => {}
+                }
+            },
+        )));
     }
     let zoomed = actions
         .zoomed
@@ -1344,6 +1368,59 @@ fn resolve_tap_action(tab: &TabEntry, col: u32, row: u32) -> Option<(u32, bool)>
     Some((pane.id, pane.is_plugin))
 }
 
+/// herdr and rex have no server zoom: with mirrors up, zoom is this screen's own view.
+fn zooms_locally(controller: &TerminalController) -> bool {
+    controller.is_pane_attached() && !controller.pane_mirrors.get_untracked().panes.is_empty()
+}
+
+/// The local zoom a pinch asks for: spread zooms, converge leaves a zoom, and anything else is
+/// not this screen's to answer (a converge with nothing zoomed opens the map).
+fn local_zoom_after_pinch(intent: term::PinchIntent, zoomed: bool) -> Option<bool> {
+    match (intent, zoomed) {
+        (term::PinchIntent::EnterFullscreen, false) => Some(true),
+        (term::PinchIntent::ExitFullscreen, true) => Some(false),
+        _ => None,
+    }
+}
+
+/// A pinch over the attached pane of a tab with mirrors; `true` when it changed the local zoom.
+fn pinch_local_zoom(
+    controller: &TerminalController,
+    zoomed: RwSignal<Option<String>>,
+    intent: term::PinchIntent,
+) -> bool {
+    if !zooms_locally(controller) {
+        return false;
+    }
+    let tab = controller.active_tab.get_untracked();
+    let showing = zoomed.get_untracked().as_ref() == Some(&tab);
+    let Some(zoom) = local_zoom_after_pinch(intent, showing) else {
+        return false;
+    };
+    crate::ui::feedback::tick();
+    zoomed.set(zoom.then_some(tab));
+    true
+}
+
+/// A spread over a mirror tile: the tap's own hand-over, then the zoom once the pane is attached.
+fn zoom_onto_tile(exchange: StageExchange, zoomed: RwSignal<Option<String>>, pane_id: u32) {
+    spawn_local(async move {
+        let controller = &exchange.controller;
+        let tab_key = controller.active_tab.get_untracked();
+        let landed = controller
+            .commit_pane_handing_over(
+                tab_key.clone(),
+                pane_id,
+                || exchange.hand_over(pane_id),
+                |handed| exchange.give_back(handed),
+            )
+            .await;
+        if landed {
+            let _ = zoomed.try_set(Some(tab_key));
+        }
+    });
+}
+
 /// Spread targets the tiled pane under the focal cell, else the focused tiled pane; converge
 /// acts only while fullscreen. `focused` comes before `is_fullscreen`: zellij's `is_focused`
 /// is a union over clients, and muxrd makes `focused` this connection's own pane.
@@ -1423,13 +1500,7 @@ impl Actions {
     }
 
     fn can_zoom_locally(&self) -> bool {
-        self.controller.is_pane_attached()
-            && !self
-                .controller
-                .pane_mirrors
-                .get_untracked()
-                .panes
-                .is_empty()
+        zooms_locally(&self.controller)
     }
 
     fn toggle_local_zoom(&self) {
@@ -1822,6 +1893,16 @@ impl Actions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spread_zooms_and_a_converge_leaves_only_a_standing_local_zoom() {
+        use term::PinchIntent::{EnterFullscreen, ExitFullscreen};
+        assert_eq!(local_zoom_after_pinch(EnterFullscreen, false), Some(true));
+        assert_eq!(local_zoom_after_pinch(ExitFullscreen, true), Some(false));
+        // Left for the map (converge) or dropped (a spread while already zoomed).
+        assert_eq!(local_zoom_after_pinch(ExitFullscreen, false), None);
+        assert_eq!(local_zoom_after_pinch(EnterFullscreen, true), None);
+    }
 
     #[test]
     fn the_active_title_is_the_active_tabs_pane_title() {
